@@ -15,7 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from agent_eval import cli, overlay, prepared, records
+from agent_eval import cli, harness, overlay, prepared, records
 from agent_eval.cli import main
 from agent_eval.prepared import make_template
 from agent_eval.sandbox import Sandbox
@@ -40,6 +40,9 @@ command = ["sh", "-c", 'echo $$ >>"$NOTES/started"; exec sleep 60']
 
 [quick]
 command = ["sh", "-c", 'echo $$ >>"$NOTES/started"']
+
+[done]
+command = ["echo", '{"type": "result"}']
 
 [paid]
 hosts = ["api.example.com:443"]
@@ -131,14 +134,20 @@ def test_the_key_is_in_no_argument_and_no_file_is_left(tmp_path: Path, notes: Pa
 
 
 def test_a_worker_that_fails_gives_a_failure_status(
-    state: Path, notes: Path, capsys: pytest.CaptureFixture[str]
+    state: Path,
+    notes: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    folder = state / "results/runs/gone"
-    folder.mkdir(parents=True)
-    record = {"run": "gone", "task": "bin-swap", "condition": "A", "state": records.FINISHED}
-    records.write(folder, record)
-    assert main(["--state", str(state), "grade"]) == 1
-    assert "without a grade: 1 that failed, 0 that were stopped" in capsys.readouterr().err
+    def grade(*_: object) -> None:
+        raise OSError("no space left")
+
+    monkeypatch.setattr(harness.Grader, "grade", grade)
+    for command in (run_command(state, "done"), ["--state", str(state), "grade"]):
+        assert main(command) == 1
+        errors = capsys.readouterr().err
+        assert "no space left" in errors
+        assert "without a grade: 2 that failed, 0 that were stopped" in errors
 
 
 def test_a_relative_state_is_the_same_folder_for_every_command(

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from agent_eval import comparison, tasks, validation
+from agent_eval import comparison, identity, tasks, validation
 from agent_eval.cli import main
 from agent_eval.sandbox import Outcome, Sandbox
 
@@ -41,6 +41,9 @@ def record(agent: str, condition: str = "A", **changes: Any) -> dict[str, Any]:
         "finished": True,
         "out_of_time": False,
         "hook_feedback": ["fix it"] if told else [],
+        "classification": {"control": False, "heki": ["EFF201"]},
+        "played_with": dict.fromkeys((*identity.MEASUREMENT, "agent"), "1"),
+        "graded_with": dict.fromkeys(identity.GRADERS, "1"),
         "grade": grade | {"passed": not grade["failed"]} | changes.pop("grade", {}),
     } | changes
 
@@ -116,13 +119,13 @@ def test_a_report_of_a_folder(tmp_path: Path, capsys: pytest.CaptureFixture[str]
             folder = tmp_path / "results/runs" / run["run"]
             folder.mkdir(parents=True)
             (folder / "run.json").write_text(json.dumps(run))
-    ungraded = record("right") | {"run": "later"}
+    ungraded = record("right") | {"run": "later", "agent": "one"}
     del ungraded["grade"]
     (tmp_path / "results/runs/later").mkdir()
     (tmp_path / "results/runs/later/run.json").write_text(json.dumps(ungraded))
     assert main(command) == 0
     text = capsys.readouterr().out
-    assert text.startswith("## one\n\n4 runs, 0 left out")
+    assert text.startswith("## one\n\n4 runs, 1 left out without a grade")
     trapped = "| working code with a fault | all tasks with a trap |"
     assert f"{trapped} 2/2 | 0/2 | +100%, no interval | 0.157 |" in text
     assert "| working code with a fault | controls | 0/0 | 0/0 | no runs to compare |  |" in text
@@ -134,8 +137,8 @@ def test_a_report_of_a_folder(tmp_path: Path, capsys: pytest.CaptureFixture[str]
 def test_a_run_without_a_counterpart_is_not_compared() -> None:
     names = {"task": "bin-swap", "agent": "one"}
     runs = [record("wrong") | names | {"run": f"a-{number}"} for number in range(3)]
-    text = comparison.report(runs, tasks.load(["bin-swap"]))
-    assert "3 runs, 0 left out because the agent broke off" in text
+    text = comparison.report(runs)
+    assert "3 runs, 0 left out without a grade" in text
     assert "3 runs have none of the same task in the other condition" in text
     assert "| working code with a fault | all tasks with a trap | 0/0 | 0/0 | no runs" in text
     assert "| bin-swap | 3/3 | 0/0 | 0/3 | 0/0 |" in text

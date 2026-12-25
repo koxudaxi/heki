@@ -11,7 +11,8 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 from . import comparison, overlay, records, tasks, validation
-from .harness import Agent, Harness, OtherInputsError, UnfinishedError, agents, schedule
+from .harness import Agent, Harness, UnfinishedError, agents, schedule
+from .identity import OtherInputsError
 from .prepared import REPOSITORY, BusyError, alone, is_ready, load_sandbox, prepare
 from .records import Record
 from .sandbox import Limits, Sandbox
@@ -206,10 +207,6 @@ def _left(results: Path, runs: Iterable[str]) -> int:
     return min(len(paid), 1)
 
 
-def _graded(results: Path) -> list[Record]:
-    return [record for record in records.load(results) if "grade" in record]
-
-
 def _agent(name: str, path: Path | None = None) -> Agent:
     known = agents(path) if path else agents()
     if name not in known:
@@ -233,11 +230,11 @@ def _allow(agent: Agent, allowed: bool) -> None:
 
 def _report(options: argparse.Namespace) -> int:
     results = options.results or options.state / "results/runs"
-    found = _graded(results)
-    if not found:
+    found = records.load(results)
+    if not any("grade" in record for record in found):
         print(f"no graded runs in {results}", file=sys.stderr)
         return 1
-    print(comparison.report(found, tasks.load()))
+    print(comparison.report(found))
     return 0
 
 

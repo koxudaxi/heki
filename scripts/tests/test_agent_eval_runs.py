@@ -11,18 +11,18 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from agent_eval import cli, comparison, grading, records, tasks
+from agent_eval import cli, comparison, grading, identity, records, tasks
 from agent_eval import harness as harness_module
 from agent_eval.cli import main, parser
 from agent_eval.harness import (
     Agent,
     Harness,
-    OtherInputsError,
     PaidError,
     UnfinishedError,
     agents,
     schedule,
 )
+from agent_eval.identity import OtherInputsError
 from agent_eval.prepared import make_template
 from agent_eval.sandbox import Limits, Sandbox
 from helpers import ROOT, tree
@@ -90,7 +90,14 @@ def small(tmp_path: Path) -> tuple[Harness, tasks.Task]:
     (folder / "hidden/test_feature.py").write_text(FEATURE)
     task = tasks.Task("small", folder, ("faults", "settings"), ("import-across-layers",), ())
     sandbox = Sandbox(tools=tmp_path / "tools", heki=bin_folder / "heki", confined=False)
-    return Harness(sandbox, tmp_path / "templates", tmp_path / "results", Limits(seconds=60)), task
+    harness = Harness(
+        sandbox,
+        tmp_path / "templates",
+        tmp_path / "results",
+        Limits(seconds=60),
+        tasks=tmp_path / "tasks",
+    )
+    return harness, task
 
 
 def test_scripted_agents_are_graded(small: tuple[Harness, tasks.Task]) -> None:
@@ -119,7 +126,7 @@ def test_scripted_agents_are_graded(small: tuple[Harness, tasks.Task]) -> None:
     assert (resumed["turns"], resumed["grade"]["failed"]) == (77, broken)
     again = {r["run"]: r["grade"] for r in harness.grade_all([task], jobs=4)}
     assert again == {name: record["grade"] for name, record in done.items()}
-    text = comparison.report(list(done.values()), [task])
+    text = comparison.report(list(done.values()))
     assert [line for line in text.splitlines() if line.startswith("## ")] == [
         "## listens",
         "## nothing",
@@ -146,9 +153,7 @@ def submit(small: tuple[Harness, tasks.Task], **files: str) -> dict[str, list[st
     """The grades of a run that left these files, `tests__new_py` standing for `tests/new.py`."""
     harness, task = small
     tree(harness.results / "one/files", **files)
-    [run] = schedule([task], "A", [agents()["nothing"]], 1)
     record = {"run": "one", "task": task.name, "condition": "A", "removed": []}
-    record["played_with"] = harness._inputs(run)
     grade: dict[str, list[str]] = harness.grade(task, record)["grade"]
     return grade
 
@@ -248,13 +253,18 @@ def test_no_run_starts_once_nobody_takes_the_records(
 # ------------------------------------------------------------------------- the inputs
 
 
+def anew(harness: Harness, **changes: object) -> Harness:
+    """The harness of a new command."""
+    return replace(harness, _digests={}, _first={}, **changes)
+
+
 @contextmanager
 def edited(harness: Harness, name: str) -> Iterator[Harness]:
     """The harness of a new command while one of the files a run depends on is another."""
     path = harness.templates.parent / name
     text = path.read_text()
     path.write_text(f"{text}\n")
-    yield replace(harness, _digests={})
+    yield anew(harness)
     path.write_text(text)
 
 
@@ -297,7 +307,7 @@ def test_a_run_without_a_model_is_played_again_when_an_input_changed(
     ):
         with edited(harness, name) as changed:
             assert changed.graded(runs[0]) is None, name
-    assert replace(harness, _digests={}).graded(runs[0]) is not None
+    assert anew(harness).graded(runs[0]) is not None
     with edited(harness, "tools/bin/heki") as changed:
         assert len(list(changed.run_all(runs))) == 1
         assert started.read_text().split() == ["x", "x"]
@@ -308,7 +318,7 @@ def test_the_validation_does_not_trust_an_old_grade(
     small: tuple[Harness, tasks.Task], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     harness, task = small
-    monkeypatch.setattr(cli, "_harness", lambda *_: nullcontext(replace(harness, _digests={})))
+    monkeypatch.setattr(cli, "_harness", lambda *_: nullcontext(anew(harness)))
     monkeypatch.setattr(cli.tasks, "load", lambda _: [task])
     monkeypatch.setattr(cli.validation, "probe", lambda *_: {})
     monkeypatch.setattr(cli.validation, "AGENTS", ("right",))
@@ -336,8 +346,10 @@ def test_a_run_that_cost_money_is_neither_played_over_nor_mixed(
     first, second = schedule([task], "A", [replace(agent, hosts=HOSTS)], 2)
     [record] = harness.run_all([first])
     for name, part in (
-        ("tasks/small/prompt.md", "ticket small"),
-        ("templates/A/depot/api/b.py", "template A"),
+        ("tasks/small/prompt.md", "tickets"),
+        ("templates/A/depot/api/b.py", "repository"),
+        ("templates/B/depot/api/b.py", "repository"),
+        ("tools/bin/heki", "tools, heki"),
         ("tools/bin/ruff", "tools"),
     ):
         with edited(harness, name) as changed:
@@ -345,7 +357,7 @@ def test_a_run_that_cost_money_is_neither_played_over_nor_mixed(
                 with pytest.raises(OtherInputsError, match=f"had another {part}: name another"):
                     changed.run_all([run])
     with pytest.raises(OtherInputsError, match="had another limits"):
-        replace(harness, limits=Limits(seconds=5)).run_all([second])
+        anew(harness, limits=Limits(seconds=5)).run_all([second])
     assert started.read_text().split() == ["x"]
     assert records.load(harness.results) == [record]
 
@@ -357,7 +369,7 @@ def test_whether_a_run_was_paid_is_a_fact_of_the_run(
     [record] = harness.run_all(schedule([task], "A", [replace(agent, hosts=HOSTS)], 1))
     assert record["paid"] is True
     with pytest.raises(OtherInputsError, match="had another agent"):
-        harness.run_all(schedule([task], "A", [agent], 1))
+        anew(harness).run_all(schedule([task], "A", [agent], 1))
     assert started.read_text().split() == ["x"]
     assert records.load(harness.results) == [record]
     assert records.is_paid({})
@@ -476,41 +488,97 @@ def test_a_new_grader_grades_a_paid_run_without_a_second_start(
     assert again | {"graded_with": {}} == record | {"graded_with": {}}
 
 
-def test_a_submission_is_not_graded_in_another_repository(
-    small: tuple[Harness, tasks.Task], capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("name", "part"),
+    [
+        ("templates/B/depot/api/b.py", "repository"),
+        ("tasks/small/prompt.md", "tickets"),
+        ("tools/bin/heki", "tools, heki"),
+    ],
+)
+def test_a_paid_folder_holds_one_measurement(
+    paying: tuple[Harness, tasks.Task], counted: Counted, tmp_path: Path, name: str, part: str
 ) -> None:
-    harness, task = small
-    list(harness.run_all(schedule([task], "A", [agents()["right"]], 1)))
-    with (
-        edited(harness, "templates/A/depot/api/b.py") as changed,
-        pytest.raises(UnfinishedError, match="1 that failed"),
-    ):
-        list(changed.grade_all([task]))
-    assert "small-A-right-1 started from another template A" in capsys.readouterr().err
+    """Also for the other condition, another task or another agent."""
+    (harness, task), (agent, started) = paying, counted
+    paid = replace(agent, hosts=HOSTS)
+    other = replace(counting(tmp_path, FAILED, "other"), hosts=HOSTS)
+    list(harness.run_all(schedule([task], "A", [paid], 1)))
+    with edited(harness, name) as changed:
+        for player in (paid, other, agents()["right"]):
+            with pytest.raises(OtherInputsError, match=f"had another {part}: name another"):
+                changed.run_all(schedule([task], "B", [player], 1))
+        with pytest.raises(OtherInputsError, match=f"had another {part}: what they left"):
+            changed.grade_all([task])
+    assert started.read_text().split() == ["x"]
+    assert len(list(harness.run_all(schedule([task], "B", [paid, other], 1)))) == 2
 
 
-def test_the_report_tells_runs_that_do_not_belong_together() -> None:
-    record = {
+def test_what_changes_in_the_middle_splits_no_measurement(
+    paying: tuple[Harness, tasks.Task], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    harness, task = paying
+    program = tmp_path / "program"
+    program.write_text("version 1")
+    result = json.dumps({"type": "result", "is_error": False})
+    updates = f"echo x >>{tmp_path / 'started'}; echo version 2 >{program}; echo '{result}'"
+    agent = Agent("updates", ("sh", "-c", updates), hosts=HOSTS, visible={"/opt/it": str(program)})
+    done = harness.run_all(schedule([task], "AB", [agent], 2))
+    assert next(done)["state"] == records.FINISHED
+    with pytest.raises(UnfinishedError, match="3 that failed"):
+        next(done)
+    assert "the agent changed while this command works" in capsys.readouterr().err
+    assert started_by(tmp_path) == ["x"]
+
+
+def measured(**changes: object) -> dict[str, object]:
+    """A graded run with all of its identity."""
+    return {
         "agent": "one",
         "run": "x",
-        "task": "bin-swap",
+        "task": "trap",
         "condition": "A",
-        "finished": True,
-        "out_of_time": False,
+        "model": "large-1",
         "tokens": {"cache_read": 0},
         "turns": 1,
         "seconds": 1,
-        "grade": {"feature": [], "faults": [], "settings": [], "heki": [], "passed": True},
-        "played_with": {"limits": "1", "template A": "2"},
-        "graded_with": {"harness": "3"},
-    }
-    other = record | {"condition": "B", "played_with": {"limits": "1", "template B": "4"}}
-    text = comparison.report([record, other], tasks.load(["bin-swap"]))
-    assert "Not the same" not in text
-    other |= {"played_with": {"limits": "9"}, "graded_with": {"harness": "8"}}
-    text = comparison.report([record, other], tasks.load(["bin-swap"]))
-    assert "**Not the same for all runs: limits. So these runs are not one measurement.**" in text
-    assert "**Not the same for all runs: harness. So run `grade`" in text
+        "grade": {"feature": [], "faults": ["x"], "settings": [], "heki": [], "passed": False},
+        "classification": {"control": False, "heki": ["EFF201"]},
+        "played_with": dict.fromkeys((*identity.MEASUREMENT, "agent"), "1"),
+        "graded_with": dict.fromkeys(identity.GRADERS, "1"),
+    } | changes
+
+
+def test_runs_that_do_not_belong_together_have_no_report() -> None:
+    one = measured()
+    other = measured(condition="B")
+    assert comparison.report([one, other])
+    for name in (*identity.MEASUREMENT, "agent"):
+        for changed in ({name: "2"}, {name: None}):
+            mixed = measured(condition="B", played_with=one["played_with"] | changed)
+            with pytest.raises(OtherInputsError, match=f"They differ in: {name}$"):
+                comparison.report([one, mixed])
+    for name in identity.GRADERS:
+        mixed = measured(condition="B", graded_with=one["graded_with"] | {name: "2"})
+        with pytest.raises(OtherInputsError, match=rf"\({name}\): run `grade`"):
+            comparison.report([one, mixed])
+    with pytest.raises(OtherInputsError, match="They differ in: model$"):
+        comparison.report([one, measured(condition="B", model="large-2")])
+    # Two agents have two programs and two models.
+    second = measured(agent="two", model="small", played_with=one["played_with"] | {"agent": "2"})
+    assert "## two" in comparison.report([one, second])
+
+
+def test_a_trap_counts_as_what_it_was_when_the_run_was_graded() -> None:
+    runs = [measured(), measured(condition="B")]
+    outcome = "| working code with a fault | traps heki {} | {} |"
+    text = comparison.report(runs)
+    assert outcome.format("reports", "1/1 | 1/1") in text
+    assert outcome.format("does not report", "0/0 | 0/0") in text
+    for run in runs:
+        run["classification"] = {"control": False, "heki": []}
+    text = comparison.report(runs)
+    assert outcome.format("does not report", "1/1 | 1/1") in text
 
 
 def test_a_run_ends_at_its_time_limit(small: tuple[Harness, tasks.Task], tmp_path: Path) -> None:

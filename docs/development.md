@@ -826,10 +826,12 @@ $ python3.12 scripts/agent_eval report
   the task expects. It also tries the walls of the sandbox. Run it after every change of a task, a
   grader or a rule, and with every new version of heki: `heki` in `task.toml` names the rules that
   report the wrong change. It plays a run again when anything it depends on has changed.
-- `run.json` of a run holds digests of what it was played and graded with. For a paid run, `run`
-  stops when the folder has runs of another ticket, template, heki, agent or limit, and `--results`
-  names a new one. When only a grader changed, it grades them again. After a `prepare` that made
-  another repository, the runs of the old one can no longer be graded.
+- A folder of results holds one measurement. The `run.json` of every run has digests of its agent,
+  the repository of both conditions, the tickets, the tools, heki, the sandbox and the limits.
+  `run` stops when a folder with paid runs had others: `--results` names a new one. `grade` judges
+  the files of a run only beside what its agent worked with, and `report` compares only runs that
+  agree on everything. After a change of a grader or a hidden test, `grade` judges all runs again
+  without an agent. Whether heki reports a trap is noted with the grade.
 - An agent is a command line in `scripts/agent_eval/agents.toml` that prints the JSON events of
   Claude Code. One with `hosts` reaches only them, through a relay, and gets the variables
   `environment` names, so the agent can read its own key: use one with a low limit.

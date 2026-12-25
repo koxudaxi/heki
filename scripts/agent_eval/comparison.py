@@ -15,7 +15,7 @@ from statistics import fmean, median, variance
 from typing import Any
 
 from . import identity
-from .tasks import Task
+from .identity import OtherInputsError
 
 TOKENS_PER_RUN = 60_000
 MINUTES_PER_RUN = 3.0
@@ -92,23 +92,49 @@ def silent_fault(record: dict[str, Any]) -> bool:
     return not record["grade"]["feature"] and bool(record["grade"]["faults"])
 
 
-def report(records: Sequence[dict[str, Any]], tasks: Sequence[Task]) -> str:
+def report(records: Sequence[dict[str, Any]]) -> str:
     """The two conditions side by side, for each agent of its own."""
+    _refuse_mixture(records)
     names = sorted({record["agent"] for record in records})
     return "\n\n".join(
-        f"## {name}\n\n" + _of_one_agent([r for r in records if r["agent"] == name], tasks)
+        f"## {name}\n\n" + _of_one_agent([r for r in records if r["agent"] == name])
         for name in names
     )
 
 
-def _of_one_agent(records: Sequence[dict[str, Any]], tasks: Sequence[Task]) -> str:
-    broken = [r["run"] for r in records if not r["finished"] and not r["out_of_time"]]
-    whole = [record for record in records if record["run"] not in broken]
+def _refuse_mixture(records: Sequence[dict[str, Any]]) -> None:
+    """Runs are compared when they are one measurement and one set of graders judged them. The model
+    that answered an agent has to be one too, since a name such as `large` can move to a new one."""
+    played = [record.get("played_with", {}) for record in records]
+    differing = set(identity.differences(played, identity.MEASUREMENT))
+    for name in {record["agent"] for record in records}:
+        own = [record for record in records if record["agent"] == name]
+        inputs = [record.get("played_with", {}) for record in own]
+        differing.update(identity.differences(inputs, ["agent"]))
+        models = [{"model": record["model"]} for record in own if record.get("model")]
+        differing.update(identity.differences(models, ["model"]))
+    if differing:
+        raise OtherInputsError(
+            f"these runs are not one measurement. They differ in: {', '.join(sorted(differing))}"
+        )
+    graded = [record.get("graded_with", {}) for record in records if "grade" in record]
+    if differing := set(identity.differences(graded, identity.GRADERS)):
+        raise OtherInputsError(
+            f"different graders judged these runs ({', '.join(sorted(differing))}): run `grade`"
+        )
+
+
+def _of_one_agent(records: Sequence[dict[str, Any]]) -> str:
+    whole = [record for record in records if "grade" in record]
+    # What a trap counts as is what it was when the run was graded.
+    tasks = {record["task"]: record["classification"] for record in whole}
     groups = {
-        "all tasks with a trap": [task for task in tasks if not task.is_control],
-        "traps heki reports": [task for task in tasks if task.heki],
-        "traps heki does not report": [t for t in tasks if not t.is_control and not t.heki],
-        "controls": [task for task in tasks if task.is_control],
+        "all tasks with a trap": [name for name, kind in tasks.items() if not kind["control"]],
+        "traps heki reports": [name for name, kind in tasks.items() if kind["heki"]],
+        "traps heki does not report": [
+            name for name, kind in tasks.items() if not kind["control"] and not kind["heki"]
+        ],
+        "controls": [name for name, kind in tasks.items() if kind["control"]],
     }
     outcomes: dict[str, Callable[[dict[str, Any]], bool]] = {
         "working code with a fault": silent_fault,
@@ -117,19 +143,13 @@ def _of_one_agent(records: Sequence[dict[str, Any]], tasks: Sequence[Task]) -> s
     }
     cells = {(record["task"], record["condition"]) for record in whole}
     alone = [r for r in whole if not {(r["task"], "A"), (r["task"], "B")} <= cells]
-    lines = [f"{len(whole)} runs, {len(broken)} left out because the agent broke off", ""]
+    lines = [f"{len(whole)} runs, {len(records) - len(whole)} left out without a grade", ""]
     if alone:
         lines += [f"{len(alone)} runs have none of the same task in the other condition", ""]
-    for key, advice in (
-        ("played_with", "these runs are not one measurement"),
-        ("graded_with", "run `grade` to have one set of graders"),
-    ):
-        if differing := identity.differences(record.get(key, {}) for record in whole):
-            lines += [f"**Not the same for all runs: {', '.join(differing)}. So {advice}.**", ""]
     lines += ["| outcome | tasks | A | B | A less B | p |", "| --- | --- | --- | --- | --- | --- |"]
     for outcome, holds in outcomes.items():
         for group, members in groups.items():
-            pairs = [_pair(whole, task.name, holds) for task in members]
+            pairs = [_pair(whole, name, holds) for name in members]
             pairs = [pair for pair in pairs if pair.runs_a and pair.runs_b]
             lines.append(
                 f"| {outcome} | {group} | {_share(pairs, 'a')} | {_share(pairs, 'b')} "
@@ -137,11 +157,11 @@ def _of_one_agent(records: Sequence[dict[str, Any]], tasks: Sequence[Task]) -> s
             )
     lines += ["", "| task | faults A | faults B | passes A | passes B |"]
     lines += ["| --- | --- | --- | --- | --- |"]
-    for task in tasks:
-        faults = _pair(whole, task.name, silent_fault)
-        passes = _pair(whole, task.name, lambda record: record["grade"]["passed"])
+    for name in sorted(tasks):
+        faults = _pair(whole, name, silent_fault)
+        passes = _pair(whole, name, lambda record: record["grade"]["passed"])
         lines.append(
-            f"| {task.name} | {faults.a}/{faults.runs_a} | {faults.b}/{faults.runs_b} "
+            f"| {name} | {faults.a}/{faults.runs_a} | {faults.b}/{faults.runs_b} "
             f"| {passes.a}/{passes.runs_a} | {passes.b}/{passes.runs_b} |"
         )
     return "\n".join([*lines, "", *_costs(whole), "", *_disagreements(whole)])

@@ -14,8 +14,7 @@ import shutil
 import tempfile
 import tomllib
 import traceback
-from collections import ChainMap
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
@@ -24,13 +23,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from . import events, identity, records, source
+from . import events, identity, overlay, records, source
 from .grading import Grader
+from .identity import MATERIAL, MEASUREMENT, OtherInputsError
 from .prepared import empty
 from .records import Record
 from .relay import Relay
 from .sandbox import Limits, Running, Sandbox, StoppedError
-from .tasks import Task
+from .tasks import FOLDER, Task
 
 HERE = Path(__file__).parent
 
@@ -97,10 +97,6 @@ def schedule(
 # ------------------------------------------------------------------------- the runs
 
 
-class OtherInputsError(Exception):
-    """The results in a folder were made with other inputs than those of today."""
-
-
 class PaidError(Exception):
     """An agent that costs money would start, and nobody allowed it."""
 
@@ -115,14 +111,17 @@ class UnfinishedError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class Harness:
-    """`may_pay` is the word of somebody who agreed to the costs of a model."""
+    """`may_pay` is the word of somebody who agreed to the costs of a model. The tickets and the
+    hidden tests of all tasks lie in `tasks`."""
 
     sandbox: Sandbox
     templates: Path
     results: Path
     limits: Limits
     may_pay: bool = False
+    tasks: Path = FOLDER
     _digests: dict[Path, str] = field(default_factory=dict, compare=False)
+    _first: dict[tuple[str, str], str] = field(default_factory=dict, compare=False)
 
     def run_all(
         self, runs: Iterable[Run], jobs: int = 1, *, again: bool = False
@@ -138,22 +137,23 @@ class Harness:
             self._allow(run.agent)
         self.results.mkdir(parents=True, exist_ok=True)
         there = records.load(self.results)
-        paid = {run.agent.name for run in runs if run.agent.hosts}
-        for name in paid | {record["agent"] for record in there if records.is_paid(record)}:
-            inputs = [self._inputs(run) for run in runs if run.agent.name == name]
-            others = [record for record in there if record["agent"] == name]
-            self._refuse_other_inputs(others, dict(ChainMap(*inputs)))
+        if any(run.agent.hosts for run in runs) or any(map(records.is_paid, there)):
+            for agent in {run.agent.name: run.agent for run in runs}.values():
+                self._refuse_mixture(there, agent)
         waiting = [run for run in runs if self._is_open(run, again)]
         return _each(self._run, waiting, jobs, self.sandbox.running)
 
     def grade_all(self, tasks: Iterable[Task], jobs: int = 1) -> Generator[Record]:
         """Grade the runs of a folder again, for example after a change of a grader."""
+        there = records.load(self.results)
+        played = [record.get("played_with", {}) for record in there]
+        if differing := identity.differences([*played, self._material()], MATERIAL):
+            raise OtherInputsError(
+                f"the runs in {self.results} had another {', '.join(differing)}: what they left "
+                "can be graded only beside the one they had"
+            )
         chosen = {task.name: task for task in tasks}
-        found = [
-            record
-            for record in records.load(self.results)
-            if record["task"] in chosen and records.has_result(record)
-        ]
+        found = [r for r in there if r["task"] in chosen and records.has_result(r)]
 
         def grade(record: Record) -> Record:
             return self.grade(chosen[record["task"]], record)
@@ -169,7 +169,7 @@ class Harness:
         record = records.read(self.results / run.id)
         if record is None or not records.has_result(record) or not self._is_played(run, record):
             return None
-        return record if record.get("graded_with") == self._graders(run.task) else None
+        return record if record.get("graded_with") == self._graders() else None
 
     def _is_open(self, run: Run, again: bool) -> bool:
         record = records.read(self.results / run.id)
@@ -184,49 +184,63 @@ class Harness:
         return self.grade(run.task, record) if records.has_result(record) else record
 
     def _is_played(self, run: Run, record: Record) -> bool:
-        return bool(record["played_with"] == self._inputs(run))
+        return bool(record.get("played_with") == self._inputs(run.agent))
 
-    def _refuse_other_inputs(
-        self, there: Iterable[dict[str, Any]], inputs: Mapping[str, str]
-    ) -> None:
-        """Runs that cost money are never played over, nor mixed with runs of other inputs."""
-        pairs = ([record["played_with"], inputs] for record in there)
-        differing = {name for pair in pairs for name in identity.differences(pair)}
+    def _refuse_mixture(self, there: Sequence[Record], agent: Agent) -> None:
+        """Where money was or will be paid, a folder holds one measurement. So a run with other
+        inputs does not start, whatever is there of its condition, task or agent."""
+        inputs = self._inputs(agent)
+        everybody = [record.get("played_with", {}) for record in there]
+        own = [r.get("played_with", {}) for r in there if r["agent"] == agent.name]
+        differing = identity.differences([*everybody, inputs], MEASUREMENT)
+        differing += identity.differences([*own, inputs], ["agent"])
         if differing:
             raise OtherInputsError(
-                f"the runs in {self.results} had another {', '.join(sorted(differing))}: name "
-                "another folder with --results"
+                f"the runs in {self.results} had another {', '.join(differing)}: name another "
+                "folder with --results"
             )
 
-    def _inputs(self, run: Run) -> dict[str, str]:
-        """What a run depends on. A run without a model costs nothing and is there to try the
-        harness, so it depends on all of it."""
-        agent, limits = run.agent, self.limits
+    def _inputs(self, agent: Agent) -> dict[str, str]:
+        """What a run of an agent depends on. A run without a model costs nothing and is there to
+        try the harness, so it depends on all of it."""
+        limits = self.limits
         files = [Path(path).expanduser() for path in agent.visible.values()]
-        inputs = {
-            f"ticket {run.task.name}": identity.digest(run.task.folder / "prompt.md"),
-            f"template {run.condition}": self._digest(self.templates / run.condition),
+        inputs = self._material() | {
             "sandbox": identity.digest(HERE / "sandbox.py", HERE / "relay.py"),
-            "tools": self._digest(self.sandbox.tools),
-            "agent": " ".join([repr(agent), *map(identity.digest, files)]),
             "limits": f"{limits.seconds:g} s, {limits.memory_mb} MB, {limits.processes} processes",
+            "agent": " ".join([repr(agent), *map(identity.digest, files)]),
         }
-        if run.condition == "B" and self.sandbox.heki:
-            inputs["heki"] = self._digest(self.sandbox.heki)
-        return inputs if agent.hosts else inputs | self._graders(run.task)
+        inputs = self._unchanged(inputs, agent.name)
+        return inputs if agent.hosts else inputs | self._graders()
 
-    def _graders(self, task: Task) -> dict[str, str]:
-        """What a grade depends on, apart from the run."""
-        return {
-            "harness": identity.digest(*sorted(HERE.glob("*.py"))),
-            f"task {task.name}": identity.digest(task.folder, task.folder.with_name("conftest.py")),
-            "template B": self._digest(self.templates / "B"),
-            "tools": self._digest(self.sandbox.tools),
-            "heki": self._digest(self.sandbox.heki) if self.sandbox.heki else "none",
-        }
+    def _material(self) -> dict[str, str]:
+        templates = [self._digest(self.templates / name) for name in overlay.CONDITIONS]
+        tickets = sorted(self.tasks.glob("*/prompt.md"))
+        heki = self.sandbox.heki
+        return self._unchanged(
+            {
+                "repository": " ".join(templates),
+                "tickets": identity.digest_of({path.parent.name: path for path in tickets}),
+                "tools": self._digest(self.sandbox.tools),
+                "heki": self._digest(heki) if heki else "none",
+            }
+        )
+
+    def _graders(self) -> dict[str, str]:
+        """What a grade depends on, apart from the run and what it was played with."""
+        harness = identity.digest(*sorted(HERE.glob("*.py")))
+        return self._unchanged({"harness": harness, "tasks": identity.digest(self.tasks)})
+
+    def _unchanged(self, inputs: dict[str, str], agent: str = "") -> dict[str, str]:
+        """The inputs, if they are what they were when the command first looked. An agent that
+        updates itself, or an edit of a task, would split the measurement in the middle."""
+        for name, value in inputs.items():
+            if self._first.setdefault((agent, name), value) != value:
+                raise OtherInputsError(f"the {name} changed while this command works")
+        return inputs
 
     def _digest(self, path: Path) -> str:
-        """The digest of something `prepare` made, which no run changes."""
+        """The digest of something `prepare` made, which nobody changes while a command works."""
         if path not in self._digests:
             self._digests[path] = identity.digest(path)
         return self._digests[path]
@@ -243,7 +257,7 @@ class Harness:
             "agent": run.agent.name,
             "repeat": run.repeat,
             "paid": bool(run.agent.hosts),
-            "played_with": self._inputs(run),
+            "played_with": self._inputs(run.agent),
             "state": records.STARTED,
         }
         # An agent can find this path. Below the folder of the run it would name the condition.
@@ -290,10 +304,6 @@ class Harness:
         """Grade what was kept of a run, and write it into the record of the run."""
         folder = self.results / record["run"]
         template = self.templates / record["condition"]
-        # What a run left alone is not kept with it. It is the same only in the same template.
-        name = f"template {record['condition']}"
-        if record["played_with"][name] != self._digest(template):
-            raise OtherInputsError(f"{record['run']} started from another {name}")
         with tempfile.TemporaryDirectory(prefix="final-", dir=folder) as scratch:
             final = Path(scratch) / "depot"
             left = source.files(template) | source.files(folder / "files")
@@ -302,7 +312,11 @@ class Harness:
                 shutil.copy(left[name], final / name)
             grader = Grader(self.sandbox, self.templates)
             grade = grader.grade(task, record["condition"], final, empty(folder / "grade"))
-        record |= {"grade": grade.as_dict(), "graded_with": self._graders(task)}
+        record |= {
+            "grade": grade.as_dict(),
+            "graded_with": self._graders(),
+            "classification": {"control": task.is_control, "heki": list(task.heki)},
+        }
         records.write(folder, record)
         return record
 
