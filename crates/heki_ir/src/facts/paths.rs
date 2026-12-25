@@ -619,8 +619,8 @@ pub struct Paths<'p, 'a> {
     exception_to: Vec<Option<BlockId>>,
     /// The method calls whose lookup of the method may raise before anything is called.
     lookups_raise: FxHashSet<(BlockId, usize)>,
-    /// The budget of the owner reading these facts.
-    budget: &'p Budget,
+    /// The budget of the owner reading these facts, for its other walks too.
+    pub budget: &'p Budget,
     on_return: OnceCell<Answer<Dominance>>,
     on_iteration: RefCell<FxHashMap<usize, Answer<Dominance>>>,
 }

@@ -206,7 +206,7 @@ def joined(xs: list[str]):
 def sentinel(f):
     it = iter(f, 3)
     print(list(it))
-    print(list(it))  # MUT106 []
+    print(list(it))  # MUT106 [may-give-items-again]
 
 
 def no_sentinel(f):
@@ -275,6 +275,77 @@ def finishes(xs: list[int], ys: list[int]):
             print(list(it), y)  # MUT106 []
         finally:
             print(y)
+
+
+def raises_again(xs: list[int]):
+    it = iter(xs)
+    try:
+        print(xs[0])
+    except IndexError:
+        for i in range(2):
+            print(list(it))  # MUT106 [not-on-every-path]
+            if not i:
+                raise
+
+
+def bound_on_one_way(xs: list[int], c):
+    it = iter(xs)
+    print(list(it))
+    try:
+        if c:
+            it = iter([3])
+            return
+    finally:
+        print(list(it))  # MUT106 [not-on-every-path]
+
+
+def list_on_one_way(xs: list[int], c):
+    it = iter(xs)
+    print(list(it))
+    try:
+        if c:
+            it = [3]
+            return
+    finally:
+        print(list(it))  # MUT106 [not-on-every-path]
+
+
+def twice_in_a_copy(xs: list[int], c):
+    it = iter(xs)
+    try:
+        if c:
+            return
+    finally:
+        print(list(it))
+        print(list(it))  # MUT106 [not-on-every-path]
+
+
+def closed_between(xs: list[int]):
+    it = iter(xs)
+    g = (x for x in it)
+    g.close()
+    print(list(g))
+    print(list(it))  # MUT106 [may-end-early]
+
+
+def begun(xs: list[list[int]]):
+    it = iter(xs)
+    g = (y for x in it for y in x)
+    print(next(g))
+    print(list(it))
+    print(list(g))  # MUT106 [takes-other-items]
+
+
+def counted_from(xs: list[int]):
+    it = iter(xs)
+    print(list(enumerate(it, 1)))
+    print(list(enumerate(it, 1)))  # MUT106 []
+
+
+def enumerator(xs: list[int]):
+    it = enumerate(xs, 1)
+    print(list(it))
+    print(list(it))  # MUT106 []
 
 
 def product_repeat(xs: list[int], n):
@@ -530,21 +601,16 @@ fn each_report_records_the_premises_it_leaves_open() {
     assert_eq!(open_causes(&p), expected);
 }
 
-/// A name of the module may be bound again by a function called between the passes, which the
-/// module body does not show.
+/// A function called between the passes may bind any name of the module again, here the one between
+/// the reported iterator and its first pass.
 #[test]
 fn a_module_name_a_function_binds_again_may_hold_another_iterator() {
-    let passes = "print(list(it))\nrefill()\nprint(list(it))\n";
-    let of = |binds: &str| {
-        let p = Project::new("iterator_certainty_module");
-        p.write(
-            "app.py",
-            &format!("it = iter([1, 2])\n\n\ndef refill():\n    {binds}\n    it = iter([3])\n\n\n{passes}"),
-        );
-        open_causes(&p)
-    };
-    assert_eq!(of("global it"), ["11 [may-give-items-again]"]);
-    assert_eq!(of("# Its own name."), ["11 []"]);
+    let p = Project::new("iterator_certainty_module");
+    p.write(
+        "app.py",
+        "it = iter([1, 2])\nwrapper = enumerate(it)\n\n\ndef refill():\n    global wrapper\n    wrapper = enumerate([])\n\n\nrefill()\nprint(list(wrapper))\nprint(list(it))\n",
+    );
+    assert_eq!(open_causes(&p), ["12 [may-give-items-again]"]);
 }
 
 /// A subclass of `list` anywhere in the project may iterate in its own way, and an annotation

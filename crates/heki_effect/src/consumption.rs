@@ -179,13 +179,11 @@ fn constructor_args<T: Copy + PartialEq>(symbol: &str, args: &[T]) -> Option<Wra
     })
 }
 
-/// Whether the iterator a call of `symbol` with `args` returns gives nothing after its end,
-/// whatever it iterates: it lets go of its input there, or took it all when it was built. The
-/// others ask their input again (`map(f, file)` gives the lines again after `file.seek(0)`).
+/// Whether the iterator a call of `symbol` with `args` returns gives nothing after its end, whatever
+/// it iterates. The others ask their input again there: `map(f, file)`, after `file.seek(0)`.
 pub fn ends_for_good(symbol: &str, args: &[VarId]) -> bool {
     matches!(symbol, "heapq.merge" | "itertools.zip_longest")
         || symbol.starts_with("itertools.chain")
-        || (symbol == "builtins.iter" && args.len() == 2)
         || constructor_args(symbol, args).is_some_and(|w| w.eager)
 }
 

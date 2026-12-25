@@ -28134,9 +28134,10 @@ fn whether_an_iterator_is_spent_takes_linear_time() {
             "    it = enumerate(it)\n".repeat(n)
         );
         format!(
-            "def wrapped(xs: list[int]):\n{wrapped}{}\n\ndef passes(xs: list[int]):\n    it = iter(xs)\n{}\n\ndef loops(xs: list[int]):\n    it = iter(xs)\n{}\n\ndef tested(xs: list[int], c):\n    it = iter(xs)\n{}\n\ndef exclusive(xs: list[int], c):\n    it = iter(xs)\n{}",
+            "def wrapped(xs: list[int]):\n{wrapped}{}\n\ndef passes(xs: list[int]):\n    it = iter(xs)\n{}\n\ndef apart(xs: list[int]):\n{}    it = iter(xs)\n    for _ in range(2):\n        print(list(it))\n\ndef loops(xs: list[int]):\n    it = iter(xs)\n{}\n\ndef tested(xs: list[int], c):\n    it = iter(xs)\n{}\n\ndef exclusive(xs: list[int], c):\n    it = iter(xs)\n{}",
             passes.repeat(2),
             passes.repeat(n),
+            "    for _ in enumerate(xs):\n        pass\n".repeat(n),
             "    for x in it:\n        print(x)\n".repeat(n),
             "    if c():\n        print(list(it))\n".repeat(n),
             "    if c():\n        return list(it)\n".repeat(n),
@@ -28150,5 +28151,5 @@ fn whether_an_iterator_is_spent_takes_linear_time() {
     let found = past_budgets(400, &[], shape, |p| {
         check_counted_with(p, &["--select", "MUT106"])
     });
-    assert_eq!(found.len(), 1 + 399 + 399 + 399);
+    assert_eq!(found.len(), 1 + 399 + 1 + 399 + 399);
 }

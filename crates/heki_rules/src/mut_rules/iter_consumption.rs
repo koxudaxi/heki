@@ -21,8 +21,9 @@ use heki_diagnostics::Diagnostic;
 use heki_effect::consumption::{Consumption, IterFlow, Roots};
 use heki_effect::{Callee, EffectSummary, Facts, SiteRole};
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
-use heki_ir::{BlockId, GlobalStores, InstKind, IrFunction, LoopBound, NaturalLoop, VarId};
+use heki_ir::{BlockId, InstKind, IrFunction, LoopBound, NaturalLoop, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::mem::discriminant;
 
 pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mut Vec<Diagnostic>) {
     if !cx.enabled("MUT106", unit) {
@@ -30,8 +31,7 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
     }
     let tcx = unit.type_ctx(cx);
     let sites = cx.sites_by_span(unit);
-    let functions = &unit.input.ir.functions[..];
-    for f in functions.iter().filter(|f| !f.is_class_body) {
+    for f in unit.input.ir.functions.iter().filter(|f| !f.is_class_body) {
         let types = tcx.infer(f);
         let qualname = CheckContext::key(unit, f).qualname;
         let ix = heki_ir::FnIndex::new(f, &unit.input.ir.constants);
@@ -55,7 +55,9 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
             let dom = paths.block_dominators().map(Some).open_means(None);
             let live = |b| ix.decided().is_live(b) && dom.as_ref().is_none_or(|d| d.reaches(b));
             flow.events.retain(|e| live(e.block));
-            let budget = Budget::of_function(owner, f);
+            let mut seen = FxHashSet::default();
+            let insts = f.blocks.iter().flat_map(|b| &b.insts);
+            let places = insts.map(|i| (i.span, discriminant(&i.kind)));
             let certainty = Certainty {
                 cx,
                 tcx: &tcx,
@@ -65,9 +67,8 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
                 narrowed: &narrowed,
                 paths,
                 dominators: dom,
-                stores: GlobalStores::of(if f.is_module_body { functions } else { &[] }),
-                ended: ended(&flow, &ix.shape, &budget),
-                budget,
+                ended: ended(&flow, &ix.shape, paths.budget),
+                copied: places.filter(|at| !seen.insert(*at)).collect(),
             };
             report(unit, &qualname, &certainty, out);
         });
@@ -225,10 +226,7 @@ fn prior<'c>(certainty: &Certainty<'c, '_>, j: usize, s: VarId) -> Option<Prior<
         return Some(Prior::Before(first, true));
     }
     let ended = certainty.ended.get(&(s, c2.block));
-    if let Some((_, first)) = firsts.find(|(i, c1)| {
-        let (end, at) = c1.done;
-        (end == c2.block && at <= c2.index) || ended.is_some_and(|e| e.contains(i))
-    }) {
+    if let Some((_, first)) = firsts.find(|(i, _)| ended.is_some_and(|e| e.contains(i))) {
         return Some(Prior::Before(first, false));
     }
     if !c2.full {
@@ -242,7 +240,7 @@ fn prior<'c>(certainty: &Certainty<'c, '_>, j: usize, s: VarId) -> Option<Prior<
         // Consuming the rest of `s` inside a loop over it ends the loop.
         .filter(|(_, lp)| (ix.loop_iterable(lp)).is_none_or(|it| !flow.expand(&[it]).contains(&s)))
         .filter(|(_, lp)| {
-            let walked = lead_on(shape, &certainty.budget, c2.done.0, |b| match b {
+            let walked = lead_on(shape, certainty.paths.budget, c2.done.0, |b| match b {
                 _ if b == lp.header => Visit::Stop(()),
                 _ if shape.in_body(lp, b) => Visit::Expand,
                 _ => Visit::Prune,
@@ -278,12 +276,15 @@ fn lead_on<T>(
 /// block: two, as a pass does not follow itself.
 type Ended = FxHashMap<(VarId, BlockId), Vec<usize>>;
 
-/// Going around the iterator's definition binds a fresh object. Past the budget, the passes found
-/// so far: one they do not lead to is not reported.
+/// Only for iterators with another pass. Going around the iterator's definition binds a fresh
+/// object. Past the budget, the passes found so far: one they do not lead to is not reported.
 fn ended(flow: &IterFlow, shape: &FnShape<'_>, budget: &Budget) -> Ended {
+    let mut seen = FxHashSet::default();
+    let roots = flow.events.iter().flat_map(|e| &e.roots);
+    let again: FxHashSet<_> = roots.filter(|r| !seen.insert(*r)).collect();
     let mut ended = Ended::default();
     for (i, pass) in flow.events.iter().enumerate().filter(|(_, e)| e.full) {
-        for &root in &pass.roots {
+        for &root in pass.roots.iter().filter(|r| again.contains(r)) {
             let bound = flow.def_at.get(&root).map(|(b, _)| *b);
             let _ = lead_on(shape, budget, pass.done.0, |b| {
                 let before = ended.entry((root, b)).or_default();
