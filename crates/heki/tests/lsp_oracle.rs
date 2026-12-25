@@ -25912,7 +25912,7 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
             )],
         )
         .present(&[("pkg/cache.py", "IMP302")])
-        .leaves_open("pkg/cache.py", &["No dynamic loading: dynamic-loading"]),
+        .leaves_open("pkg/cache.py", &["Unchanged imports: changed-imports"]),
         Step::new(
             "it imports the distribution again, after the first failure",
             vec![

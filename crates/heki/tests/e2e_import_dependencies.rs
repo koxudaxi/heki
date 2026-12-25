@@ -2419,7 +2419,7 @@ fn a_report_only_a_command_runs_into_stays_heuristic() {
 fn an_import_an_installation_may_not_reach_leaves_a_premise_open() {
     const NOT_SHIPPED: &str = "Load chain: not-package-module";
     const EARLIER: &str = "First failure: earlier-import";
-    const DYNAMIC: &str = "No dynamic loading: dynamic-loading";
+    const CHANGED: &str = "Unchanged imports: changed-imports";
     let listed = |packages: &str| {
         format!(
             "[build-system]\nrequires = []\nbuild-backend = \"setuptools.build_meta\"\n\n\
@@ -2552,10 +2552,10 @@ fn an_import_an_installation_may_not_reach_leaves_a_premise_open() {
             "imports switched to lazy ones",
             String::new(),
             init("import sys\n\nsys.set_lazy_imports(\"all\")\nimport redis\n"),
-            vec![first(4, DYNAMIC)],
+            vec![first(4, CHANGED)],
         ),
         (
-            "a second extra beside dynamic loading",
+            "a second extra beside a change of the import system",
             String::new(),
             vec![
                 (
@@ -2565,8 +2565,8 @@ fn an_import_an_installation_may_not_reach_leaves_a_premise_open() {
                 ("acme/a.py", "import sys\n\nsys.path.append(\"plugins\")\n"),
             ],
             vec![
-                first(1, DYNAMIC),
-                first(2, &format!("{EARLIER}, {DYNAMIC}")),
+                first(1, CHANGED),
+                first(2, &format!("{EARLIER}, {CHANGED}")),
             ],
         ),
     ];
@@ -2578,6 +2578,80 @@ fn an_import_an_installation_may_not_reach_leaves_a_premise_open() {
         let p = project("import_dependencies_reached", &pyproject, &files);
         assert_eq!(open_premises(&p, "IMP302"), expected, "{how}");
     }
+}
+
+/// Code of a module an installation has may give the import a module or make it wait. A load by a
+/// name heki cannot read may do neither, also under a handler that names the extra, and development
+/// code is not installed.
+#[test]
+fn only_a_change_of_what_the_import_finds_leaves_the_premise_open() {
+    let of = |code: &str| {
+        let extras =
+            "[project]\nname = \"acme\"\n\n[project.optional-dependencies]\nredis = [\"redis\"]\n";
+        let files = [
+            ("acme/__init__.py", "import redis\n"),
+            ("acme/plugins.py", code),
+        ];
+        project("import_dependencies_changed", extras, &files)
+    };
+    let function = |body: &str| {
+        format!(
+            "import builtins, importlib, importlib.machinery, importlib.util, runpy, site, sys\n\n\n\
+             def run(name, value, use):\n    {body}\n"
+        )
+    };
+    for body in [
+        "sys.modules[name] = value",
+        "sys.modules = {**sys.modules, name: value}",
+        "use(sys.modules)",
+        "use(sys)",
+        "sys.path.insert(0, name)",
+        "sys.meta_path.append(value)",
+        "sys.path_hooks.append(value)",
+        "sys.path_importer_cache.clear()",
+        "use.__path__.append(name)",
+        "use.__path__ = [name]",
+        "builtins.__import__ = use",
+        "site.addsitedir(name)",
+        "use(site.addsitedir)",
+        "sys.set_lazy_imports(name)",
+        "use(sys.set_lazy_imports_filter)",
+        "importlib.machinery.SourceFileLoader(name, name).load_module()",
+        "runpy.run_path(name)",
+        "exec(name)",
+    ] {
+        assert_eq!(
+            open_premises(&of(&function(body)), "IMP302"),
+            ["acme/__init__.py:1 [Unchanged imports: changed-imports]"],
+            "{body}"
+        );
+    }
+    for body in [
+        "return importlib.import_module(name)",
+        "try:\n        return importlib.import_module(name)\n    except ImportError as e:\n        raise ImportError(f\"acme[{name}]\") from e",
+        "return __import__(name)",
+        "use(importlib.import_module)",
+        "return importlib.util.find_spec(name)",
+        "return importlib.util.module_from_spec(importlib.util.spec_from_file_location(name, name))",
+        "return importlib.reload(value)",
+        "return runpy.run_module(name)",
+        "value.__class__ = use",
+        "setattr(value, name, use)",
+        "return [use(module) for module in list(sys.modules.values())]",
+        "return sys.modules.get(name)",
+    ] {
+        assert_eq!(
+            open_premises(&of(&function(body)), "IMP302"),
+            ["acme/__init__.py:1 []"],
+            "{body}"
+        );
+    }
+    let p = of(&function("return importlib.import_module(name)"));
+    p.write(
+        "tests/conftest.py",
+        "import sys\n\nsys.modules[\"redis\"] = None\n",
+    );
+    assert_eq!(open_premises(&p, "IMP302"), ["acme/__init__.py:1 []"]);
 }
 
 /// The message names the lock its claim follows.

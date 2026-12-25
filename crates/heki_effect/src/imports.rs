@@ -6,6 +6,7 @@
 //! [`crate::FileSummary::imports`] with [`crate::OptInFacts::imports`]. The graph is built per
 //! check from them and the project declarations, and never kept in the index.
 
+mod change;
 mod circular;
 mod cuts;
 mod distributions;
@@ -16,6 +17,7 @@ mod loadable;
 mod loaded;
 mod loading;
 
+pub use change::ImportChange;
 pub use circular::CircularFailure;
 pub use cuts::{ChainStep, path_cuts};
 pub use distributions::{DeclaredOnly, Distributions, Unsettled};
@@ -301,17 +303,9 @@ pub struct ModuleImports {
     /// ([`loading::LoadReads::names_read`]).
     #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
     pub names_read: SmallMap<String, ReadTime>,
-    /// Whether code of the module, anywhere in it, may load or replace modules in ways the
-    /// import graph does not follow, or change when imports run. Such code uses a table of the
-    /// import system (`sys.modules`, `sys.path`, ...) other than to read it, which includes
-    /// handing it to any code heki does not know only reads it, replaces or hands on the import
-    /// function, calls or hands on a loader of `importlib`, switches lazy imports on or filters
-    /// them (`sys.set_lazy_imports`, `sys.set_lazy_imports_filter`), patches any of them, or
-    /// stores an object's `__class__`, which gives a module object another class. An import may
-    /// then find another module object than the one heki names, or a name it binds, or run at
-    /// another time than heki places it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub loads_dynamically: bool,
+    /// What code of the module, anywhere in it, may do to the import system.
+    #[serde(default, skip_serializing_if = "ImportChange::is_none")]
+    pub change: ImportChange,
     /// The names code of the module, anywhere in it, may give a module under which no file of
     /// the project has it: the keys it stores in `sys.modules`
     /// (`sys.modules["pkg.old"] = new`), and every name (the empty text) when heki cannot read
@@ -352,7 +346,7 @@ impl ModuleImports {
             && self.any_bound_before == other.any_bound_before
             && self.code_before == other.code_before
             && self.names_read == other.names_read
-            && self.loads_dynamically == other.loads_dynamically
+            && self.change == other.change
             && self.modules_placed == other.modules_placed
             && self.switches_lazy_imports == other.switches_lazy_imports
             && self.guarded_names == other.guarded_names
@@ -382,7 +376,7 @@ impl ModuleImports {
         let first_load = self.sites.iter().position(|site| {
             matches!(site.timing, Answer::Known(Timing::Body) | Answer::Open) && loads_project(site)
         });
-        !self.loads_dynamically && first_load.is_none_or(|first| defined_before <= first)
+        self.change.is_none() && first_load.is_none_or(|first| defined_before <= first)
     }
 }
 
@@ -883,14 +877,14 @@ fn handles(f: &IrFunction, from: BlockId, to: BlockId) -> bool {
 /// The import facts of `input`: its import statements, read from the semantic model and placed
 /// in the IR, and `by_name`, the by-name calls the summary found among the file's `calls`.
 /// `changes` is what the file's code does to the import system
-/// ([`ModuleImports::loads_dynamically`], [`ModuleImports::modules_placed`]). `None` for a typing
+/// ([`ModuleImports::change`], [`ModuleImports::modules_placed`]). `None` for a typing
 /// stub, whose imports never run.
 pub(crate) fn module_imports(
     input: &ModuleInput<'_>,
     cx: &crate::resolver::TypeCtx<'_>,
     mut by_name: Vec<ImportSite>,
     calls: &[CallSite],
-    (loads_dynamically, modules_placed): (bool, SmallSet<Named>),
+    (change, modules_placed): (ImportChange, SmallSet<Named>),
 ) -> Option<ModuleImports> {
     if is_stub(&input.path) {
         return None;
@@ -953,7 +947,7 @@ pub(crate) fn module_imports(
         code_before: order.code_before,
         sites,
         names_read,
-        loads_dynamically,
+        change,
         modules_placed,
         switches_lazy_imports: input.source.contains("set_lazy_imports"),
         guarded_names: established::guarded_names(input),

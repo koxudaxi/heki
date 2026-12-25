@@ -7,7 +7,7 @@
 //! ([`HekiConfig::read_uv_lock`]). A report is heuristic while a premise ([`premises::of_rule`])
 //! is open: heki does not know all that installing the package installs, only the load of a command
 //! runs the import, the build may leave a module on the way out, an import before it may fail
-//! first, or code of the package loads modules dynamically.
+//! first, or code of the package changes what an import finds.
 
 use super::{chosen_cut, cut_help, hop_text, when_text};
 use crate::{CheckContext, ProjectLayout, RuleSelection, premises};
@@ -213,7 +213,7 @@ pub(crate) fn imp302(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
         cuts: RefCell::default(),
         budget: graph.budget("import_first_failure"),
         first_failures: RefCell::default(),
-        dynamic: OnceCell::new(),
+        change_finds: graph.may_change_finds(enters(kinds.all())),
     };
     for finding in found {
         report(cx, &graph, &judged, &finding, out);
@@ -232,8 +232,8 @@ struct Judged<'k> {
     budget: Budget,
     /// Per base module, the first import that may end its load ([`Self::fails_first`]).
     first_failures: RefCell<FxHashMap<u32, FirstFailure>>,
-    /// Code of the package may load modules dynamically.
-    dynamic: OnceCell<bool>,
+    /// Code an installation has may change what the import finds.
+    change_finds: bool,
 }
 
 impl Judged<'_> {
@@ -270,7 +270,6 @@ impl Judged<'_> {
     /// The causes that leave premises of the claim of `finding` open, in the order of the premises.
     fn open(
         &self,
-        cx: &CheckContext<'_>,
         graph: &ImportGraph<'_>,
         finding: &Finding,
     ) -> Vec<&'static premises::OpenCause> {
@@ -287,12 +286,8 @@ impl Judged<'_> {
             Unsettled::NoLock => &premises::NO_LOCK,
             Unsettled::OtherBuild => &premises::OTHER_BUILD,
         }));
-        let loads_dynamically = || {
-            let packaged = super::package_modules(cx, graph);
-            super::package_loads_dynamically(graph, &packaged)
-        };
-        if (open.is_empty() || cx.open_premises) && *self.dynamic.get_or_init(loads_dynamically) {
-            open.push(&premises::MAY_LOAD_DYNAMICALLY);
+        if self.change_finds {
+            open.push(&premises::MAY_CHANGE_IMPORTS);
         }
         open
     }
@@ -441,7 +436,7 @@ fn report(
         &[],
     ) {
         d.related = related;
-        let open = judged.open(cx, graph, finding);
+        let open = judged.open(graph, finding);
         d.certainty = premises::tier(CODE, open.is_empty()).at_most(d.certainty);
         if cx.open_premises {
             let records = open.iter().map(|cause| cause.open_at(None, None));

@@ -97,3 +97,16 @@ pub const OTHER_BUILD: OpenCause = OpenCause {
     states: "a distribution installed with the package is named after the extra's (`tensorflow-cpu` for `tensorflow`): it may be another build of it, with the same modules",
     closer: Closer::None,
 };
+
+pub const UNCHANGED_IMPORTS: Premise = Premise {
+    name: "Unchanged imports",
+    states: "no code of a project module that an installation may have changes what an import finds, or when it runs: none uses the import system's tables (`sys.modules`, `sys.path`, `sys.meta_path`, `sys.path_hooks`, `sys.path_importer_cache`) but to read them, changes a package's `__path__`, replaces the import function, calls or hands on `site.addsitedir`, `sys.set_lazy_imports`, `sys.set_lazy_imports_filter`, `runpy.run_path` or a loader of `importlib.machinery` or `imp`, or runs code by `exec` or `eval`",
+    decided_in: &["heki_effect::imports::ImportGraph::may_change_finds"],
+};
+
+pub const MAY_CHANGE_IMPORTS: OpenCause = OpenCause {
+    id: "changed-imports",
+    premise: &UNCHANGED_IMPORTS,
+    states: "code of the project that an installation may have changes a table of the import system or hands it on, replaces the import function, adds a directory to search, switches lazy imports on or filters them, or runs code heki does not see: the import may find another module, or wait for the first use of its name",
+    closer: Closer::Code,
+};

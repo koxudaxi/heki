@@ -100,14 +100,20 @@ Its premises:
   Without a lock, what a dependency installs with it comes from the catalog's `requires` rows: the
   distributions each release of it requires without an extra on every platform (`pymatgen-core`
   installs `numpy`), checked against its releases.
-- **No dynamic loading**: no code of the package, nor of a project module it may import, loads
-  modules in ways the import graph does not follow or switches imports to lazy ones, as
-  [`IMP102`](circular-import-failure.md) lists them: a change of `sys.modules` or `sys.path` may
-  give the import a module, and `sys.set_lazy_imports("all")` or a filter set by
-  `sys.set_lazy_imports_filter` (Python 3.15, PEP 810) makes it wait for the first use of its name.
+- **Unchanged imports**: no code of a project module that an installation may have (any but tests,
+  scripts and other development code) changes what an import finds, or when it runs. Such code uses
+  `sys.modules`, `sys.path`, `sys.meta_path`, `sys.path_hooks` or `sys.path_importer_cache` other
+  than to read it, which includes handing it to code heki does not follow. It also changes a
+  package's `__path__`, replaces `builtins.__import__`, calls or hands on `site.addsitedir`,
+  `runpy.run_path` or a loader of `importlib.machinery` or `imp`, or runs code by `exec` or `eval`.
+  `sys.set_lazy_imports` and `sys.set_lazy_imports_filter` (Python 3.15, PEP 810) make an import
+  wait for the first use of its name. A load by a name heki cannot read
+  (`importlib.import_module(name)`, `importlib.util.find_spec(name)`) installs nothing and leaves
+  the claim as it is, unlike that of [`IMP102`](circular-import-failure.md), which depends on the
+  order of the loads.
 
 Every premise but **Base module**, **Load chain**, **First failure**, **Not installed otherwise** and
-**No dynamic loading** is established for every report, or there is no report, and a distribution
+**Unchanged imports** is established for every report, or there is no report, and a distribution
 installed with the package that provides the module leaves no report. These leave a premise open:
 
 - `command-module` (**Base module**): only the module of a script entry point, or a package holding
@@ -126,8 +132,8 @@ installed with the package that provides the module leaves no report. These leav
 - `no-lock` (**Not installed otherwise**): the project has dependencies and no `uv.lock` heki can
   use, so heki knows only the part of what they install that the catalog lists, and another
   distribution one of them installs may provide the module.
-- `dynamic-loading` (**No dynamic loading**): code the package may run loads modules dynamically or
-  switches imports to lazy ones.
+- `changed-imports` (**Unchanged imports**): code of the project that an installation may have
+  changes what an import finds, or switches imports to lazy ones.
 - `other-build` (**Not installed otherwise**): the name of an installed distribution holds the
   words of the extra's (`tensorflow-cpu` for `tensorflow`). It may be another build of it, with
   the same modules. `module-distributions` settles it: name every distribution that provides

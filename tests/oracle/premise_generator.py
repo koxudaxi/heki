@@ -1816,8 +1816,66 @@ IMP302_WAYS = {
         "stale-lock",
         "other-build",
     ],
-    "No dynamic loading": ["sys-modules"],
+    "Unchanged imports": [
+        "sys-modules",
+        "sys-path",
+        "meta-path",
+        "path-hooks",
+        "import-function",
+        "add-site-directory",
+        "lazy-imports",
+        "lazy-filter",
+        "exec",
+    ],
 }
+
+# Code of the package that gives the import a module, or makes it lazy.
+IMP302_FINDER = [
+    "class Stands:",
+    "    def find_spec(self, name, path=None, target=None):",
+    "        if name in NAMES:",
+    "            return importlib.util.spec_from_loader(name, self, is_package=True)",
+    "",
+    "    def create_module(self, spec):",
+    "        return None",
+    "",
+    "    def exec_module(self, module):",
+    "        module.load = len",
+]
+
+
+def _imp302_changes(way, names):
+    """The lines that change what the import of the last of `names`, a module and the packages holding
+    it, finds in the way `way`, or when it runs."""
+    listed = f"NAMES = {names!r}"
+    stands = [f'sys.modules.setdefault("{of}", types.ModuleType("{of}")).load = len' for of in names]
+    beside = 'os.path.join(os.path.dirname(__file__), "_more")'
+    return {
+        "sys-modules": [["import sys", "import types"], stands],
+        "sys-path": [["import os", "import sys"], [f"sys.path.insert(0, {beside})"]],
+        "meta-path": [["import importlib.util", "import sys"], [listed], IMP302_FINDER, ["sys.meta_path.append(Stands())"]],
+        # The path of the standard library's archive, which is no file.
+        "path-hooks": [
+            ["import importlib.util", "import sys"],
+            [listed],
+            IMP302_FINDER,
+            block("def stand(path):", [*block('if not path.endswith(".zip"):', ["raise ImportError(path)"]), "return Stands()"]),
+            ["sys.path_hooks.insert(0, stand)", "sys.path_importer_cache.clear()"],
+        ],
+        "import-function": [
+            ["import builtins", "import types"],
+            [listed, "imported = builtins.__import__"],
+            block(
+                "def stand(name, *args, **kwargs):",
+                [*block("if name in NAMES:", ["return types.SimpleNamespace(load=len)"]), "return imported(name, *args, **kwargs)"],
+            ),
+            ["builtins.__import__ = stand"],
+        ],
+        "add-site-directory": [["import os", "import site"], [f"site.addsitedir({beside})"]],
+        "lazy-imports": [["import sys"], ['sys.set_lazy_imports("all")']],
+        "lazy-filter": [["import sys"], ["sys.set_lazy_imports_filter(lambda *names: True)", 'sys.set_lazy_imports("all")']],
+        "exec": [[f"exec({chr(10).join(['import sys', 'import types', *stands])!r})"]],
+    }[way]
 
 # The ways that leave the import of the claim behind another failure, with the statement that fails;
 # `left-out` fails where the package imports the module that its build leaves out.
@@ -1856,7 +1914,8 @@ def imp302(rng, strip):
     dependency: importing `app` raises `ModuleNotFoundError` there."""
     way = rng.choice(IMP302_WAYS[strip]) if strip else None
     # setuptools ships no directory below a package it is given by name.
-    backends = [b for b in IMP104_BACKENDS if way != "vendored" or not b.startswith("setuptools")]
+    beside = way in ("vendored", "sys-path", "add-site-directory")
+    backends = [b for b in IMP104_BACKENDS if not beside or not b.startswith("setuptools")]
     backend = "setuptools-list" if way in ("dynamic", "left-out") else rng.choice(backends)
     src = "" if backend == "setuptools-list" else rng.choice(["", "src"])
     base = "/".join(filter(None, [src, "app"]))
@@ -1902,10 +1961,13 @@ def imp302(rng, strip):
         path = "sys.path.insert(0, os.path.join(os.path.dirname(__file__), \"_vendor\"))"
         files[f"{base}/__init__.py"] = _module(["import os", "import sys"], [path]) + files[f"{base}/__init__.py"]
 
-    if way == "sys-modules":
-        names = [module] if "." not in module else [module.split(".")[0], module]
-        stands = [f'sys.modules.setdefault("{of}", types.ModuleType("{of}")).load = len' for of in names]
-        files[f"{base}/__init__.py"] = _module(["import sys", "import types"], stands) + files[f"{base}/__init__.py"]
+    if strip == "Unchanged imports":
+        names = sorted({module.split(".")[0], module})
+        files[f"{base}/__init__.py"] = _module(*_imp302_changes(way, names)) + files[f"{base}/__init__.py"]
+        if beside:
+            # A package of its own, so no copy a `sys.path` entry would name by itself.
+            files[f"{base}/_more/__init__.py"] = ""
+            files[f"{base}/_more/{module.replace('.', '/')}.py"] = "load = len\n"
 
     # What the project depends on, and what each way installs with it.
     depends = way in IMP302_WAYS["Not installed otherwise"] or way in ("mapped", "unknown") or rng.random() < 0.6
