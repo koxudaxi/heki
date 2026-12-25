@@ -350,6 +350,123 @@ message = "pass the time and the data in as arguments: app.core computes, its ca
   does not know. A core function that calls `app.system.wait()` is still reported: `call-owners`
   decides who may call `time.sleep`, and the boundary what the core may reach.
 
+### Turn written rules into contracts
+
+A project whose `AGENTS.md` or `CLAUDE.md` describes its architecture already can hand the work to
+an agent with the [skill](#agent-skill-experimental): "Turn the architecture rules of `AGENTS.md`
+into heki contracts." The agent does what a person would do by hand:
+
+1. Sort each sentence that demands or forbids something. A contract holds what says which code may
+   import, reach, change, read or call something. Ruff or the type checker holds what one file or
+   one type shows, such as names, annotations, `print` (`T201`) or a library function nobody may
+   call (`TID251`). A preference, a limit on values and how to work stay prose.
+2. Write one contract for each sentence of the first group, with its reason as the `rationale`.
+3. Run `heki check`. A name that matches nothing is a mistake to correct. The other reports of the
+   new contracts are violations the code has today, for a maintainer to fix or to
+   [record](adoption.md#ratchet-baselines).
+4. Run [`heki inspect --contracts`](contracts/governance.md#a-summary-of-the-contracts). A contract
+   with 0 under Checked guards nothing.
+5. Break each rule once on purpose, see `heki check` report it, and take the change back.
+6. Replace the sentences in `AGENTS.md` with one that points at `heki.toml`.
+
+| The sentence | Kind | Keys |
+| --- | --- | --- |
+| The layers are api, services and domain, each imports only from those below | `import-boundaries` | `layers = ["app.api.*", "app.services.*", "app.domain.*"]` |
+| The stages know nothing of each other | `import-boundaries` | `independent = ["app.extract.*", "app.load.*"]` |
+| The domain imports only the standard library | `import-boundaries` | `importers = ["app.domain.*"]`, `allow-imports = ["<stdlib>", "app.domain.*"]` |
+| `import app` does not load pandas | `import-boundaries` | `importers = ["app.__init__"]`, `forbid-imports = ["pandas"]`, `reach = "import-time"` |
+| Modules with an underscore are private to their package | `import-boundaries` | `forbid-imports = ["<private>"]` |
+| The domain is pure (`"io"`: does no I/O, `"nondeterminism"`: no clock, no random values) | `effect-boundaries` | `scopes = ["app.domain.*"]`, `forbid = ["pure"]` |
+| A handler never runs a query, it calls a service | `effect-boundaries` | `scopes = ["app.api.*"]`, `forbid = ["db"]`, `allow-calls = ["app.services.*"]` |
+| HTTP goes through `app.gateways` (also `"db"`, `"subprocess"`, `"reads-environment-variables"`) | `effect-boundaries` | `scopes = ["app.*"]`, `exclude = ["app.gateways.*"]`, `forbid = ["net"]`, `allow-calls = ["app.gateways.*"]` |
+| Only `OrderService` changes the status | `write-owners` | `targets = ["app.domain.orders.Order.status"]`, `allowed-writers = ["app.services.orders.OrderService"]`, `fresh-objects = "report"` |
+| Only the payments read the card token | `read-owners` | `targets = ["app.domain.orders.Order.card"]`, `allowed-readers = ["app.services.payments"]` |
+| Only `UnitOfWork` commits | `call-owners` | `targets = ["sqlite3.Connection.commit"]`, `allowed-callers = ["app.db.UnitOfWork"]` |
+| Nobody changes what `load_settings()` returns | `readonly-returns` | `producers = ["app.settings.load_settings"]`, `deep = true` |
+| After a price changes, clear the cache | `invalidation` | `targets = ["app.domain.products.Product.price"]`, `invalidators = ["app.cache.clear"]` |
+
+`app.x` names one module, `app.x.*` the package with every module below it
+([How names are read](contracts/index.md#how-names-are-read)). The effects heki sees are those of
+the libraries it knows: for another one, forbid its import.
+
+Steps 4 and 5 find the walls that look right and hold nothing. Take the sentence "Only
+`OrderService` changes the status of an order, because it writes the audit entry too" and this
+module:
+
+```python
+# app/orders.py
+class Order:
+    def __init__(self, order_id: int) -> None:
+        self.id = order_id
+        self.status = "new"
+
+
+class OrderStore:
+    def load(self, order_id: int) -> Order:
+        return Order(order_id)
+
+
+class OrderService:
+    def __init__(self, store: OrderStore) -> None:
+        self.store = store
+        self.audit: list[str] = []
+
+    def pay(self, order_id: int) -> None:
+        order = self.store.load(order_id)
+        order.status = "paid"
+        self.audit.append(f"{order.id} paid")
+```
+
+```toml
+# heki.toml
+[[write-owners]]
+name = "order-status"
+targets = ["app.orders.Order.status"]
+allowed-writers = ["app.orders.OrderService"]
+message = "change the status with a method of OrderService"
+rationale = "OrderService writes the audit entry too."
+```
+
+`heki check` passes, and the contract has judged nothing:
+
+```console
+$ heki inspect --contracts
+...
+Contract                      Definitions  Checked  Unresolved  Violations  Baseline sites
+write-owners  `order-status`            1        0           0           0               -
+...
+```
+
+`load` makes the order it returns, and a contract does not judge a write to
+[an object the same calls made](contracts/ownership.md#when-an-object-counts-as-new). With
+`fresh-objects = "report"` in the table, Checked is 1, and the rule broken on purpose is reported:
+
+```python
+# app/cancel.py
+from app.orders import OrderStore
+
+
+def cancel(store: OrderStore, order_id: int) -> None:
+    order = store.load(order_id)
+    order.status = "cancelled"
+```
+
+```console
+$ heki check
+app/cancel.py:7:5: MUT201 (write-owner-violation) [error, heuristic] `cancel` writes `app.orders.Order.status` (by attribute) outside the write owners of `order-status`
+  |
+7 |     order.status = "cancelled"
+  |     ^
+  = help: change the status with a method of OrderService; allowed writers of `app.orders.Order.status`, as examples only: `app.orders.OrderService.pay`. When none does what this code means, add a function where the contract allows it, or ask the contract's owner
+
+Found 1 error(s) in 2 file(s) (1 heuristic).
+
+MUT201  write-owner-violation  heki rule MUT201  https://heki.koxudaxi.dev/rules/write-owner-violation/
+
+write-owners `order-status`
+  why: OrderService writes the audit entry too.
+```
+
 ### Keep the walls thin
 
 Three layers carry the checks, and only the last one is written by hand:
@@ -847,7 +964,8 @@ do when a wall stops the task. `--touched`, `heki inspect`, `heki rule <CODE>`, 
 `--output-format json` are for when a task calls for them. Its `SKILL.md`
 links this page, and its `references/` hold the output fields, what to do when a command does
 not behave as expected, a playbook for adopting heki in a repository, the protocol for drafting
-and changing contracts, and an upkeep pass of the walls. The pass runs only when a person asks
+and changing contracts, with the steps from the rules in `AGENTS.md` to contracts, and an upkeep
+pass of the walls. The pass runs only when a person asks
 for it. It removes contract entries and baseline entries that are proved unused, edits no Python
 file, and ends `clean`, `changed`, or `blocked`.
 
