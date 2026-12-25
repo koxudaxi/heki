@@ -37,7 +37,6 @@ fn input(b: &Built) -> ModuleInput<'_> {
         is_package: false,
         root_package: None,
         test_module: false,
-        content_hash: String::new(),
         semantic: &b.semantic,
         ir: &b.ir,
     }

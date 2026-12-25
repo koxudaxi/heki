@@ -294,7 +294,7 @@ fn extract_module(
     let mut file = FileSummary {
         path: input.path.clone(),
         module_name: input.module_name.clone(),
-        content_hash: input.content_hash.clone(),
+        content_hash: crate::copies::text_digest(input.source),
         ..FileSummary::default()
     };
     let named_capacities = RefCell::new(capacity::NamedCapacityCollector::default());

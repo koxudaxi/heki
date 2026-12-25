@@ -17,8 +17,8 @@ use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::guarded::StateKey;
 use heki_effect::{
-    CallHop, DeclKeys, EffectSummary, EntryKey, FuncKey, NewArg, ObjectTarget, OriginSite,
-    ProjectIndex, PropagatedFieldWrite, TypedFieldWriteSite, WriteKind, chain_cmp,
+    CallHop, DeclKeys, EntryKey, FuncKey, NewArg, ObjectTarget, OriginSite, ProjectIndex,
+    PropagatedFieldWrite, TypedFieldWriteSite, WriteKind, chain_cmp,
 };
 use heki_ir::small::SmallSet;
 use heki_ir::walk::ReadLog;
@@ -118,51 +118,39 @@ fn written_member_view(
     matched_name(&t.text, || member_text(class, attr, t.key.as_deref()))
 }
 
-/// The holder ([`super::SiteId`]) of a write `key` makes itself in `path`. Two files of one module
-/// name may each have it at one span, so the file tells apart the one no call of `key` runs.
-fn holder_in(cx: &CheckContext<'_>, path: &Path, key: &FuncKey) -> String {
-    match cx.index.file_of(key) == Some(path) {
-        true => key.fqn(),
-        false => format!("{} in {}", key.fqn(), path.display()),
-    }
-}
-
-/// The `MUT201` reports of writes by name `key` makes in `path` (names outside the project and
-/// module namespace names), judged where they are made and at outermost non-private callers.
+/// The `MUT201` reports of writes by name `key` makes (names outside the project and module
+/// namespace names), judged where they are made and at outermost non-private callers, which run
+/// the linked file's `key` and not a copy's.
 fn named_writes<'c>(
     cx: &CheckContext<'c>,
     (sites, delegations): (&SitesByCaller<'_>, &Delegations),
     (rules, inside): (&[OwnerRule], &mut [Vec<InsideAllowed<'c>>]),
-    (path, key, s): (&'c Path, &'c FuncKey, &EffectSummary),
+    key: &'c FuncKey,
     reports: &mut MergedReports<'c, usize>,
     held_locks: &std::cell::OnceCell<HeldLocks<'c>>,
 ) {
     let mut groups = AccessGroups::new();
-    let file = &cx.index.files[path];
-    let defines = cx.index.file_of(key) == Some(path);
-    let accesses = file.external_accesses.get(key).into_iter().flatten();
-    for a in accesses.filter(|a| a.kind.writes()) {
+    for (_, a) in cx.external_accesses(key).filter(|(_, a)| a.kind.writes()) {
         for (contract, (rule, inside)) in rules.iter().zip(inside.iter_mut()).enumerate() {
             for k in access_hits(&rule.targets, &rule.external, a, true) {
                 let (t, inside) = (&rule.targets[k], &mut inside[k]);
                 rule.allowance.marks.judge((cx, "MUT201", key), || false);
                 let named = matched_name(&t.text, || a.shown());
                 let member = a.shown();
-                let owner = (key.qualname == "<module>").then(|| file.class_owner_at(a.span));
-                let owner = owner.flatten().unwrap_or(key);
+                let owner = cx.index.owner_at(key, a.span);
                 let walk = || {
                     let family = (&rule.allowance, &t.classes);
                     delegated_reports(cx, (sites, delegations), family, (owner, 0, 0), inside)
                 };
                 let lock = rule.allowance.guarded_by();
                 let add = |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
-                    // The calls of a function run the one the index links its name to.
-                    let runs = defines || r.chain.is_empty();
-                    let held = lock.is_some_and(|lock| {
-                        let locks = held_locks.get_or_init(|| HeldLocks::new(cx));
-                        locks.holds_named(cx, lock, (key, s, a.span), (&r.func, &r.chain))
-                    });
-                    if !runs || held {
+                    let runs = reports.copy.is_none() || r.chain.is_empty();
+                    if !runs
+                        || lock.is_some_and(|lock| {
+                            let locks = held_locks.get_or_init(|| HeldLocks::new(cx));
+                            locks.holds_named(cx, lock, (key, a.span), (&r.func, &r.chain))
+                        })
+                    {
                         return;
                     }
                     let quoted = format!("`{named}`");
@@ -196,12 +184,8 @@ fn named_writes<'c>(
                     let hold = lock.map(|l| format!("hold `{}`", l.text));
                     let note = rule.note.as_deref().or(hold.as_deref());
                     let n = (contract, name, Accessed::alone(&member));
-                    let at = match r.chain.is_empty() {
-                        true => path,
-                        false => r.file(cx.index, key),
-                    };
                     reports.add(
-                        at,
+                        r.file(cx.index, key),
                         &r.func,
                         span,
                         n,
@@ -213,7 +197,7 @@ fn named_writes<'c>(
                     );
                 };
                 let group = (owner, contract, k, named.clone());
-                let site = ((holder_in(cx, path, key), a.span), Accessed::alone(&member));
+                let site = ((key.fqn(), a.span), Accessed::alone(&member));
                 groups.report(reports, group, site, walk, add);
             }
         }
@@ -771,7 +755,7 @@ impl<'c> JudgeState<'c> {
                         let writer_name = site
                             .via_chain
                             .last()
-                            .map_or_else(|| holder_in(cx, path, key), |h| h.callee.clone());
+                            .map_or_else(|| key.fqn(), |h| h.callee.clone());
                         Sites::One((writer_name, site.place.span))
                     }
                     SiteSource::Delegated { site, .. } => {
@@ -865,6 +849,7 @@ pub(crate) fn mut201(
         let mut funcs: Vec<_> = file.functions.iter().collect();
         funcs.sort_by(|a, b| a.0.cmp(b.0));
         for (key, s) in funcs {
+            state.reports.copy = cx.index.copy_of_linked(key, path);
             let own_protocols = if names_protocols {
                 protocols_written_through_own(cx, &s.typed_field_write_sites.own)
             } else {
@@ -928,15 +913,14 @@ pub(crate) fn mut201(
                     );
                 }
             }
-            let named = file.external_accesses.get(key);
-            if named.is_some_and(|accesses| accesses.iter().any(|a| a.kind.writes())) {
+            if cx.external_accesses(key).any(|(_, a)| a.kind.writes()) {
                 let sites: &SitesByCaller<'_> =
                     state.sites.get_or_insert_with(|| cx.sites_by_caller());
                 named_writes(
                     cx,
                     (sites, &state.delegations),
                     (rules, &mut state.inside),
-                    (path, key, s),
+                    key,
                     &mut state.reports,
                     &state.held_locks,
                 );

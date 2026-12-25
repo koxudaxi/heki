@@ -4737,7 +4737,7 @@ struct NamesAt<'r> {
 }
 
 /// What `reports` stand for together ([`ReachedOf`]).
-fn reached_of<'r>(reports: &[&'r MergedReport]) -> ReachedOf<'r> {
+fn reached_of<'r>(reports: &[&'r MergedReport<'_>]) -> ReachedOf<'r> {
     let mut own: BTreeMap<&Reaching, BTreeSet<&SiteId>> = BTreeMap::new();
     let mut groups = BTreeSet::new();
     for r in reports {
@@ -4749,15 +4749,16 @@ fn reached_of<'r>(reports: &[&'r MergedReport]) -> ReachedOf<'r> {
     (own.into_iter().collect(), groups)
 }
 
-/// Where a report is. Two files of one module name have the same function at the same span.
-type ReportPlace<'u> = (FuncKey, Span, &'u Path);
+/// Where a report is: the function, the span, and the file when it is a copy
+/// ([`ProjectIndex::copy_of_linked`]), whose places are those of the linked file.
+type ReportPlace<'u> = (FuncKey, Span, Option<&'u Path>);
 
-/// The reports of a contract rule, merged by `(place, K, target)`: the first report of a key
-/// gives the message, the help, and the related chain, and every distinct violation site behind
-/// the key counts (`Diagnostic::sites`), so a second write inside a private helper that is
-/// reported at its caller is visible to the Ratchet baseline. The message names the member the
-/// first report matched ([`matched_name`]) and lists the other members of a glob target the key
-/// stands for.
+/// The reports of a contract rule, merged by `(place, K, target)`: the first
+/// report of a key gives the message, the help, and the related chain, and every distinct
+/// violation site behind the key counts (`Diagnostic::sites`), so a second write inside a
+/// private helper that is reported at its caller is visible to the Ratchet baseline. The
+/// message names the member the first report matched ([`matched_name`]) and lists the other
+/// members of a glob target the key stands for.
 ///
 /// `K` groups the targets whose reports of the same accesses are one report: the contract for
 /// `MUT201`, `MUT203`, and `MUT204`, where an access matching several targets of one contract
@@ -4765,8 +4766,11 @@ type ReportPlace<'u> = (FuncKey, Span, &'u Path);
 /// for the rules that name one target per report. A site names what it reaches as every report
 /// of its place finds it ([`ReportKey::JOINS_KEYS`]), and each name counts the sites of the
 /// place, so the reports of contracts written apart key and count a site as one contract does.
+#[derive(Default)]
 pub(crate) struct MergedReports<'u, K = String> {
-    reports: BTreeMap<(ReportPlace<'u>, K, String), MergedReport>,
+    reports: BTreeMap<(ReportPlace<'u>, K, String), MergedReport<'u>>,
+    /// The copy the reports added now are in, whose functions no call the index links runs.
+    pub(crate) copy: Option<&'u Path>,
     /// The sites of each group of accesses reported at the same places ([`AccessGroups`]), each
     /// with what its accesses reach, the members as the code names them ([`Diagnostic::reached`]).
     groups: Vec<BTreeMap<SiteId, BTreeSet<Reaching>>>,
@@ -4792,15 +4796,6 @@ impl ReportKey for usize {
 /// tells apart.
 impl ReportKey for String {
     const JOINS_KEYS: bool = false;
-}
-
-impl<K> Default for MergedReports<'_, K> {
-    fn default() -> Self {
-        Self {
-            reports: BTreeMap::new(),
-            groups: Vec::new(),
-        }
-    }
 }
 
 /// What one report of [`MergedReports`] names: the configured `target` text, the member it
@@ -4850,7 +4845,9 @@ pub(crate) fn names_members(text: &str) -> bool {
     text.starts_with(EXTERNAL) || has_glob_syntax(base.strip_suffix(ITEMS_ATTR).unwrap_or(base))
 }
 
-struct MergedReport {
+struct MergedReport<'u> {
+    /// The file the report is in.
+    path: &'u Path,
     message: Text,
     /// The callers running the reported function from outside the allowed functions.
     entering: Entering,
@@ -4905,10 +4902,14 @@ impl<'u, K: ReportKey> MergedReports<'u, K> {
     ) {
         let report = self
             .reports
-            .entry(((func.clone(), span, file), key, name.target.to_owned()))
+            .entry(((func.clone(), span, self.copy), key, name.target.to_owned()))
             .or_insert_with(|| MergedReport {
+                path: self.copy.unwrap_or(file),
                 message: message().into(),
-                entering: entering.clone(),
+                entering: match self.copy {
+                    None => entering.clone(),
+                    Some(_) => Entering::default(),
+                },
                 rank: name.rank,
                 named: name.named.to_owned(),
                 also: BTreeSet::new(),
@@ -4942,7 +4943,7 @@ impl<'u, K: ReportKey> MergedReports<'u, K> {
     /// What the accesses of `place` (the reports of one place) reach ([`NamesAt`]): the members
     /// the reports of the place find each reaching, as the reports of one site merge where it is
     /// made.
-    fn names_at<'r>(&'r self, place: &[&'r MergedReport]) -> NamesAt<'r> {
+    fn names_at<'r>(&'r self, place: &[&'r MergedReport<'_>]) -> NamesAt<'r> {
         let mut members_at: BTreeMap<(&SiteId, &str), BTreeSet<&str>> = BTreeMap::new();
         for r in place {
             for ((access, member), sites) in &r.reached {
@@ -4982,8 +4983,8 @@ impl<'u, K: ReportKey> MergedReports<'u, K> {
     /// group's sites are walked once.
     fn reached<'r>(
         &'r self,
-        (place, at, names_at): (usize, &[&'r MergedReport], &mut Option<NamesAt<'r>>),
-        reports: &[&'r MergedReport],
+        (place, at, names_at): (usize, &[&'r MergedReport<'_>], &mut Option<NamesAt<'r>>),
+        reports: &[&'r MergedReport<'_>],
         known: &mut FxHashMap<(usize, ReachedOf<'r>), Vec<Reached>>,
     ) -> Vec<Reached> {
         let of = (place, reached_of(reports));
@@ -5085,7 +5086,7 @@ impl<'u, K: ReportKey> MergedReports<'u, K> {
             .collect();
         let mut known = FxHashMap::default();
         // Places whose reports stand for the same members, sites, and groups are one place of
-        // `known`. The reports of a place (of one function, span, and file, and of one `K` unless
+        // `known`. The reports of a place (a [`ReportPlace`], and of one `K` unless
         // `K::JOINS_KEYS`) come one after another: the names of its sites are found once, when a
         // report of it first needs them.
         let mut places: FxHashMap<ReachedOf<'_>, usize> = FxHashMap::default();
@@ -5100,7 +5101,7 @@ impl<'u, K: ReportKey> MergedReports<'u, K> {
         let mut noting = Noting::of(cx);
         for (set, distinct, members, lead) in merged {
             let sites = u32::try_from(distinct).unwrap_or(u32::MAX);
-            let ((of @ (func, span, path), key, target), r) = reports[lead];
+            let ((of @ (func, span, _), key, target), r) = reports[lead];
             let mut also: Vec<(usize, &str)> =
                 r.also.iter().map(|m| (r.rank, m.as_str())).collect();
             for &i in members.iter().filter(|&&i| i != lead) {
@@ -5139,14 +5140,14 @@ impl<'u, K: ReportKey> MergedReports<'u, K> {
                 place = *places.entry(reached_of(&at)).or_insert(next);
                 names_at = None;
             }
-            let merged: Vec<&MergedReport> = members.iter().map(|&i| reports[i].1).collect();
+            let merged: Vec<&MergedReport<'_>> = members.iter().map(|&i| reports[i].1).collect();
             let reached = self.reached((place, &at, &mut names_at), &merged, &mut known);
             let found = examples.found_for(key, target, &r.named);
             let (help, allowed) = contract_help(r.note.as_deref(), (who, &r.named), &found);
             if let Some(d) = cx.emit_in(
                 out,
                 code,
-                path,
+                r.path,
                 *span,
                 &func.qualname,
                 target.clone(),
@@ -5166,7 +5167,7 @@ impl<'u, K: ReportKey> MergedReports<'u, K> {
     }
 
     /// The sites `reports` stand for.
-    fn sites_of(&self, reports: &[&MergedReport]) -> BTreeSet<SiteId> {
+    fn sites_of(&self, reports: &[&MergedReport<'_>]) -> BTreeSet<SiteId> {
         let grouped =
             (reports.iter().flat_map(|r| &r.groups)).flat_map(|g| self.groups[g.0].keys());
         let own = reports.iter().flat_map(|r| &r.sites);
@@ -7365,7 +7366,8 @@ pub(crate) fn mut107(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                     let Some((_, write)) = first else {
                         continue;
                     };
-                    if !seen.insert((m.path, m.key.clone(), attr.to_string())) {
+                    let copy = cx.index.copy_of_linked(&m.key, m.path);
+                    if !seen.insert((copy, m.key.clone(), attr.to_string())) {
                         continue;
                     }
                     let class_qualname = hs.owner_class_qualname.as_deref().unwrap_or_default();

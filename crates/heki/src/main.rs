@@ -1334,7 +1334,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 is_package: false,
                 root_package: None,
                 test_module: false,
-                content_hash: String::new(),
                 semantic: &model,
                 ir: &ir,
             };

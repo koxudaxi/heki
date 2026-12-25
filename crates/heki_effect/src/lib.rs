@@ -35,6 +35,7 @@ pub use paths::with_paths;
 mod construction;
 pub mod consumption;
 mod contracts;
+mod copies;
 pub(crate) mod decorators;
 pub use decorators::ThroughDecorators;
 mod edited;
@@ -4794,7 +4795,6 @@ pub struct ModuleInput<'a> {
     /// [`code_kind::is_test_module`] of the module's file: pytest runs it, production code
     /// never imports it.
     pub test_module: bool,
-    pub content_hash: String,
     pub semantic: &'a SemanticModel,
     pub ir: &'a ModuleIr,
 }

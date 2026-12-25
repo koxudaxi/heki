@@ -16,7 +16,6 @@ struct Built {
     is_package: bool,
     semantic: SemanticModel,
     ir: ModuleIr,
-    hash: String,
 }
 
 fn build(rel: &str, src: &str) -> Built {
@@ -31,7 +30,6 @@ fn build(rel: &str, src: &str) -> Built {
         is_package,
         semantic,
         ir,
-        hash: format!("{}", src.len()),
     }
 }
 
@@ -44,7 +42,6 @@ fn input(b: &Built) -> ModuleInput<'_> {
         is_package: b.is_package,
         root_package: None,
         test_module: false,
-        content_hash: b.hash.clone(),
         semantic: &b.semantic,
         ir: &b.ir,
     }
@@ -2135,7 +2132,6 @@ fn py_implementation_takes_precedence_over_sibling_pyi_stub() {
         is_package: false,
         root_package: None,
         test_module: false,
-        content_hash: String::new(),
         semantic: &stub_sem,
         ir: &stub_ir,
     };

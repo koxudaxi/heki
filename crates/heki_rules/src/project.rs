@@ -200,7 +200,6 @@ impl<T> ProjectFile<T> {
             is_package: self.is_package,
             root_package: self.root_package.clone(),
             test_module: self.test_module,
-            content_hash: String::new(),
             semantic: &module.semantic,
             ir: &module.ir,
         }
