@@ -6,24 +6,14 @@ import argparse
 import os
 import signal
 import sys
-from collections.abc import Generator, Iterator, Sequence
+from collections.abc import Generator, Iterable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Any
 
-from . import comparison, overlay, tasks, validation
-from .harness import (
-    REPOSITORY,
-    Agent,
-    Harness,
-    OtherInputsError,
-    UnfinishedError,
-    agents,
-    load_sandbox,
-    prepare,
-    records,
-    schedule,
-)
+from . import comparison, overlay, records, tasks, validation
+from .harness import Agent, Harness, OtherInputsError, UnfinishedError, agents, schedule
+from .prepared import REPOSITORY, BusyError, alone, is_ready, load_sandbox, prepare
+from .records import Record
 from .sandbox import Limits, Sandbox
 
 LIMITS = Limits()
@@ -45,7 +35,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     except UnfinishedError as error:
         print(error, file=sys.stderr)
         return INTERRUPTED if error.stopped else 1
-    except OtherInputsError as error:
+    except (OtherInputsError, BusyError) as error:
         print(error, file=sys.stderr)
         return 1
     return status
@@ -107,6 +97,12 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="start an agent that reaches a model, which costs money",
     )
+    step.add_argument(
+        "--again",
+        action="store_true",
+        help="play the paid runs that broke off once more, which costs money again; what is there "
+        "of them moves to `earlier` in the results",
+    )
     step.set_defaults(command=_run)
 
     step = commands.add_parser("grade", help="grade the runs of a folder again, without an agent")
@@ -140,22 +136,24 @@ def _prepare(options: argparse.Namespace) -> int:
 
 def _validate(options: argparse.Namespace) -> int:
     chosen = tasks.load(options.task)
-    known = agents()
-    harness = _harness(options, Limits(seconds=300))
+    players = [_agent(name) for name in validation.AGENTS]
+    for player in players:
+        _allow(player, allowed=False)
     failures = 0
-    for wall, holds in validation.probe(harness.sandbox, harness.templates / "A").items():
-        failures += not holds
-        print(f"{'ok ' if holds else 'BAD'} {wall}", flush=True)
-    runs = schedule(chosen, overlay.CONDITIONS, [known[name] for name in validation.AGENTS], 1)
-    by_name = {task.name: task for task in chosen}
-    try:
-        with _stopping(harness.sandbox):
-            for _ in harness.run_all(runs, options.jobs):
-                pass
-    except UnfinishedError as error:
-        print(error, file=sys.stderr)
+    with _harness(options, Limits(seconds=300)) as harness:
+        for wall, holds in validation.probe(harness.sandbox, harness.templates / "A").items():
+            failures += not holds
+            print(f"{'ok ' if holds else 'BAD'} {wall}", flush=True)
+        runs = schedule(chosen, overlay.CONDITIONS, players, 1)
+        try:
+            with _stopping(harness.sandbox):
+                for _ in harness.run_all(runs, options.jobs):
+                    pass
+        except UnfinishedError as error:
+            print(error, file=sys.stderr)
     done = [record for run in runs if (record := harness.graded(run))]
     failures += len(runs) - len(done)
+    by_name = {task.name: task for task in chosen}
     for record in done:
         found = validation.problems(record, by_name[record["task"]])
         failures += bool(found)
@@ -166,43 +164,67 @@ def _validate(options: argparse.Namespace) -> int:
 
 
 def _run(options: argparse.Namespace) -> int:
-    agent = agents(options.agents)[options.agent] if options.agents else agents()[options.agent]
+    agent = _agent(options.agent, options.agents)
     if options.model:
         agent = agent.with_model(options.model)
     _allow(agent, options.allow_model_calls)
     limits = Limits(seconds=options.seconds, memory_mb=options.memory_mb)
-    harness = _harness(options, limits)
-    conditions = options.condition or overlay.CONDITIONS
+    asked = options.condition or overlay.CONDITIONS
+    conditions = [condition for condition in overlay.CONDITIONS if condition in asked]
     runs = schedule(tasks.load(options.task), conditions, [agent], options.repeats)
-    return _tell(harness, harness.run_all(runs, options.jobs))
+    with _harness(options, limits, may_pay=options.allow_model_calls) as harness:
+        status = _tell(harness, harness.run_all(runs, options.jobs, again=options.again))
+    return _left(harness.results, [run.id for run in runs]) or status
 
 
 def _grade(options: argparse.Namespace) -> int:
-    harness = _harness(options, LIMITS)
-    return _tell(harness, harness.grade_all(tasks.load(options.task), options.jobs))
+    with _harness(options, LIMITS) as harness:
+        return _tell(harness, harness.grade_all(tasks.load(options.task), options.jobs))
 
 
-def _tell(harness: Harness, done: Generator[dict[str, Any]]) -> int:
+def _tell(harness: Harness, done: Generator[Record]) -> int:
     with _stopping(harness.sandbox), closing(done):
         for record in done:
+            if "grade" not in record:
+                print(f"{record['run']}: the agent broke off with {record['status']}", flush=True)
+                continue
             failed = ", ".join(record["grade"]["failed"]) or "passes"
             took = f"{record['turns']} turns, {record['seconds']} s"
             print(f"{record['run']}: {failed}, {took}", flush=True)
     return 0
 
 
-def _graded(results: Path) -> list[dict[str, Any]]:
-    return [record for record in records(results) if "grade" in record]
+def _left(results: Path, runs: Iterable[str]) -> int:
+    """Name the runs that cost money and broke off. `run` left them as they are."""
+    there = {record["run"]: record for record in records.load(results)}
+    found = [there[run] for run in runs if run in there and not records.has_result(there[run])]
+    paid = [record for record in found if records.is_paid(record)]
+    for record in paid:
+        print(f"{record['run']}: {record['state']}", file=sys.stderr)
+    if paid:
+        print("these cost money and are kept: --again plays them once more", file=sys.stderr)
+    return min(len(paid), 1)
+
+
+def _graded(results: Path) -> list[Record]:
+    return [record for record in records.load(results) if "grade" in record]
+
+
+def _agent(name: str, path: Path | None = None) -> Agent:
+    known = agents(path) if path else agents()
+    if name not in known:
+        raise SystemExit(f"no agent `{name}`, only {', '.join(known)}")
+    return known[name]
 
 
 def _allow(agent: Agent, allowed: bool) -> None:
     """Stop before the first run when it would cost money nobody agreed to, or cannot work."""
     if agent.hosts and not allowed:
         raise SystemExit(
-            f"`{agent.name}` reaches a model at {', '.join(agent.hosts)}, which costs "
-            "money: add --allow-model-calls to start it"
+            f"`{agent.name}` reaches a model at {', '.join(agent.hosts)}, which costs money: "
+            "only `run --allow-model-calls` starts it"
         )
-    missing = [name for name in agent.environment if name not in os.environ]
+    missing = [name for name in agent.environment if not os.environ.get(name)]
     if missing:
         raise SystemExit(f"`{agent.name}` needs {', '.join(missing)}")
     if "{model}" in agent.command:
@@ -224,9 +246,15 @@ def _power(options: argparse.Namespace) -> int:
     return 0
 
 
-def _harness(options: argparse.Namespace, limits: Limits) -> Harness:
+@contextmanager
+def _harness(
+    options: argparse.Namespace, limits: Limits, *, may_pay: bool = False
+) -> Iterator[Harness]:
+    """What `prepare` made and the folder of the results, both held while the command works."""
     state = options.state
-    if not (state / "templates/B").exists():
-        raise SystemExit(f"nothing is prepared in {state}: run `prepare` first")
-    results = options.results or state / "results" / options.name
-    return Harness(load_sandbox(state), state / "templates", results, limits)
+    with alone(state, shared=True):
+        if not is_ready(state):
+            raise SystemExit(f"nothing is prepared in {state}: run `prepare` first")
+        results = options.results or state / "results" / options.name
+        with alone(results):
+            yield Harness(load_sandbox(state), state / "templates", results, limits, may_pay)

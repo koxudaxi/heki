@@ -1,0 +1,55 @@
+"""What is kept of a run, in `RESULTS/<run>/run.json`.
+
+The harness writes it before the agent starts, so that a paid run is known even when the harness is
+killed, and again when the agent has ended. `state` tells how far it came:
+
+started      nobody saw its end
+stopped      an interrupt ended it
+broken       the agent did not come to an end of its own
+unread       its files could not be taken over and are all in `left`
+finished, out of time    results: the final files are what the agent made of its task
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+STARTED, STOPPED, BROKEN, UNREAD = "started", "stopped", "broken", "unread"
+FINISHED, OUT_OF_TIME = "finished", "out of time"
+
+Record = dict[str, Any]
+
+
+def has_result(record: Mapping[str, Any]) -> bool:
+    return record["state"] in (FINISHED, OUT_OF_TIME)
+
+
+def is_paid(record: Mapping[str, Any]) -> bool:
+    """Whether a model was paid for this. It is a fact of the run, whatever its agent is today. A
+    record that does not tell counts as paid."""
+    return bool(record.get("paid", True))
+
+
+def write(folder: Path, record: Mapping[str, Any]) -> None:
+    """Replace the record at once. Whoever kills the harness leaves the old one or the new one."""
+    new = folder / "run.json.new"
+    new.write_text(f"{json.dumps(record, indent=2, ensure_ascii=False)}\n", encoding="utf-8")
+    os.replace(new, folder / "run.json")
+
+
+def read(folder: Path) -> Record | None:
+    path = folder / "run.json"
+    if not path.exists():
+        return None
+    record: Record = json.loads(path.read_text(encoding="utf-8"))
+    return record
+
+
+def load(results: Path) -> list[Record]:
+    """The records of a folder of results, by the name of the run."""
+    folders = sorted(path.parent for path in results.glob("*/run.json"))
+    return [record for folder in folders if (record := read(folder)) is not None]

@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from agent_eval import comparison, overlay, source, tasks
 from agent_eval.grading import GRADERS, replace_files
-from agent_eval.harness import make_template
+from agent_eval.prepared import make_template
 from agent_eval.repository.generator import build
 from helpers import ROOT
 

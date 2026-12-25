@@ -5,7 +5,6 @@ Small scripts stand for systemd and bubblewrap. They note their arguments and st
 
 from __future__ import annotations
 
-import json
 import os
 import signal
 import subprocess
@@ -16,9 +15,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from agent_eval import cli, overlay
+from agent_eval import cli, overlay, prepared, records
 from agent_eval.cli import main
-from agent_eval.harness import make_template
+from agent_eval.prepared import make_template
 from agent_eval.sandbox import Sandbox
 from helpers import ROOT
 
@@ -40,6 +39,10 @@ AGENTS = """
 command = ["sh", "-c", 'echo $$ >>"$NOTES/started"; exec sleep 60']
 
 [quick]
+command = ["sh", "-c", 'echo $$ >>"$NOTES/started"']
+
+[paid]
+hosts = ["api.example.com:443"]
 command = ["sh", "-c", 'echo $$ >>"$NOTES/started"']
 """
 
@@ -70,6 +73,7 @@ def state(tmp_path: Path) -> Path:
     (tmp_path / "state/tools/bin").mkdir(parents=True)
     (tmp_path / "state/heki").mkdir()
     (tmp_path / "state/heki/heki").touch()
+    (tmp_path / "state/ready").touch()
     (tmp_path / "agents.toml").write_text(AGENTS)
     return tmp_path / "state"
 
@@ -113,8 +117,7 @@ def test_an_interrupt_ends_what_runs_and_what_waits(
     assert "without a grade: 0 that failed, 10 that were stopped" in errors
     [agent] = started.read_text().split()
     assert eventually(lambda: not is_running(int(agent)))
-    # A run that was stopped is no run: it is played again the next time.
-    assert list(state.glob("results/runs/*/run.json")) == []
+    assert [record["state"] for record in records.load(state / "results/runs")] == ["stopped"]
 
 
 def test_the_key_is_in_no_argument_and_no_file_is_left(tmp_path: Path, notes: Path) -> None:
@@ -132,8 +135,8 @@ def test_a_worker_that_fails_gives_a_failure_status(
 ) -> None:
     folder = state / "results/runs/gone"
     folder.mkdir(parents=True)
-    record = {"run": "gone", "task": "bin-swap", "condition": "A", "removed": []}
-    (folder / "run.json").write_text(json.dumps(record))
+    record = {"run": "gone", "task": "bin-swap", "condition": "A", "state": records.FINISHED}
+    records.write(folder, record)
     assert main(["--state", str(state), "grade"]) == 1
     assert "without a grade: 1 that failed, 0 that were stopped" in capsys.readouterr().err
 
@@ -146,3 +149,57 @@ def test_a_relative_state_is_the_same_folder_for_every_command(
     monkeypatch.setattr(cli, "prepare", lambda state, heki: seen.append(state))
     assert main(["--state", "here", "prepare"]) == 0
     assert seen == [tmp_path / "here"]
+
+
+def test_a_state_is_ready_only_at_the_end(
+    state: Path, notes: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    steps = []
+    monkeypatch.setattr(prepared, "_install_tools", lambda _: steps.append("tools"))
+
+    def templates(_: Path) -> None:
+        steps.append("templates")
+        assert not prepared.is_ready(state)
+        if steps.count("templates") == 1:
+            raise RuntimeError("`heki check` fails")
+
+    monkeypatch.setattr(prepared, "_make_templates", templates)
+    command = ["--state", str(state), "prepare", "--heki", str(state.with_name("agents.toml"))]
+    with pytest.raises(RuntimeError, match="fails"):
+        main(command)
+    with pytest.raises(SystemExit, match="run `prepare` first"):
+        main(run_command(state, "quick"))
+    assert not (notes / "started").exists()
+    assert main(command) == 0
+    assert prepared.is_ready(state)
+
+
+def test_one_command_at_a_time_works_in_a_folder(
+    state: Path, notes: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with prepared.alone(state / "results/runs"):
+        assert main(run_command(state, "quick")) == 1
+    assert "another command works in" in capsys.readouterr().err
+    with prepared.alone(state, shared=True):
+        assert main(["--state", str(state), "prepare", "--heki", "none"]) == 1
+    assert prepared.is_ready(state)
+    with prepared.alone(state):
+        assert main(run_command(state, "quick")) == 1
+    assert not (notes / "started").exists()
+
+
+def test_a_condition_named_twice_is_one(state: Path, notes: Path) -> None:
+    main(run_command(state, "quick", "--condition", "A", "--condition", "A"))
+    assert len((notes / "started").read_text().split()) == 1
+
+
+def test_a_paid_run_that_broke_off_needs_a_word_to_start_again(
+    state: Path, notes: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    command = run_command(state, "paid", "--condition", "A", "--allow-model-calls")
+    for more, earlier in (([], 0), ([], 0), (["--again"], 1)):
+        assert main([*command, *more]) == 1
+        assert len(list(state.glob("results/runs/earlier/*/run.json"))) == earlier
+        errors = capsys.readouterr().err
+        assert "bin-swap-A-paid-1: broken" in errors
+        assert "--again plays them once more" in errors

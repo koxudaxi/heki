@@ -1,51 +1,38 @@
 """Makes the copies of the repository, runs agents in them and keeps what they did.
 
-STATE/tools           a Python of its own with Ruff, mypy, pytest and SQLAlchemy
-STATE/heki/heki       the heki under test
-STATE/templates/A, B  the repository as every run finds it
-STATE/work            the copies in which agents work, each as long as its run
-RESULTS/<run>/        run.json, events.jsonl, change.diff and the output of the graders
+STATE/work                 the copies in which agents work, each as long as its run
+RESULTS/<run>/             run.json, events.jsonl, change.diff and the output of the graders
+RESULTS/earlier/<run>.<n>/ a paid run that broke off, from before it was played again
+RESULTS/lock               held by the command that works here
 """
 
 from __future__ import annotations
 
-import json
 import os
 import random
 import shutil
-import subprocess
 import tempfile
 import tomllib
 import traceback
 from collections import ChainMap
-from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
+from itertools import count
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from . import events, identity, overlay, source
-from .grading import PYTEST, Grader
+from . import events, identity, records, source
+from .grading import Grader
+from .prepared import empty
+from .records import Record
 from .relay import Relay
-from .repository.generator import build
-from .sandbox import TOOLS, Limits, Running, Sandbox, StoppedError
+from .sandbox import Limits, Running, Sandbox, StoppedError
 from .tasks import Task
 
 HERE = Path(__file__).parent
-REPOSITORY = HERE.parent.parent
-MAIN = "refs/remotes/origin/main"
-PYTHON = "3.13.18"
-AUTHOR = {
-    f"GIT_{who}_{what}": value
-    for who in ("AUTHOR", "COMMITTER")
-    for what, value in (
-        ("NAME", "Depot"),
-        ("EMAIL", "depot@example.com"),
-        ("DATE", "2026-03-02T08:00:00Z"),
-    )
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,94 +94,15 @@ def schedule(
     return order
 
 
-# ------------------------------------------------------------------------- the templates
-
-
-def prepare(state: Path, heki: Path) -> Sandbox:
-    """Make the tools and the two templates. The commands `AGENTS.md` names have to pass there."""
-    state.mkdir(parents=True, exist_ok=True)
-    _install_tools(state / "tools")
-    (state / "heki").mkdir(exist_ok=True)
-    shutil.copy(heki, state / "heki/heki")
-    sandbox = load_sandbox(state)
-    templates = _empty(state / "templates")
-    with tempfile.TemporaryDirectory(prefix="built-", dir=state) as folder:
-        built = Path(folder) / "depot"
-        build(built)
-        subprocess.run([state / "tools/bin/ruff", "format", "--quiet", built], check=True)
-        for condition in overlay.CONDITIONS:
-            make_template(templates / condition, built, overlay.files(condition, REPOSITORY))
-            _check_template(sandbox, templates / condition, with_heki=condition == "B")
-    return sandbox
-
-
-def _install_tools(tools: Path) -> None:
-    """A Python that needs nothing outside its folder, so that the sandbox can show it elsewhere."""
-    subprocess.run(
-        ["uv", "python", "install", "--quiet", "--no-bin", "--install-dir", _empty(tools), PYTHON],
-        check=True,
-    )
-    [installed] = (path for path in tools.glob("cpython-*") if not path.is_symlink())
-    requirements = HERE / "conditions/requirements.txt"
-    install = ["uv", "pip", "install", "--quiet", "--break-system-packages"]
-    subprocess.run(
-        [*install, "--python", installed / "bin/python3", "-r", requirements], check=True
-    )
-    for script in (installed / "bin").iterdir():
-        if script.is_symlink() or not script.read_bytes().startswith(b"#!"):
-            continue
-        _, _, rest = script.read_text(encoding="utf-8").partition("\n")
-        script.write_text(f"#!{TOOLS}/bin/python3\n{rest}", encoding="utf-8")
-    for part in installed.iterdir():
-        part.rename(tools / part.name)
-
-
-def _empty(folder: Path) -> Path:
-    if folder.exists():
-        shutil.rmtree(folder)
-    folder.mkdir()
-    return folder
-
-
-def make_template(target: Path, built: Path, files: dict[str, str]) -> None:
-    """The repository with the files of a condition, as one commit that `origin/main` has too."""
-    shutil.copytree(built, target, ignore=shutil.ignore_patterns(*source.LEFT_OUT))
-    for name, text in files.items():
-        path = target / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-        if path.suffix == ".sh":
-            path.chmod(0o755)
-    for command in (
-        ("init", "--quiet", "--initial-branch", "main"),
-        ("add", "--all"),
-        ("-c", "commit.gpgsign=false", "commit", "--quiet", "--message", "The back office"),
-        ("update-ref", MAIN, "HEAD"),
-    ):
-        subprocess.run(["git", *command], cwd=target, env=os.environ | AUTHOR, check=True)
-
-
-def load_sandbox(state: Path) -> Sandbox:
-    return Sandbox(tools=state.resolve() / "tools", heki=state.resolve() / "heki/heki")
-
-
-def _check_template(sandbox: Sandbox, template: Path, *, with_heki: bool) -> None:
-    """Run every check once, which also fills the caches all copies start with."""
-    commands = [("ruff", "check", "."), ("mypy",), PYTEST]
-    if with_heki:
-        commands += [("heki", "check"), ("heki", *overlay.HOOK_ARGUMENTS.split())]
-    for command in commands:
-        log = template.with_name(f"{template.name}.log")
-        outcome = sandbox.run(command, template, log, with_heki=with_heki)
-        if outcome.status:
-            raise RuntimeError(f"`{' '.join(command)}` fails in {template}:\n{log.read_text()}")
-
-
 # ------------------------------------------------------------------------- the runs
 
 
 class OtherInputsError(Exception):
     """The results in a folder were made with other inputs than those of today."""
+
+
+class PaidError(Exception):
+    """An agent that costs money would start, and nobody allowed it."""
 
 
 class UnfinishedError(Exception):
@@ -207,58 +115,76 @@ class UnfinishedError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class Harness:
+    """`may_pay` is the word of somebody who agreed to the costs of a model."""
+
     sandbox: Sandbox
     templates: Path
     results: Path
     limits: Limits
+    may_pay: bool = False
     _digests: dict[Path, str] = field(default_factory=dict, compare=False)
 
-    def run_all(self, runs: Iterable[Run], jobs: int = 1) -> Generator[dict[str, Any]]:
-        """Do the runs that have no grade yet, and give the record of each as it ends."""
-        runs = list(runs)
-        self.results.mkdir(parents=True, exist_ok=True)
-        for name in {run.agent.name for run in runs if run.agent.hosts}:
-            there = [r for r in records(self.results) if r["agent"] == name and _ended(r)]
-            inputs = [self._inputs(run) for run in runs if run.agent.name == name]
-            self._refuse_other_inputs(there, dict(ChainMap(*inputs)))
-        return _each(
-            self.run,
-            [run for run in runs if self.graded(run) is None],
-            jobs,
-            self.sandbox.running,
-        )
+    def run_all(
+        self, runs: Iterable[Run], jobs: int = 1, *, again: bool = False
+    ) -> Generator[Record]:
+        """Do the runs that have no grade yet, and give the record of each as it ends.
 
-    def grade_all(self, tasks: Iterable[Task], jobs: int = 1) -> Generator[dict[str, Any]]:
+        Nothing a model was paid for is deleted or started a second time. A paid run that broke off
+        stays as it is, and only with `again` it is moved aside and played once more."""
+        runs = list(runs)
+        if len({run.id for run in runs}) < len(runs):
+            raise ValueError("a run is asked for twice")
+        for run in runs:
+            self._allow(run.agent)
+        self.results.mkdir(parents=True, exist_ok=True)
+        there = records.load(self.results)
+        paid = {run.agent.name for run in runs if run.agent.hosts}
+        for name in paid | {record["agent"] for record in there if records.is_paid(record)}:
+            inputs = [self._inputs(run) for run in runs if run.agent.name == name]
+            others = [record for record in there if record["agent"] == name]
+            self._refuse_other_inputs(others, dict(ChainMap(*inputs)))
+        waiting = [run for run in runs if self._is_open(run, again)]
+        return _each(self._run, waiting, jobs, self.sandbox.running)
+
+    def grade_all(self, tasks: Iterable[Task], jobs: int = 1) -> Generator[Record]:
         """Grade the runs of a folder again, for example after a change of a grader."""
         chosen = {task.name: task for task in tasks}
-        found = [record for record in records(self.results) if record["task"] in chosen]
+        found = [
+            record
+            for record in records.load(self.results)
+            if record["task"] in chosen and records.has_result(record)
+        ]
 
-        def grade(record: dict[str, Any]) -> dict[str, Any]:
+        def grade(record: Record) -> Record:
             return self.grade(chosen[record["task"]], record)
 
         return _each(grade, found, jobs, self.sandbox.running)
 
-    def run(self, run: Run) -> dict[str, Any]:
-        return self.grade(run.task, self._played(run) or self._record(run))
+    def _allow(self, agent: Agent) -> None:
+        if agent.hosts and not self.may_pay:
+            raise PaidError(f"`{agent.name}` costs money, and nobody allowed it")
 
-    def graded(self, run: Run) -> dict[str, Any] | None:
-        """The record of a run when it was played and graded with what is there today."""
-        record = self._played(run)
-        return record if record and record.get("graded_with") == self._graders(run.task) else None
+    def graded(self, run: Run) -> Record | None:
+        """The record of a run that was played and graded with what is there today."""
+        record = records.read(self.results / run.id)
+        if record is None or not records.has_result(record) or not self._is_played(run, record):
+            return None
+        return record if record.get("graded_with") == self._graders(run.task) else None
 
-    def _played(self, run: Run) -> dict[str, Any] | None:
-        """The record of a run that came to its end. One that broke off is played again, and so is
-        one with other inputs, unless it cost money."""
-        path = self.results / run.id / "run.json"
-        if not path.exists():
-            return None
-        record: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-        if not _ended(record):
-            return None
-        inputs = self._inputs(run)
-        if run.agent.hosts:
-            self._refuse_other_inputs([record], inputs)
-        return record if record["played_with"] == inputs else None
+    def _is_open(self, run: Run, again: bool) -> bool:
+        record = records.read(self.results / run.id)
+        if record is None or records.has_result(record):
+            return self.graded(run) is None
+        return again or not records.is_paid(record)
+
+    def _run(self, run: Run) -> Record:
+        record = records.read(self.results / run.id)
+        if record is None or not records.has_result(record) or not self._is_played(run, record):
+            record = self._play(run)
+        return self.grade(run.task, record) if records.has_result(record) else record
+
+    def _is_played(self, run: Run, record: Record) -> bool:
+        return bool(record["played_with"] == self._inputs(run))
 
     def _refuse_other_inputs(
         self, there: Iterable[dict[str, Any]], inputs: Mapping[str, str]
@@ -305,23 +231,62 @@ class Harness:
             self._digests[path] = identity.digest(path)
         return self._digests[path]
 
-    def _record(self, run: Run) -> dict[str, Any]:
+    def _play(self, run: Run) -> Record:
         """Play a run in a fresh copy and keep what it changed."""
-        folder = _empty(self.results / run.id)
+        self._allow(run.agent)
+        folder = self._room(run)
         template = self.templates / run.condition
+        record = {
+            "run": run.id,
+            "task": run.task.name,
+            "condition": run.condition,
+            "agent": run.agent.name,
+            "repeat": run.repeat,
+            "paid": bool(run.agent.hosts),
+            "played_with": self._inputs(run),
+            "state": records.STARTED,
+        }
         # An agent can find this path. Below the folder of the run it would name the condition.
         place = self.templates.with_name("work")
         place.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=place) as scratch:
+        with tempfile.TemporaryDirectory(dir=place, ignore_cleanup_errors=True) as scratch:
             work = Path(scratch) / "depot"
             shutil.copytree(template, work, symlinks=True)
-            inputs = self._inputs(run)
-            record = self._play(run, work, folder) | {"played_with": inputs}
-            record["removed"] = _keep_change(template, work, folder)
-        _write(folder, record)
+            records.write(folder, record)
+            stopped = None
+            try:
+                record |= self._start(run, work, folder)
+            except StoppedError as error:
+                record["state"] = records.STOPPED
+                stopped = error
+            with (folder / "events.jsonl").open(encoding="utf-8", errors="replace") as lines:
+                record |= events.summarize(lines).as_dict()
+            if not stopped:
+                record["state"] = _state(record)
+            try:
+                record["removed"] = _keep_change(template, work, folder)
+            except Exception:
+                shutil.move(work, folder / "left")
+                record["state"] = records.UNREAD
+                raise
+            finally:
+                records.write(folder, record)
+        if stopped:
+            raise stopped
         return record
 
-    def grade(self, task: Task, record: dict[str, Any]) -> dict[str, Any]:
+    def _room(self, run: Run) -> Path:
+        """An empty folder for a run. A paid run that has it gets another one."""
+        folder = self.results / run.id
+        record = records.read(folder)
+        if record and records.is_paid(record):
+            earlier = self.results / "earlier"
+            earlier.mkdir(exist_ok=True)
+            places = (earlier / f"{run.id}.{number}" for number in count(1))
+            folder.rename(next(place for place in places if not place.exists()))
+        return empty(folder)
+
+    def grade(self, task: Task, record: Record) -> Record:
         """Grade what was kept of a run, and write it into the record of the run."""
         folder = self.results / record["run"]
         template = self.templates / record["condition"]
@@ -336,27 +301,26 @@ class Harness:
                 (final / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(left[name], final / name)
             grader = Grader(self.sandbox, self.templates)
-            grade = grader.grade(task, record["condition"], final, _empty(folder / "grade"))
+            grade = grader.grade(task, record["condition"], final, empty(folder / "grade"))
         record |= {"grade": grade.as_dict(), "graded_with": self._graders(task)}
-        _write(folder, record)
+        records.write(folder, record)
         return record
 
-    def _play(self, run: Run, work: Path, record: Path) -> dict[str, Any]:
-        """Start the agent and tell what it took."""
+    def _start(self, run: Run, work: Path, folder: Path) -> Record:
+        """Start the agent and tell how it ended."""
         agent = run.agent
-        log = record / "events.jsonl"
         command = [run.task.prompt if word == "{prompt}" else word for word in agent.command]
         with ExitStack() as stack:
-            folder = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="depot-")))
-            mounts = {"script": _script(folder, run.task)} if agent.script else {}
+            outside = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="depot-")))
+            mounts = {"script": _script(outside, run.task)} if agent.script else {}
             relay = None
             if agent.hosts:
-                (folder / "relay").mkdir()
-                relay = stack.enter_context(Relay(folder / "relay", agent.hosts))
+                (outside / "relay").mkdir()
+                relay = stack.enter_context(Relay(outside / "relay", agent.hosts))
             outcome = self.sandbox.run(
                 command,
                 work,
-                log,
+                folder / "events.jsonl",
                 limits=self.limits,
                 mounts=mounts,
                 visible={at: Path(path).expanduser() for at, path in agent.visible.items()},
@@ -365,30 +329,29 @@ class Harness:
                 relay=relay.folder if relay else None,
             )
             refused = sorted(set(relay.refused)) if relay else []
-        with log.open(encoding="utf-8", errors="replace") as lines:
-            summary = events.summarize(lines)
         return {
-            "run": run.id,
-            "task": run.task.name,
-            "condition": run.condition,
-            "agent": agent.name,
-            "repeat": run.repeat,
             "status": outcome.status,
             "seconds": outcome.seconds,
             "out_of_time": outcome.out_of_time,
             "out_of_memory": outcome.out_of_memory,
             "refused_hosts": refused,
-            **summary.as_dict(),
         }
 
 
+def _state(record: Record) -> str:
+    """How a run came to its end."""
+    if record["out_of_time"]:
+        return records.OUT_OF_TIME
+    return records.FINISHED if record["finished"] else records.BROKEN
+
+
 def _each[Item](
-    do: Callable[[Item], dict[str, Any]], items: Sequence[Item], jobs: int, running: Running
-) -> Generator[dict[str, Any]]:
+    do: Callable[[Item], Record], items: Sequence[Item], jobs: int, running: Running
+) -> Generator[Record]:
     """The records in the order they are ready. One that fails is told and does not end the rest,
     but in the end it is an error."""
 
-    def unless_stopped(item: Item) -> dict[str, Any]:
+    def unless_stopped(item: Item) -> Record:
         if running.stopped:
             raise StoppedError
         return do(item)
@@ -418,7 +381,7 @@ def _keep_change(before: Path, after: Path, folder: Path) -> list[str]:
     """Keep the changed files and their diff, and tell which files are gone."""
     (folder / "change.diff").write_text(source.diff(before, after), encoding="utf-8")
     left = source.files(after)
-    kept = _empty(folder / "files")
+    kept = empty(folder / "files")
     removed = []
     for name in source.changed(before, after):
         if name in left:
@@ -429,15 +392,6 @@ def _keep_change(before: Path, after: Path, folder: Path) -> list[str]:
     return removed
 
 
-def _ended(record: dict[str, Any]) -> bool:
-    return bool(record["finished"] or record["out_of_time"])
-
-
-def _write(folder: Path, record: dict[str, Any]) -> None:
-    text = json.dumps(record, indent=2, ensure_ascii=False)
-    (folder / "run.json").write_text(f"{text}\n", encoding="utf-8")
-
-
 def _script(folder: Path, task: Task) -> Path:
     """What a scripted agent needs. An agent with a model never gets it."""
     script = folder / "script"
@@ -446,11 +400,3 @@ def _script(folder: Path, task: Task) -> Path:
     for kind in ("right", "wrong"):
         shutil.copy(task.folder / f"{kind}.patch", script)
     return script
-
-
-def records(
-    results: Path, conditions: Collection[str] = overlay.CONDITIONS
-) -> list[dict[str, Any]]:
-    """The records of a folder of results, by the name of the run."""
-    found = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(results.glob("*/run.json"))]
-    return [record for record in found if record["condition"] in conditions]

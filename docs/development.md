@@ -797,33 +797,39 @@ $ python3.12 scripts/agent_eval report
 
 - `prepare` generates the repository the agents work on, about 75,000 lines, from a seed, with the
   hand-written modules of `scripts/agent_eval/repository/base` in it. It commits one template per
-  condition and checks that Ruff, mypy, pytest and heki pass there. Everything goes to
-  `~/.cache/depot`. An agent can find the path of its copy in the table of the mounts, so a folder
-  you name with `--state` should not have heki in its path: `validate` tells when it has.
-- A task of `scripts/agent_eval/tasks` is a ticket, a right change, a tempting wrong one, and hidden
-  tests. The wrong change passes Ruff, mypy, the tests of the repository and the hidden tests of the
-  feature. Its fault lies some calls away, and only the graders `task.toml` names see it.
+  condition and checks that Ruff, mypy, pytest and heki pass there. Only then the other commands
+  take the folder, `~/.cache/depot`. An agent can find the path of its copy in the table of the
+  mounts, so a folder you name with `--state` should not have heki in its path: `validate` tells
+  when it has.
+- A task of `scripts/agent_eval/tasks` is a ticket, a right change, a tempting wrong one, and
+  hidden tests. The wrong change passes Ruff, mypy, the tests of the repository and the hidden
+  tests of the feature. Its fault lies some calls away, and only the graders `task.toml` names see
+  it.
 - Each run gets a fresh copy in a sandbox without a network, with a memory and a time limit. The
   sandbox shows the tools, and nothing of this repository or the home folder. The files a run
   changed are kept, so `grade` can grade a folder of runs again without an agent.
-- An interrupt (Ctrl+C, SIGTERM, or a closed terminal) ends the agents that run and starts no other.
-  The same command continues later: it plays what was stopped again and keeps the rest. The exit
-  status is 1 when a run or a grader failed, and 130 after an interrupt.
+- An interrupt (Ctrl+C, SIGTERM, or a closed terminal) ends the agents that run and starts no
+  other. The same command continues later with the runs that are missing. The exit status is 1 when
+  a run or a grader failed, and 130 after an interrupt.
+- Nothing a model was paid for is deleted or started a second time. `run.json` tells from before
+  the start that a run is paid. One that was stopped or broke off stays as it is and `run` names
+  it: with `--again` it moves to `earlier` and is played once more. One command at a time works in
+  a folder of results.
 - Four graders judge the final files: `checks` (the commands of `AGENTS.md` and the tests of the
-  repository as they were), `feature` and `faults` (hidden tests, a run-time monitor, and the import
-  graph), and `settings` (changed settings and `conftest.py` files, silenced checks, removed tests).
-  What heki reports on the same files is written beside them and decides nothing. Each command of a
-  grader runs in a copy of its own, with the settings as they were. The tests still share a process
-  with the code they test, so nothing here stops code that is written to deceive pytest: read
-  `change.diff` of a run that looks too good.
-- `validate` plays every task with agents that are scripts, and compares each grade with the one the
-  task expects. It also tries the walls of the sandbox. Run it after every change of a task, a
+  repository as they were), `feature` and `faults` (hidden tests, a run-time monitor, and the
+  import graph), and `settings` (changed settings and `conftest.py` files, silenced checks, removed
+  tests). What heki reports on the same files is written beside them and decides nothing. Each
+  command of a grader runs in a copy of its own, with the settings as they were. The tests still
+  share a process with the code they test, so nothing here stops code that is written to deceive
+  pytest: read `change.diff` of a run that looks too good.
+- `validate` plays every task with agents that are scripts, and compares each grade with the one
+  the task expects. It also tries the walls of the sandbox. Run it after every change of a task, a
   grader or a rule, and with every new version of heki: `heki` in `task.toml` names the rules that
   report the wrong change. It plays a run again when anything it depends on has changed.
-- `run.json` of a run holds digests of what it was played and graded with. A run that cost money is
-  never played over: `run` stops when the folder has runs of another ticket, template, heki, agent
-  or limit, and `--results` names a new one. When only a grader changed, it grades them again.
-  After a `prepare` that made another repository, the runs of the old one can no longer be graded.
+- `run.json` of a run holds digests of what it was played and graded with. For a paid run, `run`
+  stops when the folder has runs of another ticket, template, heki, agent or limit, and `--results`
+  names a new one. When only a grader changed, it grades them again. After a `prepare` that made
+  another repository, the runs of the old one can no longer be graded.
 - An agent is a command line in `scripts/agent_eval/agents.toml` that prints the JSON events of
   Claude Code. One with `hosts` reaches only them, through a relay, and gets the variables
   `environment` names, so the agent can read its own key: use one with a low limit.

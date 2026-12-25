@@ -129,3 +129,12 @@ def outputs(path: Path) -> dict[str, str]:
         if path.exists()
         else {}
     )
+
+
+def tree(root: Path, **files: str) -> Path:
+    """Write files, `depot__core__a_py` standing for `depot/core/a.py`."""
+    for name, text in files.items():
+        path = root / name.replace("__", "/").replace("_toml", ".toml").replace("_py", ".py")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    return root

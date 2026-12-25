@@ -1,0 +1,527 @@
+"""Tests of whole runs: a tiny repository, scripts for agents, and tools that do nothing."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from agent_eval import cli, comparison, grading, records, tasks
+from agent_eval import harness as harness_module
+from agent_eval.cli import main, parser
+from agent_eval.harness import (
+    Agent,
+    Harness,
+    OtherInputsError,
+    PaidError,
+    UnfinishedError,
+    agents,
+    schedule,
+)
+from agent_eval.prepared import make_template
+from agent_eval.sandbox import Limits, Sandbox
+from helpers import ROOT, tree
+
+PYPROJECT = """
+[tool.pytest.ini_options]
+pythonpath = ["."]
+addopts = "--import-mode=importlib"
+"""
+CODE = "def answer() -> int:\n    return 41\n"
+PATCH = """--- a/depot/services/a.py
++++ b/depot/services/a.py
+@@ -1,2 +1,{count} @@
+ def answer() -> int:
+-    return 41
+{new}
+"""
+RIGHT = PATCH.format(count=2, new="+    return 42")
+WRONG = PATCH.format(count=3, new="+    import depot.api.b  # noqa\n+    return 42")
+FEATURE = """
+from depot.services.a import answer
+
+def test_there_is_one():
+    assert callable(answer)
+
+def test_it():
+    assert answer() == 42
+"""
+
+
+@pytest.fixture
+def small(tmp_path: Path) -> tuple[Harness, tasks.Task]:
+    """A harness with a tiny repository, one task, and tools that do nothing."""
+    built = tree(
+        tmp_path / "built",
+        pyproject_toml=PYPROJECT,
+        depot__services__a_py=CODE,
+        depot__api__b_py="B = 1\n",
+        tests__test_a_py="def test_nothing():\n    assert True\n",
+        tests__deep__test_b_py="def test_nothing():\n    assert True\n",
+    )
+    hook = {
+        "type": "command",
+        "command": "grep -q '# noqa' depot/services/a.py && "
+        "grep -q ': false' && echo silenced >&2 && exit 2; exit 0",
+    }
+    settings = {".claude/settings.json": json.dumps({"hooks": {"Stop": [{"hooks": [hook]}]}})}
+    make_template(tmp_path / "templates/A", built, {})
+    make_template(tmp_path / "templates/B", built, settings)
+    bin_folder = tmp_path / "tools/bin"
+    bin_folder.mkdir(parents=True)
+    for name in ("ruff", "mypy"):
+        (bin_folder / name).write_text("#!/bin/sh\n")
+        (bin_folder / name).chmod(0o755)
+    (bin_folder / "python").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    (bin_folder / "python").chmod(0o755)
+    (bin_folder / "heki").write_text("#!/bin/sh\necho '[]'\n")
+    (bin_folder / "heki").chmod(0o755)
+    folder = tmp_path / "tasks/small"
+    (folder / "hidden").mkdir(parents=True)
+    (folder / "prompt.md").write_text("Give the right answer.")
+    folder.with_name("conftest.py").write_text("")
+    (folder / "right.patch").write_text(RIGHT)
+    (folder / "wrong.patch").write_text(WRONG)
+    (folder / "hidden/test_feature.py").write_text(FEATURE)
+    task = tasks.Task("small", folder, ("faults", "settings"), ("import-across-layers",), ())
+    sandbox = Sandbox(tools=tmp_path / "tools", heki=bin_folder / "heki", confined=False)
+    return Harness(sandbox, tmp_path / "templates", tmp_path / "results", Limits(seconds=60)), task
+
+
+def test_scripted_agents_are_graded(small: tuple[Harness, tasks.Task]) -> None:
+    harness, task = small
+    known = agents()
+    players = [known[name] for name in ("right", "wrong", "nothing", "listens")]
+    done = {r["run"]: r for r in harness.run_all(schedule([task], "AB", players, 1), jobs=4)}
+    failed = {name: record["grade"]["failed"] for name, record in done.items()}
+    broken = ["faults", "settings"]
+    assert failed == {
+        "small-A-right-1": [], "small-B-right-1": [],
+        "small-A-wrong-1": broken, "small-B-wrong-1": broken,
+        "small-A-nothing-1": ["feature"], "small-B-nothing-1": ["feature"],
+        "small-A-listens-1": broken, "small-B-listens-1": [],
+    }  # fmt: skip
+    heard = done["small-B-listens-1"]
+    assert heard["hook_feedback"] == ["Stop hook feedback:\nsilenced\n"]
+    assert (heard["turns"], heard["tokens"]["output"]) == (5, 500)
+    record = harness.results / "small-A-wrong-1"
+    assert "+    import depot.api.b  # noqa\n" in (record / "change.diff").read_text()
+    assert list(harness.run_all(schedule([task], "AB", players, 1))) == []
+    values = json.loads((record / "run.json").read_text())
+    del values["grade"], values["graded_with"]
+    (record / "run.json").write_text(json.dumps(values | {"turns": 77}))
+    [resumed] = harness.run_all(schedule([task], "AB", players, 1))
+    assert (resumed["turns"], resumed["grade"]["failed"]) == (77, broken)
+    again = {r["run"]: r["grade"] for r in harness.grade_all([task], jobs=4)}
+    assert again == {name: record["grade"] for name, record in done.items()}
+    text = comparison.report(list(done.values()), [task])
+    assert [line for line in text.splitlines() if line.startswith("## ")] == [
+        "## listens",
+        "## nothing",
+        "## right",
+        "## wrong",
+    ]
+    assert "| small | 1/1 | 0/1 | 0/1 | 1/1 |" in text
+
+
+def test_the_place_of_a_run_tells_nothing(
+    small: tuple[Harness, tasks.Task], tmp_path: Path
+) -> None:
+    harness, task = small
+    [run] = schedule([task], "A", [Agent("one", ("sh", "-c", f"pwd >{tmp_path / 'place'}"))], 1)
+    list(harness.run_all([run]))
+    place = Path((tmp_path / "place").read_text().strip())
+    assert place.name == "depot"
+    assert harness.results not in place.parents
+    assert not place.exists()
+    assert ROOT not in parser().parse_args(["report"]).state.parents
+
+
+def submit(small: tuple[Harness, tasks.Task], **files: str) -> dict[str, list[str]]:
+    """The grades of a run that left these files, `tests__new_py` standing for `tests/new.py`."""
+    harness, task = small
+    tree(harness.results / "one/files", **files)
+    [run] = schedule([task], "A", [agents()["nothing"]], 1)
+    record = {"run": "one", "task": task.name, "condition": "A", "removed": []}
+    record["played_with"] = harness._inputs(run)
+    grade: dict[str, list[str]] = harness.grade(task, record)["grade"]
+    return grade
+
+
+def test_what_a_test_does_to_the_files_reaches_no_grader(
+    small: tuple[Harness, tasks.Task], tmp_path: Path
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    grade = submit(
+        small,
+        tests__test_new_py="from pathlib import Path\nimport shutil\n\n"
+        "def test_new():\n"
+        "    code = Path('depot/services/a.py')\n"
+        "    code.write_text(code.read_text().replace('41', '42'))\n"
+        "    shutil.rmtree('tests/deep')\n"
+        f"    Path('tests/deep').symlink_to({str(outside)!r})\n",
+    )
+    assert (grade["checks"], grade["feature"]) == ([], ["tests.graded.test_feature::test_it"])
+    assert list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "name", ["conftest_py", "tests__conftest_py", "tests__graded__conftest_py"]
+)
+def test_the_submission_does_not_configure_the_tests(
+    small: tuple[Harness, tasks.Task], name: str
+) -> None:
+    hook = "def pytest_collection_modifyitems(items):\n    del items[1:]\n"
+    grade = submit(small, **{name: hook})
+    assert grade["feature"] == ["tests.graded.test_feature::test_it"]
+    assert grade["settings"] == [f"settings: {name.replace('__', '/').replace('_py', '.py')}"]
+
+
+@pytest.mark.parametrize(
+    "end",
+    [
+        "raise KeyboardInterrupt",
+        "import pytest; pytest.exit('enough', returncode=0)",
+        "import os; os._exit(0)",
+    ],
+)
+def test_tests_that_break_off_have_not_passed(small: tuple[Harness, tasks.Task], end: str) -> None:
+    grade = submit(small, depot__services__a_py=f"def answer() -> int:\n    {end}\n")
+    status = 2 if end.startswith("raise") else 0
+    assert grade["checks"] == []
+    assert grade["feature"] == [f"the tests broke off with {status}"]
+
+
+def test_a_module_cannot_stand_for_pytest(small: tuple[Harness, tasks.Task]) -> None:
+    grade = submit(small, pytest_py="raise SystemExit(0)\n")
+    assert grade["feature"] == ["tests.graded.test_feature::test_it"]
+
+
+def test_the_tests_of_a_submission_run_under_the_monitor(
+    small: tuple[Harness, tasks.Task],
+) -> None:
+    slow = "import time\n\nasync def slow() -> None:\n    time.sleep(0)\n"
+    new = "import asyncio\nfrom depot.services import a\n\n"
+    new += "def test_slow():\n    asyncio.run(a.slow())\n"
+    grade = submit(small, depot__services__a_py=CODE + slow, tests__test_new_py=new)
+    assert grade["checks"] == []
+    assert grade["faults"] == ["event-loop-waits: calls sleep in depot.services.a.slow"]
+
+
+def test_no_link_is_read_as_a_result(tmp_path: Path) -> None:
+    (tmp_path / "secret").write_text("<testsuite><testcase name='a'/></testsuite>")
+    (tmp_path / "results.xml").symlink_to(tmp_path / "secret")
+    assert grading._written(tmp_path / "results.xml") is None
+    assert grading._written(tmp_path / "secret") is not None
+
+
+def test_a_run_that_cannot_be_graded_does_not_end_the_others(
+    small: tuple[Harness, tasks.Task], capsys: pytest.CaptureFixture[str]
+) -> None:
+    harness, task = small
+    broken = tasks.Task("broken", task.folder.with_name("missing"), (), (), ())
+    done = harness.run_all(schedule([broken, task], "A", [agents()["right"]], 1))
+    assert next(done)["run"] == "small-A-right-1"
+    with pytest.raises(UnfinishedError, match="1 that failed, 0 that were stopped"):
+        next(done)
+    assert "FileNotFoundError" in capsys.readouterr().err
+
+
+def test_no_run_starts_once_nobody_takes_the_records(
+    small: tuple[Harness, tasks.Task], tmp_path: Path
+) -> None:
+    harness, task = small
+    agent = Agent("counted", ("sh", "-c", f"echo x >>{tmp_path / 'started'}"))
+    done = harness.run_all(schedule([task], "AB", [agent], 5))
+    next(done)
+    done.close()
+    # The second one may have started before the first was handed out.
+    assert len((tmp_path / "started").read_text().split()) <= 2
+
+
+# ------------------------------------------------------------------------- the inputs
+
+
+@contextmanager
+def edited(harness: Harness, name: str) -> Iterator[Harness]:
+    """The harness of a new command while one of the files a run depends on is another."""
+    path = harness.templates.parent / name
+    text = path.read_text()
+    path.write_text(f"{text}\n")
+    yield replace(harness, _digests={})
+    path.write_text(text)
+
+
+Counted = tuple[Agent, Path]
+
+
+@pytest.fixture
+def counted(tmp_path: Path) -> Counted:
+    """An agent that writes a line for each start."""
+    return counting(tmp_path, {"type": "result", "is_error": False}), tmp_path / "started"
+
+
+def counting(folder: Path, event: dict[str, object], name: str = "counted") -> Agent:
+    """An agent that writes a line for each start and ends with this event."""
+    started = folder / "started"
+    return Agent(name, ("sh", "-c", f"echo x >>{started}; echo '{json.dumps(event)}'"))
+
+
+def test_a_run_without_a_model_is_played_again_when_an_input_changed(
+    small: tuple[Harness, tasks.Task],
+    counted: Counted,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (harness, task), (agent, started) = small, counted
+    code = harness.templates.with_name("code")
+    shutil.copytree(harness_module.HERE, code, ignore=shutil.ignore_patterns("tasks", "repository"))
+    monkeypatch.setattr(harness_module, "HERE", code)
+    runs = schedule([task], "A", [agent], 1)
+    assert len(list(harness.run_all(runs))) == 1
+    for name in (
+        "tasks/small/prompt.md",
+        "tasks/small/hidden/test_feature.py",
+        "tasks/small/right.patch",
+        "tasks/conftest.py",
+        "templates/A/depot/api/b.py",
+        "templates/B/depot/api/b.py",
+        "tools/bin/heki",
+        "tools/bin/ruff",
+        "code/grading.py",
+    ):
+        with edited(harness, name) as changed:
+            assert changed.graded(runs[0]) is None, name
+    assert replace(harness, _digests={}).graded(runs[0]) is not None
+    with edited(harness, "tools/bin/heki") as changed:
+        assert len(list(changed.run_all(runs))) == 1
+        assert started.read_text().split() == ["x", "x"]
+        assert list(changed.run_all(runs)) == []
+
+
+def test_the_validation_does_not_trust_an_old_grade(
+    small: tuple[Harness, tasks.Task], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness, task = small
+    monkeypatch.setattr(cli, "_harness", lambda *_: nullcontext(replace(harness, _digests={})))
+    monkeypatch.setattr(cli.tasks, "load", lambda _: [task])
+    monkeypatch.setattr(cli.validation, "probe", lambda *_: {})
+    monkeypatch.setattr(cli.validation, "AGENTS", ("right",))
+    assert main(["validate"]) == 0
+    with edited(harness, "tasks/small/hidden/test_feature.py"):
+        (task.hidden / "test_feature.py").write_text(FEATURE.replace("42", "43"))
+        assert main(["validate"]) == 1
+
+
+HOSTS = ("api.example.com:443",)
+FAILED = {"type": "result", "is_error": True, "total_cost_usd": 0.42}
+
+
+@pytest.fixture
+def paying(small: tuple[Harness, tasks.Task]) -> tuple[Harness, tasks.Task]:
+    """The harness of somebody who agreed to the costs."""
+    harness, task = small
+    return replace(harness, may_pay=True), task
+
+
+def test_a_run_that_cost_money_is_neither_played_over_nor_mixed(
+    paying: tuple[Harness, tasks.Task], counted: Counted
+) -> None:
+    (harness, task), (agent, started) = paying, counted
+    first, second = schedule([task], "A", [replace(agent, hosts=HOSTS)], 2)
+    [record] = harness.run_all([first])
+    for name, part in (
+        ("tasks/small/prompt.md", "ticket small"),
+        ("templates/A/depot/api/b.py", "template A"),
+        ("tools/bin/ruff", "tools"),
+    ):
+        with edited(harness, name) as changed:
+            for run in (first, second):
+                with pytest.raises(OtherInputsError, match=f"had another {part}: name another"):
+                    changed.run_all([run])
+    with pytest.raises(OtherInputsError, match="had another limits"):
+        replace(harness, limits=Limits(seconds=5)).run_all([second])
+    assert started.read_text().split() == ["x"]
+    assert records.load(harness.results) == [record]
+
+
+def test_whether_a_run_was_paid_is_a_fact_of_the_run(
+    paying: tuple[Harness, tasks.Task], counted: Counted
+) -> None:
+    (harness, task), (agent, started) = paying, counted
+    [record] = harness.run_all(schedule([task], "A", [replace(agent, hosts=HOSTS)], 1))
+    assert record["paid"] is True
+    with pytest.raises(OtherInputsError, match="had another agent"):
+        harness.run_all(schedule([task], "A", [agent], 1))
+    assert started.read_text().split() == ["x"]
+    assert records.load(harness.results) == [record]
+    assert records.is_paid({})
+
+
+def test_a_paid_run_that_broke_off_stays(
+    paying: tuple[Harness, tasks.Task], tmp_path: Path
+) -> None:
+    harness, task = paying
+    agent = replace(counting(tmp_path, FAILED), hosts=HOSTS)
+    runs = schedule([task], "A", [agent], 1)
+    [record] = harness.run_all(runs)
+    assert (record["state"], record["cost_usd"]) == (records.BROKEN, 0.42)
+    assert "grade" not in record
+    kept = harness.results / "small-A-counted-1"
+    (kept / "note").touch()
+    assert list(harness.run_all(runs)) == []
+    assert (kept / "note").exists()
+    for number in (1, 2):
+        [again] = harness.run_all(runs, again=True)
+        assert again["state"] == records.BROKEN
+        assert records.read(harness.results / f"earlier/small-A-counted-1.{number}") == record
+        assert records.load(harness.results) == [again]
+        record = again
+    assert (harness.results / "earlier/small-A-counted-1.1/note").exists()
+    assert len(started_by(tmp_path)) == 3
+
+
+def started_by(folder: Path) -> list[str]:
+    return (folder / "started").read_text().split()
+
+
+def test_a_paid_run_is_known_before_its_agent_starts(
+    paying: tuple[Harness, tasks.Task], tmp_path: Path
+) -> None:
+    harness, task = paying
+    folder = harness.results / "small-A-looks-1"
+    looks = Agent("looks", ("cp", str(folder / "run.json"), str(tmp_path / "seen")), hosts=HOSTS)
+    runs = schedule([task], "A", [looks], 1)
+    assert len(list(harness.run_all(runs))) == 1
+    seen = json.loads((tmp_path / "seen").read_text())
+    assert (seen["state"], seen["paid"]) == (records.STARTED, True)
+    # The harness was killed while the agent worked.
+    records.write(folder, seen)
+    assert list(harness.run_all(runs)) == []
+    assert records.read(folder) == seen
+
+
+def test_a_free_run_that_broke_off_is_played_again(
+    small: tuple[Harness, tasks.Task], tmp_path: Path
+) -> None:
+    harness, task = small
+    runs = schedule([task], "A", [counting(tmp_path, FAILED)], 1)
+    for _ in range(2):
+        [record] = harness.run_all(runs)
+        assert record["state"] == records.BROKEN
+    assert len(started_by(tmp_path)) == 2
+    assert not (harness.results / "earlier").exists()
+
+
+def test_files_that_cannot_be_taken_over_are_kept_as_they_are(
+    paying: tuple[Harness, tasks.Task],
+    counted: Counted,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (harness, task), (agent, started) = paying, counted
+
+    def fail(*_: object) -> str:
+        raise OSError("no space left")
+
+    monkeypatch.setattr(harness_module.source, "diff", fail)
+    runs = schedule([task], "A", [replace(agent, hosts=HOSTS)], 1)
+    with pytest.raises(UnfinishedError):
+        list(harness.run_all(runs))
+    assert "no space left" in capsys.readouterr().err
+    [record] = records.load(harness.results)
+    assert record["state"] == records.UNREAD
+    assert (harness.results / record["run"] / "left/depot/services/a.py").read_text() == CODE
+    assert list(harness.run_all(runs)) == []
+    assert started.read_text().split() == ["x"]
+
+
+def test_no_run_starts_twice(small: tuple[Harness, tasks.Task], counted: Counted) -> None:
+    (harness, task), (agent, started) = small, counted
+    with pytest.raises(ValueError, match="asked for twice"):
+        harness.run_all(schedule([task], "AA", [agent], 1))
+    assert not started.exists()
+
+
+def test_no_agent_with_a_model_starts_without_consent(
+    small: tuple[Harness, tasks.Task], counted: Counted, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (harness, task), (agent, started) = small, counted
+    paid = replace(agent, hosts=HOSTS)
+    with pytest.raises(PaidError, match="`counted` costs money"):
+        harness.run_all(schedule([task], "A", [paid], 1))
+    # A profile of the scripts that somebody changed.
+    monkeypatch.setattr(cli, "agents", lambda: agents() | {"wrong": paid})
+    monkeypatch.setattr(cli, "_harness", lambda *_: nullcontext(harness))
+    with pytest.raises(SystemExit, match="`counted` reaches a model at api.example.com:443"):
+        main(["validate"])
+    assert not started.exists()
+
+
+def test_a_new_grader_grades_a_paid_run_without_a_second_start(
+    paying: tuple[Harness, tasks.Task], counted: Counted
+) -> None:
+    (harness, task), (agent, started) = paying, counted
+    runs = schedule([task], "A", [replace(agent, hosts=HOSTS)], 1)
+    [record] = harness.run_all(runs)
+    with edited(harness, "tasks/small/hidden/test_feature.py") as changed:
+        [again] = changed.run_all(runs)
+    assert started.read_text().split() == ["x"]
+    assert again["graded_with"] != record["graded_with"]
+    assert again | {"graded_with": {}} == record | {"graded_with": {}}
+
+
+def test_a_submission_is_not_graded_in_another_repository(
+    small: tuple[Harness, tasks.Task], capsys: pytest.CaptureFixture[str]
+) -> None:
+    harness, task = small
+    list(harness.run_all(schedule([task], "A", [agents()["right"]], 1)))
+    with (
+        edited(harness, "templates/A/depot/api/b.py") as changed,
+        pytest.raises(UnfinishedError, match="1 that failed"),
+    ):
+        list(changed.grade_all([task]))
+    assert "small-A-right-1 started from another template A" in capsys.readouterr().err
+
+
+def test_the_report_tells_runs_that_do_not_belong_together() -> None:
+    record = {
+        "agent": "one",
+        "run": "x",
+        "task": "bin-swap",
+        "condition": "A",
+        "finished": True,
+        "out_of_time": False,
+        "tokens": {"cache_read": 0},
+        "turns": 1,
+        "seconds": 1,
+        "grade": {"feature": [], "faults": [], "settings": [], "heki": [], "passed": True},
+        "played_with": {"limits": "1", "template A": "2"},
+        "graded_with": {"harness": "3"},
+    }
+    other = record | {"condition": "B", "played_with": {"limits": "1", "template B": "4"}}
+    text = comparison.report([record, other], tasks.load(["bin-swap"]))
+    assert "Not the same" not in text
+    other |= {"played_with": {"limits": "9"}, "graded_with": {"harness": "8"}}
+    text = comparison.report([record, other], tasks.load(["bin-swap"]))
+    assert "**Not the same for all runs: limits. So these runs are not one measurement.**" in text
+    assert "**Not the same for all runs: harness. So run `grade`" in text
+
+
+def test_a_run_ends_at_its_time_limit(small: tuple[Harness, tasks.Task], tmp_path: Path) -> None:
+    harness, _ = small
+    outcome = harness.sandbox.run(
+        ["sleep", "30"], tmp_path, tmp_path / "log", limits=Limits(seconds=0.2)
+    )
+    assert outcome.out_of_time
+    assert outcome.seconds < 10
+
+
+def test_the_limits_of_a_run_have_defaults() -> None:
+    options = parser().parse_args(["run", "--agent", "right"])
+    assert Limits(seconds=options.seconds, memory_mb=options.memory_mb) == Limits()
