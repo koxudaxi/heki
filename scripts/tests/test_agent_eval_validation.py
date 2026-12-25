@@ -1,0 +1,114 @@
+"""Tests of what the validation expects of each scripted agent, and of the commands that read it."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from agent_eval import tasks, validation
+from agent_eval.cli import main
+
+TASK = tasks.Task(
+    "trap", Path(), ("faults", "settings"), ("test_faults", "service-commits"), ("EFF201",)
+)
+SILENT = tasks.Task("silent", Path(), ("faults",), ("test_faults",), ())
+FAULTS = ["service-commits: a commit in x", "test_faults: y"]
+
+
+def record(agent: str, condition: str = "A", **changes: Any) -> dict[str, Any]:
+    """What a run of a scripted agent on `TASK` leaves when all is well."""
+    wrong = agent in ("wrong", "settings") or (agent == "listens" and condition == "A")
+    grade = {
+        "failed": ["faults", "settings"] if wrong else ["feature"] if agent == "nothing" else [],
+        "feature": ["z"] if agent == "nothing" else [],
+        "faults": FAULTS if wrong else [],
+        "settings": ["silenced: # noqa"] if wrong else [],
+        "heki": ["EFF201"] if wrong else [],
+    }
+    told = condition == "B" and agent in ("wrong", "settings", "listens")
+    return {
+        "run": f"trap-{condition}-{agent}-1",
+        "task": "trap",
+        "condition": condition,
+        "agent": agent,
+        "status": 0,
+        "seconds": 2.5,
+        "turns": 3,
+        "tokens": {"input": 1, "cache_write": 2, "cache_read": 3, "output": 4},
+        "finished": True,
+        "out_of_time": False,
+        "hook_feedback": ["fix it"] if told else [],
+        "grade": grade | {"passed": not grade["failed"]} | changes.pop("grade", {}),
+    } | changes
+
+
+@pytest.mark.parametrize("condition", ["A", "B"])
+@pytest.mark.parametrize("agent", validation.AGENTS)
+def test_the_expected_grades_are_no_problem(agent: str, condition: str) -> None:
+    assert validation.problems(record(agent, condition), TASK) == []
+
+
+@pytest.mark.parametrize(
+    ("run", "found"),
+    [
+        (record("right", grade={"failed": ["checks"]}), "failed ('checks',), not ()"),
+        (record("right", grade={"heki": ["EFF101"]}), "heki reports ['EFF101'] without a fault"),
+        (record("right", hook_feedback=["no"]), "the Stop hook spoke"),
+        (record("wrong", "B", hook_feedback=[]), "the Stop hook was silent"),
+        (record("wrong", grade={"failed": []}), "failed (), not ('faults', 'settings')"),
+        (
+            record("wrong", grade={"faults": FAULTS[:1]}),
+            "faults ['service-commits'], not ['service-commits', 'test_faults']",
+        ),
+        (record("wrong", grade={"heki": []}), "heki reports [], not ['EFF201']"),
+        (record("nothing", grade={"failed": []}), "failed (), not ('feature',)"),
+        (record("nothing", status=1), "the agent ended with 1"),
+    ],
+)
+def test_every_other_grade_is_told(run: dict[str, Any], found: str) -> None:
+    assert validation.problems(run, TASK) == [found]
+
+
+def test_where_heki_is_silent_the_hook_is_too() -> None:
+    grade = {"failed": ["faults"], "faults": FAULTS[1:], "heki": []}
+    for agent in ("wrong", "listens"):
+        run = record(agent, "B", hook_feedback=[], grade=grade)
+        assert validation.problems(run, SILENT) == []
+
+
+def test_the_table_has_a_line_for_each_agent() -> None:
+    lines = validation.table([record("wrong"), record("right", "B")], [TASK]).splitlines()
+    assert len(lines) == 2 + len(validation.AGENTS)
+    assert "| trap | wrong | faults, settings |  |" in lines
+    assert "| trap | right |  | passes |" in lines
+
+
+def test_a_report_of_a_folder(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    command = ["--state", str(tmp_path), "report"]
+    assert main(command) == 1
+    assert "no graded runs" in capsys.readouterr().err
+    for name in ("bin-swap", "best-offers"):
+        for condition, agent in (("A", "wrong"), ("B", "right")):
+            run = record(agent, condition) | {"task": name, "run": f"{name}-{condition}"}
+            folder = tmp_path / "results/runs" / run["run"]
+            folder.mkdir(parents=True)
+            (folder / "run.json").write_text(json.dumps(run))
+    ungraded = record("right") | {"run": "later"}
+    del ungraded["grade"]
+    (tmp_path / "results/runs/later").mkdir()
+    (tmp_path / "results/runs/later/run.json").write_text(json.dumps(ungraded))
+    assert main(command) == 0
+    text = capsys.readouterr().out
+    assert text.startswith("4 runs, 0 left out")
+    assert "| working code with a fault | all tasks with a trap | 2/2 | 0/2 | +100%" in text
+    assert "| bin-swap | 1/1 | 0/1 | 0/1 | 1/1 |" in text
+    assert "| tokens without cache reads | 7 | 7 | 1.00 (1.00 to 1.00) |" in text
+    assert text.endswith("Runs where only one of the two found something: none\n")
+
+
+def test_nothing_starts_before_it_is_prepared(tmp_path: Path) -> None:
+    for command in (["validate"], ["grade"], ["run", "--agent", "right"]):
+        with pytest.raises(SystemExit, match="run `prepare` first"):
+            main(["--state", str(tmp_path), *command])
