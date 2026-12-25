@@ -1468,6 +1468,17 @@ FAMILIES = {
 }
 
 
+def write_files(root, files):
+    """Writes `files` (path below `root` to text)."""
+    import os
+
+    for path, text in files.items():
+        full = os.path.join(root, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w", encoding="utf-8") as f:
+            f.write(text)
+
+
 class Project:
     def __init__(self, seed, files, entries, families):
         self.seed = seed
@@ -1478,11 +1489,7 @@ class Project:
     def write(self, root):
         import os
 
-        for path, text in self.files.items():
-            full = os.path.join(root, path)
-            os.makedirs(os.path.dirname(full), exist_ok=True)
-            with open(full, "w", encoding="utf-8") as f:
-                f.write(text)
+        write_files(root, self.files)
         meta = {"seed": self.seed, "entries": self.entries, "families": self.families}
         if getattr(self, "premise", None):
             meta["premise"] = self.premise

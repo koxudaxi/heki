@@ -1,4 +1,4 @@
-"""Checks a program of an import rule (`IMP102`, `IMP104`, `IMP201`) from `premise_generator.py`.
+"""Checks a program of an import rule (`IMP102`, `IMP104`, `IMP201`, `IMP302`) from `premise_generator.py`.
 
 The claims are the reports heki gives with no premise open (`heki dump-open-premises`): the
 reports of the exact tier, also while the rule's tier is capped at heuristic (`claims_of`). Each is checked by
@@ -12,9 +12,13 @@ the import it is about, in a fresh interpreter (`python -I`):
 - `IMP104`: the project's wheel is built with its own build backend (`uv build`, or `pip wheel`
   without `uv`) and unpacked into a directory alone on `sys.path`. Importing the reported module
   from there has to raise `ModuleNotFoundError` for the development module at the reported
-  import (`checkers.check_imp104`).
+  import (`checkers.check_missing_module`).
 - `IMP201`: importing the reported module has to load the module the contract forbids
   (`checkers.check_imp201`).
+- `IMP302`: the wheel is built and unpacked as for `IMP104`, and stand-ins for the distributions
+  the project's dependencies install lie beside it. Importing the module the report names has to
+  raise `ModuleNotFoundError` for the extra's module at the reported import
+  (`checkers.check_missing_module`).
 
 The program's own entry is run too: whether it fails as the program was built (`fails_at`) is
 counted per premise, so a stripped premise whose program still fails shows in the summary.
@@ -31,6 +35,7 @@ import zipfile
 
 import checkers
 import driver
+import generator
 
 # Run in a fresh interpreter with a JSON list `[paths, module, base]`: imports `module` with
 # `paths` first on `sys.path` and prints the outcome: the error, its message, the module a
@@ -152,7 +157,12 @@ def _claim(rule, report, spec):
         return claim
     installed = report["path"].removeprefix(spec["source_root"] + "/") if spec["source_root"] else report["path"]
     module = installed.removesuffix(".py").replace("/", ".").removesuffix(".__init__")
-    claim.update(target=report["target"], module=module, at=[installed, report["line"]], modules=[module])
+    target = report["target"]
+    if rule == "IMP302":
+        # The target of the report is the distribution.
+        target = report["message"].split(" imports `", 1)[1].split("`")[0]
+        module = report["message"].split("`import ", 1)[1].split("`")[0]
+    claim.update(target=target, module=module, at=[installed, report["line"]], modules=[module])
     return claim
 
 
@@ -165,7 +175,7 @@ def named_entries(message):
 
 class Runner:
     """The program, made ready to run in `tmp`: the project copied with its `.pyx` files built
-    (`IMP102`), or the wheel the project builds unpacked (`IMP104`). `base` is None when the
+    (`IMP102`), or the wheel the project builds unpacked with its stand-ins (`IMP104`, `IMP302`). `base` is None when the
     project builds no distribution."""
 
     def __init__(self, root, tools, spec, tmp):
@@ -183,6 +193,7 @@ class Runner:
             self.base = os.path.join(tmp, "site")
             self.paths = [self.base]
             self._install(copy, os.path.join(tmp, "dist"))
+            generator.write_files(self.base, spec["installs"])
         else:
             self.base = None
 

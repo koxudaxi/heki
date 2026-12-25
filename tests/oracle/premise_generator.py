@@ -1355,24 +1355,26 @@ def eff116(sc, strip):
 
 
 # ---------------------------------------------------------------------------------------------
-# IMP102, IMP104 and IMP201: whole projects, run by an import in a fresh interpreter (`import_runs.py`)
+# IMP102, IMP104, IMP201 and IMP302: whole projects, run by an import in a fresh interpreter (`import_runs.py`)
 # ---------------------------------------------------------------------------------------------
 class ImportProgram:
     """The files of a program of an import rule and the run that shows its claim. The run
     imports `entry` in a fresh interpreter: with `roots` (directories of the project) first on
     `sys.path`, or, with `roots` None, from the wheel the project builds (which installs the
-    files below the source root `source_root`), or not at all when the project builds no
+    files below the source root `source_root`) with the files `installs` beside it, stand-ins for
+    the distributions installed with it, or not at all when the project builds no
     distribution. `fails_at` is where that import raises as the program is built (`[path,
     line]`, the path relative to the project or to the installed files), None when it
     completes."""
 
-    def __init__(self, files, entry, roots=None, fails_at=None, source_root="", builds=False):
+    def __init__(self, files, entry, roots=None, fails_at=None, source_root="", builds=False, installs=None):
         self.files = files
         self.entry = entry
         self.roots = roots
         self.fails_at = fails_at
         self.source_root = source_root
         self.builds = builds
+        self.installs = installs or {}
 
     def run(self):
         prefix = f"{self.source_root}/" if self.source_root else ""
@@ -1389,6 +1391,7 @@ class ImportProgram:
             "fails_at": self.fails_at,
             "source_root": self.source_root,
             "builds": self.builds,
+            "installs": self.installs,
             "project_modules": modules,
         }
 
@@ -1791,10 +1794,156 @@ def imp201(rng, strip):
     return ImportProgram(files, "app.core.models", roots=[""], fails_at=None)
 
 
-IMPORT_BUILDERS = {"IMP102": imp102, "IMP104": imp104, "IMP201": imp201}
+# The ways `imp302` strips each premise of its claim. Importing the package completes: nothing it
+# loads imports the module, a handler takes the failure, or an installed distribution provides it.
+IMP302_WAYS = {
+    "Base module": ["unloaded", "plugin", "command"],
+    "Load chain": ["function", "branch", "type-checking"],
+    "Unhandled failure": ["module-not-found", "import-error", "suppress"],
+    "Distribution": ["mapped", "unknown"],
+    "No copy": ["vendored"],
+    "Known dependencies": ["dynamic"],
+    "Not installed otherwise": [
+        "dependency",
+        "transitive",
+        "dependency-extra",
+        "own-extra",
+        "marker",
+        "second-version",
+        "no-lock",
+        "stale-lock",
+        "other-build",
+    ],
+}
+
+# The distributions of the extra `more`, with the module each provides.
+IMP302_EXTRAS = [("redis", "redis"), ("PyYAML", "yaml"), ("ruamel.yaml", "ruamel.yaml")]
+
+
+def _uv_lock(required, read, packages):
+    """The `uv.lock` of the project `app`: its dependencies as resolved (`required`) and as uv
+    read them (`read`), and its other packages, each a name and the lines of its entry."""
+    entries = [
+        ["version = 1", "revision = 3", 'requires-python = ">=3.12"'],
+        ["[[package]]", 'name = "app"', 'version = "0"', 'source = { editable = "." }', f"dependencies = [{required}]"],
+        ["[package.metadata]", f"requires-dist = [{read}]"],
+        *(["[[package]]", f'name = "{name}"', 'version = "1"', *lines] for name, lines in packages),
+    ]
+    return "\n\n".join("\n".join(entry) for entry in entries) + "\n"
+
+
+def _stand_in(module):
+    """The files of a distribution that provides `module`, installed beside the package."""
+    return {module.replace(".", "/") + ".py": "load = connect = len\n"}
+
+
+def imp302(rng, strip):
+    """A project distributing the package `app`, whose import loads, through none to two of its
+    modules, one that imports a distribution of the extra `more`. It is installed without that
+    extra, with stand-ins for the distributions its `uv.lock` resolves, or without any
+    dependency: importing `app` raises `ModuleNotFoundError` there."""
+    way = rng.choice(IMP302_WAYS[strip]) if strip else None
+    # setuptools ships no directory below a package it is given by name.
+    backends = [b for b in IMP104_BACKENDS if way != "vendored" or not b.startswith("setuptools")]
+    backend = "setuptools-list" if way == "dynamic" else rng.choice(backends)
+    src = "" if backend == "setuptools-list" else rng.choice(["", "src"])
+    base = "/".join(filter(None, [src, "app"]))
+    distribution, module = rng.choice(IMP302_EXTRAS)
+    name = distribution.lower().replace(".", "-")
+
+    chain = ["__init__", *rng.sample(["core", "store"], rng.randrange(3))]
+    if way in ("unloaded", "plugin", "command"):
+        chain = ["cli" if way == "command" else "store"]
+    statement = rng.choice([f"import {module}", f"from {module} import load"])
+    if way == "unknown":
+        statement = "import blobs"
+    hops = [_hop(rng, "app", target, rng.choice([True, False])) for target in chain[1:]]
+    broken = rng.randrange(len(chain)) if strip in ("Load chain", "Unhandled failure") else None
+    files = {f"{base}/__init__.py": ""}
+    for i, (loaded, line) in enumerate(zip(chain, [*hops, statement])):
+        imports, body, in_helper = [], [line], []
+        if i != broken:
+            pass
+        elif way == "function":
+            body, in_helper = [], [line, ""]
+        elif way == "branch":
+            imports, body = ["import os"], block('if os.environ.get("APP_MORE"):', [line])
+        elif way == "type-checking":
+            imports, body = ["from typing import TYPE_CHECKING"], block("if TYPE_CHECKING:", [line])
+        elif way == "suppress":
+            imports, body = ["import contextlib"], block("with contextlib.suppress(ImportError):", [line])
+        else:
+            caught = "ModuleNotFoundError" if way == "module-not-found" else "ImportError"
+            body = block("try:", [line]) + block(f"except {caught}:", ["pass"])
+        helper = block(f"def helper_{loaded.strip('_')}():", [*in_helper, "return 1"])
+        files[f"{base}/{loaded}.py"] = _module(imports, body, helper)
+    if way == "vendored":
+        files[f"{base}/_vendor/{module.replace('.', '/')}.py"] = "load = len\n"
+        path = "sys.path.insert(0, os.path.join(os.path.dirname(__file__), \"_vendor\"))"
+        files[f"{base}/__init__.py"] = _module(["import os", "import sys"], [path]) + files[f"{base}/__init__.py"]
+
+    # What the project depends on, and what each way installs with it.
+    depends = way in IMP302_WAYS["Not installed otherwise"] or way in ("mapped", "unknown") or rng.random() < 0.6
+    asked = {"dependency-extra": '"httpx[cache]"', "own-extra": '"httpx", "app[more]"', "dependency": f'"httpx", "{distribution}"'}
+    required = asked.get(way, '"httpx"') if depends else ""
+    edge = f'{{ name = "{name}" }}'
+    httpx = ['dependencies = [{ name = "anyio" }]']
+    if way in ("transitive", "no-lock", "stale-lock"):
+        httpx = [f'dependencies = [{{ name = "anyio" }}, {edge}]']
+    elif way == "marker":
+        httpx = [f'dependencies = [{{ name = "{name}", marker = "python_full_version >= \'3.12\'" }}]']
+    elif way == "dependency-extra":
+        httpx += ["", "[package.optional-dependencies]", f"cache = [{edge}]"]
+    elif way == "other-build":
+        httpx = [f'dependencies = [{{ name = "{name}-binary" }}]']
+    packages = [("httpx", httpx), ("anyio", ['dependencies = [{ name = "httpx" }]']), (name, []), (f"{name}-binary", [])]
+    if way == "second-version":
+        packages.append(("httpx", [f"dependencies = [{edge}]"]))
+    resolved = {
+        "dependency": f'{{ name = "httpx" }}, {edge}',
+        "own-extra": f'{{ name = "httpx" }}, {edge}',
+        "dependency-extra": '{ name = "httpx", extra = ["cache"] }',
+    }.get(way, '{ name = "httpx" }')
+    read = {
+        "dependency": resolved,
+        "own-extra": '{ name = "httpx" }, { name = "app", extras = ["more"] }',
+        "stale-lock": '{ name = "anyio" }',
+    }.get(way, '{ name = "httpx" }')
+    read += f', {{ name = "{name}", marker = "extra == \'more\'" }}'
+    if depends and way not in ("no-lock", "dynamic"):
+        files["uv.lock"] = _uv_lock(resolved, read, packages)
+    installs = {**_stand_in("httpx"), **_stand_in("anyio")} if depends else {}
+    if strip == "Not installed otherwise" or way in ("dynamic", "mapped"):
+        installs.update(_stand_in(module))
+    elif way == "unknown":
+        installs.update(_stand_in("blobs"))
+
+    listed = "" if way == "dynamic" else f"dependencies = [{required}]\n"
+    extra = f'\n[project.optional-dependencies]\nmore = ["{distribution}"]\n'
+    settings = _backend_settings(backend, src)
+    if way == "dynamic":
+        listed = 'dynamic = ["dependencies"]\n'
+        settings += '\n[tool.setuptools.dynamic]\ndependencies = { file = ["requirements.txt"] }\n'
+        files["requirements.txt"] = f"{distribution}\n"
+    if way == "command" or (way != "plugin" and rng.random() < 0.3):
+        extra += '\n[project.scripts]\napp = "app.cli:helper_cli"\n'
+        files.setdefault(f"{base}/cli.py", _module(block("def helper_cli():", ["return 1"])))
+    elif way == "plugin":
+        extra += '\n[project.entry-points."other.plugins"]\napp = "app.store"\n'
+    if way == "mapped":
+        files["heki.toml"] = f'\n[imports]\nmodule-distributions = {{ "{module}" = ["httpx"] }}\n'
+    table = _project_table("app", IMP104_BACKENDS[backend])
+    files["pyproject.toml"] = table + 'requires-python = ">=3.12"\n' + listed + extra + settings
+    last = files[f"{base}/{chain[-1]}.py"]
+    fails_at = [f"app/{chain[-1]}.py", _line_of(last, statement)] if strip is None else None
+    return ImportProgram(files, "app", fails_at=fails_at, source_root=src, builds=True, installs=installs)
+
+
+IMPORT_BUILDERS = {"IMP102": imp102, "IMP104": imp104, "IMP201": imp201, "IMP302": imp302}
 
 # The rules whose programs the oracle makes only when `--table-rules` names them: they run
-# each program in fresh interpreters, and `IMP104` builds a wheel with the project's backend.
+# each program in fresh interpreters, and `IMP104` and `IMP302` build a wheel with the project's
+# backend.
 ON_REQUEST = frozenset(IMPORT_BUILDERS)
 
 
@@ -1871,6 +2020,7 @@ STRIPS = {
     "IMP102": list(IMP102_WAYS),
     "IMP104": list(IMP104_WAYS),
     "IMP201": list(IMP201_WAYS),
+    "IMP302": list(IMP302_WAYS),
 }
 
 

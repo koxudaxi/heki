@@ -47,7 +47,7 @@ The claims, as the rule pages state them:
   items with the same keys on every outer iteration.
 - `IMP102`: importing each module the report names first, in a fresh interpreter, raises the
   `ImportError` of a partially initialized module at the reported statement.
-- `IMP104`: importing the reported module from the wheel the project builds raises
+- `IMP104`, `IMP302`: importing the claim's module from the wheel the project builds raises
   `ModuleNotFoundError` for the development module at the reported import.
 """
 
@@ -993,7 +993,7 @@ def _check_same_collection(result, run, traversals, exhausted):
 
 
 # ---------------------------------------------------------------------------------------------
-# IMP102, IMP104 and IMP201: imports in a fresh interpreter (`import_runs.py`)
+# IMP102, IMP104, IMP201 and IMP302: imports in a fresh interpreter (`import_runs.py`)
 # ---------------------------------------------------------------------------------------------
 def _import_outcome(run):
     if run.get("error") is None:
@@ -1020,10 +1020,10 @@ def check_imp102(claim, runs, sources=None):
     return result
 
 
-def check_imp104(claim, runs, sources=None):
-    """The reported module, imported in a fresh interpreter from the wheel the project builds,
-    raises `ModuleNotFoundError` for the development module (or a package holding it) at the
-    reported import (`claim["at"]`: the file as the wheel installs it)."""
+def check_missing_module(claim, runs, sources=None):
+    """The claim's module, imported in a fresh interpreter from the wheel the project builds,
+    raises `ModuleNotFoundError` for the module the report says is missing (or a package holding
+    it) at the reported import (`claim["at"]`: the file as the wheel installs it)."""
     result = Result(claim)
     target = claim["target"]
     for run in runs:
@@ -1087,7 +1087,8 @@ CHECKERS = {
     "OPT130": check_opt_type,
     "OPT113": check_opt113,
     "IMP102": check_imp102,
-    "IMP104": check_imp104,
+    "IMP104": check_missing_module,
+    "IMP302": check_missing_module,
     "IMP201": check_imp201,
 }
 

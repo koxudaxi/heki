@@ -314,10 +314,10 @@ its open ones, since the causes come from the decision that made the report heur
 `unrecorded/` beside the refutations and counted with them for `--fail-on-refutation`. A heki
 without the command (an older release) skips the check.
 
-The import rules `IMP102`, `IMP104` and `IMP201` have programs of their own, made only when `--table-rules`
+The import rules `IMP102`, `IMP104`, `IMP201` and `IMP302` have programs of their own, made only when `--table-rules`
 names them (`import_runs.py`). Each is a whole project: a package whose modules import each other
 while they load, in a distribution or in an application without packaging metadata, or a distributed
-package that imports development code, or a package with an `import-boundaries` contract its code breaks. The claims are the reports `heki dump-open-premises` prints
+package that imports development code, a package with an `import-boundaries` contract its code breaks, or a distributed package that imports a distribution of an extra. The claims are the reports `heki dump-open-premises` prints
 with no premise open, also while the rule's tier is capped at heuristic. Each is checked by the
 import it is about, in a fresh interpreter (`python -I`). For `IMP102`, each module the report names
 is imported first from the directories heki derives the names from, and has to raise the
@@ -326,9 +326,12 @@ a compiled extension: the run builds it to a module without source, which heki d
 `IMP104`, the project's wheel is built with its own backend (`uv build`, or `pip wheel` without
 `uv`: setuptools, Hatch, uv or Flit) and unpacked alone on `sys.path`, and importing the reported
 module has to raise `ModuleNotFoundError` for the development module at the reported import. For
-`IMP201`, importing the reported module has to load the forbidden one. The
+`IMP201`, importing the reported module has to load the forbidden one. For `IMP302`, the wheel is
+built as for `IMP104`, stand-ins for the distributions the program's `uv.lock` resolves are put
+beside it, and importing the base module the report names has to raise `ModuleNotFoundError` for the
+extra's module at the reported import. The
 program's own import runs too, and the summary counts per premise the programs whose import raised:
-every base program of `IMP102` and `IMP104`, and with a premise stripped none, but for **Installed names** and **Spelled
+every base program of `IMP102`, `IMP104` and `IMP302`, and with a premise stripped none, but for **Installed names** and **Spelled
 names**, which no run under heki's names shows. A run that does not end as the program was built is
 an oracle error.
 
