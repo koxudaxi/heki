@@ -95,8 +95,9 @@ def days(tasks: Sequence[Task], size: int, repeat: int, seed: int = 0) -> list[D
     """All tasks in sessions of at most `size` tickets, for each repeat another way."""
     order = list(tasks)
     random.Random(f"{seed}/{repeat}/days").shuffle(order)
-    # Those that cannot be with others come first, while every session still has room.
-    order.sort(key=lambda task: not any(task.name in pair for pair in APART))
+    # The one that cannot be with the most others comes first. The others of its pairs then share a
+    # session where there are only two, and do not take both from it.
+    order.sort(key=lambda task: -sum(task.name in pair for pair in APART))
     dealt: list[list[Task]] = [[] for _ in range(-(-len(order) // size))]
     for task in order:
         free = [day for day in dealt if len(day) < size and _is_fit(task, day)]

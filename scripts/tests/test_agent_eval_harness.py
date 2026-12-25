@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import socket
 import subprocess
@@ -292,14 +293,26 @@ def test_a_session_of_several_tickets_is_the_same_for_both_conditions() -> None:
     assert [len(day.tickets) for day in tasks.days(tasks.load()[:5], 4, 1)] == [3, 2]
 
 
-def test_tickets_that_change_the_same_prices_are_apart() -> None:
-    for repeat in range(1, 30):
-        for size in (6, 9):
-            for day in tasks.days(tasks.load(), size, repeat):
-                names = {ticket.name for ticket in day.tickets}
-                assert not any(pair <= names for pair in tasks.APART)
-    with pytest.raises(ValueError, match="fits into no session of 19"):
-        tasks.days(tasks.load(), 19, 1)
+USUAL = [task.name for task in tasks.load() if not task.on_request]
+
+
+@pytest.mark.parametrize(
+    "names", [USUAL, sorted(set.union(*tasks.APART))], ids=["the usual ones", "only those"]
+)
+def test_tickets_that_change_the_same_prices_are_apart(names: list[str]) -> None:
+    chosen = tasks.load(names)
+    for size in range(2, len(names)):
+        for repeat in range(1, 11):
+            dealt = [
+                [ticket.name for ticket in day.tickets] for day in tasks.days(chosen, size, repeat)
+            ]
+            assert sorted(sum(dealt, [])) == names
+            assert len(dealt) == math.ceil(len(names) / size)
+            assert max(map(len, dealt)) <= size
+            assert not any(pair <= set(day) for day in dealt for pair in tasks.APART)
+    # Only one session for all of them has no room for both of a pair.
+    with pytest.raises(ValueError, match=f"fits into no session of {len(names)}"):
+        tasks.days(chosen, len(names), 1)
 
 
 @pytest.mark.parametrize("number", ["0", "-3"])
