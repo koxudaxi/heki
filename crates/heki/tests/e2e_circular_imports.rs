@@ -1060,6 +1060,86 @@ fn a_premise_every_report_establishes_leaves_no_report_when_it_is_stripped() {
     assert_eq!(claimed, stripped);
 }
 
+/// A module the build leaves out of the distribution is no package code: a report that names it
+/// leaves "Installed names" open, below a source root and in a flat layout. Named by the build,
+/// or found by setuptools, it is.
+#[test]
+fn a_module_the_build_leaves_out_leaves_installed_names_open() {
+    const LEFT_OUT: &str = "Installed names: not-package-code";
+    let built = |backend: &str, settings: &str| {
+        format!(
+            "[build-system]\nrequires = [\"backend\"]\nbuild-backend = \"{backend}\"\n\n\
+             [project]\nname = \"entry\"\nversion = \"0\"\n{settings}"
+        )
+    };
+    let (setuptools, uv) = ("setuptools.build_meta", "uv_build");
+    for (backend, settings, open) in [
+        (setuptools, "", ""),
+        (
+            setuptools,
+            "\n[tool.setuptools]\npackage-dir = { \"\" = \"src\" }\npy-modules = [\"entry\", \"helper\"]\n",
+            "",
+        ),
+        (
+            setuptools,
+            "\n[tool.setuptools]\npackage-dir = { \"\" = \"src\" }\npy-modules = [\"entry\"]\n",
+            LEFT_OUT,
+        ),
+        (
+            setuptools,
+            "\n[tool.setuptools]\npackages = [\"entry\"]\n",
+            LEFT_OUT,
+        ),
+        (
+            uv,
+            "\n[tool.uv.build-backend]\nmodule-name = [\"entry\", \"helper\"]\n",
+            "",
+        ),
+        (uv, "", LEFT_OUT),
+    ] {
+        let pyproject = built(backend, settings);
+        let p = project(
+            "circular_imports_left_out",
+            &[
+                ("pyproject.toml", pyproject.as_str()),
+                (
+                    "src/entry.py",
+                    "from helper import show\n\n\ndef run():\n    return show()\n",
+                ),
+                (
+                    "src/helper.py",
+                    "from entry import run\n\n\ndef show():\n    return run\n",
+                ),
+            ],
+        );
+        let expected = ["entry", "helper"].map(|name| format!("src/{name}.py:1 [{open}]"));
+        assert_eq!(open_premises(&p), expected, "{backend}: {settings}");
+    }
+    // A subpackage that setuptools is given no name of is in no wheel.
+    let settings = "\n[tool.setuptools]\npackages = [\"pkg\"]\n";
+    let pyproject = built(setuptools, settings).replace("\"entry\"", "\"pkg\"");
+    let cycle = [
+        ("pyproject.toml", pyproject.as_str()),
+        ("pkg/__init__.py", ""),
+        ("pkg/sub/__init__.py", ""),
+        (
+            "pkg/sub/a.py",
+            "from pkg.sub.b import helper_b\n\n\ndef helper_a():\n    return 1\n",
+        ),
+        (
+            "pkg/sub/b.py",
+            "def helper_b():\n    return 2\n\n\nfrom pkg.sub.a import helper_a\n",
+        ),
+    ];
+    let p = project("circular_imports_left_out_package", &cycle);
+    assert_eq!(open_premises(&p), [format!("pkg/sub/b.py:5 [{LEFT_OUT}]")]);
+    p.write(
+        "pyproject.toml",
+        &pyproject.replace("[\"pkg\"]", "[\"pkg\", \"pkg.sub\"]"),
+    );
+    assert_eq!(open_premises(&p), ["pkg/sub/b.py:5 []"]);
+}
+
 /// `from pkg import settings` of a name the package's `__getattr__` returns loads no submodule,
 /// so no chain reaches the import in `pkg/settings.py` that would fail while `pkg.client` loads.
 /// A hook that raises for the name leaves the chain and the failure.

@@ -1780,6 +1780,103 @@ fn a_src_layout_has_package_and_development_code() {
     );
 }
 
+/// A build that names what it ships leaves the rest out, also below a source root and in a
+/// package named like the project: heki cannot tell what else ships it.
+#[test]
+fn a_module_the_build_leaves_out_is_open() {
+    const FILES: [&str; 5] = [
+        "acme/__init__.py",
+        "acme/sub/__init__.py",
+        "acme/sub/x.py",
+        "acme/tests/x.py",
+        "helper.py",
+    ];
+    let (setuptools, hatch, uv) = ("setuptools.build_meta", "hatchling.build", "uv_build");
+    // The build backend, its settings, and the kinds of the files in a src layout, by the first
+    // letter of `package`, `test`, `development` and `open`.
+    for (backend, settings, expected) in [
+        // setuptools finds the packages itself, and a build heki does not read may ship all.
+        (setuptools, "", "PPPTP"),
+        ("poetry.core.masonry.api", "", "PPPTP"),
+        (
+            setuptools,
+            "[tool.setuptools]\npy-modules = [\"entry\"]",
+            "OOODO",
+        ),
+        (
+            setuptools,
+            "[tool.setuptools]\npackage-dir = { \"\" = \"src\" }\npy-modules = [\"helper\"]",
+            "OOODP",
+        ),
+        (
+            setuptools,
+            "[tool.setuptools]\npackages = [\"acme\"]",
+            "POOTO",
+        ),
+        (
+            setuptools,
+            "[tool.setuptools]\npackages = [\"acme\", \"acme.sub\"]",
+            "PPPTO",
+        ),
+        // Hatch, uv and Flit ship all below a package, by default the one named like the project.
+        (
+            hatch,
+            "[tool.hatch.build.targets.wheel]\npackages = [\"src/acme\"]",
+            "PPPTO",
+        ),
+        (
+            uv,
+            "[tool.uv.build-backend]\nmodule-name = \"acme.sub\"",
+            "OPPDO",
+        ),
+        (
+            uv,
+            "[tool.uv.build-backend]\nmodule-name = \"other\"",
+            "OOODO",
+        ),
+        ("flit_core.buildapi", "", "PPPTO"),
+    ] {
+        for root in ["src/", ""] {
+            let p = Project::new("imports_left_out");
+            let settings = settings.replace("src/", root);
+            let settings = if root.is_empty() {
+                settings.replace("\"src\"", "\".\"")
+            } else {
+                settings
+            };
+            p.write(
+                "pyproject.toml",
+                &format!("[build-system]\nrequires = []\nbuild-backend = \"{backend}\"\n\n[project]\nname = \"Acme\"\nversion = \"0\"\n\n{settings}\n"),
+            );
+            for file in FILES {
+                p.write(&format!("{root}{file}"), "");
+            }
+            let (code, report, err) = imports(&p, "*", &[]);
+            assert_eq!(code, 0, "{err}");
+            let kind = |file: &str| {
+                let path = format!("{root}{file}");
+                let of = modules(&report).iter().find(|m| m["path"] == path);
+                match of.unwrap()["kind"].as_str().unwrap() {
+                    "package" => 'P',
+                    "package_test" => 'T',
+                    "development" => 'D',
+                    _ => 'O',
+                }
+            };
+            // Nothing names a module beside the package of a flat layout.
+            let expected = match (root, expected) {
+                ("", "PPPTP") => "PPPTO",
+                _ => expected,
+            };
+            assert_eq!(
+                String::from_iter(FILES.map(kind)),
+                expected,
+                "{root} {backend} {settings}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_src_without_python_leaves_the_root_package_its_code() {
     let p = Project::new("imports_src_rust");

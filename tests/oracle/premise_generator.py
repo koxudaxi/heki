@@ -1426,7 +1426,7 @@ IMP102_WAYS = {
     "Not bound yet": ["defined-first", "branch-bound", "star", "getattr", "globals", "global-function"],
     "Not bound elsewhere": ["attribute", "setattr"],
     "Nothing else loads the cycle": ["unseen", "unseen-handled", "loader-function"],
-    "Installed names": ["example-tree", "unnamed"],
+    "Installed names": ["example-tree", "unnamed", "left-out"],
     "Spelled names": ["relative-only", "test-module", "short-name", "second-directory"],
     "No dynamic loading": ["sys-modules", "sys-modules-update"],
 }
@@ -1465,6 +1465,8 @@ def imp102(rng, strip):
         pkg, src = "examples.demo", ""
     elif way == "unnamed":
         project, src = "toolkit", ""
+    elif way == "left-out":
+        pkg = "app.core"
     elif way == "test-module":
         pkg = "tests"
     elif way == "second-directory":
@@ -1475,6 +1477,9 @@ def imp102(rng, strip):
     files = {}
     if not application:
         files["pyproject.toml"] = _project_table(project, ("setuptools>=61", "setuptools.build_meta") if rng.random() < 0.5 else None)
+    if way == "left-out":
+        # The settings name the package, not the subpackage the ring is in.
+        files["pyproject.toml"] += '\n[tool.setuptools]\npackages = ["app"]\n'
     for depth in range(1, len(pkg.split(".")) + 1):
         package = "/".join(filter(None, [src, *pkg.split(".")[:depth]]))
         files[f"{package}/__init__.py"] = ""

@@ -88,10 +88,12 @@ Its premises:
 - **Installed names**: in a project whose packaging metadata (a `pyproject.toml` with a
   `[build-system]` or `[project]` table, a `setup.py`, or a `setup.cfg` configuring setuptools)
   says it is a distribution, every module of the chain, the module of the statement, `M`, and
-  every module the report names is package code: below a source root of a src layout, or in a
-  top-level package named like the project (`[project] name`) or by the build backend's
-  settings. Only there are heki's module names the ones an installation gives them. Test data,
-  examples, and scripts get names heki derives from their directories.
+  every module the report names is package code, which the build ships
+  ([`IMP104`](development-code-import.md) says which code that is): in a package or module the
+  build backend's settings name, or without such a setting below a source root of a src layout or
+  in a top-level package named like the project (`[project] name`). Only there are heki's module
+  names the ones an installation gives them. Test data, examples, and scripts get names heki
+  derives from their directories, and no installation has a module the build leaves out.
 - **Spelled names**: in a project without packaging metadata (an application), every module of
   the chain, the module of the statement, `M`, and every module the report names is no test
   module, and the project's own imports fix its name. An absolute import somewhere in the

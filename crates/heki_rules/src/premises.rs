@@ -1297,7 +1297,7 @@ pub const LAZY_NOT_HIDDEN: Premise = Premise {
 
 pub const PACKAGE_CODE: Premise = Premise {
     name: "Package code",
-    states: "the module of the import is code of a package the project distributes: in a package setuptools finds by `[tool.setuptools.packages.find]` or a module of its `py-modules`, else below a source root of a src layout, or in a top-level package named like the project (`[project] name`) or by the build backend's settings, in a project whose packaging metadata says it is a distribution",
+    states: "the module of the import is code of a package the project distributes: in a package setuptools finds by `[tool.setuptools.packages.find]` or a module of its `py-modules`, else in a package the build backend's settings name, or without such a setting below a source root of a src layout or in a top-level package named like the project (`[project] name`), in a project whose packaging metadata says it is a distribution",
     decided_in: &[
         "heki_effect::resolver::ModuleLayout::detect_in",
         "heki_effect::code_kind::code_kind",
@@ -1426,14 +1426,14 @@ pub const TEST_MODULE: OpenCause = OpenCause {
 
 pub const INSTALLED_NAMES: Premise = Premise {
     name: "Installed names",
-    states: "in a project whose packaging metadata says it is a distribution, every module of the chain and every module the report names is code of a package the project distributes, so heki's module names are the names an installation gives them: below a source root of a src layout, or in a top-level package named like the project (`[project] name`) or by the build backend's settings",
+    states: "in a project whose packaging metadata says it is a distribution, every module of the chain and every module the report names is code of a package the project distributes, so heki's module names are the names an installation gives them: in a package or module the build backend's settings name, or without such a setting below a source root of a src layout or in a top-level package named like the project (`[project] name`)",
     decided_in: &["heki_effect::code_kind::code_kind"],
 };
 
 pub const NOT_INSTALLED_NAMES: OpenCause = OpenCause {
     id: "not-package-code",
     premise: &INSTALLED_NAMES,
-    states: "a module of the chain or one the report names is no package code heki can tell: test data, an example, a script, or code of a project whose packages heki finds named nowhere",
+    states: "a module of the chain or one the report names is no package code heki can tell: test data, an example, a script, a module the build leaves out, or code of a project whose packages heki finds named nowhere",
     closer: Closer::None,
 };
 

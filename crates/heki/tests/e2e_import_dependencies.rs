@@ -1828,6 +1828,38 @@ fn a_tree_without_packaging_metadata_leaves_package_code_open() {
     }
 }
 
+/// A module below a source root that the build leaves out is no package code: `IMP104` and
+/// `IMP302` give no report in it, or by its load, as no wheel holds it.
+#[test]
+fn a_module_the_build_leaves_out_gives_no_report() {
+    let files = [
+        ("src/acme.py", ""),
+        ("src/tool.py", "import redis\nimport tests.helpers\n"),
+        ("tests/helpers.py", ""),
+    ];
+    let pyproject = |modules: &str| {
+        format!(
+            "[project]\nname = \"acme\"\nversion = \"0\"\ndependencies = []\n\n\
+             [project.optional-dependencies]\nredis = [\"redis\"]\n\n\
+             [tool.setuptools]\npackage-dir = {{ \"\" = \"src\" }}\npy-modules = [{modules}]\n"
+        )
+    };
+    let p = project(
+        "import_dependencies_left_out",
+        &pyproject("\"acme\", \"tool\""),
+        &files,
+    );
+    assert_eq!(
+        reports(&p),
+        [
+            "src/tool.py:1 IMP302 [redis]",
+            "src/tool.py:2 IMP104 [tests.helpers]"
+        ]
+    );
+    p.write("pyproject.toml", &pyproject("\"acme\""));
+    assert_eq!(reports(&p), Vec::<String>::new());
+}
+
 /// Hatch's `packages` for every target, and Flit's module name, name the package as the wheel's
 /// own `packages` and uv's `module-name` do.
 #[test]

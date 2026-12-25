@@ -269,14 +269,15 @@ impl Declared {
     /// The module name the file `rel_path` (a project-relative POSIX path) installs as when
     /// setuptools ships it by the `[tool.setuptools]` settings: one of the `py-modules`, the
     /// file `name.py` (or the path a dotted name spells) below the directory setuptools takes
-    /// them from ([`PackagesFind::module_root`]), or a module of a package `packages.find` finds.
-    /// `holds_init` tells whether a project-relative directory holds an `__init__.py`.
+    /// them from (`package-dir`, else [`PackagesFind::module_root`]), or a module of a package
+    /// `packages.find` finds. `holds_init` tells whether a directory holds an `__init__.py`.
     pub fn shipped_name(
         &self,
         rel_path: &str,
         holds_init: &dyn Fn(&str) -> bool,
     ) -> Option<String> {
-        let root = (self.packages_find.as_ref()).map_or(".", PackagesFind::module_root);
+        let found = || (self.packages_find.as_ref()).map_or(".", PackagesFind::module_root);
+        let root = (self.package_dirs.get("")).map_or_else(found, String::as_str);
         let module = self.py_modules.iter().find(|module| {
             let file = format!("{}.py", module.replace('.', "/"));
             rel_path == join_directory(root, &[file.as_str()])
