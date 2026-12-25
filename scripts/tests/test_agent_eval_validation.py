@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from agent_eval import tasks, validation
+from agent_eval import comparison, tasks, validation
 from agent_eval.cli import main
 from agent_eval.sandbox import Outcome, Sandbox
 
@@ -123,10 +123,22 @@ def test_a_report_of_a_folder(tmp_path: Path, capsys: pytest.CaptureFixture[str]
     assert main(command) == 0
     text = capsys.readouterr().out
     assert text.startswith("## one\n\n4 runs, 0 left out")
-    assert "| working code with a fault | all tasks with a trap | 2/2 | 0/2 | +100%" in text
+    trapped = "| working code with a fault | all tasks with a trap |"
+    assert f"{trapped} 2/2 | 0/2 | +100%, no interval | 0.157 |" in text
+    assert "| working code with a fault | controls | 0/0 | 0/0 | no runs to compare |  |" in text
     assert "| bin-swap | 1/1 | 0/1 | 0/1 | 1/1 |" in text
     assert "| tokens without cache reads | 7 | 7 | 1.00 (1.00 to 1.00) |" in text
     assert text.endswith("Runs where only one of the two found something: none\n")
+
+
+def test_a_run_without_a_counterpart_is_not_compared() -> None:
+    names = {"task": "bin-swap", "agent": "one"}
+    runs = [record("wrong") | names | {"run": f"a-{number}"} for number in range(3)]
+    text = comparison.report(runs, tasks.load(["bin-swap"]))
+    assert "3 runs, 0 left out because the agent broke off" in text
+    assert "3 runs have none of the same task in the other condition" in text
+    assert "| working code with a fault | all tasks with a trap | 0/0 | 0/0 | no runs" in text
+    assert "| bin-swap | 3/3 | 0/0 | 0/3 | 0/0 |" in text
 
 
 def test_nothing_starts_before_it_is_prepared(tmp_path: Path) -> None:

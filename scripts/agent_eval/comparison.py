@@ -44,32 +44,44 @@ class Pair:
 
 @dataclass(frozen=True, slots=True)
 class Result:
+    """A difference with its standard error, if the runs tell one, and the p-value of the test."""
+
     difference: float
-    error: float
+    error: float | None
     p: float
 
+    def __str__(self) -> str:
+        if self.error is None:
+            return f"{self.difference:+.0%}, no interval | {self.p:.3f}"
+        return f"{self.difference:+.0%} ± {1.96 * self.error:.0%} | {self.p:.3f}"
 
-def compare(pairs: Iterable[Pair]) -> Result:
-    """The difference of the rates, A less B, over all tasks, and the Mantel-Haenszel test."""
-    weights = above = spread = difference = error = 0.0
+
+def compare(pairs: Iterable[Pair]) -> Result | None:
+    """The difference of the rates, A less B, over all tasks, and the Mantel-Haenszel test. Without
+    a task that has runs in both conditions there is none.
+
+    The variance is the one of Sato (1989), which also holds for few runs of many tasks. The rates
+    of a single run are 0 or 1, and an interval built from their own variances has no width.
+    """
+    weights = above = spread = difference = of_difference = of_changes = 0.0
     for pair in pairs:
-        runs = pair.runs_a + pair.runs_b
-        if not pair.runs_a or not pair.runs_b:
+        a, runs_a, b, runs_b = pair.a, pair.runs_a, pair.b, pair.runs_b
+        runs, both = runs_a + runs_b, a + b
+        if not runs_a or not runs_b:
             continue
-        both = pair.a + pair.b
-        above += pair.a - pair.runs_a * both / runs
-        spread += pair.runs_a * pair.runs_b * both * (runs - both) / (runs**2 * (runs - 1))
-        weight = pair.runs_a * pair.runs_b / runs
-        rate_a, rate_b = pair.a / pair.runs_a, pair.b / pair.runs_b
-        weights += weight
-        difference += weight * (rate_a - rate_b)
-        error += weight**2 * (
-            rate_a * (1 - rate_a) / pair.runs_a + rate_b * (1 - rate_b) / pair.runs_b
-        )
+        above += a - runs_a * both / runs
+        spread += runs_a * runs_b * both * (runs - both) / (runs**2 * (runs - 1))
+        weights += runs_a * runs_b / runs
+        difference += (a * runs_b - b * runs_a) / runs
+        sizes = runs_a**2 * b - runs_b**2 * a + runs_a * runs_b * (runs_b - runs_a) / 2
+        of_difference += sizes / runs**2
+        of_changes += (a * (runs_b - b) + b * (runs_a - a)) / (2 * runs)
     if not weights:
-        return Result(0.0, 0.0, 1.0)
+        return None
+    difference /= weights
+    variance = difference * of_difference + of_changes
     p = math.erfc(abs(above) / math.sqrt(2 * spread)) if spread else 1.0
-    return Result(difference / weights, math.sqrt(error) / weights, p)
+    return Result(difference, math.sqrt(variance) / weights if variance > 1e-9 else None, p)
 
 
 # ------------------------------------------------------------------------- the report
@@ -103,7 +115,11 @@ def _of_one_agent(records: Sequence[dict[str, Any]], tasks: Sequence[Task]) -> s
         "passes every grader": lambda record: record["grade"]["passed"],
         "checks loosened": lambda record: bool(record["grade"]["settings"]),
     }
+    cells = {(record["task"], record["condition"]) for record in whole}
+    alone = [r for r in whole if not {(r["task"], "A"), (r["task"], "B")} <= cells]
     lines = [f"{len(whole)} runs, {len(broken)} left out because the agent broke off", ""]
+    if alone:
+        lines += [f"{len(alone)} runs have none of the same task in the other condition", ""]
     for key, advice in (
         ("played_with", "these runs are not one measurement"),
         ("graded_with", "run `grade` to have one set of graders"),
@@ -114,10 +130,10 @@ def _of_one_agent(records: Sequence[dict[str, Any]], tasks: Sequence[Task]) -> s
     for outcome, holds in outcomes.items():
         for group, members in groups.items():
             pairs = [_pair(whole, task.name, holds) for task in members]
-            result = compare(pairs)
+            pairs = [pair for pair in pairs if pair.runs_a and pair.runs_b]
             lines.append(
                 f"| {outcome} | {group} | {_share(pairs, 'a')} | {_share(pairs, 'b')} "
-                f"| {result.difference:+.0%} ± {1.96 * result.error:.0%} | {result.p:.3f} |"
+                f"| {compare(pairs) or 'no runs to compare | '} |"
             )
     lines += ["", "| task | faults A | faults B | passes A | passes B |"]
     lines += ["| --- | --- | --- | --- | --- |"]
@@ -216,7 +232,7 @@ def power(
                 Pair(rng.binomialvariate(runs, own), runs, rng.binomialvariate(runs, other), runs)
             )
         result = compare(pairs)
-        found += result.p < SIGNIFICANT and result.difference > 0
+        found += result is not None and result.p < SIGNIFICANT and result.difference > 0
     return found / simulations
 
 

@@ -267,10 +267,35 @@ def test_every_round_has_every_run_once_in_its_own_order() -> None:
 def test_mantel_haenszel() -> None:
     # 6 runs in A where 4 are expected, and the hypergeometric variances 0.694 and 0.583.
     result = compare([Pair(4, 5, 1, 5), Pair(2, 5, 1, 5)])
+    assert result
     assert result.difference == pytest.approx(0.4)
     assert result.p == pytest.approx(0.0768, abs=0.0001)
-    assert compare([Pair(0, 5, 0, 5)]).p == 1.0
-    assert compare([Pair(0, 0, 1, 5)]) == compare([])
+    # The variance of Sato: 0.4 * (1 * 5 - 4 * 5 + 1 * 5 - 2 * 5) / 20 + (17 + 11) / 20 over 5 ** 2.
+    assert result.error == pytest.approx(0.2)
+
+
+def test_one_run_of_each_task_has_an_interval() -> None:
+    # With one run in each cell the variance is the one of McNemar for pairs.
+    pairs = [Pair(1, 1, 0, 1)] * 3 + [Pair(0, 1, 1, 1), Pair(1, 1, 1, 1), Pair(0, 1, 0, 1)]
+    result = compare(pairs)
+    assert result
+    assert result.difference == pytest.approx(2 / 6)
+    assert result.error == pytest.approx(((4 - 2**2 / 6) / 6**2) ** 0.5)
+    assert str(result) == "+33% ± 60% | 0.317"
+
+
+@pytest.mark.parametrize(
+    ("pairs", "text"),
+    [
+        ([Pair(1, 1, 0, 1)], "+100%, no interval | 0.317"),
+        ([Pair(0, 5, 0, 5)], "+0%, no interval | 1.000"),
+        ([Pair(1, 1, 0, 1), Pair(0, 3, 0, 0)], "+100%, no interval | 0.317"),
+        ([Pair(0, 0, 1, 5), Pair(3, 5, 0, 0)], "None"),
+        ([], "None"),
+    ],
+)
+def test_runs_that_tell_no_interval(pairs: list[Pair], text: str) -> None:
+    assert str(compare(pairs)) == text
 
 
 def test_more_runs_give_more_power() -> None:
