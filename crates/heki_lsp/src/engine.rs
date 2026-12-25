@@ -1216,110 +1216,6 @@ impl Workspace {
         parse_in(&self.env, path, text)
     }
 
-    /// Diagnostics of one parsed file against the current index and baseline.
-    fn check(&mut self, parsed: &ParsedFile, texts: &RunTexts<'_>) -> Vec<Diagnostic> {
-        let checked = self.checked(parsed, texts, (None, None));
-        self.take_check(&parsed.path, checked).0
-    }
-
-    /// Parallel-safe check of `parsed` against the current state, sharing `tables` / `explainer`.
-    fn checked(
-        &self,
-        parsed: &ParsedFile,
-        texts: &RunTexts<'_>,
-        (tables, must_explainer): (
-            Option<&SharedTables<'_>>,
-            Option<&heki_effect::MustExplainer<'_>>,
-        ),
-    ) -> Checked {
-        let unit = parsed.unit();
-        self.judge_shared(std::slice::from_ref(&unit), texts);
-        let extras = CheckExtras {
-            tables,
-            must_explainer,
-            ..self.check_extras(texts)
-        };
-        let (checked, reads) = self.decls.completed().record(|| {
-            let mut diags = check_project(
-                std::slice::from_ref(&unit),
-                &self.env.cfg,
-                &self.env.kb,
-                &self.index,
-                &self.selection,
-                &extras,
-            )?;
-            retain_unsuppressed(&mut diags, [parsed], &self.rules_run());
-            Ok(diags)
-        });
-        let (mut diags, failure) = match checked {
-            Ok(diags) => (diags, None),
-            Err(e) => (Vec::new(), Some(e)),
-        };
-        // A withheld report counts: an edit to its call chain can make it exact.
-        let chains = diags
-            .iter()
-            .any(|d| CHAIN_RULES.contains(&d.rule_code.as_str()));
-        let examples = diags
-            .iter()
-            .any(|d| EXAMPLE_RULES.contains(&d.rule_code.as_str()));
-        let withheld = self.selection.take_heuristic(&mut diags);
-        let shown = diags
-            .iter()
-            .flat_map(|d| &d.related)
-            .filter(|r| r.path != parsed.path)
-            .map(|r| r.path.clone())
-            .collect();
-        // Baseline keys name the file, so the counts of one file are the counts of its keys.
-        if let Some(baseline) = self.file_baseline() {
-            baseline.keep_file_regressions(&mut diags, &|_| parsed.rel.clone());
-        }
-        Checked {
-            diags,
-            reads: self.check_reads.intern(&reads),
-            chains,
-            examples,
-            withheld,
-            shown,
-            failure,
-        }
-    }
-
-    /// Keep what a check of `path` found and return its shown and withheld diagnostics.
-    fn take_check(&mut self, path: &Path, checked: Checked) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
-        for (set, flag) in [
-            (&mut self.chain_reports, checked.chains),
-            (&mut self.example_reports, checked.examples),
-        ] {
-            if flag {
-                set.insert(path.to_path_buf());
-            } else {
-                set.remove(path);
-            }
-        }
-        // Most files withhold nothing: they keep no entry.
-        if checked.withheld.is_empty() {
-            self.withheld.remove(path);
-        } else {
-            self.withheld
-                .insert(path.to_path_buf(), FoldedCount::of(&checked.withheld));
-        }
-        if let Some(kept) = &mut self.baseline_withheld {
-            if checked.withheld.is_empty() {
-                kept.remove(path);
-            } else {
-                kept.insert(path.to_path_buf(), checked.withheld.clone());
-            }
-        }
-        self.shown.insert(path.to_path_buf(), checked.shown);
-        self.check_reads.insert(path.to_path_buf(), checked.reads);
-        if let Some(e) = checked.failure {
-            self.check_failures.insert(path.to_path_buf(), e);
-        } else {
-            self.check_failures.remove(path);
-        }
-        (checked.diags, checked.withheld)
-    }
-
     /// What the checks of files against the current index are given besides it.
     fn check_extras<'s>(&'s self, texts: &'s RunTexts<'_>) -> CheckExtras<'s> {
         CheckExtras {
@@ -1712,6 +1608,7 @@ impl Workspace {
 }
 
 mod affected;
+mod checks;
 mod reload;
 mod round;
 

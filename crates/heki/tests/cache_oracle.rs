@@ -1763,6 +1763,39 @@ fn reported_files(p: &Project) -> (BTreeSet<String>, String) {
     (files.collect(), way)
 }
 
+/// A rule that reports a method once reports it in one of the files that define it. Whichever of
+/// them changes or goes, the report is where a run with no cache has it, and in no other file.
+#[test]
+fn a_report_on_a_method_two_files_define_is_in_one_of_them() {
+    let text = cached_total("self.items.append(1)");
+    let (first, second) = ("a/main.py", "b/main.py");
+    let p = Project::new("cache_oracle_method_twice");
+    p.write("pyproject.toml", &two_roots("MUT101"))
+        .write(first, &text)
+        .write(second, &text);
+    let (files, way) = reported_files(&p);
+    assert!(way.starts_with("cold"), "{way}");
+    assert_eq!(files.len(), 1, "{files:?}");
+    let edits = [
+        (first, Some(format!("{text}\n\nONE = 1\n"))),
+        (second, Some(format!("# A line.\n{text}"))),
+        (first, Some(cached_total("return None"))),
+        (first, Some(text.clone())),
+        (first, None),
+        (first, Some(text.clone())),
+        (second, None),
+    ];
+    for (path, edit) in edits {
+        match edit {
+            Some(text) => _ = p.write(path, &text),
+            None => std::fs::remove_file(p.dir.join(path)).unwrap(),
+        }
+        let (files, way) = reported_files(&p);
+        assert!(way.starts_with("warm"), "{way}");
+        assert_eq!(files.len(), 1, "{path}: {files:?}");
+    }
+}
+
 /// What a method does that two files define otherwise is what either of them does, for the checks
 /// of the other files too.
 #[test]
@@ -1785,6 +1818,39 @@ fn a_method_two_files_define_does_what_either_does() {
     let (files, way) = reported_files(&p);
     assert!(way.starts_with("warm"), "{way}");
     assert_eq!(files, BTreeSet::new());
+}
+
+/// Code that becomes the `__main__` block of its module, or is none any more, makes no other fact
+/// of the module: the call below it that raises on input is reported in its own file all the same.
+#[test]
+fn a_block_that_becomes_the_main_block_reports_what_it_reaches() {
+    let main = |guard: &str| {
+        format!(
+            "import sys\n\nfrom pkg.reading import read\n\nTESTING = False\n\nif {guard}:\n    read(sys.argv[1])\n"
+        )
+    };
+    let p = Project::new("cache_oracle_main_block");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF121\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/reading.py",
+        "import json\n\n\ndef read(text: str) -> object:\n    return json.loads(text)\n",
+    )
+    .write("pkg/run.py", &main("not TESTING"));
+    let (files, _) = reported_files(&p);
+    assert_eq!(files, BTreeSet::new());
+    for (guard, reported) in [
+        ("__name__ == \"__main__\"", &["pkg/reading"][..]),
+        ("not TESTING", &[]),
+    ] {
+        p.write("pkg/run.py", &main(guard));
+        let (files, way) = reported_files(&p);
+        assert!(way.starts_with("warm"), "{way}");
+        assert_eq!(Vec::from_iter(files), reported, "{guard}");
+    }
 }
 
 /// A rule option that names nothing fails a run that finds no file to check, as it fails one of
@@ -1838,6 +1904,46 @@ fn the_searches_past_allowances_share_a_budget_over_the_files() {
     let ((code, out, err), way) = p.heki_incrementally(&cache, &["check"]);
     assert!(way.starts_with("cold"), "{way}");
     assert_eq!(code, 0, "{out}{err}");
+}
+
+/// Once the references of a module pass their budget, whether anything hands on a generator is
+/// open in every file of the project, and it is known again when they no longer do.
+#[test]
+fn references_past_their_budget_reach_the_generators_of_other_files() {
+    let p = Project::new("cache_oracle_open_references");
+    let used = "import asyncio\nfrom contextlib import asynccontextmanager\n\n\nasync def gen():\n    async with asyncio.timeout(1):\n        yield 1\n\n\nmanaged = asynccontextmanager(gen)\n";
+    let funcs = 400;
+    let mut past = "def register(f):\n    return f\n\n\ndef build(c):\n".to_owned();
+    for i in 0..funcs {
+        let keyword = if i == 0 { "if" } else { "elif" };
+        past += &format!("    {keyword} c == {i}:\n        from pkg.funcs import f{i} as x\n");
+    }
+    past += "    else:\n        return None\n    y0 = [x]\n";
+    for i in 1..funcs {
+        past += &format!("    y{i} = [y{}]\n", i - 1);
+    }
+    past += &format!("    return register(y{})\n", funcs - 1);
+    let defined: Vec<String> = (0..funcs)
+        .map(|i| format!("def f{i}():\n    return {i}\n"))
+        .collect();
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF119\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/funcs.py", &defined.join("\n\n"))
+    .write("pkg/used.py", used)
+    .write("pkg/handing.py", "ONE = 1\n");
+    let (known, _) = reported_files(&p);
+    let mut found = Vec::new();
+    for text in [&past[..], "ONE = 1\n"] {
+        p.write("pkg/handing.py", text);
+        let (files, way) = reported_files(&p);
+        assert!(way.starts_with("warm"), "{way}");
+        found.push(files);
+    }
+    assert_ne!(found[0], known);
+    assert_eq!(found[1], known);
 }
 
 /// The allowances only an importer or an exempt writer in another file uses stay used in the runs

@@ -1,6 +1,7 @@
 //! The files a change of other files affects, found by comparing what they read of those files.
 
 use super::*;
+use heki_effect::raises::MayRaise;
 
 /// Per function of one file: its project call sites without positions, and the cached
 /// properties it invalidates ([`Workspace::callee_files`]).
@@ -30,6 +31,8 @@ pub(super) struct Views {
     chains: ChainFacts,
     ecosystem: EcosystemView,
     accessors: AccessorWrites,
+    /// What the file's `__main__` blocks may raise, when `EFF121` is selected.
+    main_blocks: Option<MayRaise>,
 }
 
 impl Views {
@@ -84,6 +87,9 @@ impl Workspace {
             chains: chain_facts(&self.index, path),
             ecosystem: self.ecosystem_view(path),
             accessors: AccessorWrites::of(self.index.files.get(path)),
+            main_blocks: (self.selection.is_enabled("EFF121"))
+                .then(|| heki_rules::main_blocks_raise(&self.index, path))
+                .flatten(),
         }
     }
 
@@ -262,10 +268,15 @@ impl Workspace {
         // `EFF121` reports at the origins of an entry point's exceptions, in the files below
         // it: a function's changed fact changes the reports at the origins it lets through. One
         // it stops letting through is re-checked by its report, whose related locations hold
-        // the calls on the way.
+        // the calls on the way. Which code of a module body is an entry is no fact of it, so what
+        // the `__main__` blocks raise is compared too.
         if self.selection.is_enabled("EFF121") {
+            let blocks = (views.iter())
+                .map(|(before, after)| [&before.main_blocks, &after.main_blocks])
+                .filter(|[before, after]| before != after);
             let origins = (update.affected_callers.iter().chain(&update.changed))
                 .filter_map(|k| self.index.summary(k)?.raises.as_deref())
+                .chain(blocks.flatten().flatten())
                 .flat_map(|may| may.classes.values())
                 .flat_map(|ways| &ways.ways)
                 .map(|way| way.origin.path.clone());

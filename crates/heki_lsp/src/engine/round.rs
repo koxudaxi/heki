@@ -220,6 +220,7 @@ impl Workspace {
                 .collect()
         };
         let before = views(self);
+        let were_open = self.hand_ons_open();
         let now: Vec<_> = (files.iter())
             .map(|(path, found)| (path.as_path(), found.now(&self.env)))
             .collect();
@@ -250,6 +251,9 @@ impl Workspace {
             change.extend(before.changed_accessors(after));
         }
         let mut affected: FxHashSet<PathBuf> = self.note_files(&files).into_iter().collect();
+        if were_open != self.hand_ons_open() {
+            affected.extend(self.files.keys().cloned());
+        }
         // The reports over the whole index hold places, which each check renders from the texts:
         // they change with the index, not with lines that moved. When the facts of the files
         // only moved with their texts, so do those reports.
@@ -306,6 +310,7 @@ impl Workspace {
             .map(|(path, found)| self.known(path, found))
             .collect();
         let mut placed_otherwise = FxHashSet::default();
+        let mut modules = FxHashSet::default();
         let mut examples_moved = false;
         for ((path, found), now) in files.iter().zip(known) {
             // The new summary records what it read of the declarations.
@@ -315,6 +320,8 @@ impl Workspace {
             }
             let left = (self.files.get(path).zip(found.module()))
                 .is_some_and(|(before, now)| before.module_name != now);
+            modules.extend(self.files.get(path).map(|file| file.module_name.clone()));
+            modules.extend(found.module().map(str::to_owned));
             let (places, digest) =
                 (now.as_ref()).map_or((None, 0), |now| (now.shown_places, now.example_digest));
             let before = match now {
@@ -330,6 +337,7 @@ impl Workspace {
         // `MUT113` the container changes of their methods, `EFF112` where their sets take their
         // order): when they move, those diagnostics move with them.
         let mut affected = self.showing(&placed_otherwise);
+        affected.extend(self.defining(&modules));
         // The help of a contract report names the allowed functions of every file.
         if examples_moved {
             affected.extend(self.example_reports.iter().cloned());
@@ -436,6 +444,7 @@ impl Workspace {
             if queue.is_empty() {
                 rechecked.extend(self.judge_changes(&[], texts));
                 rechecked.extend(self.note_import_reports(false));
+                rechecked.extend(self.with_module_files(out.keys().chain(&rechecked)));
                 self.judge_shared(&[], texts);
                 for path in std::mem::take(&mut rechecked) {
                     if out.contains_key(&path) {
@@ -493,16 +502,28 @@ impl Workspace {
         let this = &*self;
         let tables = this.shared_tables();
         let explainer = heki_effect::MustExplainer::new(&this.index);
-        let check = |(path, text): (PathBuf, String)| {
-            let checked = this.parse(&path, &text).map(|parsed| {
-                (
-                    this.checked(&parsed, texts, (Some(&tables), Some(&explainer))),
-                    parsed.analysis.ir.functions.len(),
-                )
-            });
-            (path, checked)
+        let mut groups: BTreeMap<&str, Vec<(PathBuf, String)>> = BTreeMap::new();
+        for (path, text) in unchecked {
+            let module = this.files[&path].module_name.as_str();
+            groups.entry(module).or_default().push((path, text));
+        }
+        let check = |(_, group): (&str, Vec<(PathBuf, String)>)| {
+            let mut files = Vec::new();
+            let mut checked = Vec::new();
+            for (path, text) in group {
+                match this.parse(&path, &text) {
+                    Ok(parsed) => files.push(parsed),
+                    Err(e) => checked.push((path, Err(e))),
+                }
+            }
+            let found = this.checked_together(&files, texts, (Some(&tables), Some(&explainer)));
+            checked.extend(files.into_iter().zip(found).map(|(file, found)| {
+                let functions = file.analysis.ir.functions.len();
+                (file.path, Ok((found, functions)))
+            }));
+            checked
         };
-        let checked: Vec<_> = unchecked.into_par_iter().map(check).collect();
+        let checked: Vec<_> = groups.into_par_iter().flat_map_iter(check).collect();
         drop((explainer, tables));
         for (path, checked) in checked {
             let (diagnostics, withheld, functions) = match checked {
