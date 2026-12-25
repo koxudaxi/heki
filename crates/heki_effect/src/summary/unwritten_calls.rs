@@ -1,11 +1,12 @@
 //! The calls a call makes that the code does not write there: of the callables the catalog says
-//! a library function runs (`[[invokes]]`). They are kept beside the other calls, for the rules
-//! that follow them ([`Extractor::apart`]).
+//! a library function runs (`[[invokes]]`), and of the default factories that building an instance
+//! runs. They are kept beside the other calls, for the rules that follow them
+//! ([`Extractor::apart`]).
 
 use super::later_runs::Kept;
 use super::{Bindings, Call, Extractor};
 use crate::resolver::{Callee, FunctionDecl, Val};
-use heki_ir::VarId;
+use heki_ir::{BlockId, VarId};
 use heki_kb::{InvokedValue, OffloadsTo, StubLayers};
 
 impl<'a> Extractor<'a> {
@@ -91,5 +92,46 @@ impl<'a> Extractor<'a> {
             .filter(|row| !row.unless.as_deref().is_some_and(replaces))
             .filter_map(|row| Some((row, passed(row.arg, row.param.as_deref())?)))
             .collect()
+    }
+
+    /// The calls that the call `call` of the class `class` makes besides its `__init__`:
+    /// [`Self::calls_of_new`], and those of the default factories of the fields it leaves out.
+    /// Of a library function only one of the catalog is followed.
+    pub(super) fn calls_to_build<'c>(
+        &self,
+        bb: BlockId,
+        class: &str,
+        call: &Call<'c>,
+    ) -> Vec<(Callee, Call<'c>)> {
+        let mut calls = self.calls_of_new(class, call);
+        let project = self.cx.project;
+        // A `partial` of the class held elsewhere passes arguments the call does not show.
+        let named = call.value.is_none_or(|v| self.class_called(v).is_some());
+        let unpacks = call.star_from.is_some() || call.kwargs.iter().any(|(k, _)| k.is_none());
+        if !self.opt_in.callbacks || call.method == Some("__new__") || unpacks || !named {
+            return calls;
+        }
+        let keywords = call.kwargs.iter().filter_map(|(name, _)| name.as_deref());
+        for factory in project.factories_run(class, call.args.len(), &keywords.collect()) {
+            let factory = Val::Ref(factory.to_owned());
+            let callee = self.cx.resolve_call(Some(&factory));
+            let built = factory.class_object(project);
+            let run = Call {
+                recv: None,
+                constructs: built.map(str::to_owned),
+                method: None,
+                ..self.unwritten_call(bb, None, "", call.span)
+            };
+            if let Some(class) = built {
+                calls.extend(self.calls_of_new(class, &run));
+            }
+            let known = match &callee {
+                Callee::External(symbol) => self.cx.catalog(symbol).is_some(),
+                Callee::Unresolved => built.is_some(),
+                _ => true,
+            };
+            calls.extend(known.then_some((callee, run)));
+        }
+        calls
     }
 }

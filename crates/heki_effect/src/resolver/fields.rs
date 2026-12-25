@@ -7,10 +7,11 @@
 //! `object.__setattr__`, which the stores of its class show; a field of any other such class
 //! holds it while no code of the project stores it ([`ProjectDecls::field_holds_given`]).
 
+mod factories;
 mod names_read;
 
 use super::binding::{self, Arguments, Bound};
-use super::sentinels::{init_left_on, module_read, named_value};
+use super::sentinels::{init_left_on, named_value};
 use super::stores::{AttrName, AttrOp, advisory_attr_op};
 use super::{
     Asker, CHA_CANDIDATE_LIMIT, CallableAnnotation, CallableSite, ClassBinding, FunctionDecl,
@@ -23,9 +24,7 @@ use crate::readonly::ContainerFamily;
 use crate::types::Ty;
 use heki_ir::small::{SmallMap, SmallSet};
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
-use heki_ir::{
-    ConstLiteral, GlobalStores, InstKind, IrFunction, LastBindings, ModuleConstants, VarId,
-};
+use heki_ir::{ConstLiteral, GlobalStores, InstKind, IrFunction, LastBindings, VarId};
 use heki_kb::LiteralValue;
 use names_read::{GETATTR, MayRecord, NamesRead};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -45,6 +44,10 @@ const STAR_OWNER: &str = "heki_effect::resolver::fields::star_reached_outside";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InitFields {
     pub by: Generated,
+    /// An instance may hold in a field something other than what the call binds there: only the
+    /// default factories are read ([`ProjectDecls::factories_run`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
     pub fields: Box<[InitField]>,
 }
 
@@ -76,6 +79,9 @@ pub struct InitField {
     /// to, which [`ProjectDecls::constructor_fields`] reads when the transform lists its callee.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub specifier: Option<Box<Specifier>>,
+    /// Its default factory, by the fqn its module gives it (`field(default_factory=load)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub factory: Option<Box<str>>,
 }
 
 impl InitField {
@@ -143,11 +149,9 @@ pub enum FieldDefault {
 
 /// [`super::ClassDecl::init_fields`] of the module's classes: a `NamedTuple` class, a
 /// `@dataclass` that leaves `init` on, and a class a `dataclass_transform` of the project may
-/// build ([`Generated::Transform`]), each defining none of the methods that would make or change
-/// an instance otherwise (`__init__`, `__new__`, `__post_init__`, `__setattr__`) or hook its
-/// reads (`__getattr__`, `__getattribute__`). A class statement under `if TYPE_CHECKING:` never
-/// runs: it makes no class, whatever the name is bound to when the code runs (another class
-/// statement, `make_dataclass(...)`, an import), so it gives no fields.
+/// build ([`Generated::Transform`]), each without an `__init__` of its own. A class statement
+/// under `if TYPE_CHECKING:` never runs: it makes no class, whatever the name is bound to when the
+/// code runs (another class statement, `make_dataclass(...)`, an import), so it gives no fields.
 pub(super) fn init_fields(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     let stores = GlobalStores::of(&input.ir.functions);
     let found: Vec<(String, InitFields, Vec<CallableAnnotation>)> = input
@@ -156,7 +160,7 @@ pub(super) fn init_fields(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
         .iter()
         .filter(|f| f.is_class_body && !input.semantic.in_type_checking(f.span.start))
         .filter_map(|body| {
-            let (fields, callable) = class_fields(body, decls, &stores, &input.ir.constants)?;
+            let (fields, callable) = class_fields(body, input, decls, &stores)?;
             Some((body.qualname.clone(), fields, callable))
         })
         .collect();
@@ -236,10 +240,9 @@ fn init_params(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     }
 }
 
-/// The methods whose definition in the class makes its constructor bind something other than
-/// its fields, or its instances hold something else in them.
+/// The methods whose definition in the class makes its instances hold something other than what
+/// its constructor binds ([`InitFields::open`]).
 const CONSTRUCTION_HOOKS: &[&str] = &[
-    "__init__",
     "__new__",
     "__post_init__",
     "__setattr__",
@@ -251,10 +254,11 @@ const CONSTRUCTION_HOOKS: &[&str] = &[
 /// ([`init_fields`]).
 fn class_fields(
     body: &IrFunction,
+    input: &ModuleInput<'_>,
     decls: &ModuleDecls,
     stores: &GlobalStores<'_>,
-    constants: &ModuleConstants,
 ) -> Option<(InitFields, Vec<CallableAnnotation>)> {
+    let constants = &input.ir.constants;
     let resolve = |name: &str| decls.resolve_dotted(name, true);
     let class = decls.classes.get(&body.qualname)?;
     let named_tuple = class
@@ -288,12 +292,10 @@ fn class_fields(
         }
         _ => return None,
     };
-    if CONSTRUCTION_HOOKS
-        .iter()
-        .any(|m| class.members.contains(*m))
-    {
+    if class.members.contains("__init__") {
         return None;
     }
+    let mut open = (CONSTRUCTION_HOOKS.iter()).any(|m| class.members.contains(*m));
     let shape = FnShape::new(body);
     let mut bound: FxHashMap<&str, Vec<VarId>> = FxHashMap::default();
     for inst in body.blocks.iter().flat_map(|b| &b.insts) {
@@ -316,15 +318,17 @@ fn class_fields(
             continue;
         }
         if q.pseudo_field {
+            if !matches!(by, Generated::Dataclass { .. }) {
+                return None;
+            }
             // The fields after `_: KW_ONLY` take keywords only; an `InitVar` is a parameter
             // that is no field.
             let text = unquote(&ann.annotation).trim();
-            let sentinel = resolve(text).as_deref() == Some("dataclasses.KW_ONLY");
-            if !matches!(by, Generated::Dataclass { .. }) || !sentinel {
-                return None;
+            if resolve(text).as_deref() == Some("dataclasses.KW_ONLY") {
+                kw_only = true;
+                continue;
             }
-            kw_only = true;
-            continue;
+            open = true;
         }
         if fields.iter().any(|f| *f.name == *ann.target) {
             return None;
@@ -335,14 +339,25 @@ fn class_fields(
         let (default, field_kw_only, specifier) = match values {
             [] if bound.contains_key(ann.target.as_str()) => return None,
             [] => (FieldDefault::Required, false, None),
-            [value] => field_value(&shape, *value, decls, stores, by)?,
+            [value] => match field_value(&shape, *value, decls, stores, by) {
+                Some(read) => read,
+                None if by == Generated::Transform || factories::left_out(&shape, *value) => {
+                    open = true;
+                    (FieldDefault::Other, true, None)
+                }
+                None => return None,
+            },
             _ => return None,
         };
+        let factory = values
+            .iter()
+            .find_map(|v| factories::passed_factory(&shape, *v, (input, decls), by));
         fields.push(InitField {
             name: ann.target.as_str().into(),
             kw_only: kw_only || field_kw_only,
             default,
             specifier,
+            factory,
         });
         if let Some(classes) = decls.callable_classes(&ann.annotation) {
             callable.push(CallableAnnotation {
@@ -353,8 +368,18 @@ fn class_fields(
             });
         }
     }
+    if open {
+        callable.clear();
+        if !matches!(by, Generated::Dataclass { .. }) {
+            fields.retain(|f| f.factory.is_some());
+            if fields.is_empty() {
+                return None;
+            }
+        }
+    }
     let fields = InitFields {
         by,
+        open,
         fields: fields.into_boxed_slice(),
     };
     Some((fields, callable))
@@ -399,7 +424,7 @@ fn field_value(
             star_from,
             ..
         }) => (
-            module_function(shape, *recv, method, decls),
+            factories::module_function(shape, *recv, method, decls),
             args,
             kwargs,
             star_from,
@@ -458,31 +483,6 @@ fn field_value(
     Some((default, false, Some(Box::new(specifier))))
 }
 
-/// The fqn of the function `method` of the module the global `recv` (a name or an attribute
-/// chain of one) an import binds names (`fields.model_field`, `pkg.fields.model_field`). Whether
-/// that is a module, and the function a project one, is for the readers of the fqn to say.
-fn module_function(
-    shape: &FnShape<'_>,
-    recv: VarId,
-    method: &str,
-    decls: &ModuleDecls,
-) -> Option<String> {
-    let mut attrs = Vec::new();
-    let mut at = recv;
-    while let Some(InstKind::AttrLoad { obj, attr, .. }) =
-        shape.inst(shape.copy_root(at)).map(|i| &i.kind)
-    {
-        attrs.push(attr.as_str());
-        at = *obj;
-    }
-    let mut fqn = decls.fixed_import(module_read(shape, at)?)?.clone();
-    for part in attrs.iter().rev().copied().chain([method]) {
-        fqn.push('.');
-        fqn.push_str(part);
-    }
-    Some(fqn)
-}
-
 /// What a field defaulting to `value` holds: `None`, a module-level name, a literal or a
 /// display, or another value.
 fn default_of(
@@ -530,7 +530,7 @@ impl ProjectDecls {
         let class = self.canonical(class);
         self.read(|k| k.note(KeyKind::ClassFact, &class));
         let decl = self.class(&class)?;
-        let own = decl.init_fields.as_deref()?;
+        let own = decl.bound_fields()?;
         let unbuilt = own.by == Generated::Transform && !self.built.contains_key(&class);
         if self.metaclass_runs_code(decl) || unbuilt || self.is_protocol(&class) {
             return None;
@@ -549,7 +549,7 @@ impl ProjectDecls {
             }
             self.read(|k| k.note(KeyKind::ClassFact, c));
             let d = self.class(c)?;
-            let fields = d.init_fields.as_deref()?;
+            let fields = d.bound_fields()?;
             let joins = match (own.by, fields.by) {
                 (Generated::Dataclass { .. }, Generated::Dataclass { .. }) => true,
                 (Generated::Transform, Generated::Transform) => {
@@ -699,7 +699,7 @@ impl ProjectDecls {
                 return true;
             };
             let binding_is_field = || {
-                d.init_fields.as_deref().is_some_and(|own| {
+                d.bound_fields().is_some_and(|own| {
                     own.fields.iter().any(|f| {
                         &*f.name == attr
                             && (own.by == Generated::NamedTuple

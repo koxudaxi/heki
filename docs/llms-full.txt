@@ -6952,6 +6952,10 @@ These are not seen under any key:
   another interpreter, and the commands of `tkinter` widgets.
 - a change such a function makes to the arguments that `ThreadPoolExecutor(initargs=)`,
   `ThreadPool` or `_thread.start_new_thread` hands it.
+- a `default_factory` that is a `functools.partial`, or that runs where a call passes `*` or `**`,
+  where a library builds the instance (`map(Order, names)`, `Order.model_validate(data)`), in an
+  `__init__` the class defines, or for an object that another default factory builds.
+- an implementation registered with a `functools.singledispatch` function.
 
 ### A pure core
 
@@ -7080,6 +7084,9 @@ it reads the object again:
   written: one the call runs at once (`re.sub(pattern, work, text)`, `json.dumps(x, default=work)`,
   `heapq.nlargest(3, rows, key=work)`) and one it keeps to run later (`loop.call_soon(work)`,
   `atexit.register(work)`, `ExitStack.callback(work)`, `defaultdict(work)`).
+- a `default_factory` of a dataclass or of a pydantic model counts where the class is called
+  without that field: in `Order()`, not in `Order(lines=[])`. An `allow-calls` entry that names the
+  class allows it too.
 
 ### Calls through a protocol or a base class
 

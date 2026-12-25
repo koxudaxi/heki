@@ -136,7 +136,7 @@ pub(super) fn len_caps(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
 }
 
 /// The pydantic callables that give a field its settings (`Field(frozen=True)`).
-const PYDANTIC_FIELDS: &[&str] = &["pydantic.Field", "pydantic.fields.Field"];
+pub(super) const PYDANTIC_FIELDS: &[&str] = &["pydantic.Field", "pydantic.fields.Field"];
 
 /// Whether `dotted`, a name written in the body of a class binding `members`, is an import of one
 /// of `among` ([`len_caps`], [`field_is_frozen`]): a name the class body binds is no import.

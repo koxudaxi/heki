@@ -10227,6 +10227,54 @@ fn steps_kept_callables() -> Vec<Step> {
     ]
 }
 
+/// A default factory that changes in the file of its class moves the report of a boundary over the
+/// file that builds the instance.
+fn steps_default_factories() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"no-files\"\nscopes = [\"pkg.df_scope.*\"]\nforbid = [\"fs\"]\n"
+    );
+    const MODEL: &str = "from dataclasses import dataclass, field\n\n\ndef opens():\n    return open(\"b.txt\")\n\n\ndef idle():\n    return None\n\n\n@dataclass\nclass Row:\n    source: object = field(default_factory=opens)\n";
+    const BELOW: &str = "from dataclasses import dataclass\n\nfrom pkg.df_model import Row\n\n\n@dataclass\nclass Longer(Row):\n    more: int = 0\n";
+    const BUILDS: &str = "from pkg.df_below import Longer\n\n\ndef run():\n    return Longer()\n";
+    const REPORTED: &[(&str, &str)] = &[("pkg/df_scope/builds.py", "EFF201")];
+    let quiet = MODEL.replace("default_factory=opens", "default_factory=idle");
+    let hides = BELOW.replace("more: int = 0", "source: object = None");
+    vec![
+        Step::new(
+            "the default factory of the base opens a file",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/df_model.py", MODEL.to_owned()),
+                Action::Create("pkg/df_below.py", BELOW.to_owned()),
+                Action::Create("pkg/df_scope/__init__.py", String::new()),
+                Action::Create("pkg/df_scope/builds.py", BUILDS.to_owned()),
+            ],
+        )
+        .present(REPORTED),
+        Step::new(
+            "it opens none any more",
+            vec![save("pkg/df_model.py", &quiet)],
+        )
+        .absent(REPORTED),
+        Step::new("it opens one again", vec![save("pkg/df_model.py", MODEL)]).present(REPORTED),
+        Step::new(
+            "the subclass gives the field another default",
+            vec![save("pkg/df_below.py", &hides)],
+        )
+        .absent(REPORTED),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/df_scope/builds.py"),
+                Action::Delete("pkg/df_scope/__init__.py"),
+                Action::Delete("pkg/df_below.py"),
+                Action::Delete("pkg/df_model.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 /// A call target with a module part naming a name the package binds to a class of another
 /// module: a read of it through the package object is reported while the package imports the
 /// class, not once the package stops binding it, and again when it binds it back.
@@ -22671,6 +22719,7 @@ sessions!(editing, Session::start, {
     bases_and_attribution: steps_bases_and_attribution,
     unstarted_workers: steps_unstarted_workers,
     kept_callables: steps_kept_callables,
+    default_factories: steps_default_factories,
     module_members: steps_module_members,
     listed_functions: steps_listed_functions,
     class_object_names: steps_class_object_names,

@@ -44,10 +44,10 @@
 //! restoring a kept analysis analyzes again, the import graph its checks of single files read, the
 //! statement many calls build for a session that finds
 //! objects of its class, the `str` enums whose special methods as many string additions may run,
-//! what thousands of functions below a `pure` boundary do outside their calls, the verdicts
-//! `heki inspect` gives thousands of functions above one chain, the classes that may implement
-//! thousands of protocols, and the contract entries the trial of a source root matches against
-//! thousands of files.
+//! what thousands of functions below a `pure` boundary do outside their calls, the default
+//! factories down a chain of dataclasses, the verdicts `heki inspect` gives thousands of functions
+//! above one chain, the classes that may implement thousands of protocols, and the contract entries
+//! the trial of a source root matches against thousands of files.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them, and `heki baseline upgrade
@@ -11820,6 +11820,55 @@ fn changes_down_a_long_item_chain_decide_each_element_once() {
         .map(|d| d["line"].as_u64().unwrap())
         .collect();
     assert_eq!(found, vec![1]);
+}
+
+/// Dataclasses that each derive from the one before and add a field with a default factory, each
+/// built once, and one that has a field with each of them as its default factory, under a `pure`
+/// boundary: which fields an instance leaves out is found in one pass over the bases of its class,
+/// and the default factories of a class that a default factory builds are not followed. No walk
+/// counts this, so it is timed.
+#[test]
+fn default_factories_down_a_chain_of_dataclasses_are_found_in_one_pass() {
+    let timed = |classes: usize| {
+        let mut lines = vec![
+            "from dataclasses import dataclass, field".to_owned(),
+            "def loud(): print(1)".to_owned(),
+            "class C0: pass".to_owned(),
+        ];
+        for i in 1..=classes {
+            let before = i - 1;
+            lines.push(format!("@dataclass\nclass C{i}(C{before}):"));
+            lines.push(format!("    f{i}: object = field(default_factory=loud)"));
+        }
+        lines.push("@dataclass\nclass All:".to_owned());
+        for i in 1..=classes {
+            lines.push(format!("    f{i}: object = field(default_factory=C{i})"));
+        }
+        let each: Vec<String> = (1..=classes).map(|i| format!("C{i}()")).collect();
+        lines.push(format!("def each(): return [{}]", each.join(", ")));
+        lines.push("def all(): return All()".to_owned());
+        let p = Project::new(&format!("bounds_default_factories_{classes}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"m.each\", \"m.all\"]\nforbid = [\"pure\"]\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        let start = std::time::Instant::now();
+        let (found, _) = check_counted_with(&p, &[]);
+        let time = start.elapsed();
+        let targets: Vec<String> = (found.iter())
+            .map(|d| d["target"].as_str().unwrap().to_owned())
+            .collect();
+        (targets, time)
+    };
+    let (small, large) = timed_linear(60, 600, timed);
+    assert_eq!(
+        (small, large),
+        (
+            vec!["pure:output".to_owned()],
+            vec!["pure:output".to_owned()]
+        )
+    );
 }
 
 /// A scope under a `mutates-params` boundary calling two thousand helpers in turn before handing

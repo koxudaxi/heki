@@ -11272,7 +11272,7 @@ fn built_elsewhere(project: &ProjectDecls, class: &str) -> bool {
             return false;
         }
         // A class a transform may build has one only when the project applies one.
-        let generated = (d.init_fields.as_deref()).is_some_and(|f| {
+        let generated = (d.bound_fields()).is_some_and(|f| {
             f.by != super::fields::Generated::Transform || project.built.contains_key(&c)
         });
         if generated || d.custom_metaclass || !d.decorators.is_empty() {

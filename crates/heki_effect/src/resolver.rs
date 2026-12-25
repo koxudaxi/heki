@@ -10765,7 +10765,7 @@ impl ProjectDecls {
         let field_of = |by: Generated| {
             mro.iter().position(|c| {
                 self.read(|k| k.note(KeyKind::ClassFact, c));
-                let own = self.class(c).and_then(|d| d.init_fields.as_deref());
+                let own = self.class(c).and_then(|d| d.bound_fields());
                 own.is_some_and(|own| own.by == by && own.fields.iter().any(|f| &*f.name == attr))
             })
         };
@@ -15706,7 +15706,7 @@ impl ProjectDecls {
     /// ([`Self::constructor_fields`]).
     fn field_lambda_classes(&self, class: &str, field: &str) -> CallableClasses {
         let declares = |c: &&String| {
-            let fields = self.class(c).and_then(|d| d.init_fields.as_deref());
+            let fields = self.class(c).and_then(|d| d.bound_fields());
             fields.is_some_and(|f| f.fields.iter().any(|f| &*f.name == field))
         };
         let owner = self.mro(class).iter().find(declares).cloned();

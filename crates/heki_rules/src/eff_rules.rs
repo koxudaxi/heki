@@ -1045,6 +1045,7 @@ use accessor_writes::JudgedWrite;
 use loop_help::{QueryHelpState, Repeats, client_help};
 
 mod accessor_writes;
+mod allowed_classes;
 mod escaping_input;
 pub(crate) mod fanout_exclusive;
 mod folding;
@@ -3706,6 +3707,9 @@ struct Reach<'a> {
     /// the reached functions write, by node, parameter, and whether the write changes a container
     /// in place ([`Self::param_routes`]).
     param_routes: ParameterRoutes,
+    /// The calls of the node the search is at that build an instance of an allowed class
+    /// ([`allowed_classes`]).
+    allowed: allowed_classes::AllowedClasses<'a>,
     /// By the name read, as [`forbidden_text`] writes it.
     reads: BTreeMap<String, Found>,
     /// By the `forbid-calls` indices a call matches ([`called_targets`]).
@@ -4064,6 +4068,7 @@ impl<'a> Reach<'a> {
             keyed_writes: Vec::new(),
             keyed_names: Vec::new(),
             param_routes: FxHashMap::default(),
+            allowed: allowed_classes::AllowedClasses::default(),
             reads: BTreeMap::new(),
             calls: BTreeMap::new(),
             environment: BTreeMap::new(),
@@ -4111,10 +4116,7 @@ impl<'a> Reach<'a> {
             let (func, facts) = (reach.nodes[i].0.clone(), reach.nodes[i].1);
             // The node runs the function's own body, or only what its returned object hands out
             // (the `Return` sites of the object its calls return).
-            let runs_body = cx
-                .index
-                .summary(&func)
-                .is_some_and(|s| facts == s.body_facts());
+            let runs_body = (cx.index.summary(&func)).is_some_and(|s| facts == s.body_facts());
             let into = if runs_body {
                 Facts::Body
             } else {
@@ -4124,6 +4126,7 @@ impl<'a> Reach<'a> {
             let before = (facts_made(), receiver_steps.taken(), reach.edges.len());
             let all = sites.followed(&func);
             let own = reach.own_sites(i, all, |m| &m.sites);
+            reach.allowed = allowed_classes::AllowedClasses::of(cx, b, own);
             // The node's steps: itself, its call sites, and each project callee they may call,
             // checked whether the search follows it or not.
             let methods = if runs_body && !reach.receivers[i].0.is_empty() {
@@ -4163,7 +4166,7 @@ impl<'a> Reach<'a> {
             let named = owner.unwrap_or(&func);
             for (path, call) in calls.chain(methods) {
                 let site = call.site();
-                if reach.outside_root(i, site.span) {
+                if reach.outside_root(i, site.span) || reach.allowed.run(cx, b, site) {
                     continue;
                 }
                 let hop = |caller: &FuncKey, callee: String| CallHop {
@@ -6151,10 +6154,7 @@ impl<'a> Reach<'a> {
         let all = cx.external_accesses(func);
         for (path, a) in self.facts(i, |m| &m.external, all, |(_, a)| a.span) {
             let call = a.kind == AccessKind::Call;
-            if call && b.allows_symbol(cx, &a.name) {
-                if b.marks.callees.is_on() && b.forbids_access(cx, a) {
-                    b.mark_named(cx, &a.name, &a.name);
-                }
+            if call && self.allowed.allows_access(cx, b, a) {
                 continue;
             }
             let site: SiteId = (func.fqn(), a.span);

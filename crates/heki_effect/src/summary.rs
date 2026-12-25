@@ -11511,7 +11511,7 @@ impl<'a> Extractor<'a> {
         if self.one_of.is_none() && !matches!(callee, Callee::Project(..)) {
             self.called_by_declaration(name, call);
         }
-        let built = (call.constructs.as_deref()).map(|class| self.calls_of_new(class, call));
+        let built = (call.constructs.as_deref()).map(|class| self.calls_to_build(bb, class, call));
         let closed = self.call_of_close(bb, &callee, call);
         for (callee, call) in self.noted(bb, built.into_iter().flatten().chain(closed)) {
             self.apart(|s| s.call(bb, &callee, &call));
@@ -13246,8 +13246,8 @@ impl<'a> Extractor<'a> {
             kept.into_iter()
                 .flat_map(|kept| kept.kwargs.iter().cloned()),
         );
-        // The call of a library that keeps a class does not return the object it makes of it.
-        let constructs = kept.and_then(|_| self.class_called(target));
+        // The call of a library handed a class does not return the object the library makes of it.
+        let constructs = self.class_called(target).filter(|_| member.is_none());
         let handed = Call {
             dst: call.dst.filter(|_| constructs.is_none()),
             value: member.is_none().then_some(target),

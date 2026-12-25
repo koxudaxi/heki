@@ -5589,3 +5589,448 @@ def makes_a_pool():
         }
     }
 }
+
+/// A class handed to a worker builds an object there, which its `__init__` may fill.
+#[test]
+fn a_class_handed_to_a_worker_makes_a_new_object() {
+    let core = r#"import asyncio
+from concurrent.futures import ThreadPoolExecutor
+
+LOG = []
+
+
+class Parser:
+    def __init__(self, grammar: str):
+        self.grammar = grammar
+
+
+class Filler:
+    def __init__(self, rows: list[str]):
+        rows.append("x")
+
+
+class Loud:
+    def __init__(self):
+        LOG.append(1)
+
+
+def submits(pool: ThreadPoolExecutor):
+    pool.submit(Parser, "a")
+
+
+async def on_a_thread():
+    return await asyncio.to_thread(Parser, "a")
+
+
+def fills(pool: ThreadPoolExecutor, rows: list[str]):
+    pool.submit(Filler, rows)
+
+
+def fills_its_own(pool: ThreadPoolExecutor):
+    pool.submit(Filler, [])
+
+
+def logs(pool: ThreadPoolExecutor):
+    pool.submit(Loud)
+"#;
+    assert_reasons(
+        "runs_classes_on_workers",
+        "",
+        core,
+        &[
+            ("submits", "thread_start"),
+            ("on_a_thread", "thread_start"),
+            ("fills", "thread_start mutates-params"),
+            ("fills_its_own", "thread_start"),
+            ("logs", "global-state thread_start"),
+        ],
+    );
+}
+
+/// A default factory of a dataclass or of a pydantic model runs where a call builds an instance
+/// and leaves its field out, whichever class of the MRO declares the field.
+#[test]
+fn a_default_factory_counts_where_an_instance_is_built() {
+    let core = r#"import dataclasses
+import functools
+import uuid
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import KW_ONLY, InitVar, dataclass, field
+
+from pydantic import BaseModel, Field
+
+from app import parts
+
+LOG = []
+
+
+def loud(*args):
+    LOG.append(args)
+    return 1
+
+
+@dataclass
+class Row:
+    name: str = ""
+    n: int = field(default_factory=loud)
+
+
+@dataclass
+class Longer(Row):
+    m: int = 0
+
+
+@dataclass
+class Replaced(Row):
+    n: int = 0
+
+
+@dataclass
+class Written(Row):
+    def __init__(self):
+        self.n = 1
+
+
+@dataclass
+class Counted:
+    n: int = field(default_factory=loud)
+
+    def __post_init__(self):
+        self.n += 1
+
+
+@dataclass
+class Named:
+    name: str
+    _: KW_ONLY
+    n: int = field(default_factory=loud)
+
+
+@dataclass
+class LeftOut:
+    name: str
+    n: int = field(init=False, default_factory=loud)
+
+
+@dataclass
+class Seeded:
+    seed: InitVar[int]
+    n: int = field(default_factory=loud)
+
+
+@dataclass(init=False)
+class Bare:
+    n: int = field(default_factory=loud)
+
+
+class Plain:
+    counts = defaultdict(default_factory=loud)
+
+
+@dataclass
+class ByLambda:
+    n: int = field(default_factory=lambda: loud(1))
+
+
+@dataclass
+class ByLambdas:
+    n: int = field(default_factory=lambda: loud(1))
+    m: int = field(default_factory=lambda: 1)
+
+
+@dataclass
+class ByPartial:
+    n: int = field(default_factory=functools.partial(loud, 1))
+
+
+@dataclass
+class ByAttribute:
+    n: int = dataclasses.field(default_factory=parts.loud)
+
+
+@dataclass
+class Asked:
+    name: str = field(default_factory=input)
+
+
+@dataclass
+class Tagged:
+    tags: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Endless:
+    inner: "Endless" = field(default_factory=lambda: Endless())
+
+
+class Loud:
+    def __init__(self):
+        LOG.append(1)
+
+
+@dataclass
+class HoldsLoud:
+    loud: Loud = field(default_factory=Loud)
+
+
+class User(BaseModel):
+    name: str
+    key: uuid.UUID = Field(default_factory=uuid.uuid4, description="its key")
+    nick: str = Field(default="", alias="handle")
+
+
+class Admin(User):
+    level: int = 0
+
+
+class Guest(User):
+    key: uuid.UUID
+
+
+def builds():
+    return Row()
+
+
+def builds_with_a_name():
+    return Row("x")
+
+
+def builds_with_the_field():
+    return Row(n=1)
+
+
+def builds_with_every_position():
+    return Row("x", 1)
+
+
+def builds_unpacked():
+    return Row(*("x", 1))
+
+
+def builds_by_a_mapping():
+    return Row(**{"n": 1})
+
+
+def builds_longer():
+    return Longer(m=1)
+
+
+def builds_replaced():
+    return Replaced()
+
+
+def builds_written():
+    return Written()
+
+
+def counts():
+    return Counted()
+
+
+def counts_from_one():
+    return Counted(1)
+
+
+def builds_named():
+    return Named("x")
+
+
+def builds_named_with_the_field():
+    return Named("x", n=1)
+
+
+def leaves_out():
+    return LeftOut("x")
+
+
+def seeds():
+    return Seeded(1)
+
+
+def seeds_with_the_field():
+    return Seeded(1, 2)
+
+
+def builds_bare():
+    return Bare()
+
+
+def builds_plain():
+    return Plain()
+
+
+def builds_by_a_lambda():
+    return ByLambda()
+
+
+def builds_by_one_of_two_lambdas():
+    return ByLambdas(n=1)
+
+
+def builds_by_a_partial():
+    return ByPartial()
+
+
+def builds_by_an_attribute():
+    return ByAttribute()
+
+
+def asks():
+    return Asked()
+
+
+def builds_quietly():
+    return Tagged()
+
+
+def builds_without_end():
+    return Endless()
+
+
+def builds_an_object():
+    return HoldsLoud()
+
+
+def builds_a_user():
+    return User(name="x")
+
+
+def builds_a_user_with_a_key(key: uuid.UUID):
+    return User(name="x", key=key)
+
+
+def builds_a_user_by_another_name():
+    return User(name="x", handle="y")
+
+
+def builds_an_admin():
+    return Admin(name="x", level=1)
+
+
+def builds_a_guest(key: uuid.UUID):
+    return Guest(name="x", key=key)
+
+
+def builds_each(names: list[str]):
+    return [Row(name) for name in names]
+
+
+def hands_the_class_on(names: list[str]):
+    return list(map(Row, names))
+
+
+def names_the_class():
+    return Row
+"#;
+    assert_reasons_beside(
+        "runs_default_factories",
+        (
+            "app/parts.py",
+            "LOG = []\n\n\ndef loud():\n    LOG.append(1)\n    return 1\n",
+        ),
+        core,
+        &[
+            ("builds", "global-state"),
+            ("builds_with_a_name", "global-state"),
+            ("builds_with_the_field", ""),
+            ("builds_with_every_position", ""),
+            ("builds_unpacked", ""),
+            ("builds_by_a_mapping", ""),
+            ("builds_longer", "global-state"),
+            ("builds_replaced", ""),
+            ("builds_written", ""),
+            ("counts", "global-state"),
+            ("counts_from_one", ""),
+            ("builds_named", "global-state"),
+            ("builds_named_with_the_field", ""),
+            ("leaves_out", "global-state"),
+            ("seeds", "global-state"),
+            ("seeds_with_the_field", ""),
+            ("builds_bare", ""),
+            ("builds_plain", ""),
+            ("builds_by_a_lambda", "global-state"),
+            ("builds_by_one_of_two_lambdas", ""),
+            ("builds_by_a_partial", ""),
+            ("builds_by_an_attribute", "global-state"),
+            ("asks", "output fs"),
+            ("builds_quietly", ""),
+            ("builds_without_end", ""),
+            ("builds_an_object", "global-state"),
+            ("builds_a_user", "nondeterminism"),
+            ("builds_a_user_with_a_key", ""),
+            ("builds_a_user_by_another_name", ""),
+            ("builds_an_admin", "nondeterminism"),
+            ("builds_a_guest", ""),
+            ("builds_each", "global-state"),
+            ("hands_the_class_on", ""),
+            ("names_the_class", ""),
+        ],
+    );
+}
+
+/// `allow-calls` naming a class allows what building an instance runs, and no other call.
+#[test]
+fn a_boundary_that_allows_a_class_allows_its_default_factories() {
+    let p = Project::new("allows_default_factories");
+    p.write("app/__init__.py", "").write(
+        "app/core.py",
+        r#"import uuid
+from dataclasses import dataclass, field
+
+LOG = []
+
+
+def loud():
+    LOG.append(1)
+    return 1
+
+
+class Loud:
+    def __init__(self):
+        LOG.append(1)
+
+
+@dataclass
+class Row:
+    n: int = field(default_factory=loud)
+    held: Loud = field(default_factory=Loud)
+    key: uuid.UUID = field(default_factory=uuid.uuid4)
+
+
+def builds():
+    return Row()
+
+
+def builds_and_calls():
+    return Row(n=loud())
+"#,
+    );
+    let check = |scope: &str, allows: &str| {
+        p.write(
+            "heki.toml",
+            &format!(
+                "[lint]\nselect = [\"EFF201\"]\n\n[[effect-boundaries]]\nname = \"b\"\n\
+                 scopes = [\"app.core.{scope}\"]\nforbid = [\"global-state\", \"nondeterminism\"]\n\
+                 unused-allowances = \"warning\"\nallow-calls = [{allows}]\n"
+            ),
+        );
+        let (_, stdout, stderr) = p.check(&["--output-format", "json"]);
+        let reports: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let targets = reports.iter().map(|r| r["target"].as_str().unwrap());
+        let targets: BTreeSet<String> = targets.map(str::to_owned).collect();
+        (
+            targets.into_iter().collect::<Vec<_>>().join(" "),
+            stderr.contains("allowed no"),
+        )
+    };
+    let both = "b:global-state b:nondeterminism".to_owned();
+    assert_eq!(check("builds", ""), (both.clone(), false));
+    assert_eq!(check("builds", "\"app.core.Row\""), (String::new(), false));
+    let one = "b:global-state".to_owned();
+    assert_eq!(
+        check("builds", "\"app.core.loud\", \"uuid.uuid4\""),
+        (one.clone(), false)
+    );
+    assert_eq!(check("builds_and_calls", "\"app.core.Row\""), (one, false));
+}
