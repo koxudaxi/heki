@@ -72,13 +72,13 @@ pub(super) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     }
     let mut sites: FxHashMap<&Path, SitesBySpan<'_>> = FxHashMap::default();
     let uses = ResultUses::default();
-    let mut reported: FxHashSet<(FuncKey, Span, String)> = FxHashSet::default();
+    let mut reported: FxHashSet<(&Path, FuncKey, Span, String)> = FxHashSet::default();
     for_each_class_family(cx, |methods, family, init_called| {
-        let mut visited: FxHashSet<&FuncKey> = FxHashSet::default();
+        let mut visited: FxHashSet<(&Path, &FuncKey)> = FxHashSet::default();
         // A checked file has one method per definition, and its summary covers all of them.
         let checked = methods.iter().filter_map(|g| {
             let Checked { unit, .. } = g.checked?;
-            let first = visited.insert(&g.key) && cx.enabled("MUT113", unit);
+            let first = visited.insert((g.path, &g.key)) && cx.enabled("MUT113", unit);
             Some((g, unit, local_summary(cx.index, g).filter(|_| first)?))
         });
         for (g, unit, local) in checked {
@@ -88,8 +88,8 @@ pub(super) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
             let mut loop_calls: Vec<Option<LoopCalls<'_>>> = loops.iter().map(|_| None).collect();
             for (attr, container, i) in iterated_in_order(loops) {
                 let it = &loops[i];
-                if it.between.suspends && reported.insert((g.key.clone(), it.span, attr.to_owned()))
-                {
+                let place = |span| (g.path, g.key.clone(), span, attr.to_owned());
+                if it.between.suspends && reported.insert(place(it.span)) {
                     let exposure = exposure.get_or_insert_with(|| Exposure::of(cx, &uses, &g.key));
                     let changing =
                         changing_methods(cx, g, attr, container, family, init_called, exposure);
@@ -106,7 +106,7 @@ pub(super) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 });
                 for &call in calls.by_attr.get(attr).into_iter().flatten() {
                     let span = it.between.calls[call];
-                    if reported.insert((g.key.clone(), span, attr.to_owned())) {
+                    if reported.insert(place(span)) {
                         let changes = &calls.changes[call];
                         report_called(cx, unit, g, it.span, attr, container, span, changes, out);
                     }

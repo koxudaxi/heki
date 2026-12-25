@@ -8,8 +8,8 @@ use crate::{CheckContext, DottedPattern, RuleConfigError};
 use heki_ast::Span;
 use heki_effect::guarded::{self, Conditions, LockKey, LockedAccess, StateKey};
 use heki_effect::{
-    ArgOrigin, Asker, BoundCallee, CallHop, CallSite, FuncKey, ProjectDecls, PropagatedFieldWrite,
-    PropagatedLock, SiteRole, TypedFieldReadSite, TypedFieldWriteSite,
+    ArgOrigin, Asker, BoundCallee, CallHop, CallSite, EffectSummary, FuncKey, ProjectDecls,
+    PropagatedFieldWrite, PropagatedLock, SiteRole, TypedFieldReadSite, TypedFieldWriteSite,
 };
 use heki_env::HekiConfig;
 use heki_ir::walk::Budget;
@@ -318,18 +318,21 @@ impl<'k> HeldLocks<'k> {
     }
 
     /// Whether the write of a name of a module's namespace `key` makes at `span` holds `lock`,
-    /// itself or through the calls of `chain` (from the function a report names down to `key`),
-    /// as for [`Self::holds`]; `top` is the function the chain starts in.
+    /// itself (`s`: the summary of `key` in the file of the write) or through the calls of
+    /// `chain` (from the function a report names down to `key`), as for [`Self::holds`]; `top` is
+    /// the function the chain starts in.
     pub(crate) fn holds_named(
         &self,
         cx: &CheckContext<'k>,
         lock: &LockSpec,
-        (key, span): (&FuncKey, Span),
+        (key, s, span): (&FuncKey, &EffectSummary, Span),
         (top, chain): (&FuncKey, &[CallHop]),
     ) -> bool {
         let class = guarded::defining_class(key);
-        let facts = cx.index.summary(key).and_then(|s| s.guarded.as_deref());
-        let locked = facts.and_then(|g| g.locked_writes.iter().find(|w| w.span == span));
+        let locked = s
+            .guarded
+            .as_deref()
+            .and_then(|g| g.locked_writes.iter().find(|w| w.span == span));
         let held = locked.map_or(&[][..], |w| &w.locks[..]);
         let held = held
             .iter()
