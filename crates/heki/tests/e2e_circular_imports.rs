@@ -1095,7 +1095,14 @@ fn a_module_the_build_leaves_out_leaves_installed_names_open() {
             "\n[tool.uv.build-backend]\nmodule-name = [\"entry\", \"helper\"]\n",
             "",
         ),
+        (
+            uv,
+            "\n[tool.uv.build-backend]\nmodule-name = [\"entry\", \"helper\"]\nwheel-exclude = [\"helper.py\"]\n",
+            LEFT_OUT,
+        ),
         (uv, "", LEFT_OUT),
+        // Another backend may leave out or rename what heki takes for package code.
+        ("poetry.core.masonry.api", "", LEFT_OUT),
     ] {
         let pyproject = built(backend, settings);
         let p = project(

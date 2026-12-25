@@ -77,7 +77,7 @@ impl<'t, 'c, 'i> Tier<'t, 'c, 'i> {
 
     /// By module id, the cause that leaves heki's name of the module open, `None` when the name
     /// is the one a run gives it. In a project whose packaging metadata says it is a
-    /// distribution, that is package code ("Installed names"). In an application, a module that
+    /// distribution, that is package code of a build heki reads ("Installed names"). In an application, a module that
     /// is no test module and that the project's own absolute imports name ("Spelled names").
     fn names(&self) -> &[Option<&'static premises::OpenCause>] {
         self.names.get_or_init(|| {
@@ -87,8 +87,9 @@ impl<'t, 'c, 'i> Tier<'t, 'c, 'i> {
                 .layout
                 .expect("the rules run with the project's layout");
             if layout.modules.distribution != Distribution::Undeclared {
+                let unread = matches!(layout.modules.distribution, Distribution::Unread(_));
                 return (super::package_modules(self.cx, graph).into_iter())
-                    .map(|packaged| (!packaged).then_some(&premises::NOT_INSTALLED_NAMES))
+                    .map(|packaged| (unread || !packaged).then_some(&premises::NOT_INSTALLED_NAMES))
                     .collect();
             }
             let rel = |m: u32| self.cx.rel_path(graph.path(m));

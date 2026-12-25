@@ -1323,7 +1323,7 @@ pub const DEVELOPMENT_CODE: Premise = Premise {
 pub const UNREAD_BUILD: OpenCause = OpenCause {
     id: "unread-build",
     premise: &DEVELOPMENT_CODE,
-    states: "a build backend or a setting heki does not read decides the files the distribution ships, and may ship the module imported: a backend other than setuptools, Hatch, uv and Flit, Hatch's `include`, `only-include`, `force-include`, `sources` or `artifacts`, `[tool.setuptools] package-dir`, uv's `purelib` or `platlib` data, or a `setup.cfg` that configures setuptools",
+    states: "a build backend or a setting heki does not read decides the files the distribution ships, and may ship the module imported or leave out the one importing it: a backend other than setuptools, Hatch, uv and Flit, Hatch's `include`, `only-include`, `force-include`, `sources`, `artifacts`, `exclude` or `only-packages`, `[tool.setuptools] package-dir`, uv's `purelib` or `platlib` data, `wheel-exclude` or `source-exclude`, or a `setup.cfg` that configures setuptools",
     closer: Closer::None,
 };
 
@@ -1426,14 +1426,14 @@ pub const TEST_MODULE: OpenCause = OpenCause {
 
 pub const INSTALLED_NAMES: Premise = Premise {
     name: "Installed names",
-    states: "in a project whose packaging metadata says it is a distribution, every module of the chain and every module the report names is code of a package the project distributes, so heki's module names are the names an installation gives them: in a package or module the build backend's settings name, or without such a setting below a source root of a src layout or in a top-level package named like the project (`[project] name`)",
+    states: "in a project whose packaging metadata says it is a distribution, every module of the chain and every module the report names is code of a package the project distributes, so heki's module names are the names an installation gives them: in a package or module the build backend's settings name, or without such a setting below a source root of a src layout or in a top-level package named like the project (`[project] name`), and the build is one heki reads",
     decided_in: &["heki_effect::code_kind::code_kind"],
 };
 
 pub const NOT_INSTALLED_NAMES: OpenCause = OpenCause {
     id: "not-package-code",
     premise: &INSTALLED_NAMES,
-    states: "a module of the chain or one the report names is no package code heki can tell: test data, an example, a script, a module the build leaves out, or code of a project whose packages heki finds named nowhere",
+    states: "a module of the chain or one the report names is no package code heki can tell: test data, an example, a script, a module the build leaves out, code of a project whose packages heki finds named nowhere, or any code of a project whose build heki does not read, which may leave modules out or rename them (another backend, a `setup.py`, a `setup.cfg` that configures setuptools, or a setting of Hatch or uv that adds files to the wheel, renames them or takes them out)",
     closer: Closer::None,
 };
 
