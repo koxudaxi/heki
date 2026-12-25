@@ -42,6 +42,7 @@ impl Extractor<'_> {
         ];
         let call = Call {
             dst: None,
+            args_at: None,
             recv: None,
             recv_var: None,
             constructs: None,

@@ -8726,7 +8726,7 @@ impl<'a> Extractor<'a> {
                     args,
                     kwargs,
                     star_from: *star_from,
-                    args_at: Some(0),
+                    args_at: Some((*dst, 0)),
                     is_awaited: *is_awaited,
                     recv_is_self,
                     constructs,
@@ -8820,7 +8820,7 @@ impl<'a> Extractor<'a> {
                     args: &[],
                     kwargs: &[],
                     star_from: None,
-                    args_at: Some(0),
+                    args_at: Some((*dst, 0)),
                     is_awaited: false,
                     recv_is_self: false,
                     constructs: None,
@@ -8960,7 +8960,7 @@ impl<'a> Extractor<'a> {
                 args,
                 kwargs,
                 star_from: *star_from,
-                args_at: Some(0),
+                args_at: Some((*dst, 0)),
                 is_awaited: *is_awaited,
                 recv_is_self,
                 constructs: None,
@@ -9016,7 +9016,7 @@ impl<'a> Extractor<'a> {
             args,
             kwargs,
             star_from: *star_from,
-            args_at: Some(0),
+            args_at: Some((*dst, 0)),
             is_awaited: *is_awaited,
             recv_is_self: false,
             constructs,
@@ -9799,7 +9799,7 @@ impl<'a> Extractor<'a> {
             args: &[],
             kwargs: &[],
             star_from: None,
-            args_at: Some(0),
+            args_at: dst.map(|dst| (dst, 0)),
             is_awaited,
             recv_is_self,
             constructs: None,
@@ -11447,10 +11447,8 @@ impl<'a> Extractor<'a> {
         let mut out = Vec::new();
         let mut slot = offset;
         for (j, a) in call.args.iter().enumerate() {
-            if !call
-                .args_at
-                .is_some_and(|at| call.dst.is_some_and(|dst| self.f.is_starred(dst, at + j)))
-            {
+            let starred = |(call, at)| self.f.is_starred(call, at + j);
+            if !call.args_at.is_some_and(starred) {
                 out.push((slot, *a));
                 slot += 1;
                 continue;
@@ -13247,8 +13245,10 @@ impl<'a> Extractor<'a> {
             kept.into_iter()
                 .flat_map(|kept| kept.kwargs.iter().cloned()),
         );
-        // The call of a library that keeps a class does not return the object it makes of it.
-        let constructs = kept.and_then(|_| self.class_called(target));
+        // The call that hands a worker a class, or a library that keeps it, does not return the
+        // object made of it.
+        let elsewhere = kept.is_some() || worker.is_some();
+        let constructs = self.class_called(target).filter(|_| elsewhere);
         let handed = Call {
             dst: call.dst.filter(|_| constructs.is_none()),
             value: member.is_none().then_some(target),
@@ -13259,7 +13259,7 @@ impl<'a> Extractor<'a> {
             star_from,
             // A worker's arguments are the call's own after the callable; the others are the
             // arguments a partial holds.
-            args_at: after,
+            args_at: call.dst.zip(after),
             is_awaited: awaited,
             recv_is_self,
             constructs,
@@ -16231,10 +16231,10 @@ struct Call<'c> {
     kwargs: &'c [(Option<String>, VarId)],
     /// `InstKind::Call::star_from`.
     star_from: Option<u8>,
-    /// Where `args` start among the instruction's arguments, whose `*` unpacking marks them
-    /// (`IrFunction::is_starred` of `dst`); `None` for arguments a partial object holds, which
+    /// The instruction, and where `args` start among its arguments, whose `*` unpacking marks them
+    /// (`IrFunction::is_starred`); `None` for arguments a partial object holds, which
     /// are never unpacked.
-    args_at: Option<usize>,
+    args_at: Option<(VarId, usize)>,
     is_awaited: bool,
     recv_is_self: bool,
     /// The project class the call constructs (`CallSite::constructs`).
