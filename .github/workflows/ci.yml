@@ -331,7 +331,7 @@ jobs:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: coverage-o1
+          shared-key: coverage-no-debug
           # The target directory is relative to the workspace.
           workspaces: sdist-tree -> ../coverage/target
       - &install-llvm-cov
@@ -554,7 +554,7 @@ jobs:
       - if: steps.archive.outputs.cache-hit != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: coverage-o1
+          shared-key: coverage-no-debug
           workspaces: sdist-tree -> ../coverage/target
           save-if: false
       - *install-llvm-cov

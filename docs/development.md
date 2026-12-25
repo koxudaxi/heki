@@ -102,7 +102,7 @@ $ cargo nextest run --workspace --cargo-profile ci
   by hand (`gh workflow run ci.yml --ref BRANCH`).
 - On Linux the tests are built and run from the unpacked source distribution, which must
   therefore carry every file they embed or read (`include` in `pyproject.toml`).
-- Linux runs the tests instrumented for coverage, in the `ci-coverage` profile (the workspace
+- Linux runs the tests instrumented for coverage, in the `ci-coverage` profile (the library
   crates at `opt-level = 1`: optimizing can only remove counters, so a line can show as uncovered
   but none is hidden, and the suite runs about 3 times faster than at `opt-level = 0`), in 6
   shards. A failing test fails its shard, as on the other platforms. The processes of a test
