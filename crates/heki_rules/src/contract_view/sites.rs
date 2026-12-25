@@ -19,7 +19,7 @@ use crate::{CheckContext, RuleConfigError, contract_table_of_rule};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::ProjectIndex;
-use heki_env::{ConfigSources, HekiConfig};
+use heki_env::{ConfigSources, FunctionEntry, HekiConfig};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -227,19 +227,19 @@ impl ContractSites {
 pub fn allowing_nobody(config: &HekiConfig) -> HekiConfig {
     let mut config = config.clone();
     for r in &mut config.write_owners {
-        r.allowed_writers.clear();
+        FunctionEntry::allow_nobody(&mut r.allowed_writers);
         r.forbidden_writers.clear();
         r.allowed_protocols.clear();
         (r.own_receiver, r.guarded_by) = (None, None);
     }
     for r in &mut config.read_owners {
-        r.allowed_readers.clear();
+        FunctionEntry::allow_nobody(&mut r.allowed_readers);
         r.forbidden_readers.clear();
         r.allowed_protocols.clear();
         (r.own_receiver, r.guarded_by) = (None, None);
     }
     for r in &mut config.call_owners {
-        r.allowed_callers.clear();
+        FunctionEntry::allow_nobody(&mut r.allowed_callers);
         r.forbidden_callers.clear();
         r.allowed_protocols.clear();
         r.own_receiver = None;
@@ -250,7 +250,7 @@ pub fn allowing_nobody(config: &HekiConfig) -> HekiConfig {
     }
     for r in &mut config.invalidation {
         r.invalidators.clear();
-        r.allowed_writers.clear();
+        FunctionEntry::allow_nobody(&mut r.allowed_writers);
     }
     config
 }

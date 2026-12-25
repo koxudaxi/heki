@@ -127,8 +127,8 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   or an allowed caller of a function that only runs inside allowed functions. An
   `allowed-protocols` entry, the protocol the access
   goes through. A caller of a function that is reported anyway allowed nothing. In an ownership or
-  `invalidation` contract with `<tests>` in its list, that entry and every other that can name
-  test code (`"tests.*"`) are never reported, since the calls of the tests are not looked at.
+  `invalidation` contract with `<tests>` in its list, that entry and every other that names a
+  test (`"tests.*"`) are never reported, since the calls of the tests are not looked at.
 - An `import-boundaries` entry allowed an import the contract would report with its allowing
   keys empty: an `allow-imports` entry, a module it allows that `forbid-imports` names or
   that the contract would not allow otherwise (an open import only with
@@ -607,7 +607,8 @@ Modules named one function at a time:
   names every function, class body, and module body it names. An `allow-calls` entry also names
   functions outside the project, so its contract shows `-`. Of entries naming the same code,
   the first is not covered. The text names the entry that covers each, one that no other
-  covers.
+  covers. `<tests>` covers no entry and none covers it, since it also says which calls the
+  contract looks at.
 - Baseline sites counts the sites that the
   [Ratchet baseline](../adoption.md#ratchet-baselines) records for each contract. Only a
   baseline of version 7 names the contracts of its entries: with an older one the column is

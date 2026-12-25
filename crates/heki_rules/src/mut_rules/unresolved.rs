@@ -74,7 +74,7 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
         FxHashMap::default();
     // By the place of a target's contract in `rules` and its place there.
     let globs = std::cell::RefCell::new(GlobFamilies::default());
-    let membership = |at: (usize, usize), t: &ContractTarget, member: &str| {
+    let membership = |at: ((usize, usize), Made), t: &ContractTarget, member: &str| {
         let mut globs = globs.borrow_mut();
         let family = globs.of(cx, at, |members| t.family_members(members, cx.decls));
         family.membership(member)
@@ -93,7 +93,8 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                         let at = (table.contract, *k);
                         let function =
                             || *(functions.entry(at)).or_insert_with(|| t.may_hold_function(cx));
-                        t.may_write_unresolved(w, |attr| membership(at, t, attr), function)
+                        let of_calls = (at, table.all.allowance.made);
+                        t.may_write_unresolved(w, |attr| membership(of_calls, t, attr), function)
                     })
                     .map(|(k, _)| k)
                     .collect();
@@ -353,7 +354,7 @@ pub(super) fn mut206(
                     let mut hits: Vec<usize> = (table.all.targets.iter().enumerate())
                         .filter(|(k, t)| {
                             let membership = t.matches_on_unknown(&a.name, || {
-                                let at = (r, *k);
+                                let at = ((r, *k), table.all.allowance.made);
                                 let family = globs.of(cx, at, |m| t.family_members(m, cx.decls));
                                 family.membership(&a.name)
                             });
@@ -506,7 +507,7 @@ pub(super) fn mut207(
                                 } else {
                                     Box::new(p.family().iter().map(String::as_str))
                                 };
-                                let at = (r, i);
+                                let at = ((r, i), table.all.allowance.made);
                                 let family = globs.of(cx, at, |m| m.of_family(cx.decls, family));
                                 family.membership(&a.name)
                             });
@@ -633,6 +634,8 @@ pub(super) fn mut207(
 #[derive(Default)]
 pub(crate) struct GlobFamilies<'a> {
     members: Option<ClassMembers<'a>>,
+    /// Those that code outside the test modules writes, for a contract judged by its calls.
+    of_program: Option<ClassMembers<'a>>,
     families: FxHashMap<(usize, usize), FamilyMembers<'a>>,
     /// The classes having each member name, found the first time a rule with
     /// `unresolved = "unique"` asks ([`Self::only_family_has`]).
@@ -644,12 +647,15 @@ impl<'a> GlobFamilies<'a> {
     pub(crate) fn of(
         &mut self,
         cx: &CheckContext<'a>,
-        target: (usize, usize),
+        (target, made): ((usize, usize), Made),
         family: impl FnOnce(&ClassMembers<'a>) -> FamilyMembers<'a>,
     ) -> &FamilyMembers<'a> {
-        let members = self
-            .members
-            .get_or_insert_with(|| ClassMembers::new(cx.index));
+        let members = match made {
+            Made::Anywhere => &mut self.members,
+            Made::ByProgram => &mut self.of_program,
+        };
+        let members = members
+            .get_or_insert_with(|| ClassMembers::new(cx.index, |code| made.are_by(cx, code)));
         self.families
             .entry(target)
             .or_insert_with(|| family(members))
@@ -665,7 +671,7 @@ impl<'a> GlobFamilies<'a> {
     ) -> bool {
         let members = self
             .members
-            .get_or_insert_with(|| ClassMembers::new(cx.index));
+            .get_or_insert_with(|| ClassMembers::new(cx.index, |_| true));
         let names = (self.names)
             .get_or_insert_with(|| MemberNames::new(cx.index, (cx.decls, cx.kb), members));
         names.only_family_has(name, named, in_family)

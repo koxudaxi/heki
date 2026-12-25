@@ -1829,15 +1829,15 @@ pub(crate) struct ClassMembers<'a> {
 }
 
 impl<'a> ClassMembers<'a> {
-    /// The facts of the functions of `index` (each from its defining file).
-    pub(crate) fn new(index: &'a ProjectIndex) -> Self {
+    /// The facts of the functions of `index` (each from its defining file) that `takes` takes.
+    pub(crate) fn new(index: &'a ProjectIndex, takes: impl Fn(&FuncKey) -> bool) -> Self {
         let mut out = Self {
             written: FxHashMap::default(),
             computed: FxHashSet::default(),
         };
         for (path, file) in &index.files {
             let defined = (file.functions.iter())
-                .filter(|(k, _)| index.file_of(k) == Some(path.as_path()))
+                .filter(|(k, _)| index.file_of(k) == Some(path.as_path()) && takes(k))
                 .map(|(_, s)| &**s);
             for s in defined {
                 for (class, attr) in s.typed_field_write_sites.class_attrs() {
@@ -2681,7 +2681,7 @@ pub(crate) struct Allowance {
 /// ([`FunctionMatcher::index_key`]), so a function is tried only against the entries that can
 /// name it.
 #[derive(Debug, Default, Clone, PartialEq)]
-struct Matchers {
+pub(crate) struct Matchers {
     list: Vec<FunctionMatcher>,
     /// The entries with a literal module part (`pkg.mod:*`), by that module: they name the
     /// functions of that module only.
@@ -2706,7 +2706,7 @@ enum MatcherKey<'m> {
 }
 
 impl Matchers {
-    fn new(list: Vec<FunctionMatcher>) -> Self {
+    pub(crate) fn new(list: Vec<FunctionMatcher>) -> Self {
         let mut out = Self::default();
         for (position, m) in list.iter().enumerate() {
             match m.index_key() {
@@ -2773,7 +2773,7 @@ impl Matchers {
 
     /// The positions of the entries naming `key` or a function or module holding it, each once,
     /// ascending.
-    fn naming(&self, key: &FuncKey) -> Vec<usize> {
+    pub(crate) fn naming(&self, key: &FuncKey) -> Vec<usize> {
         let mut out: Vec<usize> = (self.candidates(key).into_iter())
             .filter(|&i| self.list[i].names_code(key))
             .collect();

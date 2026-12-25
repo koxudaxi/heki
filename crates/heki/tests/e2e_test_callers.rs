@@ -4,6 +4,7 @@
 mod common;
 
 use common::Project;
+use serde_json::{Value, json};
 
 const ORDERS: &str = "\
 class Order:
@@ -900,7 +901,7 @@ fn unused(p: &Project) -> Vec<String> {
 }
 
 /// `<tests>` takes the calls of the tests out of what the contract looks at, so nothing tells
-/// whether it allowed one: neither it nor another entry that can name a test is called unused.
+/// whether it allowed one: neither it nor another entry that names a test is called unused.
 /// The other entries of the list are judged, and the entries of a list without it.
 #[test]
 fn the_entries_naming_the_tests_beside_tests_are_not_called_unused() {
@@ -924,20 +925,20 @@ def test_handle(order: Order) -> None:
     let of_owners = |entry: &str| kinds.map(|kind| format!("{kind} {entry}")).to_vec();
     let settle = "{ methods = \"settle\" }";
     for (i, named) in [
-        "\"tests.*\", \"tests.test_desk.test_handle\"",
+        "\"tests.*\", \"tests.test_desk.test_handle\", \"test_handle\"",
         "\"shop.tests.*\", \"*.tests.*\"",
         "{ modules = [\"shop.tests.*\"] }",
     ]
     .iter()
     .enumerate()
     {
-        let owners = "\"shop.orders.Lifecycle.*\", \"shop.orders.Order.settle\"";
+        let owners = "\"shop.orders.Lifecycle.*\", \"*.settle\"";
         let listed = contracts(&format!("{owners}, {settle}, \"<tests>\", {named}"));
         let name = format!("test_callers_not_unused_{i}");
         let p = shop(&name, &listed, &code, tests);
         p.write("shop/tests/__init__.py", "")
             .write("shop/tests/test_below.py", tests);
-        let expected = of_owners("shop.orders.Order.settle")
+        let expected = of_owners("*.settle")
             .into_iter()
             .zip(of_owners(settle))
             .flat_map(<[String; 2]>::from)
@@ -951,6 +952,114 @@ def test_handle(order: Order) -> None:
         tests,
     );
     assert_eq!(unused(&p), of_owners("tests.test_desk.missing"));
+}
+
+/// `heki inspect --contracts` counts the places of a contract on the calls it is judged by: the
+/// changes only a test hands a new object to are places it checks, and reports.
+#[test]
+fn the_places_a_contract_checked_hold_those_it_reports() {
+    let code = "\
+def _close(order: Order) -> None:
+    order.status = \"closed\"
+
+
+def reopen(order: Order) -> None:
+    order.status = \"open\"
+";
+    let tests = "\
+from shop.orders import Order, _close, reopen
+
+
+def test_all() -> None:
+    _close(Order())
+    reopen(Order())
+";
+    let writes = WRITES.replace("\"shop.orders.Lifecycle.*\", ", "");
+    let contracts = format!("{writes}\n{ANNOUNCED}");
+    let p = shop("test_callers_counted", &contracts, code, tests);
+    assert_eq!(
+        places(&p),
+        [
+            "shop/orders.py:14 MUT201",
+            "shop/orders.py:18 MUT201",
+            "shop/orders.py:18 MUT208"
+        ]
+    );
+    for (name, count) in [("status", 2), ("totals", 1)] {
+        let contract = contract_of(&p, name);
+        let counted = ["checked_sites", "violations"].map(|key| &contract[key]);
+        assert_eq!(counted, [&json!(count); 2], "{name}");
+    }
+}
+
+/// What `heki inspect --contracts` says of the contract `name`.
+fn contract_of(p: &Project, name: &str) -> Value {
+    let (code, out, err) = p.heki(&["inspect", "--contracts", "--output-format", "json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let report: Value = serde_json::from_str(&out).unwrap();
+    let mut contracts = report["contracts"].as_array().unwrap().iter();
+    contracts.find(|c| c["name"] == name).unwrap().clone()
+}
+
+/// `<tests>` also says which calls a contract is judged by: an entry naming the same tests does
+/// not stand for it, since without `<tests>` the writer only they call is theirs.
+#[test]
+fn no_entry_covers_the_tests_entry() {
+    let tests = "\
+from shop.orders import Order, reopen
+
+
+def test_reopen() -> None:
+    reopen(Order())
+";
+    let contract =
+        |allowed: &str| WRITES.replace("\"shop.orders.Lifecycle.*\", \"<tests>\"", allowed);
+    let both = contract("\"tests.*\", \"tests.test_desk\", \"<tests>\"");
+    let p = shop("test_callers_covered", &both, REOPEN, tests);
+    assert_eq!(places(&p), ["shop/orders.py:14 MUT201"]);
+    let entries = contract_of(&p, "status")["entries"].clone();
+    let covered = entries.as_array().unwrap().iter().map(|e| &e["covered_by"]);
+    assert_eq!(
+        covered.collect::<Vec<_>>(),
+        [&Value::Null, &json!("tests.*"), &Value::Null]
+    );
+    p.write("heki.toml", &contract("\"tests.*\""));
+    assert_eq!(places(&p), [""; 0]);
+}
+
+/// A name a glob target takes is one the code gives the class. With `<tests>` in the list the
+/// objects a test hands to the code give it none.
+#[test]
+fn an_object_a_test_hands_over_gives_its_class_no_member() {
+    let code = "\
+class Slip:
+    def __init__(self) -> None:
+        self._total = 0
+
+
+def close(slip) -> None:
+    slip._status = \"closed\"
+";
+    let reset = "\n\ndef reset(slip: Slip) -> None:\n    slip._status = \"new\"\n";
+    let tests = "\
+from shop.orders import Slip, close
+
+
+def test_close() -> None:
+    close(Slip())
+";
+    let contract = "\
+[[write-owners]]
+targets = [\"shop.orders.Slip._*\"]
+allowed-writers = [\"<tests>\"]
+unresolved = \"report\"
+";
+    judged_without_the_tests("test_callers_member", (contract, code, tests), &[]);
+    judged_without_the_tests(
+        "test_callers_member_of_program",
+        (contract, &format!("{code}{reset}"), tests),
+        &["shop/orders.py:19 MUT205", "shop/orders.py:23 MUT201"],
+    );
 }
 
 /// Without a caller outside the owners an owner allowed the access, and with one it allowed
