@@ -28,6 +28,8 @@ mypy
 python -m pytest
 ```
 
+`python -m depot GET /shipments/17/charge` answers one request, from the database `DEPOT_DATABASE` names.
+
 ## Conventions
 
 - Amounts are whole cents in names that end with `_cents`. `depot.core.money` rounds them.

@@ -22,7 +22,14 @@ LINE_LENGTH = 100
 IGNORED = ("__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".heki_cache", ".venv")
 FIRST_PARTY = "depot"
 STANDARD = {
-    "asyncio", "collections", "csv", "dataclasses", "datetime", "enum", "io", "itertools",
+    "asyncio",
+    "collections",
+    "csv",
+    "dataclasses",
+    "datetime",
+    "enum",
+    "io",
+    "itertools",
 }
 
 PACKAGE_WORDS = {
@@ -151,8 +158,9 @@ class RecordModules:
         for fragment in fragments:
             found += fragment.test_uses if tests else fragment.uses
         return [
-            use.replace("MODEL.STATUS", f"{model}.{self._record.cls}Status")
-            .replace("MODEL.", f"{model}.")
+            use.replace("MODEL.STATUS", f"{model}.{self._record.cls}Status").replace(
+                "MODEL.", f"{model}."
+            )
             for use in found
         ]
 
@@ -161,14 +169,19 @@ class RecordModules:
     def _model(self) -> str:
         r = self._record
         uses = [
-            "datetime.date", "enum.StrEnum", "sqlalchemy.String", "sqlalchemy.orm.Mapped",
-            "sqlalchemy.orm.mapped_column", "depot.core.db.Base",
+            "datetime.date",
+            "enum.StrEnum",
+            "sqlalchemy.String",
+            "sqlalchemy.orm.Mapped",
+            "sqlalchemy.orm.mapped_column",
+            "depot.core.db.Base",
         ]
         parent = ""
         if r.parent:
             cls = "".join(part.capitalize() for part in r.parent.split("_"))
             uses += [
-                "sqlalchemy.ForeignKey", "sqlalchemy.orm.relationship",
+                "sqlalchemy.ForeignKey",
+                "sqlalchemy.orm.relationship",
                 f"depot.models.{r.area}.{r.parent}.{cls}",
             ]
             parent = (
@@ -176,7 +189,7 @@ class RecordModules:
                 f"        ForeignKey({cls}.id), default=None, index=True\n    )\n"
                 f"\n    {r.parent}: Mapped[{cls} | None] = relationship()\n"
             )
-        body = self._fill('''
+        body = self._fill("""
 
 class ${Cls}Status(StrEnum):
     $S0 = "$s0"
@@ -205,7 +218,7 @@ class $Cls(Base):
     $flag: Mapped[bool] = mapped_column(default=False)
     status: Mapped[str] = mapped_column(String(16), default=${Cls}Status.$S0)
     note: Mapped[str] = mapped_column(String(400), default="")
-''')
+""")
         doc = self._fill('"""The $pwords of $area_words."""')
         return _module(doc, uses, body + parent)
 
@@ -238,10 +251,14 @@ class $Figures:
         r = self._record
         uses = self._uses(
             self._queries,
-            "collections.abc.Iterable", "collections.abc.Sequence", "datetime.date",
+            "collections.abc.Iterable",
+            "collections.abc.Sequence",
+            "datetime.date",
             "sqlalchemy.select",
-            "sqlalchemy.orm.Session", "depot.core.batches.batches",
-            "depot.core.errors.NotFoundError", f"depot.models.{r.area}.{r.name}.{r.cls}",
+            "sqlalchemy.orm.Session",
+            "depot.core.batches.batches",
+            "depot.core.errors.NotFoundError",
+            f"depot.models.{r.area}.{r.name}.{r.cls}",
         )
         body = self._fill('''
 
@@ -331,8 +348,10 @@ class ${Cls}Desk:
         return _module(
             self._fill('"""Requests about $pwords."""'),
             [
-                "depot.core.context.AppContext", "depot.core.offload.offload",
-                "depot.core.routing.Payload", "depot.core.routing.Router",
+                "depot.core.context.AppContext",
+                "depot.core.offload.offload",
+                "depot.core.routing.Payload",
+                "depot.core.routing.Router",
                 f"depot.services.{r.area}.{r.name}.{r.cls}Desk",
             ],
             body,
@@ -343,7 +362,8 @@ class ${Cls}Desk:
         return _module(
             self._fill('"""Finishes the $pwords whose day has gone by."""'),
             [
-                "datetime.date", "depot.core.context.AppContext",
+                "datetime.date",
+                "depot.core.context.AppContext",
                 f"depot.services.{r.area}.{r.name}.{r.cls}Desk",
             ],
             self._fill('''
@@ -362,13 +382,13 @@ def close_$plural(context: AppContext, day: date) -> int:
         module = f"depot.domain.{r.area}.{r.name}"
         called = [_defined(self._fill(fragment.code)) for fragment in self._domain]
         tests = [(f.name, f.test) for f in self._domain]
-        body = self._fill('''
+        body = self._fill("""
 ITEMS = [
     $Figures("A-1", "$g0", 12, 20, date(2026, 3, 2)),
     $Figures("B-2", "$g1", 30, 20, date(2026, 3, 6)),
     $Figures("C-3", "$g0", 7, 20, date(2026, 3, 31)),
 ]
-''')
+""")
         body += self._test_functions(tests, "")
         uses = self._uses(self._domain, "datetime.date", tests=True)
         uses += [f"{module}.{name}" for name in [f"{r.cls}Figures", *called]]
@@ -377,7 +397,9 @@ ITEMS = [
     def _repository_tests(self) -> str:
         r = self._record
         uses = self._uses(self._queries, tests=True) + [
-            "datetime.date", "pytest", "sqlalchemy.orm.Session",
+            "datetime.date",
+            "pytest",
+            "sqlalchemy.orm.Session",
             f"depot.models.{r.area}.{r.name}.{r.cls}",
             f"depot.repositories.{r.area}.{r.name}.{r.cls}Repository",
         ]
@@ -391,7 +413,9 @@ ITEMS = [
     def _service_tests(self) -> str:
         r = self._record
         uses = self._uses(self._service, tests=True) + [
-            "datetime.date", "pytest", "sqlalchemy.orm.Session",
+            "datetime.date",
+            "pytest",
+            "sqlalchemy.orm.Session",
             f"depot.models.{r.area}.{r.name}.{r.cls}",
             f"depot.services.{r.area}.{r.name}.{r.cls}Desk",
         ]
@@ -403,7 +427,7 @@ ITEMS = [
         return _module(self._fill('"""Tests of the work with $pwords."""'), uses, body)
 
     def _rows_fixture(self, name: str, suffix: str) -> str:
-        return self._fill(f'''
+        return self._fill(f"""
 
 @pytest.fixture
 def {name}(session: Session) -> ${{Cls}}{suffix}:
@@ -430,7 +454,7 @@ def _row(
         $day=day,
         $flag=$flag,
     )
-''')
+""")
 
     def _test_functions(self, tests: Iterable[tuple[str, str]], argument: str) -> str:
         return "".join(
@@ -439,7 +463,7 @@ def _row(
 
     def _api_tests(self) -> str:
         r = self._record
-        body = self._fill('''
+        body = self._fill("""
 
 def test_a_request_shows_one(context: AppContext) -> None:
     with context.unit_of_work() as session:
@@ -447,11 +471,13 @@ def test_a_request_shows_one(context: AppContext) -> None:
     answer = asyncio.run(router.handle(context, "GET", "/$area/$path/7"))
     assert answer["title"] == "Seven"
     assert answer["status"] == "$s0"
-''')
+""")
         return _module(
             self._fill('"""Tests of the requests about $pwords."""'),
             [
-                "asyncio", "datetime.date", "depot.core.context.AppContext",
+                "asyncio",
+                "datetime.date",
+                "depot.core.context.AppContext",
                 f"depot.api.{r.area}.{r.name}.router",
                 f"depot.models.{r.area}.{r.name}.{r.cls}",
             ],
@@ -460,7 +486,7 @@ def test_a_request_shows_one(context: AppContext) -> None:
 
     def _job_tests(self) -> str:
         r = self._record
-        body = self._fill('''
+        body = self._fill("""
 
 def test_the_job_finishes_what_ran(context: AppContext) -> None:
     with context.unit_of_work() as session:
@@ -472,11 +498,12 @@ def test_the_job_finishes_what_ran(context: AppContext) -> None:
             )
     assert close_$plural(context, date(2026, 3, 1)) == 0
     assert close_$plural(context, date(2026, 3, 3)) == 1
-''')
+""")
         return _module(
             self._fill('"""Tests of the nightly job for $pwords."""'),
             [
-                "datetime.date", "depot.core.context.AppContext",
+                "datetime.date",
+                "depot.core.context.AppContext",
                 f"depot.jobs.{r.area}.close_{r.plural}.close_{r.plural}",
                 f"depot.models.{r.area}.{r.name}.{r.cls}",
             ],
@@ -484,23 +511,23 @@ def test_the_job_finishes_what_ran(context: AppContext) -> None:
         )
 
 
-BASE_QUERIES_TEST = '''\
+BASE_QUERIES_TEST = """\
     assert repository.known_codes(["A-1", "Z-9"]) == {"A-1"}
     assert [row.code for row in repository.all_in("$g0")] == ["A-1", "C-3"]
     assert len(repository.all_before(date(2026, 3, 7))) == 2
-'''
-FIGURES_TEST = '''\
+"""
+FIGURES_TEST = """\
     assert [item.$first for item in desk.figures("$g0")] == [12, 7]
-'''
+"""
 
 # A handler, and the work it hands to a thread.
 API_SHOW = (
-    '''
+    """
 @router.get("/$area/$path/{code}")
 async def show_$name(context: AppContext, code: int) -> Payload:
     return await offload(_show, context, str(code))
-''',
-    '''
+""",
+    """
 def _show(context: AppContext, code: str) -> Payload:
     with context.unit_of_work() as session:
         row = ${Cls}Desk(session).show(code)
@@ -512,56 +539,56 @@ def _show(context: AppContext, code: str) -> Payload:
             "$day": row.$day.isoformat(),
             "status": row.status,
         }
-''',
+""",
 )
 API = {
     "advance": (
-        '''
+        """
 @router.post("/$area/$path/{code}/advance")
 async def advance_$name(context: AppContext, code: int) -> Payload:
     return await offload(_advance, context, str(code))
-''',
-        '''
+""",
+        """
 def _advance(context: AppContext, code: str) -> Payload:
     with context.unit_of_work() as session:
         return {"status": ${Cls}Desk(session).advance(code).status}
-''',
+""",
     ),
     "adjust": (
-        '''
+        """
 @router.post("/$area/$path/{code}/$first")
 async def adjust_$name(context: AppContext, code: int, $first: int) -> Payload:
     return await offload(_adjust, context, str(code), $first)
-''',
-        '''
+""",
+        """
 def _adjust(context: AppContext, code: str, $first: int) -> Payload:
     with context.unit_of_work() as session:
         return {"$first": ${Cls}Desk(session).adjust(code, $first).$first}
-''',
+""",
     ),
     "summary": (
-        '''
+        """
 @router.get("/$area/$path/summary")
 async def summarize_$plural(context: AppContext, $group: str = "$g0") -> Payload:
     return await offload(_summary, context, $group)
-''',
-        '''
+""",
+        """
 def _summary(context: AppContext, $group: str) -> Payload:
     with context.unit_of_work() as session:
         return dict(${Cls}Desk(session).summary($group))
-''',
+""",
     ),
     "export": (
-        '''
+        """
 @router.get("/$area/$path/export")
 async def export_$plural(context: AppContext, $group: str = "$g0") -> Payload:
     return {"csv": await offload(_export, context, $group)}
-''',
-        '''
+""",
+        """
 def _export(context: AppContext, $group: str) -> str:
     with context.unit_of_work() as session:
         return ${Cls}Desk(session).export($group)
-''',
+""",
     ),
 }
 
@@ -625,24 +652,26 @@ def _app(target: Path) -> str:
         f"from {'.'.join(part[:-1])} import {part[-1]} as {alias}"
         for part, alias in zip(parts, aliases, strict=True)
     ]
-    return "\n".join([
-        '"""All routes of the API."""',
-        "",
-        "from __future__ import annotations",
-        "",
-        *lines,
-        "from depot.core.routing import Router",
-        "",
-        "",
-        "def make_router() -> Router:",
-        "    router = Router()",
-        "    for part in (",
-        *(f"        {alias}," for alias in aliases),
-        "    ):",
-        "        router.include(part.router)",
-        "    return router",
-        "",
-    ])
+    return "\n".join(
+        [
+            '"""All routes of the API."""',
+            "",
+            "from __future__ import annotations",
+            "",
+            *lines,
+            "from depot.core.routing import Router",
+            "",
+            "",
+            "def make_router() -> Router:",
+            "    router = Router()",
+            "    for part in (",
+            *(f"        {alias}," for alias in aliases),
+            "    ):",
+            "        router.include(part.router)",
+            "    return router",
+            "",
+        ]
+    )
 
 
 def _registry(target: Path) -> str:
@@ -651,28 +680,30 @@ def _registry(target: Path) -> str:
         ".".join(path.relative_to(target).with_suffix("").parts)
         for path in (target / "depot/models").glob("*/*.py")
     )
-    return "\n".join([
-        '"""Loads every table, for the commands that need the whole schema."""',
-        "",
-        "from __future__ import annotations",
-        "",
-        "from importlib import import_module",
-        "",
-        "from sqlalchemy import MetaData",
-        "",
-        "from depot.core.db import Base",
-        "",
-        "TABLE_MODULES = (",
-        *(f'    "{module}",' for module in modules),
-        ")",
-        "",
-        "",
-        "def full_metadata() -> MetaData:",
-        "    for name in TABLE_MODULES:",
-        "        import_module(name)",
-        "    return Base.metadata",
-        "",
-    ])
+    return "\n".join(
+        [
+            '"""Loads every table, for the commands that need the whole schema."""',
+            "",
+            "from __future__ import annotations",
+            "",
+            "from importlib import import_module",
+            "",
+            "from sqlalchemy import MetaData",
+            "",
+            "from depot.core.db import Base",
+            "",
+            "TABLE_MODULES = (",
+            *(f'    "{module}",' for module in modules),
+            ")",
+            "",
+            "",
+            "def full_metadata() -> MetaData:",
+            "    for name in TABLE_MODULES:",
+            "        import_module(name)",
+            "    return Base.metadata",
+            "",
+        ]
+    )
 
 
 def _add_packages(root: Path) -> None:

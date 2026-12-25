@@ -378,7 +378,7 @@ REPOSITORY = (
     ),
     Fragment(
         "count_by_status",
-        '''
+        """
     def count_by_status(self) -> dict[str, int]:
         statement = (
             select($Cls.status, func.count()).group_by($Cls.status).order_by($Cls.status)
@@ -387,7 +387,7 @@ REPOSITORY = (
         for status, count in self._session.execute(statement):
             counts[status] = count
         return counts
-''',
+""",
         '    assert repository.count_by_status() == {"$s0": 3}\n',
         ("sqlalchemy.func",),
     ),
@@ -436,30 +436,30 @@ REPOSITORY = (
     ),
     Fragment(
         "newest",
-        '''
+        """
     def newest(self) -> $Cls | None:
         statement = select($Cls).order_by($Cls.$day.desc(), $Cls.id.desc()).limit(1)
         return self._session.scalar(statement)
-''',
+""",
         "    newest = repository.newest()\n"
         '    assert newest is not None and newest.code == "C-3"\n',
     ),
     Fragment(
         "flagged",
-        '''
+        """
     def only_$flag(self) -> Sequence[$Cls]:
         statement = select($Cls).where($Cls.$flag.is_(True)).order_by($Cls.code)
         return self._session.scalars(statement).all()
-''',
+""",
         '    assert [row.code for row in repository.only_$flag()] == ["B-2"]\n',
         (SEQUENCE,),
     ),
     Fragment(
         "exists",
-        '''
+        """
     def has(self, code: str) -> bool:
         return self._session.scalar(select($Cls.id).where($Cls.code == code)) is not None
-''',
+""",
         '    assert repository.has("A-1")\n    assert not repository.has("Z-9")\n',
     ),
 )
