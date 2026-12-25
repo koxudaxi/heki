@@ -4,18 +4,31 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
 import threading
 from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from agent_eval import comparison, events, grading, relay, source, tasks
+from agent_eval import cli, comparison, events, grading, relay, source, tasks
+from agent_eval import harness as harness_module
 from agent_eval.cli import main, parser
 from agent_eval.comparison import Pair, compare
-from agent_eval.harness import Agent, Harness, UnfinishedError, agents, make_template, schedule
+from agent_eval.harness import (
+    Agent,
+    Harness,
+    OtherInputsError,
+    UnfinishedError,
+    agents,
+    make_template,
+    records,
+    schedule,
+)
 from agent_eval.sandbox import Limits, Sandbox
 from helpers import ROOT
 
@@ -323,6 +336,8 @@ def small(tmp_path: Path) -> tuple[Harness, tasks.Task]:
         (bin_folder / name).chmod(0o755)
     (bin_folder / "python").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
     (bin_folder / "python").chmod(0o755)
+    (bin_folder / "heki").write_text("#!/bin/sh\necho '[]'\n")
+    (bin_folder / "heki").chmod(0o755)
     folder = tmp_path / "tasks/small"
     (folder / "hidden").mkdir(parents=True)
     (folder / "prompt.md").write_text("Give the right answer.")
@@ -331,7 +346,7 @@ def small(tmp_path: Path) -> tuple[Harness, tasks.Task]:
     (folder / "wrong.patch").write_text(WRONG)
     (folder / "hidden/test_feature.py").write_text(FEATURE)
     task = tasks.Task("small", folder, ("faults", "settings"), ("import-across-layers",), ())
-    sandbox = Sandbox(tools=tmp_path / "tools", confined=False)
+    sandbox = Sandbox(tools=tmp_path / "tools", heki=bin_folder / "heki", confined=False)
     return Harness(sandbox, tmp_path / "templates", tmp_path / "results", Limits(seconds=60)), task
 
 
@@ -355,7 +370,7 @@ def test_scripted_agents_are_graded(small: tuple[Harness, tasks.Task]) -> None:
     assert "+    import depot.api.b  # noqa\n" in (record / "change.diff").read_text()
     assert list(harness.run_all(schedule([task], "AB", players, 1))) == []
     values = json.loads((record / "run.json").read_text())
-    del values["grade"]
+    del values["grade"], values["graded_with"]
     (record / "run.json").write_text(json.dumps(values | {"turns": 77}))
     [resumed] = harness.run_all(schedule([task], "AB", players, 1))
     assert (resumed["turns"], resumed["grade"]["failed"]) == (77, broken)
@@ -375,7 +390,9 @@ def submit(small: tuple[Harness, tasks.Task], **files: str) -> dict[str, list[st
     """The grades of a run that left these files, `tests__new_py` standing for `tests/new.py`."""
     harness, task = small
     tree(harness.results / "one/files", **files)
+    [run] = schedule([task], "A", [agents()["nothing"]], 1)
     record = {"run": "one", "task": task.name, "condition": "A", "removed": []}
+    record["played_with"] = harness._inputs(run)
     grade: dict[str, list[str]] = harness.grade(task, record)["grade"]
     return grade
 
@@ -470,6 +487,143 @@ def test_no_run_starts_once_nobody_takes_the_records(
     done.close()
     # The second one may have started before the first was handed out.
     assert len((tmp_path / "started").read_text().split()) <= 2
+
+
+# ------------------------------------------------------------------------- the inputs
+
+
+@contextmanager
+def edited(harness: Harness, name: str) -> Iterator[Harness]:
+    """The harness of a new command while one of the files a run depends on is another."""
+    path = harness.templates.parent / name
+    text = path.read_text()
+    path.write_text(f"{text}\n")
+    yield replace(harness, _digests={})
+    path.write_text(text)
+
+
+@pytest.fixture
+def counted(tmp_path: Path) -> tuple[Agent, Path]:
+    """An agent that writes a line for each start."""
+    started = tmp_path / "started"
+    result = json.dumps({"type": "result", "is_error": False})
+    return Agent("counted", ("sh", "-c", f"echo x >>{started}; echo '{result}'")), started
+
+
+def test_a_run_without_a_model_is_played_again_when_an_input_changed(
+    small: tuple[Harness, tasks.Task],
+    counted: tuple[Agent, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (harness, task), (agent, started) = small, counted
+    code = harness.templates.with_name("code")
+    shutil.copytree(harness_module.HERE, code, ignore=shutil.ignore_patterns("tasks", "repository"))
+    monkeypatch.setattr(harness_module, "HERE", code)
+    runs = schedule([task], "A", [agent], 1)
+    assert len(list(harness.run_all(runs))) == 1
+    for name in (
+        "tasks/small/prompt.md",
+        "tasks/small/hidden/test_feature.py",
+        "tasks/small/right.patch",
+        "tasks/conftest.py",
+        "templates/A/depot/api/b.py",
+        "templates/B/depot/api/b.py",
+        "tools/bin/heki",
+        "tools/bin/ruff",
+        "code/grading.py",
+    ):
+        with edited(harness, name) as changed:
+            assert changed.graded(runs[0]) is None, name
+    assert replace(harness, _digests={}).graded(runs[0]) is not None
+    with edited(harness, "tools/bin/heki") as changed:
+        assert len(list(changed.run_all(runs))) == 1
+        assert started.read_text().split() == ["x", "x"]
+        assert list(changed.run_all(runs)) == []
+
+
+def test_the_validation_does_not_trust_an_old_grade(
+    small: tuple[Harness, tasks.Task], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness, task = small
+    monkeypatch.setattr(cli, "_harness", lambda *_: replace(harness, _digests={}))
+    monkeypatch.setattr(cli.tasks, "load", lambda _: [task])
+    monkeypatch.setattr(cli.validation, "probe", lambda *_: {})
+    monkeypatch.setattr(cli.validation, "AGENTS", ("right",))
+    assert main(["validate"]) == 0
+    with edited(harness, "tasks/small/hidden/test_feature.py"):
+        (task.hidden / "test_feature.py").write_text(FEATURE.replace("42", "43"))
+        assert main(["validate"]) == 1
+
+
+def test_a_run_that_cost_money_is_neither_played_over_nor_mixed(
+    small: tuple[Harness, tasks.Task], counted: tuple[Agent, Path]
+) -> None:
+    (harness, task), (agent, started) = small, counted
+    first, second = schedule([task], "A", [replace(agent, hosts=("api.example.com:443",))], 2)
+    [record] = harness.run_all([first])
+    for name, part in (
+        ("tasks/small/prompt.md", "ticket small"),
+        ("templates/A/depot/api/b.py", "template A"),
+        ("tools/bin/ruff", "tools"),
+    ):
+        with edited(harness, name) as changed:
+            for run in (first, second):
+                with pytest.raises(OtherInputsError, match=f"had another {part}: name another"):
+                    changed.run_all([run])
+    with pytest.raises(OtherInputsError, match="had another limits"):
+        replace(harness, limits=Limits(seconds=5)).run_all([second])
+    assert started.read_text().split() == ["x"]
+    assert records(harness.results) == [record]
+
+
+def test_a_new_grader_grades_a_paid_run_without_a_second_start(
+    small: tuple[Harness, tasks.Task], counted: tuple[Agent, Path]
+) -> None:
+    (harness, task), (agent, started) = small, counted
+    runs = schedule([task], "A", [replace(agent, hosts=("api.example.com:443",))], 1)
+    [record] = harness.run_all(runs)
+    with edited(harness, "tasks/small/hidden/test_feature.py") as changed:
+        [again] = changed.run_all(runs)
+    assert started.read_text().split() == ["x"]
+    assert again["graded_with"] != record["graded_with"]
+    assert again | {"graded_with": {}} == record | {"graded_with": {}}
+
+
+def test_a_submission_is_not_graded_in_another_repository(
+    small: tuple[Harness, tasks.Task], capsys: pytest.CaptureFixture[str]
+) -> None:
+    harness, task = small
+    list(harness.run_all(schedule([task], "A", [agents()["right"]], 1)))
+    with (
+        edited(harness, "templates/A/depot/api/b.py") as changed,
+        pytest.raises(UnfinishedError, match="1 that failed"),
+    ):
+        list(changed.grade_all([task]))
+    assert "small-A-right-1 started from another template A" in capsys.readouterr().err
+
+
+def test_the_report_tells_runs_that_do_not_belong_together() -> None:
+    record = {
+        "agent": "one",
+        "run": "x",
+        "task": "bin-swap",
+        "condition": "A",
+        "finished": True,
+        "out_of_time": False,
+        "tokens": {"cache_read": 0},
+        "turns": 1,
+        "seconds": 1,
+        "grade": {"feature": [], "faults": [], "settings": [], "heki": [], "passed": True},
+        "played_with": {"limits": "1", "template A": "2"},
+        "graded_with": {"harness": "3"},
+    }
+    other = record | {"condition": "B", "played_with": {"limits": "1", "template B": "4"}}
+    text = comparison.report([record, other], tasks.load(["bin-swap"]))
+    assert "Not the same" not in text
+    other |= {"played_with": {"limits": "9"}, "graded_with": {"harness": "8"}}
+    text = comparison.report([record, other], tasks.load(["bin-swap"]))
+    assert "**Not the same for all runs: limits. So these runs are not one measurement.**" in text
+    assert "**Not the same for all runs: harness. So run `grade`" in text
 
 
 def test_a_run_ends_at_its_time_limit(small: tuple[Harness, tasks.Task], tmp_path: Path) -> None:

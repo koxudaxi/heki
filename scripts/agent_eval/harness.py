@@ -16,7 +16,8 @@ import subprocess
 import tempfile
 import tomllib
 import traceback
-from collections.abc import Callable, Collection, Generator, Iterable, Sequence
+from collections import ChainMap
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
@@ -24,7 +25,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from . import events, overlay, source
+from . import events, identity, overlay, source
 from .grading import PYTEST, Grader
 from .relay import Relay
 from .repository.generator import build
@@ -191,6 +192,10 @@ def _check_template(sandbox: Sandbox, template: Path, *, with_heki: bool) -> Non
 # ------------------------------------------------------------------------- the runs
 
 
+class OtherInputsError(Exception):
+    """The results in a folder were made with other inputs than those of today."""
+
+
 class UnfinishedError(Exception):
     """Some runs have no grade, though everything else is done."""
 
@@ -205,12 +210,22 @@ class Harness:
     templates: Path
     results: Path
     limits: Limits
+    _digests: dict[Path, str] = field(default_factory=dict, compare=False)
 
     def run_all(self, runs: Iterable[Run], jobs: int = 1) -> Generator[dict[str, Any]]:
         """Do the runs that have no grade yet, and give the record of each as it ends."""
+        runs = list(runs)
         self.results.mkdir(parents=True, exist_ok=True)
-        waiting = [run for run in runs if "grade" not in (self._played(run) or {})]
-        return _each(self.run, waiting, jobs, self.sandbox.running)
+        for name in {run.agent.name for run in runs if run.agent.hosts}:
+            there = [r for r in records(self.results) if r["agent"] == name and _ended(r)]
+            inputs = [self._inputs(run) for run in runs if run.agent.name == name]
+            self._refuse_other_inputs(there, dict(ChainMap(*inputs)))
+        return _each(
+            self.run,
+            [run for run in runs if self.graded(run) is None],
+            jobs,
+            self.sandbox.running,
+        )
 
     def grade_all(self, tasks: Iterable[Task], jobs: int = 1) -> Generator[dict[str, Any]]:
         """Grade the runs of a folder again, for example after a change of a grader."""
@@ -225,13 +240,69 @@ class Harness:
     def run(self, run: Run) -> dict[str, Any]:
         return self.grade(run.task, self._played(run) or self._record(run))
 
+    def graded(self, run: Run) -> dict[str, Any] | None:
+        """The record of a run when it was played and graded with what is there today."""
+        record = self._played(run)
+        return record if record and record.get("graded_with") == self._graders(run.task) else None
+
     def _played(self, run: Run) -> dict[str, Any] | None:
-        """The record of a run that came to its end. One that broke off is played again."""
+        """The record of a run that came to its end. One that broke off is played again, and so is
+        one with other inputs, unless it cost money."""
         path = self.results / run.id / "run.json"
         if not path.exists():
             return None
         record: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-        return record if record["finished"] or record["out_of_time"] else None
+        if not _ended(record):
+            return None
+        inputs = self._inputs(run)
+        if run.agent.hosts:
+            self._refuse_other_inputs([record], inputs)
+        return record if record["played_with"] == inputs else None
+
+    def _refuse_other_inputs(
+        self, there: Iterable[dict[str, Any]], inputs: Mapping[str, str]
+    ) -> None:
+        """Runs that cost money are never played over, nor mixed with runs of other inputs."""
+        pairs = ([record["played_with"], inputs] for record in there)
+        differing = {name for pair in pairs for name in identity.differences(pair)}
+        if differing:
+            raise OtherInputsError(
+                f"the runs in {self.results} had another {', '.join(sorted(differing))}: name "
+                "another folder with --results"
+            )
+
+    def _inputs(self, run: Run) -> dict[str, str]:
+        """What a run depends on. A run without a model costs nothing and is there to try the
+        harness, so it depends on all of it."""
+        agent, limits = run.agent, self.limits
+        files = [Path(path).expanduser() for path in agent.visible.values()]
+        inputs = {
+            f"ticket {run.task.name}": identity.digest(run.task.folder / "prompt.md"),
+            f"template {run.condition}": self._digest(self.templates / run.condition),
+            "sandbox": identity.digest(HERE / "sandbox.py", HERE / "relay.py"),
+            "tools": self._digest(self.sandbox.tools),
+            "agent": " ".join([repr(agent), *map(identity.digest, files)]),
+            "limits": f"{limits.seconds:g} s, {limits.memory_mb} MB, {limits.processes} processes",
+        }
+        if run.condition == "B" and self.sandbox.heki:
+            inputs["heki"] = self._digest(self.sandbox.heki)
+        return inputs if agent.hosts else inputs | self._graders(run.task)
+
+    def _graders(self, task: Task) -> dict[str, str]:
+        """What a grade depends on, apart from the run."""
+        return {
+            "harness": identity.digest(*sorted(HERE.glob("*.py"))),
+            f"task {task.name}": identity.digest(task.folder, task.folder.with_name("conftest.py")),
+            "template B": self._digest(self.templates / "B"),
+            "tools": self._digest(self.sandbox.tools),
+            "heki": self._digest(self.sandbox.heki) if self.sandbox.heki else "none",
+        }
+
+    def _digest(self, path: Path) -> str:
+        """The digest of something `prepare` made, which no run changes."""
+        if path not in self._digests:
+            self._digests[path] = identity.digest(path)
+        return self._digests[path]
 
     def _record(self, run: Run) -> dict[str, Any]:
         """Play a run in a fresh copy and keep what it changed."""
@@ -240,7 +311,8 @@ class Harness:
         with tempfile.TemporaryDirectory(prefix="work-", dir=folder) as scratch:
             work = Path(scratch) / "depot"
             shutil.copytree(template, work, symlinks=True)
-            record = self._play(run, work, folder)
+            inputs = self._inputs(run)
+            record = self._play(run, work, folder) | {"played_with": inputs}
             record["removed"] = _keep_change(template, work, folder)
         _write(folder, record)
         return record
@@ -249,6 +321,10 @@ class Harness:
         """Grade what was kept of a run, and write it into the record of the run."""
         folder = self.results / record["run"]
         template = self.templates / record["condition"]
+        # What a run left alone is not kept with it. It is the same only in the same template.
+        name = f"template {record['condition']}"
+        if record["played_with"][name] != self._digest(template):
+            raise OtherInputsError(f"{record['run']} started from another {name}")
         with tempfile.TemporaryDirectory(prefix="final-", dir=folder) as scratch:
             final = Path(scratch) / "depot"
             left = source.files(template) | source.files(folder / "files")
@@ -257,7 +333,7 @@ class Harness:
                 shutil.copy(left[name], final / name)
             grader = Grader(self.sandbox, self.templates)
             grade = grader.grade(task, record["condition"], final, _empty(folder / "grade"))
-        record["grade"] = grade.as_dict()
+        record |= {"grade": grade.as_dict(), "graded_with": self._graders(task)}
         _write(folder, record)
         return record
 
@@ -347,6 +423,10 @@ def _keep_change(before: Path, after: Path, folder: Path) -> list[str]:
         else:
             removed.append(name)
     return removed
+
+
+def _ended(record: dict[str, Any]) -> bool:
+    return bool(record["finished"] or record["out_of_time"])
 
 
 def _write(folder: Path, record: dict[str, Any]) -> None:

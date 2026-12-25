@@ -16,6 +16,7 @@ from .harness import (
     REPOSITORY,
     Agent,
     Harness,
+    OtherInputsError,
     UnfinishedError,
     agents,
     load_sandbox,
@@ -41,6 +42,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
     except UnfinishedError as error:
         print(error, file=sys.stderr)
         return INTERRUPTED if error.stopped else 1
+    except OtherInputsError as error:
+        print(error, file=sys.stderr)
+        return 1
     return status
 
 
@@ -147,8 +151,7 @@ def _validate(options: argparse.Namespace) -> int:
                 pass
     except UnfinishedError as error:
         print(error, file=sys.stderr)
-    wanted = {run.id for run in runs}
-    done = [record for record in _graded(harness.results) if record["run"] in wanted]
+    done = [record for run in runs if (record := harness.graded(run))]
     failures += len(runs) - len(done)
     for record in done:
         found = validation.problems(record, by_name[record["task"]])

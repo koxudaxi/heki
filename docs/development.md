@@ -818,7 +818,11 @@ $ python3 scripts/agent_eval report
 - `validate` plays every task with agents that are scripts, and compares each grade with the one the
   task expects. It also tries the walls of the sandbox. Run it after every change of a task, a
   grader or a rule, and with every new version of heki: `heki` in `task.toml` names the rules that
-  report the wrong change.
+  report the wrong change. It plays a run again when anything it depends on has changed.
+- `run.json` of a run holds digests of what it was played and graded with. A run that cost money is
+  never played over: `run` stops when the folder has runs of another ticket, template, heki, agent
+  or limit, and `--results` names a new one. When only a grader changed, it grades them again.
+  After a `prepare` that made another repository, the runs of the old one can no longer be graded.
 - An agent is a command line in `scripts/agent_eval/agents.toml` that prints the JSON events of
   Claude Code. One with `hosts` reaches only them, through a relay, and gets the variables
   `environment` names, so the agent can read its own key: use one with a low limit.

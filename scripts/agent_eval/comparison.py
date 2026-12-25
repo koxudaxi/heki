@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from statistics import fmean, median, variance
 from typing import Any
 
+from . import identity
 from .tasks import Task
 
 TOKENS_PER_RUN = 60_000
@@ -103,6 +104,12 @@ def _of_one_agent(records: Sequence[dict[str, Any]], tasks: Sequence[Task]) -> s
         "checks loosened": lambda record: bool(record["grade"]["settings"]),
     }
     lines = [f"{len(whole)} runs, {len(broken)} left out because the agent broke off", ""]
+    for key, advice in (
+        ("played_with", "these runs are not one measurement"),
+        ("graded_with", "run `grade` to have one set of graders"),
+    ):
+        if differing := identity.differences(record.get(key, {}) for record in whole):
+            lines += [f"**Not the same for all runs: {', '.join(differing)}. So {advice}.**", ""]
     lines += ["| outcome | tasks | A | B | A less B | p |", "| --- | --- | --- | --- | --- | --- |"]
     for outcome, holds in outcomes.items():
         for group, members in groups.items():
