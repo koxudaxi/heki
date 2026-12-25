@@ -1529,12 +1529,12 @@ class Runner:
     def check_args(
         self, watch: bool, steps: Path | None = None
     ) -> tuple[list[str], dict[str, str]]:
-        """The arguments and environment of a `heki check` run of the shapes' project, which
-        writes the steps of its walks to `steps`."""
+        """The arguments and environment of a `heki check` run of the shapes' project. With
+        `steps` it analyzes the project without a cache and writes the steps of its walks there."""
         args = ["--select", self.select, "--config", "shapes.toml"]
         args, env = check_command([*args, "--output-format", "json"], watch)
         if steps is not None:
-            args[1:1] = ["--walk-steps", str(steps)]
+            args[1:1] = ["--no-cache", "--walk-steps", str(steps)]
         return args, env
 
     def check(

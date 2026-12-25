@@ -1,10 +1,11 @@
 //! The modules the imports of a project may load, by name: what a run looks for among the files
 //! it does not analyze.
 
-use super::{ImportForm, ImportGraph, ModuleRef, Named, Target, Timing};
-use crate::FileSummary;
+use super::{ImportForm, ImportGraph, ModuleRef, Named, ProjectModules, Target, Timing};
+use crate::ProjectIndex;
 use crate::resolver::ProjectDecls;
 use heki_ir::walk::Answer;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 impl ImportGraph<'_> {
@@ -20,19 +21,16 @@ impl ImportGraph<'_> {
         Some((self.name(m), loaded.collect()))
     }
 
-    /// The modules each import of `files` that runs may load, deepest first, each list once:
+    /// The modules each import of the files of `index` that runs may load, deepest first, each list once:
     /// `a.b` and then `a` of a `from a import b` that may take the submodule, and `a` alone where
     /// the project says that `b` is a name of it ([`Self::target`]). An import of a name the code
     /// does not fix gives none: it may load any module.
-    pub fn loadable<'i>(
-        files: impl IntoIterator<Item = &'i FileSummary>,
-        decls: &ProjectDecls,
-    ) -> BTreeSet<Vec<String>> {
-        let files: Vec<&FileSummary> = files.into_iter().collect();
-        // Every file, also one that shares its module name with the owner of the module.
-        let mut graph = ImportGraph::resolving(files.iter().copied(), decls, |_| false);
+    pub fn loadable(index: &ProjectIndex, decls: &ProjectDecls) -> BTreeSet<Vec<String>> {
+        let modules = Cow::Owned(ProjectModules::of(index));
+        let mut graph = ImportGraph::unresolved(index, modules);
         let mut found = BTreeSet::new();
-        for site in (files.iter().filter_map(|f| f.imports())).flat_map(|i| &i.sites) {
+        // Every file, also one that shares its module name with the owner of the module.
+        for site in (index.files.values().filter_map(|f| f.imports())).flat_map(|i| &i.sites) {
             let Answer::Known(named) = &site.modules else {
                 continue;
             };

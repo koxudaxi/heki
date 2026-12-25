@@ -1145,7 +1145,9 @@ def total(doc):
         for (text, kept) in [(admin.clone(), false), (format!("{admin}# Pay.\n"), true)] {
             r.edit(&[("shop/admin.py", &text)]);
             let ((exit, stdout, _), way) = r.0.heki_incrementally(&cache, &args);
-            let took = way.ends_with(" 0 judgments over the whole index)");
+            // The way to the base is on the next line.
+            let of_run = way.lines().next().unwrap();
+            let took = of_run.ends_with(" 0 judgments over the whole index)");
             assert_eq!((exit, took), (1, kept), "{code}: {way}\n{stdout}");
             assert_eq!(stdout.matches(code).count(), 1, "{code}: {way}\n{stdout}");
         }

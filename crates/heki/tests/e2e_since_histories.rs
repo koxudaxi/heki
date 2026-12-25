@@ -1,7 +1,8 @@
 //! `heki check --since` over generated git histories: its reports are those that a full check of the
 //! new tree has and a full check of a checkout of the base does not, wherever they are, matched as
 //! a Ratchet baseline matches its entries. Only a suppression comment counts by its line: one is
-//! new on a line the changes add or modify.
+//! new on a line the changes add or modify. With a cache the runs of a history start from what the
+//! runs before them kept, and print the same.
 //!
 //! `HEKI_SINCE_HISTORIES=<first>..<end>` runs other histories than the ones listed here, and
 //! `HEKI_SINCE_KEEP=1` keeps their directories.
@@ -523,6 +524,76 @@ impl AddedLines {
     }
 }
 
+/// The runs of one history with a cache, one after another.
+struct CachedRuns {
+    /// The cache folders, each with the files its runs may analyze again.
+    caches: Vec<(PathBuf, Option<&'static str>)>,
+    /// How often the reports of the base came from where (`hit`, `warm`, `cold`).
+    ways: BTreeMap<String, usize>,
+}
+
+impl CachedRuns {
+    /// What heki sets by itself, any number, and so few that some bases are analyzed whole.
+    const LIMITS: [Option<&'static str>; 3] = [None, Some("none"), Some("2")];
+
+    fn new(scratch: &Path) -> Self {
+        let caches = (Self::LIMITS.into_iter().enumerate())
+            .map(|(at, limit)| (scratch.join(format!("cache_{at}")), limit))
+            .collect();
+        Self {
+            caches,
+            ways: BTreeMap::new(),
+        }
+    }
+
+    /// Remove the kept bases of the cache at `folder`: the packs without an analysis.
+    fn forget_bases(folder: &Path) {
+        let versions = std::fs::read_dir(folder).into_iter().flatten();
+        let packs = (versions.map(|version| version.unwrap().path()))
+            .filter(|version| version.is_dir())
+            .flat_map(|version| std::fs::read_dir(version).unwrap())
+            .map(|file| file.unwrap().path());
+        for pack in packs.filter(|path| path.extension().is_some_and(|ext| ext == "pack")) {
+            let text = std::fs::read(&pack).unwrap();
+            if String::from_utf8_lossy(&text).contains("\"state\":null") {
+                std::fs::remove_file(pack).unwrap();
+            }
+        }
+    }
+
+    /// `heki check --since <base> <args>` in `dir` prints with each cache what it does with none.
+    /// The runs without a limit analyze the base each time, from every state of the project.
+    fn compare(&mut self, dir: &Path, base: &str, args: &[&str]) {
+        let args = [&["check", "--heuristic", "--since", base], args].concat();
+        let with_none = common::output(common::heki_command().args(&args).current_dir(dir));
+        for (folder, limit) in &self.caches {
+            if *limit == Some("none") {
+                Self::forget_bases(folder);
+            }
+            let mut command = common::heki_command();
+            (command.args(&args).current_dir(dir))
+                .env_remove("HEKI_NO_CACHE")
+                .env("HEKI_CACHE_DIR", folder)
+                .env("HEKI_CACHE_TRACE", "1");
+            if let Some(limit) = limit {
+                command.env("HEKI_CACHE_REFRESH_LIMIT", limit);
+            }
+            let (code, stdout, stderr) = common::output(&mut command);
+            let (ways, stderr): (Vec<&str>, Vec<&str>) =
+                (stderr.split_inclusive('\n')).partition(|line| line.starts_with("heki cache: "));
+            let printed = (code, stdout, stderr.concat());
+            assert_eq!(printed, with_none, "{} {ways:?}", folder.display());
+            for way in ways
+                .iter()
+                .filter_map(|way| way.strip_prefix("heki cache: base "))
+            {
+                let way = way.split_whitespace().next().unwrap().to_owned();
+                *self.ways.entry(way).or_default() += 1;
+            }
+        }
+    }
+}
+
 /// What some histories compared.
 #[derive(Debug, Default)]
 struct Compared {
@@ -532,11 +603,18 @@ struct Compared {
     /// The reports of the new tree, and those of them the base did not have.
     reports: usize,
     new: usize,
+    /// [`CachedRuns::ways`].
+    ways: BTreeMap<String, usize>,
 }
 
 impl Compared {
     fn and(self, other: Self) -> Self {
+        let mut ways = self.ways;
+        for (way, n) in other.ways {
+            *ways.entry(way).or_default() += n;
+        }
         Self {
+            ways,
             histories: self.histories + other.histories,
             known: self.known + other.known,
             reports: self.reports + other.reports,
@@ -589,6 +667,7 @@ fn compare(seed: usize) -> Compared {
     h.git(&["add", "-A"]);
     h.git(&["commit", "-q", "--allow-empty", "-m", "base"]);
     let base = h.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    let mut cached = CachedRuns::new(&scratch);
     for _ in 0..1 + h.rng.below(4) {
         h.change();
         match h.rng.below(4) {
@@ -599,6 +678,7 @@ fn compare(seed: usize) -> Compared {
             }
             _ => {}
         }
+        cached.compare(&h.dir, &base, &[]);
     }
 
     // So that most reports are in code the changes touch.
@@ -661,6 +741,7 @@ fn compare(seed: usize) -> Compared {
         .cloned()
         .collect();
     assert_eq!(shown, expected, "history {seed} in {}", h.dir.display());
+    cached.compare(&h.dir, &base, &[]);
 
     // Beside a recorded baseline that holds some of the reports, a report is new to both.
     heki(&h.dir, &[&record[..], &[&recorded]].concat());
@@ -675,6 +756,7 @@ fn compare(seed: usize) -> Compared {
     let (shown, _) = reports(&h.dir, &beside);
     let expected = &expected & &not_recorded;
     assert_eq!(shown, expected, "history {seed} beside a baseline");
+    cached.compare(&h.dir, &base, &["--baseline", &recorded]);
     assert_eq!(index, std::fs::read(top.join(".git/index")).unwrap());
     let after = h.git(&["--no-optional-locks", "status", "--porcelain", "-z"]);
     assert_eq!(status, after);
@@ -686,6 +768,7 @@ fn compare(seed: usize) -> Compared {
         known: usize::from(known),
         reports: of_tree.len(),
         new: of_tree.intersection(&not_in_base).count(),
+        ways: cached.ways,
     }
 }
 
@@ -701,4 +784,8 @@ fn since_shows_what_a_check_of_a_checkout_of_the_base_does_not_have() {
     assert!(all.known * 10 >= all.histories * 8, "{all:?}");
     assert!(all.new * 10 >= all.reports, "{all:?}");
     assert!((all.reports - all.new) * 10 >= all.reports, "{all:?}");
+    assert!(
+        (all.ways.keys()).eq(["cold", "hit", "warm"].iter()),
+        "{all:?}"
+    );
 }

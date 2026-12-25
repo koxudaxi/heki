@@ -1727,7 +1727,7 @@ pub fn import_candidates<C>(
     if whole_project && !env.cfg.declares_contracts() {
         return Vec::new();
     }
-    let found = ImportGraph::loadable(index.files.values(), decls);
+    let found = ImportGraph::loadable(index, decls);
     found.into_iter().collect()
 }
 

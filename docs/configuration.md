@@ -376,6 +376,13 @@ analysis of the whole project prints. A run analyzes the whole project instead w
 analysis is missing or damaged, when the change reaches more than a quarter of the files, when the
 module layout moved, and with `--fix` or `--diff`.
 
+`heki check --since REF` also keeps what it found in the base, as one more result. A run against a
+base with the same files and settings takes it from there. Another base starts from the analysis of
+the project, with the files that differ analyzed again, and its result replaces the one before. heki
+analyzes the whole base when its contracts are others than those of the project, and where a run
+after an edit would analyze the whole project. A base with a file that is a symbolic link now is
+analyzed in every run.
+
 - `heki check -n` (`--no-cache`, or `HEKI_NO_CACHE=true`) reads and writes no cache.
 - `heki clean` removes the cache folder a run in the current directory uses (`--cache-dir`,
   `HEKI_CACHE_DIR`, `cache-dir` of the configuration or `--config`, else `.heki_cache` in the
@@ -390,8 +397,8 @@ module layout moved, and with `--fix` or `--diff`.
   runs, at most 512 MiB together.
 - In CI, keep the folder between runs to reuse it, or leave it out: a run without it analyzes
   the project, as with `--no-cache`.
-- `--report-suppressed` and `--walk-steps` analyze the project each time, and `--watch` keeps
-  its own index. `--fix` and `--diff` take a stored result that holds no fix they would apply;
+- `--report-suppressed` analyzes the project each time, and `--watch` keeps its own index.
+  `--fix` and `--diff` take a stored result that holds no fix they would apply;
   otherwise they analyze the project to make the fixes. `--diff` writes no result. `--fix`
   stores the result of the files on disk, also after it fixed them.
 
