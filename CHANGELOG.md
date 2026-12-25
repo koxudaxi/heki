@@ -15,6 +15,13 @@ version, run `heki baseline upgrade` once
 - `heki check` needs less memory. On a generated project of 23,000 lines its peak heap falls from 88 to 58 MiB, and with an ownership contract from 107 to 74 MiB. On django, without a cache, the resident memory falls from 996 to 880 MiB. The reports are the same.
 - `heki check --generate-prompt` with rules selected on the command line names the fix command with that selection, such as `heki check --fix --extend-select OPT101`. `--fix` rewrites only the rules the run selects (#2516).
 - The first check after an edit follows the imports of the project once when an `import-boundaries` contract is declared, not once for each file it checks again. That is a run with the cache, and `--watch` and the language server too. With 4,000 files and one contract with `reach = "import-time"` it takes 0.2 s instead of 2.7 s. The reports are the same (#2600).
+- `heki check --since REF` keeps what it found in the base in the cache. The next runs against the same base, as after each edit on a branch, take about as long as a check without `--since`. Before, every run analyzed the whole base again, and it still does with `--no-cache`, `--fix` and `--diff`. The reports are the same.
+
+### Fixed
+
+- When a file becomes a symbolic link to another file, the module it was is gone for a run with the cache and for the language server too. Before, they kept its classes, and with them the reports of contracts on those classes in the files that import it. The language server also took a new link to a file of the project for a second file, and could then miss the reports that an edit of the file brings.
+- When two files define one module, as `foo.py` beside `foo/__init__.py`, an edit that only moved lines in one of them could take a contract report of the two files away, in a run with the cache and in the language server. The next check without the cache showed it.
+- In a large project with an `import-boundaries` contract that has `reach`, the first run after an edit added 1.3 GB to the cache for 6,500 files. That is more than the cache may hold, so the next run analyzed the whole project again. It adds 41 MB now.
 
 ## [0.38.0] - 2026-12-24
 
