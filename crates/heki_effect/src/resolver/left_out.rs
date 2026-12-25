@@ -4,7 +4,7 @@
 use super::{DeclKeys, KeyKind, ModuleFound, ModuleLayout, ProjectDecls, ProjectTree, Search};
 use super::{dotted_prefixes, tables};
 use heki_ir::walk::{Metered, Tallied};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -19,6 +19,8 @@ pub type ModulePlaces = BTreeMap<String, Option<String>>;
 pub struct LeftOutModules {
     root: PathBuf,
     layout: ModuleLayout,
+    /// The source roots of `layout`, to find those above a file.
+    source_roots: FxHashSet<PathBuf>,
     tree: ProjectTree,
     seen: Mutex<Seen>,
 }
@@ -36,6 +38,7 @@ impl LeftOutModules {
         Self {
             root: root.to_path_buf(),
             layout: layout.clone(),
+            source_roots: layout.source_roots.iter().map(PathBuf::from).collect(),
             tree: tree.clone(),
             seen: Mutex::default(),
         }
@@ -60,8 +63,10 @@ impl LeftOutModules {
         });
         let on_disk = |rel: &String| self.tree.is_file(&self.root.join(rel));
         let file = (files.into_iter().flatten().filter(on_disk)).find(|rel| {
-            tables::RootsCompared::count(self.layout.source_roots.len());
-            let module = self.layout.module_name(Path::new(rel));
+            let mut above =
+                (Path::new(rel).ancestors().skip(1)).inspect(|_| tables::RootsCompared::count(1));
+            let root = above.find(|dir| self.source_roots.contains(*dir));
+            let module = self.layout.module_name_below(root, Path::new(rel));
             module.is_some_and(|(module, _)| module == name)
         });
         let directory = || Some(format!("{}{last}/", held(last)?.first()?));

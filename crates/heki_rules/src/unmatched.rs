@@ -1265,9 +1265,8 @@ impl Ambiguity {
 }
 
 /// The first contract entry of the kinds whose rules run that the project reads two ways
-/// ([`two_readings`]): names inside selector tables (`exclude`, `classes`) are judged; module
-/// lists (`importers`, `packages`) are skipped, and import pairs use their `imported` side
-/// (the error names its `imported` value).
+/// ([`two_readings`]): names inside selector tables (`exclude`, `classes`) are judged; module lists
+/// (`importers`, `packages`) are skipped, and import pairs use their `imported` side.
 pub(crate) fn ambiguous_entry(
     config: &HekiConfig,
     decls: &ProjectDecls,
@@ -1275,11 +1274,12 @@ pub(crate) fn ambiguous_entry(
 ) -> Result<(), RuleConfigError> {
     for key in judged_keys(config, selection) {
         let entries = key.written();
+        let left_out = key.context.starts_with("import-boundaries.")
+            && !config.import_boundaries[key.index].only_allows();
         for (i, mut w) in entries.iter().copied().enumerate() {
-            let Some(entry) = migration::ambiguous_text(&mut w) else {
-                continue;
-            };
-            if let Some((package, name)) = two_readings(decls, entry) {
+            if let Some(entry) = migration::ambiguous_text(&mut w)
+                && let Some([package, name]) = two_readings(decls, entry, left_out)
+            {
                 return Err(migration::ambiguous_error(
                     config, &key, &entries, i, w.text, package, name,
                 ));
@@ -1289,11 +1289,11 @@ pub(crate) fn ambiguous_entry(
     Ok(())
 }
 
-/// The package and the name through which Python reads the dotted name of `entry` two ways:
-/// a module `package.name` of the project on the name's path, which `package` binds to another
-/// object than the module ([`ProjectDecls::from_import`]), when the entry names that object
-/// too: it ends there, or the object is a class `package` defines.
-fn two_readings<'e>(decls: &ProjectDecls, entry: &'e str) -> Option<(&'e str, &'e str)> {
+/// The package and the name through which Python reads the dotted name of `entry` two ways: a module
+/// `package.name` of the project, or one the run leaves out (`left_out`), on the name's path, which
+/// `package` binds to another object than the module ([`ProjectDecls::from_import`]), when the entry
+/// names that object too: it ends there, or the object is a class `package` defines.
+fn two_readings<'e>(decls: &ProjectDecls, entry: &'e str, left_out: bool) -> Option<[&'e str; 2]> {
     let name = split_item(entry).map_or(entry, |(name, _)| name);
     let literal = |part: &str| !has_glob_syntax(part) && !part.contains([':', '(', '<']);
     let ends = (name.match_indices('.').map(|(i, _)| i)).chain([name.len()]);
@@ -1305,12 +1305,12 @@ fn two_readings<'e>(decls: &ProjectDecls, entry: &'e str) -> Option<(&'e str, &'
         }
         let package = &name[..start.saturating_sub(1)];
         if start > 0
-            && decls.module(&name[..end]).is_some()
+            && (decls.module(&name[..end]).is_some() || left_out && decls.leaves_out(&name[..end]))
             && let Some(module) = decls.module(package)
             && !matches!(decls.from_import(package, part), FromImport::Submodule)
             && (end == name.len() || module.classes.contains_key(part))
         {
-            return Some((package, part));
+            return Some([package, part]);
         }
         start = end + 1;
     }

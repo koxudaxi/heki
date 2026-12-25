@@ -137,8 +137,6 @@ pub(super) struct Imported<'n> {
     pub(super) project: bool,
     /// Whether an analyzed file defines it, so that heki knows its names.
     pub(super) analyzed: bool,
-    /// Whether the run leaves it out below a package that an analyzed file defines.
-    pub(super) unread: bool,
     /// The name a `from` import of this module takes (`n` of `from name import n`), when the
     /// import takes a name of the module and not a submodule.
     pub(super) taken: Option<&'n str>,
@@ -150,10 +148,10 @@ pub(super) struct Imported<'n> {
 
 impl<'n> Imported<'n> {
     pub(super) fn of(graph: &'n ImportGraph<'_>, m: ModuleRef) -> Self {
-        let mut module = Self::named(graph.name(m), m.project().is_some());
-        module.analyzed = graph.analyzes(m);
-        module.unread = module.project && !module.analyzed && graph.is_below_package(module.name);
-        module
+        Self {
+            analyzed: graph.analyzes(m),
+            ..Self::named(graph.name(m), m.project().is_some())
+        }
     }
 
     /// The module `name`, of which no more is known.
@@ -162,7 +160,6 @@ impl<'n> Imported<'n> {
             name,
             project,
             analyzed: false,
-            unread: false,
             taken: None,
             importer: None,
         }
@@ -211,7 +208,8 @@ pub(super) enum ImportPattern {
 }
 
 impl ImportPattern {
-    /// `names`: the list may name a name of a module (every list but `relative-imports`).
+    /// `names`: the entry may name a name of a module (every list but `relative-imports`, and no
+    /// module left out).
     /// `decls`: the modules of the project and the names they bind, when the contracts read them.
     pub(super) fn new(
         text: &str,
@@ -234,7 +232,6 @@ impl ImportPattern {
             && let Some(decls) = decls
             && decls.module(module).is_some_and(|m| m.may_bind(name))
             && decls.module(text).is_none()
-            && !decls.leaves_out(text)
         {
             return Ok(Self::Name {
                 module: NamePart::new(module, text, context)?,

@@ -219,8 +219,8 @@ it says so:
 `unchecked-contracts = "error"` in `[tool.heki.lint]` makes each of them fail the run (exit code
 `1`), and `"ignore"` hides the warnings and the note. `--watch` says the same of each result as
 `heki check` does, but for the contracts that judged no access, and writes a warning once until the
-configuration changes. It sees that a file left out was added or removed when an analyzed file
-changes. `--diff` and a baseline update print them as warnings and fail on none. `heki inspect` and
+configuration changes. It sees that a file left out which an analyzed file imports was added or
+removed. `--diff` and a baseline update print them as warnings and fail on none. `heki inspect` and
 `heki recommend` do so for the contracts `ignore` turns off.
 
 ## Several configuration files

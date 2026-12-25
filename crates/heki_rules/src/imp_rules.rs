@@ -39,6 +39,7 @@ use crate::patterns::PartIndex;
 use crate::premises::MODULE_READ;
 use crate::{CheckContext, NamePart, RuleConfigError, RuleSelection};
 use allowances::{NamedSteps, mark_exempt_importers, mark_walked_allowances, without_allowances};
+use graphs::JudgedGraphs;
 use heki_diagnostics::{ContractEntry, Diagnostic, Reached, RelatedLocation};
 use heki_effect::code_kind::CodeKind;
 use heki_effect::imports::{
@@ -141,6 +142,8 @@ enum Why {
 struct ImportContract<'c> {
     /// The table of the configuration it is of: `layers` and `independent` make several of one.
     rule: usize,
+    /// [`heki_env::ImportBoundaryRule::only_allows`].
+    only_allows: bool,
     /// The layer or independent entry it judges the modules of.
     layer: Option<LayerStep>,
     /// How a report names the contract ([`heki_env::contract_label`]).
@@ -431,6 +434,8 @@ impl<'c> ImportContracts<'c> {
                     }
                 }
             }
+            let left_out =
+                |name: &str| !rule.only_allows() && decls.is_some_and(|d| d.leaves_out(name));
             let mut sides = [Imports::default(), Imports::default(), Imports::default()];
             for (side, texts, context) in [
                 (
@@ -456,7 +461,7 @@ impl<'c> ImportContracts<'c> {
                             context,
                         });
                     }
-                    let names = side != Side::Relative;
+                    let names = side != Side::Relative && !left_out(text);
                     let pattern = ImportPattern::new(text, context, (names, decls))?;
                     if side == Side::Allowed
                         && matches!(pattern, ImportPattern::Group(g) if g.forbids_only())
@@ -476,7 +481,7 @@ impl<'c> ImportContracts<'c> {
                     }
                     let unread = |(module, _): (&str, &str)| {
                         let top = module.split('.').next().unwrap_or(module);
-                        decls.is_none_or(|d| d.module(top).is_none() || d.leaves_out(module))
+                        decls.is_none_or(|d| d.module(top).is_none()) || left_out(module)
                     };
                     sides[side as usize].names |= match &pattern {
                         ImportPattern::Name { .. } => true,
@@ -504,7 +509,7 @@ impl<'c> ImportContracts<'c> {
                         pattern: entry.text().to_owned(),
                         context,
                     })?;
-                let imported = ImportPattern::new(imported, context, (true, decls))?;
+                let imported = ImportPattern::new(imported, context, (!left_out(imported), decls))?;
                 ignored.push((
                     module_part(importer, context)?,
                     IgnoredPair {
@@ -522,6 +527,7 @@ impl<'c> ImportContracts<'c> {
             (forbidden.patterns).extend(entries.iter().cloned().map(ImportPattern::Entry));
             contracts.push(ImportContract {
                 rule: r,
+                only_allows: rule.only_allows(),
                 layer,
                 label: match &rule.independent {
                     Some(_) => heki_env::contract_label(&rule.name),
@@ -674,16 +680,15 @@ impl<'c> ImportContracts<'c> {
     /// names it is judged apart ([`Self::judge`]).
     fn violates(&self, c: usize, module: Imported<'_>, matched: &[Matched]) -> Option<Breach> {
         let contract = &self.contracts[c];
-        let breach = match (contract.lists_allowed(), contract.forbids()) {
-            (_, false) if module.unread => return None,
-            (false, false) => return Some(Why::AllowsNone.into()),
+        match (contract.lists_allowed(), contract.forbids()) {
+            (false, false) => Some(Why::AllowsNone.into()),
             (_, true) => {
                 let indexed = first_matched(matched, c, Side::Forbidden);
-                contract.forbidden_by(module, indexed)?
+                let breach = contract.forbidden_by(module, indexed)?;
+                (!self.allows(c, module, matched)).then_some(breach)
             }
-            (true, false) => Why::NotAllowed.into(),
-        };
-        (!self.allows(c, module, matched)).then_some(breach)
+            (true, false) => (!self.allows(c, module, matched)).then_some(Why::NotAllowed.into()),
+        }
     }
 
     /// Why the name that the import of `module` takes breaks contract `c` by a forbidden name
@@ -1053,12 +1058,13 @@ pub(crate) fn imp201_imp202(
     let walks = (contracts.contracts.iter()).any(|c| c.reach != Reach::Statement);
     // A walk reads the imports of every module it reaches, resolved once per state: what
     // resolving them read is the check's own.
-    let graph = if walks {
-        ReadLog::replay(cx.decls, graphs::judged_graph_reads(cx));
-        graphs::judged_graph(cx, &contracts)
+    let graphs = if walks {
+        ReadLog::replay(cx.decls, graphs::project_graph_reads(cx));
+        JudgedGraphs::of_project(cx)
     } else {
-        graphs::with_left_out(graphs::checked_graph(cx), cx, &contracts)
+        JudgedGraphs::over(graphs::checked_graph(cx), cx)
     };
+    let graph = graphs.analyzed();
     // The checked modules, ascending: a module several files define is checked in its owner.
     let mut ids: Vec<u32> = (cx.units.iter())
         .filter_map(|u| {
@@ -1084,12 +1090,13 @@ pub(crate) fn imp201_imp202(
     let mut run = Run {
         cx,
         contracts: &contracts,
-        graph: &graph,
+        graph,
         out,
     };
     for &m in &ids {
         let _judging = Judging::file(graph.path(m));
         for c in contracts.judging(graph.name(ModuleRef::Project(m))) {
+            run.graph = graphs.for_contract(&contracts.contracts[c]);
             run.note_imports(c, |judged| _ = judged.importers.insert(m));
             if contracts.contracts[c].reach == Reach::Statement {
                 run.statements(c, m);
@@ -1115,7 +1122,7 @@ pub(crate) fn imp201_imp202(
     let mut reporting = Run {
         cx,
         contracts: unmarked.as_ref().unwrap_or(&contracts),
-        graph: &graph,
+        graph,
         out,
     };
     let walks = walks.then(|| graphs::contract_walks(cx));
@@ -1127,15 +1134,16 @@ pub(crate) fn imp201_imp202(
                 .or(unmarked.as_ref())
                 .expect("marking builds unmarked contracts");
             let judged = (&contracts, probe, bare.as_ref());
-            mark_walked_allowances(cx, judged, &graph, (c, importers), &ids);
+            let graph = graphs.for_contract(&contracts.contracts[c]);
+            mark_walked_allowances(cx, judged, graph, (c, importers), &ids);
         }
     }
     if let Some((walks, reads)) = walks.filter(|_| !walking.is_empty()) {
         ReadLog::replay(cx.decls, reads);
-        walks.report(&mut reporting, &ids);
+        walks.report(&mut reporting, &graphs, &ids);
     }
     if let Some(bare) = &bare {
-        mark_exempt_importers(cx, &contracts, bare, &graph, &ids);
+        mark_exempt_importers(cx, &contracts, bare, &graphs, &ids);
     }
     Ok(())
 }
@@ -1211,10 +1219,9 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         let unit = (self.cx.unit(graph.path(m))).expect("reports are of checked modules");
         for (qualname, read, timing) in self.counted_reads(c, m) {
             self.note_verdict((c, m), read.span, &Verdict::Fine);
-            let left_out = self.cx.decls.leaves_out(&read.name);
-            let ours = left_out || graph.module(&read.name).is_some();
-            let mut module = Imported::named(&read.name, ours).by(Some(self.importer(m)));
-            module.unread = left_out && graph.is_below_package(&read.name);
+            let left_out = || !contract.only_allows && self.cx.decls.leaves_out(&read.name);
+            let ours = graph.module(&read.name).is_some() || left_out();
+            let module = Imported::named(&read.name, ours).by(Some(self.importer(m)));
             let Some(breach) = contracts.judge(c, importer, module, false, true) else {
                 continue;
             };
@@ -1279,13 +1286,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         let missing = |name: &str, i: usize| {
             contracts.forbids_missing(c, importer, (name, site, by), absolute(i))
         };
-        // The contract may lack the module in its list as heki does not see it.
-        let unlisted = |module: ModuleRef| {
-            Imported::of(graph, module).unread && !contracts.judges_missing(c, graph.name(module))
-        };
-        let shown = (target.certain().filter(|&module| unlisted(module)))
-            .and_then(|_| graph.shown_target(m, site));
-        match shown.unwrap_or(target) {
+        match target {
             Target::Module(module) => Verdict::of(graph.name(*module), one(*module, 0, !walked)),
             Target::PackageOrSubmodule { package, submodule } => {
                 // The name the import takes may be the submodule, which a forbidden name does not
@@ -1293,8 +1294,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 let mut whys = Vec::new();
                 let mut whole = Imported::of(graph, *package).by(by);
                 // An entry naming a submodule no analyzed file defines means the import either way.
-                let known = graph.module(submodule).map(ModuleRef::Project);
-                let missing = whole.project && known.is_none_or(unlisted);
+                let missing = whole.project && graph.module(submodule).is_none();
                 whole.analyzed &= !missing;
                 // No layer holds a name that is no module of the project.
                 let project = whole.project && (contract.layer.is_none() || !missing);
@@ -1508,6 +1508,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         shared: Option<&SharedWalk>,
     ) {
         let (contracts, graph) = (self.contracts, self.graph);
+        let contract = &contracts.contracts[c];
         let chain_of = |hops: &[(Hop, ModuleRef)]| -> Vec<Related<'_>> {
             (hops.iter())
                 .map(|&(hop, at)| Related::Hop(hop, at))
@@ -1557,7 +1558,9 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     }
                     continue;
                 }
-                if self.judged_where_reached(c, target) {
+                // A module a step imports is judged where the walk reaches it, unless the
+                // contract forbids names: only the site says which name it takes.
+                if matches!(target, Target::Module(_)) && !contract.forbidden.names() {
                     continue;
                 }
                 let mut verdict = self.verdict(c, r, site, target, false, true);
@@ -1594,13 +1597,6 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         self.contracts.violates(c, imported, &matched).is_some()
     }
 
-    /// Whether a walk of contract `c` judges what a step past the importer imports, `target`, where it
-    /// reaches the module: one heki sees, unless the contract forbids names, which only the site tells.
-    fn judged_where_reached(&self, c: usize, target: &Target) -> bool {
-        matches!(target, Target::Module(m) if !Imported::of(self.graph, *m).unread)
-            && !self.contracts.contracts[c].forbidden.names()
-    }
-
     /// Whether a walk of contract `c` reaching the module `k` past the judged importer reports an
     /// import there: of `k` itself, or at a site of `k` that the walk judges ([`Self::walk`]).
     fn breaks_past(&self, c: usize, k: ModuleRef) -> bool {
@@ -1610,7 +1606,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         let contract = &self.contracts.contracts[c];
         self.disallows(c, k, None)
             || (self.counted(c, r).into_iter()).any(|(_, site, target)| {
-                !self.judged_where_reached(c, target)
+                (contract.forbidden.names() || !matches!(target, Target::Module(_)))
                     && match self.verdict(c, r, site, target, false, true) {
                         Verdict::Fine | Verdict::Missing => false,
                         Verdict::Breaks(_) => true,

@@ -86,6 +86,14 @@ impl ImportBoundaryRule {
         let layers = self.layers.as_deref().map(|entries| (LAYERS, entries));
         layers.or_else(|| Some((INDEPENDENT, self.independent.as_deref()?)))
     }
+
+    /// Whether the contract only lists the modules it allows.
+    pub fn only_allows(&self) -> bool {
+        self.apart().is_none()
+            && self.forbid_imports.is_empty()
+            && self.entry_packages.is_empty()
+            && self.relative_imports.is_empty()
+    }
 }
 
 impl HekiConfig {

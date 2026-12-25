@@ -2,7 +2,7 @@
 //! declarations gives every graph: a check of one file builds none of it again.
 
 use super::shared_walk::ContractWalks;
-use super::{ImportContracts, Run, walks_imports};
+use super::{ImportContract, ImportContracts, walks_imports};
 use crate::{CheckContext, SummarySnapshot};
 use heki_effect::DeclKeys;
 use heki_effect::imports::{ImportGraph, ImportTargets, Named, ProjectModules};
@@ -18,23 +18,14 @@ pub(crate) const GRAPH_RULES: [&str; 4] = ["IMP101", "IMP102", "IMP104", "IMP302
 pub(crate) struct ImportTables {
     /// The project's modules (read from the index alone).
     modules: OnceLock<ProjectModules>,
-    /// The targets of the whole project's imports, with what resolving them read of the
-    /// declarations in a kept state.
-    targets: OnceLock<(Targets, Arc<DeclKeys>)>,
+    /// The targets of the whole project's imports in each of [`JudgedGraphs`], with what resolving
+    /// them read of the declarations in a kept state.
+    targets: OnceLock<(Vec<ImportTargets>, Arc<DeclKeys>)>,
     /// The walks of the `reach` contracts, with what they read of the declarations in a kept
     /// state besides the targets. None when a contract is invalid: each check says so.
     walks: OnceLock<(Option<ContractWalks>, Arc<DeclKeys>)>,
     /// The names any module of the project may put a module under (read from the index alone).
     placed_anywhere: OnceLock<BTreeSet<Named>>,
-}
-
-/// What the imports of the whole project load.
-struct Targets {
-    /// Among the modules the analyzed files define.
-    analyzed: ImportTargets,
-    /// With the modules left out ([`ImportGraph::left_out_targets`]), where a contract walks
-    /// imports that name one.
-    judged: Option<ImportTargets>,
 }
 
 impl ImportTables {
@@ -43,7 +34,7 @@ impl ImportTables {
     pub(crate) fn targets_differ_from(&self, before: &Self) -> bool {
         matches!(
             (self.targets.get(), before.targets.get()),
-            (Some((now, _)), Some((then, _))) if now.analyzed != then.analyzed
+            (Some((now, _)), Some((then, _))) if now[0] != then[0]
         )
     }
 }
@@ -52,7 +43,7 @@ fn modules<'a>(cx: &CheckContext<'a>) -> &'a ProjectModules {
     (cx.shared_tables().imports.modules).get_or_init(|| ProjectModules::of(cx.index))
 }
 
-fn targets<'a>(cx: &CheckContext<'a>) -> &'a (Targets, Arc<DeclKeys>) {
+fn targets<'a>(cx: &CheckContext<'a>) -> &'a (Vec<ImportTargets>, Arc<DeclKeys>) {
     (cx.shared_tables().imports.targets)
         .get()
         .expect("the targets are resolved before a rule over the import graph runs")
@@ -62,27 +53,42 @@ fn targets<'a>(cx: &CheckContext<'a>) -> &'a (Targets, Arc<DeclKeys>) {
 /// the declarations ([`crate::ProjectShared`]): a check reads no declarations for it, and the
 /// language server compares the targets instead.
 pub(crate) fn project_graph<'a>(cx: &CheckContext<'a>) -> ImportGraph<'a> {
-    ImportGraph::with_targets(cx.index, modules(cx), &targets(cx).0.analyzed)
+    ImportGraph::with_targets(cx.index, modules(cx), &targets(cx).0[0])
 }
 
-/// The import graph the contracts walk: [`project_graph`] with the modules left out. Heki knows
-/// neither a file nor an import of these, so only a rule that has contracts can ask for them.
-pub(super) fn judged_graph<'a>(cx: &CheckContext<'a>, _: &ImportContracts<'_>) -> ImportGraph<'a> {
-    let Targets { analyzed, judged } = &targets(cx).0;
-    ImportGraph::with_targets(cx.index, modules(cx), judged.as_ref().unwrap_or(analyzed))
+/// The import graphs the contracts are judged on, with the same ids for the analyzed modules: of
+/// these alone, and with the modules left out ([`ImportGraph::with_left_out`]) where a contract is
+/// judged on them and an import names one.
+pub(super) struct JudgedGraphs<'a>(Vec<ImportGraph<'a>>);
+
+impl<'a> JudgedGraphs<'a> {
+    /// [`project_graph`], and what [`prepare_import_targets`] made of it.
+    pub(super) fn of_project(cx: &CheckContext<'a>) -> Self {
+        let graph = |targets| ImportGraph::with_targets(cx.index, modules(cx), targets);
+        Self(targets(cx).0.iter().map(graph).collect())
+    }
+
+    pub(super) fn over(analyzed: ImportGraph<'a>, cx: &CheckContext<'_>) -> Self {
+        let whole = (cx.config.import_boundaries.iter())
+            .find(|rule| !rule.only_allows())
+            .and_then(|_| analyzed.with_left_out(cx.decls));
+        Self(std::iter::once(analyzed).chain(whole).collect())
+    }
+
+    pub(super) fn analyzed(&self) -> &ImportGraph<'a> {
+        &self.0[0]
+    }
+
+    /// The graph `contract` is judged on. That a module is not among the allowed ones says nothing of
+    /// one heki does not see, so a contract that only lists these is judged on the analyzed files.
+    pub(super) fn for_contract(&self, contract: &ImportContract<'_>) -> &ImportGraph<'a> {
+        let last = self.0.len() - 1;
+        &self.0[if contract.only_allows { 0 } else { last }]
+    }
 }
 
-/// `graph` as [`judged_graph`] has its imports.
-pub(super) fn with_left_out<'a>(
-    graph: ImportGraph<'a>,
-    cx: &CheckContext<'_>,
-    _: &ImportContracts<'_>,
-) -> ImportGraph<'a> {
-    graph.with_left_out(cx.decls)
-}
-
-/// What resolving the targets of [`judged_graph`] read of the declarations.
-pub(super) fn judged_graph_reads(cx: &CheckContext<'_>) -> Arc<DeclKeys> {
+/// What resolving the targets of [`JudgedGraphs::of_project`] read of the declarations.
+pub(super) fn project_graph_reads(cx: &CheckContext<'_>) -> Arc<DeclKeys> {
     Arc::clone(&targets(cx).1)
 }
 
@@ -111,9 +117,12 @@ pub(crate) fn prepare_import_targets(
         (cx.shared_tables().imports.targets).get_or_init(|| {
             crate::recorded(cx.decls, kept, || {
                 let graph = ImportGraph::over(cx.index, Cow::Borrowed(modules(cx)), cx.decls);
-                let judged = walks.then(|| graph.left_out_targets(cx.decls)).flatten();
-                let analyzed = graph.into_targets();
-                Targets { analyzed, judged }
+                let JudgedGraphs(graphs) = if walks {
+                    JudgedGraphs::over(graph, cx)
+                } else {
+                    JudgedGraphs(vec![graph])
+                };
+                graphs.into_iter().map(ImportGraph::into_targets).collect()
             })
         });
     }
@@ -127,13 +136,8 @@ pub(crate) fn prepare_import_targets(
 /// checks ([`super::allowances`]).
 fn walked(cx: &CheckContext<'_>) -> Option<ContractWalks> {
     let contracts = ImportContracts::new(cx.config, None, Some(cx.decls)).ok()?;
-    let mut run = Run {
-        cx,
-        contracts: &contracts,
-        graph: &judged_graph(cx, &contracts),
-        out: &mut Vec::new(),
-    };
-    Some(ContractWalks::of(&mut run, true))
+    let judged = (&contracts, &JudgedGraphs::of_project(cx));
+    Some(ContractWalks::of(cx, judged, true))
 }
 
 /// The walks of the `reach` contracts, with what they read of the declarations.

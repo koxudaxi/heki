@@ -21,18 +21,12 @@ impl ImportContracts<'_> {
         absolute: bool,
     ) -> Answer<Option<Breach>> {
         let module = Imported::named(name, true).at(site).by(by);
-        if self.judges_missing(c, name) {
+        let relative = || first_matched(&self.matched(name), c, Side::Relative).is_some();
+        if self.contracts[c].forbids() || relative() {
             Answer::Known(self.judge(c, importer, module, absolute, true))
         } else {
             Answer::Open
         }
-    }
-
-    /// Whether contract `c` judges importing the module `name` that heki does not see
-    /// ([`Self::forbids_missing`]).
-    pub(super) fn judges_missing(&self, c: usize, name: &str) -> bool {
-        self.contracts[c].forbids()
-            || first_matched(&self.matched(name), c, Side::Relative).is_some()
     }
 }
 

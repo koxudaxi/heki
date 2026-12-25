@@ -27759,6 +27759,29 @@ fn directories_of_missing_modules_are_listed_once() {
     check_linear(1200, shape);
 }
 
+/// `n` modules left out, each below a source root of its own: the root that names a file is looked
+/// for among the directories above it, not among all roots.
+#[test]
+fn a_module_left_out_is_named_by_the_directories_above_it() {
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_left_out_named_{n}"));
+        let roots: Vec<String> = (0..n).map(|i| format!("\"root_{i}\"")).collect();
+        for i in 0..n {
+            p.write(&format!("root_{i}/pkg/module_{i}.py"), "");
+        }
+        let imports: String = (0..n).map(|i| format!("import pkg.module_{i}\n")).collect();
+        p.write("user.py", &imports).write(".hekiignore", "root_*/\n").write(
+            "heki.toml",
+            &format!(
+                "src = [{}]\n\n[[import-boundaries]]\nname = \"w\"\nimporters = [\"user\"]\nforbid-imports = [\"other\"]\n",
+                roots.join(", ")
+            ),
+        );
+        p
+    };
+    check_linear(1200, shape);
+}
+
 /// Imports of long names that are nowhere: the search below the source roots ends at the first
 /// package that has no directory.
 #[test]

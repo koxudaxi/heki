@@ -639,15 +639,18 @@ impl ModuleLayout {
     /// the deepest source root or member holding it, else below the project root
     /// ([`module_name_for_path`]).
     pub fn module_name(&self, rel: &Path) -> Option<(String, bool)> {
+        self.module_name_below(self.source_root_of(rel).map(Path::new), rel)
+    }
+
+    /// [`Self::module_name`] with `root`, the deepest source root holding `rel`.
+    fn module_name_below(&self, root: Option<&Path>, rel: &Path) -> Option<(String, bool)> {
         let below_member = self
             .member_packages
             .iter()
             .map(Path::new)
             .filter(|package| rel.starts_with(package))
             .filter_map(|package| rel.strip_prefix(package.parent()?).ok());
-        let below_root = self
-            .source_root_of(rel)
-            .and_then(|r| rel.strip_prefix(r).ok())
+        let below_root = (root.and_then(|root| rel.strip_prefix(root).ok()))
             .into_iter()
             .chain(below_member)
             .min_by_key(|rest| rest.components().count())

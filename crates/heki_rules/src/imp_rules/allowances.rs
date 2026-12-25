@@ -8,10 +8,11 @@
 //! while preserving per-file `Judging::file(...)` cache attribution and `heki check == LSP`
 //! parity.
 
+use super::graphs::JudgedGraphs;
 use super::{Findings, Holders, ImportContracts, Imported, Reach, Run};
 use crate::CheckContext;
 use crate::allowance_uses::Judging;
-use heki_effect::imports::{ImportGraph, ModuleRef};
+use heki_effect::imports::{ImportGraph, ModuleRef, Target};
 use heki_env::HekiConfig;
 use heki_ir::walk::{Answer, Budget, Closure, Visit, reach_breadth_first};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -37,7 +38,7 @@ pub(super) fn mark_exempt_importers(
     cx: &CheckContext<'_>,
     contracts: &ImportContracts<'_>,
     bare: &ImportContracts<'_>,
-    graph: &ImportGraph<'_>,
+    graphs: &JudgedGraphs<'_>,
     ids: &[u32],
 ) {
     let probed = (contracts.contracts.iter().enumerate())
@@ -46,6 +47,7 @@ pub(super) fn mark_exempt_importers(
     let mut dropped = Vec::new();
     for c in probed {
         let marks = &contracts.contracts[c].marks.excluded;
+        let graph = graphs.for_contract(&contracts.contracts[c]);
         let budget = graph.budget("import_boundaries");
         for &m in ids {
             let _judging = Judging::file(graph.path(m));
@@ -1192,6 +1194,7 @@ fn mark_group_findings(
     group_len: usize,
 ) {
     let (contracts, graph) = (run.contracts, run.graph);
+    let contract = &contracts.contracts[c];
 
     // 1. Direct imports (`own = Some(importer)`) and own counted sites (`own = true`) of each
     // checked importer.
@@ -1231,7 +1234,7 @@ fn mark_group_findings(
             continue;
         };
         for (_, site, target) in run.counted(c, r) {
-            if run.judged_where_reached(c, target) {
+            if matches!(target, Target::Module(_)) && !contract.forbidden.names() {
                 continue;
             }
             let _ = run.verdict(c, r, site, target, false, true);

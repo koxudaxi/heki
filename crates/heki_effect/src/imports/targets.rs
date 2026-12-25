@@ -2,7 +2,6 @@
 //! checks of one state of the index and the declarations share it.
 
 use super::{ImportSite, ModuleRef, Target};
-use heki_ast::Span;
 use rustc_hash::FxHashMap;
 
 /// What the import sites of a project resolved to ([`super::ImportGraph::into_targets`]).
@@ -10,11 +9,9 @@ use rustc_hash::FxHashMap;
 pub struct ImportTargets {
     /// How many project modules analyzed files define, those without targets here included.
     modules: usize,
-    /// The modules the run leaves out, sorted ([`super::ImportGraph::left_out_targets`]): their ids come
+    /// The modules the run leaves out, sorted ([`super::ImportGraph::with_left_out`]): their ids come
     /// after those of the others.
     pub(super) left_out: Vec<String>,
-    /// By module and span, the sites whose target they change ([`super::ImportGraph::shown_target`]).
-    pub(super) shown: FxHashMap<(u32, Span), Target>,
     /// The modules outside the project, in the order the graph named them.
     externals: Vec<String>,
     external_ids: FxHashMap<String, u32>,
@@ -69,11 +66,9 @@ impl ImportTargets {
         Some((self.modules + place.ok()?) as u32)
     }
 
-    /// Take `targets` and `loads` for what `module` imports, in place of what was known of it.
     pub(super) fn insert(&mut self, module: u32, targets: Vec<Target>, loads: Vec<ModuleRef>) {
         self.sites += targets.len();
-        let before = self.resolved.insert(module, Resolved { targets, loads });
-        self.sites -= before.map_or(0, |before| before.targets.len());
+        self.resolved.insert(module, Resolved { targets, loads });
     }
 
     /// What each site of `module` loads; none when it was left without facts.

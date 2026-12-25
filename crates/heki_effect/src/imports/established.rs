@@ -113,7 +113,7 @@ impl ImportGraph<'_> {
             && self.module(package).is_some_and(|m| {
                 *(self.hook_first.borrow_mut().entry(m)).or_insert_with(|| {
                     self.imported(m).is_some_and(|facts| {
-                        facts.hook_comes_first(|site| Self::may_load_project(site, package, decls))
+                        facts.hook_comes_first(|site| self.may_load_project(site, package, decls))
                     })
                 })
             })
@@ -123,12 +123,13 @@ impl ImportGraph<'_> {
     /// of `package` is bound before: it names one, or a module below one (`import
     /// pkg.sub.missing` runs `pkg.sub` before it finds the leaf missing), or a module that heki
     /// cannot name.
-    fn may_load_project(site: &ImportSite, package: &str, decls: &ProjectDecls) -> bool {
+    fn may_load_project(&self, site: &ImportSite, package: &str, decls: &ProjectDecls) -> bool {
         let Answer::Known(named) = &site.modules else {
             return true;
         };
         let project = |module: &str| {
-            dotted_prefixes(module).any(|m| m != package && decls.module(m).is_some())
+            (dotted_prefixes(module))
+                .any(|m| m != package && (decls.module(m).is_some() || self.is_left_out(m)))
         };
         // `from pkg import *` in `pkg/__init__.py` imports the submodules `__all__` lists.
         let star = matches!(site.form, ImportForm::Star);

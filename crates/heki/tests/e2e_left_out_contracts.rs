@@ -1,18 +1,25 @@
-//! An import contract reports the import of a project module the same while the module is analyzed
-//! and while `exclude` or an ignore file leaves it out of the run.
+//! What an import contract reports of the import of a project module that `exclude` or an ignore file
+//! leaves out of the run: what it reports while the module is analyzed, or, when the contract only
+//! lists what it allows, what it reports while the module has no file.
 
 mod common;
 
-use common::{Project, init_repository};
+use common::{Project, fresh_dir, init_repository};
 use serde_json::Value;
 use std::process::Command;
+
+const CHECK: [&str; 3] = ["check", "--output-format", "json"];
+
+fn records(p: &Project) -> Vec<Value> {
+    let (code, out, err) = p.heki(&CHECK);
+    assert!(code == 0 || code == 1, "{code}: {err}");
+    common::of_rules(serde_json::from_str(&out).unwrap())
+}
 
 /// The records of `heki check`, without what a module that no file heki read defines cannot have:
 /// the proof of what its import loads.
 fn reports(p: &Project) -> Vec<Value> {
-    let (code, out, err) = p.heki(&["check", "--output-format", "json"]);
-    assert!(code == 0 || code == 1, "{code}: {err}");
-    let mut found = common::of_rules(serde_json::from_str(&out).unwrap());
+    let mut found = records(p);
     for record in &mut found {
         let record = record.as_object_mut().unwrap();
         record.remove("certainty");
@@ -44,6 +51,22 @@ fn alike(p: &Project, files: &[&str], config: &str, what: &str) -> Vec<Value> {
         assert_eq!(left_out, analyzed, "{what}\n{config}");
     }
     analyzed
+}
+
+/// The reports of `config`, whose contracts only list what they allow, the same while `files` are
+/// left out and while they are gone, as they are then.
+fn as_without(p: &Project, files: &[&str], config: &str, what: &str) -> Vec<Value> {
+    leave_out(p, files, false, config);
+    let left_out = records(p);
+    for file in files.iter().map(|file| p.dir.join(file)) {
+        let gone = match file.is_dir() {
+            true => std::fs::remove_dir_all(file),
+            false => std::fs::remove_file(file),
+        };
+        gone.unwrap();
+    }
+    assert_eq!(left_out, records(p), "{what}\n{config}");
+    left_out
 }
 
 fn messages(records: &[Value]) -> Vec<&str> {
@@ -96,54 +119,57 @@ fn each_part_of_a_contract_holds_for_a_module_left_out() {
         layered.contains("imports `pkg.api` while `low` loads, in the layer `*.api` above `low`"),
         "{layered}"
     );
-    // A list that allows the module by a glob does not end the walk at the package above it.
-    let allowed = "importers = [\"app\"]\nallow-imports = [\"pkg.*\"]\nreach = \"all\"";
-    let walked = found("from pkg import sub\n", "import web\n", allowed);
-    assert!(
-        walked.contains("imports `pkg.sub` while `app` loads, and `web` through it"),
-        "{walked}"
-    );
 }
 
-/// Contracts of every kind over the modules of [`written`], each with every `reach`. The one that
-/// only lists what it allows names the modules left out, which it does not judge.
-fn contracts() -> String {
-    let kinds = [
-        (
-            "wall",
-            "importers = [\"app.*\", \"free\"]\nforbid-imports = [\"pkg.*\", \"gone\"]\nallow-imports = [\"pkg.deep\"]\nexclude = [{ importer = \"app.a\", imported = \"pkg.sub\" }]",
-        ),
-        (
-            "one",
-            "importers = [\"app.*\"]\nforbid-imports = [\"pkg.deep\", \"gone\"]\ntype-checking = \"report\"\nunresolved = \"report\"",
-        ),
-        (
-            "names",
-            "importers = [\"app.*\"]\nforbid-imports = [\"pkg.sub.x\", \"pkg.deep.part.x\"]\nmodule-reads = \"report\"",
-        ),
-        (
-            "past",
-            "importers = [\"app.*\", \"free\"]\nforbid-imports = [\"low\"]\nallow-imports = [\"pkg.sub\", \"pkg.deep.part\"]",
-        ),
-        (
-            "layers",
-            "layers = [\"pkg.deep.*\", \"pkg.sub\", \"app.*\", \"low\"]",
-        ),
-        (
-            "apart",
-            "independent = [\"app.*\", \"pkg.*\", \"gone\", \"low\"]",
-        ),
-        ("entered", "entry-packages = [\"pkg.deep\"]"),
-        (
-            "outside",
-            "importers = [\"app.*\", \"free\"]\nallow-imports = [\"<stdlib>\", \"<third-party>\", \"app.*\", \"pkg.*\"]",
-        ),
-        (
-            "relative",
-            "importers = [\"pkg.*\"]\nallow-imports = [\"<stdlib>\", \"pkg.*\", \"low\", \"free\", \"gone\", \"ns.*\"]\nrelative-imports = [\"pkg.sub\", \"pkg.deep.*\"]",
-        ),
-    ];
-    let mut config = UNMATCHED.to_owned();
+/// Contracts of every kind that forbids a module of [`written`] by one of its keys.
+const FORBIDDING: [(&str, &str); 8] = [
+    (
+        "wall",
+        "importers = [\"app.*\", \"free\"]\nforbid-imports = [\"pkg.*\", \"gone\"]\nallow-imports = [\"pkg.deep\"]\nexclude = [{ importer = \"app.a\", imported = \"pkg.sub\" }]",
+    ),
+    (
+        "one",
+        "importers = [\"app.*\"]\nforbid-imports = [\"pkg.deep\", \"gone\"]\ntype-checking = \"report\"\nunresolved = \"report\"",
+    ),
+    (
+        "names",
+        "importers = [\"app.*\"]\nforbid-imports = [\"pkg.sub.x\", \"pkg.deep.part.x\"]\nmodule-reads = \"report\"",
+    ),
+    (
+        "past",
+        "importers = [\"app.*\", \"free\"]\nforbid-imports = [\"low\"]\nallow-imports = [\"pkg.sub\", \"pkg.deep.part\"]",
+    ),
+    (
+        "layers",
+        "layers = [\"pkg.deep.*\", \"pkg.sub\", \"app.*\", \"low\"]",
+    ),
+    (
+        "apart",
+        "independent = [\"app.*\", \"pkg.*\", \"gone\", \"low\"]",
+    ),
+    ("entered", "entry-packages = [\"pkg.deep\"]"),
+    (
+        "relative",
+        "importers = [\"pkg.*\"]\nallow-imports = [\"<stdlib>\", \"pkg.kept\", \"low\"]\nrelative-imports = [\"pkg.sub\", \"pkg.deep\"]",
+    ),
+];
+
+/// Contracts that only list what they allow of the modules of [`written`].
+const ALLOWING: [(&str, &str); 3] = [
+    (
+        "outside",
+        "importers = [\"app.*\", \"free\"]\nallow-imports = [\"<stdlib>\", \"<third-party>\", \"app.*\", \"pkg.*\"]",
+    ),
+    (
+        "listed",
+        "importers = [\"app.*\", \"free\", \"pkg.*\"]\nallow-imports = [\"<stdlib>\", \"pkg\", \"pkg.sub\", \"gone\"]\nunresolved = \"report\"\nmodule-reads = \"report\"",
+    ),
+    ("none", "importers = [\"app.*\", \"pkg.*\"]"),
+];
+
+/// The contracts `kinds`, each with every `reach`.
+fn contracts(kinds: &[(&str, &str)]) -> String {
+    let mut config = String::new();
     for reach in ["statement", "import-time", "all"] {
         for (name, keys) in kinds {
             config += &format!(
@@ -226,13 +252,14 @@ fn spellings((package, name): (&str, &str), of: &str) -> Vec<String> {
     out
 }
 
-/// Each spelling of the import of a module left out, by itself, gives every contract the reports it
-/// gives while the module is analyzed.
+/// Each spelling of the import of a module left out, by itself, gives a contract that forbids the
+/// reports it gives while the module is analyzed, and one that only allows those without its file.
 #[test]
 fn every_spelling_gives_the_reports_of_the_analyzed_module() {
     let p = Project::new("left_out_spellings");
-    let config = contracts();
-    let mut reported = 0;
+    let [forbidding, allowing] =
+        [&FORBIDDING[..], &ALLOWING].map(|kinds| format!("{UNMATCHED}{}", contracts(kinds)));
+    let (mut reported, mut not_allowed) = (0, 0);
     for named in NAMED
         .into_iter()
         .filter(|(_, name)| !["free", "low", "kept"].contains(name))
@@ -240,20 +267,30 @@ fn every_spelling_gives_the_reports_of_the_analyzed_module() {
         for (importer, of) in [("app.a", "app"), ("app.b", "app"), ("pkg.kept", "pkg")] {
             for text in spellings(named, of) {
                 written(&p, &[(importer, text.clone())]);
-                reported += alike(&p, &LEFT_OUT, &config, &format!("{importer}: {text}")).len();
+                let what = format!("{importer}: {text}");
+                reported += alike(&p, &LEFT_OUT, &forbidding, &what).len();
+                not_allowed += as_without(&p, &LEFT_OUT, &allowing, &what).len();
             }
         }
     }
-    assert!(reported > 150, "{reported}");
+    assert!(
+        reported > 150 && not_allowed > 150,
+        "{reported} {not_allowed}"
+    );
 }
 
-/// Over projects drawn from a seed, every contract reports in the files that stay what it reports
-/// while the run leaves no file out.
+/// Over projects drawn from a seed, every contract that forbids reports in the files that stay what
+/// it reports while the run leaves no file out, and every contract that only allows what it reports
+/// without the files left out. A run that keeps the analysis of the one before, of another project or
+/// of this one with its imports a line higher, reports the same as one that keeps nothing.
 #[test]
 fn drawn_projects_give_the_reports_of_the_whole_project() {
     let p = Project::new("left_out_drawn");
-    let config = contracts();
-    let mut reported = 0;
+    let [forbidding, allowing] =
+        [&FORBIDDING[..], &ALLOWING].map(|kinds| format!("{UNMATCHED}{}", contracts(kinds)));
+    let both = format!("{forbidding}{}", contracts(&ALLOWING));
+    let cache = fresh_dir("cache");
+    let (mut reported, mut not_allowed) = (0, 0);
     for seed in 0..24_u64 {
         let mut state = seed;
         let mut below = |n: usize| {
@@ -270,132 +307,133 @@ fn drawn_projects_give_the_reports_of_the_whole_project() {
             let spelled = spellings(named, of);
             imports.push((importer, spelled[below(spelled.len())].clone()));
         }
-        written(&p, &imports);
-        reported += alike(&p, &LEFT_OUT, &config, &format!("{seed}: {imports:#?}")).len();
+        let what = format!("{seed}: {imports:#?}");
+        for above in ["", "# A comment above the imports.\n"] {
+            let mut imports = imports.clone();
+            for importer in ["app.a", "app.b", "free", "low", "pkg", "pkg.kept"] {
+                imports.insert(0, (importer, above.to_owned()));
+            }
+            written(&p, &imports);
+            leave_out(&p, &LEFT_OUT, false, &both);
+            let (_, way) = p.heki_incrementally(&cache, &CHECK);
+            assert!(above.is_empty() || way.starts_with("warm"), "{way}: {what}");
+        }
+        reported += alike(&p, &LEFT_OUT, &forbidding, &what).len();
+        not_allowed += as_without(&p, &LEFT_OUT, &allowing, &what).len();
     }
-    assert!(reported > 200, "{reported}");
+    std::fs::remove_dir_all(cache).unwrap();
+    assert!(
+        reported > 200 && not_allowed > 100,
+        "{reported} {not_allowed}"
+    );
 }
 
-/// A contract that only lists the modules it allows does not judge a module that no analyzed file
-/// defines below a package of the project: `from pkg import sub` counts as an import of `pkg`
-/// alone, and `import pkg.sub` loads that package first, which a walk judges with what it loads. A
-/// module left out below no package is one of the project, not a third-party one.
+/// A contract that only lists the modules it allows sees the analyzed files alone: `from pkg import
+/// sub` counts as an import of `pkg`, whose own imports are not what loading `pkg.sub` adds, a module
+/// left out below no package is a third-party one, and a read of a module names it as an import does.
+/// A `relative-imports` entry makes the contract judge the modules left out.
 #[test]
-fn a_list_of_allowed_modules_judges_no_module_left_out_below_a_package() {
+fn a_list_of_allowed_modules_sees_the_analyzed_files_alone() {
     let p = Project::new("left_out_allowed");
-    p.write("pkg/__init__.py", "")
+    p.write("pkg/__init__.py", "import web\n")
         .write("pkg/sub.py", "")
+        .write("web.py", "")
         .write("gone.py", "")
         .write(".hekiignore", "sub.py\ngone.py\n");
+    let relative = "\"<stdlib>\", \"pkg\"]\nrelative-imports = [\"other\"";
     for (app, allowed, expected) in [
-        ("import pkg.sub\n", "\"pkg\"", None),
         ("from pkg import sub\n", "\"pkg\"", None),
+        ("from pkg import sub\n", "\"pkg.*\"", None),
         ("from pkg import sub\n", "", Some("imports `pkg.sub` while")),
-        ("import gone\n", "\"gone\"", None),
+        ("import pkg.sub\n", "\"web\"", None),
+        ("import gone\n", "\"<third-party>\"", None),
+        ("import gone\n", "", Some("imports `gone` while")),
         (
-            "import gone\n",
-            "\"<third-party>\"",
-            Some("imports `gone` while"),
+            "import sys\n\nfound = sys.modules[\"pkg.sub\"]\n",
+            "\"<stdlib>\", \"<third-party>\"",
+            None,
+        ),
+        (
+            "import pkg.sub\n",
+            relative,
+            Some("imports `pkg.sub` while"),
+        ),
+        (
+            "import sys\n\nfound = sys.modules[\"pkg.sub\"]\n",
+            relative,
+            Some("reads `pkg.sub`"),
         ),
     ] {
-        for reach in ["statement", "all"] {
-            p.write("app.py", app).write(
-                "heki.toml",
-                &format!("[[import-boundaries]]\nname = \"w\"\nimporters = [\"app\"]\nallow-imports = [{allowed}]\nreach = \"{reach}\"\n"),
-            );
-            let found = reports(&p);
-            let found = messages(&found);
-            assert_eq!(
-                found.len(),
-                usize::from(expected.is_some()),
-                "{app}{found:?}"
-            );
-            assert!(expected.is_none_or(|e| found[0].contains(e)), "{found:?}");
-        }
-    }
-    // Asked for what heki cannot judge, a walk names the module, also at a step past the importer.
-    p.write("pkg/kept.py", "from pkg import sub\n");
-    for app in ["from pkg import sub\n", "import pkg.kept\n"] {
         p.write("app.py", app).write(
             "heki.toml",
-            "[lint]\nextend-select = [\"IMP202\"]\n\n[[import-boundaries]]\nname = \"w\"\nimporters = [\"app\"]\nallow-imports = [\"pkg\", \"pkg.kept\"]\nreach = \"all\"\nunresolved = \"report\"\n",
+            &format!("[[import-boundaries]]\nname = \"w\"\nimporters = [\"app\"]\nallow-imports = [{allowed}]\nmodule-reads = \"report\"\n"),
         );
         let found = reports(&p);
-        let message = |r: &Value| r["message"].as_str().unwrap().to_owned();
-        assert!(
-            matches!(&found[..], [one] if message(one).contains("`pkg.sub`, or only `pkg`")),
-            "{app}{found:#?}"
+        let found = messages(&found);
+        assert_eq!(
+            found.len(),
+            usize::from(expected.is_some()),
+            "{app}{found:?}"
         );
+        assert!(expected.is_none_or(|e| found[0].contains(e)), "{found:?}");
     }
 }
 
-/// A read of the module object names a module as an import does, and a list of allowed modules judges
-/// it no more where it is left out below a package.
+/// An entry of a contract that names a module left out and another object of its package names both,
+/// as it does while the module is analyzed. For a contract that only lists what it allows, it names
+/// the object.
 #[test]
-fn a_module_read_keeps_the_exception_of_an_import() {
-    let p = Project::new("left_out_reads");
-    p.write("pkg/__init__.py", "")
+fn an_entry_that_names_a_module_left_out_and_an_object_is_an_error() {
+    let p = Project::new("left_out_two_readings");
+    p.write("pkg/__init__.py", "sub = 42\n")
         .write("pkg/sub.py", "")
-        .write("gone.py", "")
-        .write(".hekiignore", "sub.py\ngone.py\n")
-        .write(
-            "heki.toml",
-            "[[import-boundaries]]\nname = \"w\"\nimporters = [\"app\"]\nallow-imports = [\"<stdlib>\", \"<third-party>\", \"pkg\"]\nmodule-reads = \"report\"\n",
-        );
-    for (module, is_judged) in [("pkg.sub", false), ("gone", true)] {
-        for (app, verb) in [
-            (format!("import {module}\n"), "imports"),
-            (
-                format!("import sys\n\nfound = sys.modules[\"{module}\"]\n"),
-                "reads",
-            ),
-        ] {
-            p.write("app.py", &app);
-            let found = reports(&p);
-            let told = |message: &&str| message.contains(&format!("{verb} `{module}`"));
-            assert_eq!(found.len(), usize::from(is_judged), "{app}{found:#?}");
-            assert!(messages(&found).iter().all(told), "{app}{found:#?}");
+        .write("app.py", "from pkg import sub\n");
+    for (keys, is_error) in [
+        ("forbid-imports = [\"pkg.sub\"]", true),
+        ("allow-imports = [\"pkg.sub\"]", false),
+    ] {
+        for (ignored, is_error) in [("", true), ("sub.py\n", is_error)] {
+            p.write(".hekiignore", ignored).write(
+                "heki.toml",
+                &format!("[[import-boundaries]]\nname = \"w\"\nimporters = [\"app\"]\n{keys}\n"),
+            );
+            let (code, out, err) = p.heki(&["check"]);
+            assert_eq!(
+                code,
+                if is_error { 2 } else { 0 },
+                "{keys} {ignored}: {out}{err}"
+            );
+            assert_eq!(
+                err.contains("names both the module"),
+                is_error,
+                "{keys} {ignored}: {err}"
+            );
         }
     }
 }
 
-/// A contract that only lists the modules it allows reads the import of a module left out below a
-/// package as the analyzed files show it: as it reads that of a module without a file.
+/// The body of a package may load a module left out, which may import a name of the package before its
+/// `__getattr__` is bound: the import is one of the submodule, as while the module is analyzed.
 #[test]
-fn a_list_of_allowed_modules_reads_an_import_as_without_the_file() {
-    let p = Project::new("left_out_as_without");
-    let mut config = UNMATCHED.to_owned();
-    for (i, keys) in [
-        "allow-imports = [\"<stdlib>\", \"pkg\"]",
-        "allow-imports = [\"<stdlib>\"]\nunresolved = \"report\"",
-        "allow-imports = [\"<stdlib>\", \"pkg.*\"]\nrelative-imports = [\"pkg.ns\"]",
-    ]
-    .iter()
-    .enumerate()
-    {
-        let importers = "importers = [\"app\", \"pkg.kept\"]";
-        config += &format!("[[import-boundaries]]\nname = \"w{i}\"\n{importers}\n{keys}\n\n");
-    }
-    let left_out = ["pkg/sub.py", "pkg/deep/__init__.py", "pkg/ns/part.py"];
-    leave_out(&p, &left_out, false, &config);
-    p.write("pkg/__init__.py", "");
-    let mut reported = 0;
-    for named in [("pkg", "sub"), ("pkg", "deep"), ("pkg.ns", "part")] {
-        for (path, of) in [("app.py", "app"), ("pkg/kept.py", "pkg")] {
-            for text in spellings(named, of) {
-                p.write("app.py", "").write("pkg/kept.py", "");
-                p.write(path, &text);
-                left_out.iter().for_each(|file| _ = p.write(file, ""));
-                let found = reports(&p);
-                for file in left_out {
-                    std::fs::remove_file(p.dir.join(file)).unwrap();
-                }
-                assert_eq!(found, reports(&p), "{path}: {text}");
-                reported += found.len();
-            }
+fn a_module_left_out_may_load_before_the_hook_of_a_package() {
+    let p = Project::new("left_out_hook");
+    let hook = "def __getattr__(name):\n    if name == \"sub\":\n        return 1\n    raise AttributeError(name)\n";
+    p.write("app.py", "from pkg import sub\n")
+        .write("pkg/sub.py", "")
+        .write("pkg/other.py", "");
+    for first in ["sub", "other"] {
+        p.write(
+            "pkg/__init__.py",
+            &format!("from . import {first}\n\n{hook}"),
+        );
+        for keys in ["", "reach = \"all\"\n"] {
+            let config = format!(
+                "[[import-boundaries]]\nname = \"w\"\nimporters = [\"app\"]\nforbid-imports = [\"pkg.sub\"]\n{keys}"
+            );
+            let found = alike(&p, &[&format!("pkg/{first}.py")], &config, first);
+            assert_eq!(found.len(), 1, "{first}: {found:#?}");
         }
     }
-    assert!(reported > 15, "{reported}");
 }
 
 /// A rule without a contract has no module left out in its import graph: heki knows no file of one.

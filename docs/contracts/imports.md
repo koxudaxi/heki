@@ -73,17 +73,18 @@ module body of the importer that runs it.
   imports the submodule `a.b.c` when the package has one and binds no `c` before importing it, and
   `a.b` otherwise.
 - A module can be left out of the run by `exclude`, an ignore file, or the paths given. A contract
-  that forbids modules (`forbid-imports`, `layers`, `independent`, `entry-packages`,
-  `relative-imports`) judges the import of it as that of an analyzed module: `from a.b import c`
-  imports `a.b.c` when there is a file `a/b/c.py`, and loading it loads the packages above it.
-  heki does not read the file, so the report of an import that loads it is heuristic, and what the
-  module itself imports is not known.
+  that sets `forbid-imports`, `layers`, `independent`, `entry-packages`, or `relative-imports`
+  judges the import of it as that of an analyzed module: `from a.b import c` imports `a.b.c` when
+  there is a file `a/b/c.py`, and loading it loads the packages above it. heki does not read the
+  file, so the report of an import that loads it is heuristic, and what the module itself imports
+  is not known.
 - A module below a package of the project that has no file is missing. Its import breaks a contract
   that forbids that module, or a name the import takes of it, by one of the same keys.
-- A contract that only lists the modules it allows does not judge the import of a missing module,
-  or of one left out below a package that an analyzed file defines. `from a.b import c` then counts
-  as an import of `a.b` alone. With `reach`, the packages that load first are judged, with what
-  they import.
+- A contract that only lists the modules it allows is judged on the analyzed files alone. It does
+  not judge the import of a module that no analyzed file defines below a package that one does,
+  left out or missing: `from a.b import c` then counts as an import of `a.b`. With `reach`, the
+  packages that load first are judged, with what they import. A module left out below no such
+  package counts as a third-party one.
 - `from a.b import c` of a name `a.b` binds nowhere still imports `a.b`, and may import a module
   `a.b.c` outside the project's files (a compiled extension module). A contract that forbids
   `a.b.c` reports the import either way.
