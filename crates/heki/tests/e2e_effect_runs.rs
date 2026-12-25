@@ -5529,7 +5529,7 @@ class Case(unittest.TestCase):
 }
 
 /// A class handed to a worker makes an object there, which its `__init__` may fill. What it does to
-/// the arguments counts, also to one that `*` unpacks from a display.
+/// the arguments counts, also to one that `*` unpacks from a display or a keyword passes.
 #[test]
 fn a_class_handed_to_a_worker_makes_a_new_object() {
     let core = r#"import asyncio
@@ -5547,6 +5547,13 @@ class Filler:
     def __init__(self, rows: list[str]):
         self.rows = rows
         rows.append("x")
+
+
+class Keeper:
+    def __init__(self, rows: list[str] | None = None):
+        self.rows = rows
+        if rows is not None:
+            rows.append("x")
 
 
 class Loud:
@@ -5590,6 +5597,22 @@ def fills_the_log(pool: ThreadPoolExecutor):
     pool.submit(Filler, *(LOG,))
 
 
+def fills_the_log_by_keyword(pool: ThreadPoolExecutor):
+    pool.submit(Keeper, rows=LOG)
+
+
+async def fills_the_log_on_a_thread():
+    await asyncio.to_thread(Keeper, rows=LOG)
+
+
+def fills_by_keyword(pool: ThreadPoolExecutor, rows: list[str]):
+    pool.submit(Keeper, rows=rows)
+
+
+def fills_its_own_by_keyword(pool: ThreadPoolExecutor):
+    pool.submit(Keeper, rows=[])
+
+
 def fills_its_own(pool: ThreadPoolExecutor):
     pool.submit(Filler, [])
 
@@ -5617,6 +5640,10 @@ def makes(*args):
             ("fills", "thread_start mutates-params"),
             ("fills_unpacked", "thread_start mutates-params"),
             ("fills_the_log", "global-state thread_start"),
+            ("fills_the_log_by_keyword", "global-state thread_start"),
+            ("fills_the_log_on_a_thread", "global-state thread_start"),
+            ("fills_by_keyword", "thread_start mutates-params"),
+            ("fills_its_own_by_keyword", "thread_start"),
             ("fills_its_own", "thread_start"),
             ("fills_a_copy", "subprocess"),
             ("logs", "global-state thread_start"),

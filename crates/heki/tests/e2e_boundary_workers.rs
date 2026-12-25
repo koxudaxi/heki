@@ -470,6 +470,57 @@ def returns_a_copy(m: Model):
     );
 }
 
+/// A worker constructs the class it is handed once it runs: a contract on the callers of the class
+/// takes no construction from a coroutine that nothing awaits.
+#[test]
+fn a_worker_that_never_starts_constructs_nothing() {
+    let run = r#"import asyncio
+from concurrent.futures import ThreadPoolExecutor
+
+
+class Job:
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+
+async def drops() -> None:
+    asyncio.to_thread(Job, 1)
+
+
+async def awaits() -> None:
+    await asyncio.to_thread(Job, 1)
+
+
+def submits(pool: ThreadPoolExecutor) -> None:
+    pool.submit(Job, 1)
+"#;
+    let p = Project::new("workers_unstarted_constructions");
+    p.write("app/__init__.py", "").write("app/run.py", run).write(
+        "heki.toml",
+        "[lint]\nselect = [\"EFF201\", \"MUT204\"]\n\n[[call-owners]]\nname = \"jobs\"\ntargets = [\"app.run.Job\"]\nowner = \"app.jobs\"\n\n[[effect-boundaries]]\nname = \"run\"\nscopes = [\"app.run\"]\nforbid-calls = [\"app.run.Job\"]\n",
+    );
+    let (_, stdout, stderr) = p.check(&["--output-format", "json"]);
+    let found: Vec<Value> =
+        serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}: {stdout}{stderr}"));
+    let mut reports: Vec<(&str, &str)> = (found.iter())
+        .map(|d| {
+            let [scope, code] = ["qualname", "rule_code"].map(|key| d[key].as_str().unwrap());
+            (scope, code)
+        })
+        .collect();
+    reports.sort_unstable();
+    assert_eq!(
+        reports,
+        [
+            ("awaits", "EFF201"),
+            ("awaits", "MUT204"),
+            ("submits", "EFF201"),
+            ("submits", "MUT204"),
+        ],
+        "{stdout}"
+    );
+}
+
 /// A callable a worker runs that heki resolves to no function is a call heki is blind to, named
 /// by the variable or the method; run on a worker, it holds up no event loop. One a builtin
 /// calls once per item runs on the caller's thread. A library function a worker runs that the
