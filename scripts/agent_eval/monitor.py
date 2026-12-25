@@ -422,12 +422,15 @@ def _in_a_constructor() -> bool:
 _monitor: Monitor | None = None
 
 
+def pytest_load_initial_conftests() -> None:
+    # Without a report pytest did not start. It is there before a `conftest.py` imports the
+    # repository, since code that cannot be imported is a fault of the code.
+    Path(os.environ["MONITOR_REPORT"]).touch()
+
+
 def pytest_configure(config: Any) -> None:
     global _monitor
-    report = Path(os.environ["MONITOR_REPORT"])
-    # The report is there from the start: without one no test was watched.
-    report.touch()
-    _monitor = Monitor(report)
+    _monitor = Monitor(Path(os.environ["MONITOR_REPORT"]))
     _monitor.watch_the_process()
 
 

@@ -733,6 +733,17 @@ def test_a_grader_that_breaks_off_gives_no_grade(
     assert records.trouble(record) == "it has no grade"
 
 
+def test_code_that_not_even_the_test_configuration_can_import_fails(
+    small: tuple[Harness, tasks.Task],
+) -> None:
+    for condition in "AB":
+        tree(small[0].templates / condition, tests__conftest_py="import depot.services.a\n")
+    grade = submit(small, depot__services__a_py="def answer(:\n")
+    assert not grade["passed"]
+    assert "test: the tests broke off with 4" in grade["checks"]
+    assert grade["feature"] == ["the tests broke off with 4"]
+
+
 def test_a_monitor_that_breaks_gives_no_grade(
     small: tuple[Harness, tasks.Task],
     monkeypatch: pytest.MonkeyPatch,
