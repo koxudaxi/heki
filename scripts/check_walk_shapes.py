@@ -113,6 +113,10 @@ REFERENCES = (
 )
 # A run past this is over the limits whatever it would have taken.
 TIMEOUT_SECONDS = 10.0
+# A run that only counts steps and bytes is judged by neither its time nor this limit, which ends
+# one that hangs. Counting slows a run down, and a shape within its seconds can take past
+# `TIMEOUT_SECONDS` on a slow machine.
+COUNTING_TIMEOUT_SECONDS = 60.0
 # The steps of an owner may grow this much from n / 2 to n.
 MAX_STEP_GROWTH = 2.5
 # The bytes the heap is asked for in all, past an empty module's, may grow this much from n / 2 to
@@ -1574,7 +1578,8 @@ class Runner:
         path.unlink(missing_ok=True)
         self.write(text)
         args, env = self.check_args(watch=False, steps=path)
-        _, code, stderr, _ = execute(self.heki, args, self.root, env, False, TIMEOUT_SECONDS)
+        _, code, stderr, _ = execute(self.heki, args, self.root, env, False,
+                                     COUNTING_TIMEOUT_SECONDS)
         heap = HEAP_LINE.search(stderr)
         if code not in (0, 1) or not path.exists() or heap is None:
             return None
