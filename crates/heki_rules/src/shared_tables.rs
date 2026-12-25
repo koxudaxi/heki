@@ -1,7 +1,7 @@
 //! What the checks of one state of the index read of all of it.
 
 use crate::eff_rules::LeftSearches;
-use crate::mut_rules::IndexedMethods;
+use crate::mut_rules::{IndexedMethods, SentinelTests};
 use crate::sites::SharedSites;
 use crate::{CheckContext, RuleSelection};
 use heki_effect::task_scopes::HandedOn;
@@ -23,6 +23,8 @@ pub struct SharedTables<'a> {
     /// The number of the project's resolved call edges, which budgets the searches past the
     /// allowances of effect boundaries.
     pub(crate) call_edges: OnceLock<usize>,
+    /// The project's sentinel tests, which `MUT118` reads for a file with a deep copy.
+    pub(crate) sentinel_tests: OnceLock<SentinelTests>,
     /// The searches of those the checks leave, when they are the checks of every file of a run.
     /// It makes them once, with one budget over its files ([`crate::eff_rules::judge_left`]), and
     /// so the walks that mark allowances ([`crate::imp_rules::mark_left_walks`]).
@@ -43,6 +45,7 @@ impl<'a> SharedTables<'a> {
             methods: families.then(|| IndexedMethods::of(index, decls)),
             hand_ons: (selection.is_enabled("EFF119")).then(|| index.hand_ons()),
             call_edges: OnceLock::new(),
+            sentinel_tests: OnceLock::new(),
             left: None,
         }
     }

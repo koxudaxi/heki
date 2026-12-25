@@ -9,6 +9,7 @@
 //! "Spelled names"), and no code of those modules, nor of a module it may import, loads
 //! modules in ways the graph does not follow (premise "No dynamic loading").
 
+use super::graphs::{FoundByFile, by_file};
 use super::{chosen_cut, cut_help, hop_text};
 use crate::premises::{self, OpenCause};
 use crate::{CheckContext, ModuleUnit, RuleConfigError};
@@ -32,8 +33,8 @@ fn failures(graph: &ImportGraph<'_>, decls: &ProjectDecls) -> Vec<CircularFailur
 /// What `IMP102` finds in the import graph of the whole project, whichever files are checked: the
 /// checks of one state share it ([`super::ImportTables`]).
 pub(super) struct Circular {
-    /// Each failing import, with the file of its statement.
-    failures: Vec<(CircularFailure, PathBuf)>,
+    /// The failing imports, by the file of their statements.
+    failures: FoundByFile<CircularFailure>,
     /// By import cycle group of the failures, the sites one search over the group finds on every
     /// cycle of it ([`ImportGraph::loading_group_cuts`]).
     cuts: FxHashMap<u32, FxHashSet<(u32, usize)>>,
@@ -49,7 +50,7 @@ impl Circular {
         let failures = failures(&graph, cx.decls);
         if failures.is_empty() {
             return Self {
-                failures: Vec::new(),
+                failures: FoundByFile::default(),
                 cuts: FxHashMap::default(),
                 names: Vec::new(),
                 dynamic: false,
@@ -67,12 +68,8 @@ impl Circular {
         let names = open_names(cx, &graph);
         let fixed: Vec<bool> = names.iter().map(Option::is_none).collect();
         let dynamic = super::package_loads_dynamically(&graph, &fixed);
-        let placed = |failure: CircularFailure| {
-            let path = graph.path(failure.module).to_path_buf();
-            (failure, path)
-        };
         Self {
-            failures: failures.into_iter().map(placed).collect(),
+            failures: by_file(&graph, failures, |failure| failure.module),
             cuts,
             names,
             dynamic,
@@ -147,8 +144,8 @@ pub(crate) fn imp102(
     }
     let circular = (cx.shared_tables().imports.circular).get(cx.decls, || Circular::of(cx));
     let graph = LazyCell::new(|| super::project_graph(cx));
-    for (failure, path) in &circular.failures {
-        if let Some(unit) = cx.unit(path) {
+    for unit in cx.units {
+        for failure in circular.failures.list(&unit.input.path).unwrap_or_default() {
             report(cx, (&graph, unit), circular, failure, out);
         }
     }

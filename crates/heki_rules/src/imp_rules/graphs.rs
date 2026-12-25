@@ -9,8 +9,11 @@ use crate::shared_tables::OncePerState;
 use crate::{CheckContext, SummarySnapshot};
 use heki_effect::DeclKeys;
 use heki_effect::imports::{ImportGraph, ImportTargets, Named, ProjectModules};
+use heki_ir::walk::Metered;
+use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 /// The rules without a contract that always read the import graph of the whole project.
@@ -35,6 +38,29 @@ pub(crate) struct ImportTables {
     pub(super) dynamic: OncePerState<bool>,
     /// What `IMP302` finds.
     pub(super) extras: OncePerState<Extras>,
+}
+
+heki_ir::tally! {
+    /// The tally of the findings by file ([`FoundByFile`]).
+    pub(super) FoundRead = "imp_rules::FoundByFile";
+}
+
+/// What a rule finds in the import graph of the whole project, by the file it reports each in, in
+/// the order it finds them: a check reads those of its own files.
+pub(super) type FoundByFile<T> = Metered<FxHashMap<PathBuf, Vec<T>>, FoundRead>;
+
+/// `found` by file, `module` the module of the graph each is reported in.
+pub(super) fn by_file<T>(
+    graph: &ImportGraph<'_>,
+    found: Vec<T>,
+    module: impl Fn(&T) -> u32,
+) -> FoundByFile<T> {
+    let mut out: FxHashMap<PathBuf, Vec<T>> = FxHashMap::default();
+    for one in found {
+        let path = graph.path(module(&one)).to_path_buf();
+        out.entry(path).or_default().push(one);
+    }
+    Metered::new(out)
 }
 
 impl ImportTables {

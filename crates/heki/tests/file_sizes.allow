@@ -34,7 +34,7 @@ crates/heki_lsp/src/engine.rs 2328
 crates/heki_rules/src/eff_rules.rs 6593
 crates/heki_rules/src/inspect.rs 2879
 crates/heki_rules/src/lib.rs 3598
-crates/heki_rules/src/mut_rules.rs 8615
+crates/heki_rules/src/mut_rules.rs 8613
 crates/heki_rules/src/mut_rules/conditional_ownership.rs 2116
 crates/heki_rules/src/opt_rules.rs 2612
 crates/heki_rules/src/project.rs 2391

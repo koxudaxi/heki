@@ -7,6 +7,7 @@
 //! ([`premises::of_rule`]) is open: heki reads no lock file, so it knows only the part of what
 //! installing the dependencies installs that the catalog lists.
 
+use super::graphs::{FoundByFile, by_file};
 use super::{chosen_cut, cut_help, hop_text, when_text};
 use crate::{CheckContext, ModuleUnit, ProjectLayout, RuleConfigError, RuleSelection, premises};
 use heki_diagnostics::{Certainty, Diagnostic, OpenRecord};
@@ -168,8 +169,8 @@ fn starts(graph: &ImportGraph<'_>, config: &HekiConfig, kinds: &[CodeKind]) -> V
 /// checks of one state share it ([`super::ImportTables`]).
 #[derive(Default)]
 pub(super) struct Extras {
-    /// Each finding, with the file of its import.
-    findings: Vec<(Finding, PathBuf)>,
+    /// The findings, by the file of their imports.
+    findings: FoundByFile<Finding>,
     /// The base modules ([`starts`]).
     starts: Vec<u32>,
     /// The kind of code of each module, by module id.
@@ -188,13 +189,9 @@ impl Extras {
         if found.is_empty() {
             return Self::default();
         }
-        let placed = |finding: Finding| {
-            let path = graph.path(finding.module).to_path_buf();
-            (finding, path)
-        };
         Self {
-            findings: found.into_iter().map(placed).collect(),
             starts: starts(&graph, cx.config, kinds.all()),
+            findings: by_file(&graph, found, |finding| finding.module),
             kinds: kinds.all().to_vec(),
         }
     }
@@ -215,8 +212,8 @@ pub(crate) fn imp302(
         extras,
         cuts: RefCell::default(),
     };
-    for (finding, path) in &extras.findings {
-        if let Some(unit) = cx.unit(path) {
+    for unit in cx.units {
+        for finding in extras.findings.list(&unit.input.path).unwrap_or_default() {
             report(cx, (&graph, unit), &judged, finding, out);
         }
     }

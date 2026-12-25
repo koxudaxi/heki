@@ -20,6 +20,7 @@ use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// The most tests one report lists as related locations: a sentinel may be tested in thousands
 /// of functions, and each deep copy reports once.
@@ -29,17 +30,17 @@ const MAX_RELATED_TESTS: usize = 5;
 const OWNER: &str = "heki_rules::mut_rules::sentinel_copies";
 
 /// A comparison of an attribute with a sentinel by identity, with where it is.
-struct TestAt<'a> {
-    path: &'a Path,
-    func: &'a FuncKey,
-    test: &'a SentinelTest,
+pub(crate) struct TestAt {
+    path: PathBuf,
+    func: FuncKey,
+    test: SentinelTest,
 }
 
 /// Every sentinel test of the project, by attribute and sentinel, in the order of their files,
 /// functions, and places.
-type Tests<'a> = BTreeMap<(String, String), Vec<TestAt<'a>>>;
+pub(crate) type Tests = BTreeMap<(String, String), Vec<TestAt>>;
 
-fn tests_of(index: &ProjectIndex) -> Tests<'_> {
+fn tests_of(index: &ProjectIndex) -> Tests {
     let mut out = Tests::new();
     for (path, file) in &index.files {
         let defined = file
@@ -50,12 +51,16 @@ fn tests_of(index: &ProjectIndex) -> Tests<'_> {
             for test in summary.sentinel_test_sites() {
                 out.entry((test.attr.clone(), test.sentinel.clone()))
                     .or_default()
-                    .push(TestAt { path, func, test });
+                    .push(TestAt {
+                        path: path.clone(),
+                        func: func.clone(),
+                        test: test.clone(),
+                    });
             }
         }
     }
     for tests in out.values_mut() {
-        tests.sort_by(|a, b| (a.path, a.test.span).cmp(&(b.path, b.test.span)));
+        tests.sort_by(|a, b| (&a.path, a.test.span).cmp(&(&b.path, b.test.span)));
     }
     out
 }
@@ -64,7 +69,7 @@ fn tests_of(index: &ProjectIndex) -> Tests<'_> {
 /// instance of the class (at most [`MAX_RELATED_TESTS`], the known ones first), and whether one
 /// is known to read the attribute on its instances.
 struct Tested<'t> {
-    tests: Vec<&'t TestAt<'t>>,
+    tests: Vec<&'t TestAt>,
     exact: bool,
 }
 
@@ -86,7 +91,7 @@ struct Candidate {
 /// class of thousands of subclasses, tested and deep-copied in thousands of functions.
 struct Facts<'c, 't> {
     cx: &'c CheckContext<'c>,
-    tests: &'t Tests<'t>,
+    tests: &'t Tests,
     candidates: FxHashMap<String, Vec<Candidate>>,
     tested: FxHashMap<(String, String, String), Tested<'t>>,
     ancestors: FxHashMap<String, Vec<String>>,
@@ -302,7 +307,7 @@ impl<'c, 't> Facts<'c, 't> {
         let key = (class.to_owned(), attr.to_owned(), sentinel.to_owned());
         if !self.tested.contains_key(&key) {
             let tests = self.tests;
-            let mut found: Vec<(bool, &'t TestAt<'t>)> = Vec::new();
+            let mut found: Vec<(bool, &'t TestAt)> = Vec::new();
             for t in tests
                 .get(&(key.1.clone(), key.2.clone()))
                 .into_iter()
@@ -352,13 +357,15 @@ pub(crate) fn mut118(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     if sites.is_empty() {
         return;
     }
-    let tests = tests_of(cx.index);
+    let own = OnceLock::new();
+    let tests = cx.tables.map_or(&own, |tables| &tables.sentinel_tests);
+    let tests = tests.get_or_init(|| tests_of(cx.index));
     if tests.is_empty() {
         return;
     }
     let mut facts = Facts {
         cx,
-        tests: &tests,
+        tests,
         candidates: FxHashMap::default(),
         tested: FxHashMap::default(),
         ancestors: FxHashMap::default(),
@@ -415,7 +422,7 @@ fn report(
     func: &FuncKey,
     site: &DeepCopySite,
     claim: &Candidate,
-    tests: &[&TestAt<'_>],
+    tests: &[&TestAt],
     exact: bool,
     remedy: Remedy,
     out: &mut Vec<Diagnostic>,
@@ -450,7 +457,7 @@ fn report(
         .iter()
         .map(|t| {
             cx.related_at(
-                t.path,
+                &t.path,
                 t.test.span,
                 format!(
                     "`{}` tests `{attr}` against `{sentinel}` by identity",

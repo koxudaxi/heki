@@ -20943,6 +20943,77 @@ fn checks_of_single_files_share_the_imports_that_fail() {
     assert_eq!(diags.len(), 1_024, "{:#?}", diags.first());
 }
 
+/// `n` top-level packages of a distribution, each importing one that only an extra declares.
+fn imports_of_an_extra(n: usize) -> Project {
+    let package = |i: usize| {
+        let path = format!("src/part{i}/__init__.py");
+        (path, "import redis\n".to_owned())
+    };
+    let p = files_under_rules("extra", "[]", n, (0..n).map(package).collect());
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\nversion = \"1\"\n\n[project.optional-dependencies]\nredis = [\"redis\"]\n\n[build-system]\nrequires = [\"setuptools\"]\nbuild-backend = \"setuptools.build_meta\"\n\n[tool.heki.lint]\nselect = [\"IMP302\"]\n",
+    );
+    p
+}
+
+/// What a rule finds in the import graph of a project is by file: the check of one file reads the
+/// findings in that file, and passes none of the others.
+#[test]
+fn checks_of_single_files_read_the_imports_of_an_extra_of_their_own() {
+    let diags = past_budgets(1_024, &[], imports_of_an_extra, |p| {
+        both_runs_counted(p, |p| {
+            _ = p.write("src/part0/__init__.py", "import redis\n\nONE = 1\n")
+        })
+    });
+    assert_eq!(diags.len(), 1_024, "{:#?}", diags.first());
+}
+
+/// `n` modules, each copying an instance of one class deeply: the class holds a sentinel that a
+/// method tests.
+fn deep_copies(n: usize) -> Project {
+    let token = "MISSING = object()\n\n\nclass Token:\n    def __init__(self) -> None:\n        self.value: object = MISSING\n\n    def is_set(self) -> bool:\n        return self.value is not MISSING\n";
+    let copy = |i: usize| {
+        let text = "from copy import deepcopy\n\nfrom app.token import Token\n\n\ndef copied(token: Token) -> Token:\n    return deepcopy(token)\n";
+        (format!("app/copy{i}.py"), text.to_owned())
+    };
+    let files = (0..n).map(copy);
+    let files = files.chain([("app/token.py".to_owned(), token.to_owned())]);
+    files_under_rules("deep_copies", "[\"MUT118\"]", n, files.collect())
+}
+
+/// The sentinel tests of a project are read from every file once per state of it, not once per
+/// file with a deep copy.
+#[test]
+fn checks_of_single_files_share_the_sentinel_tests() {
+    let edited = "from copy import deepcopy\n\nfrom app.token import Token\n\n\ndef copied(it: Token) -> Token:\n    return deepcopy(it)\n";
+    let diags = past_budgets(1_024, &[], deep_copies, |p| {
+        both_runs_counted(p, |p| _ = p.write("app/copy0.py", edited))
+    });
+    assert_eq!(diags.len(), 1_024, "{:#?}", diags.first());
+}
+
+/// `n` unrelated classes of one module, each changing what its `__hash__` reads.
+fn classes_with_a_hash(n: usize) -> Project {
+    let class = |i: usize| {
+        format!(
+            "class Key{i}:\n    def __init__(self) -> None:\n        self.rows: list[int] = []\n\n    def __hash__(self) -> int:\n        return len(self.rows)\n\n    def push(self) -> None:\n        self.rows.append({i})\n"
+        )
+    };
+    let text = (0..n).map(class).collect::<Vec<_>>().join("\n\n");
+    let files = vec![("app/keys.py".to_owned(), text)];
+    files_under_rules("hashes", "[\"MUT107\"]", n, files)
+}
+
+/// The members of the family of a class are found among its own subclasses, not by going through
+/// the classes of the checked files.
+#[test]
+fn unrelated_classes_are_not_looked_through_for_the_family_of_one() {
+    let diags = check_past_budgets(1_024, &[], classes_with_a_hash);
+    let reports = (diags.iter()).filter(|d| d["rule_code"] == "MUT107");
+    assert_eq!(reports.count(), 1_024, "{:#?}", diags.first());
+}
+
 /// A class with a cached property, or none, and `n` subclasses, each in a module of its own, that
 /// change what the property reads.
 fn wide_family(n: usize, cached: bool) -> Project {

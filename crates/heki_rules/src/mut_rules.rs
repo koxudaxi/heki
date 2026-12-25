@@ -452,15 +452,13 @@ pub(crate) fn mut101_mut111(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
         let of_class = |class: String| {
             classes.stale(cx.decls, &class, || {
                 let methods: Vec<&Method<'_>> = classes.of(&class).collect();
+                let kin = classes.kin(cx.index, cx.decls, &class);
+                let family = classes.family(cx.decls, &class);
+                let init_called = &kin.init_called;
                 let mut found = Vec::new();
-                if has_cached_property(cx.index, &methods) {
-                    let kin = classes.kin(cx.index, cx.decls, &class);
-                    let family = classes.family(cx.decls, &class);
-                    let init_called = &kin.init_called;
-                    stale_writes(facts, &methods, &family, init_called, &sites, |_, w| {
-                        found.push(w)
-                    });
-                }
+                stale_writes(facts, &methods, &family, init_called, &sites, |_, w| {
+                    found.push(w)
+                });
                 found
             })
         };
@@ -1074,8 +1072,8 @@ pub(crate) use guarded_by::{guards_reads, guards_writes};
 pub(crate) use held_by_callers::{CALLER_DEPTH, HeldLock, LockedCall, every_call_holds};
 pub use kept_values::{kept_removals_in, lazy_setup_files};
 pub(crate) use lost_changes::mut119;
-pub(crate) use sentinel_copies::mut118;
 pub use sentinel_copies::{SentinelTestKey, deep_copy_files, sentinel_tests_in};
+pub(crate) use sentinel_copies::{Tests as SentinelTests, mut118};
 pub(crate) use stale_reads::MethodsRun;
 pub(crate) use unset_restores::mut121;
 

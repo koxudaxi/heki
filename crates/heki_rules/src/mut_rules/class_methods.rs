@@ -5,7 +5,7 @@ use super::{StaleWrite, private_methods_called_from_init, private_methods_named_
 use crate::{CheckContext, ModuleUnit};
 use heki_effect::{Asker, DeclKeys, FuncKey, ProjectDecls, ProjectIndex};
 use heki_ir::IrFunction;
-use heki_ir::walk::{Budget, ReadLog, SharedMemo};
+use heki_ir::walk::{Budget, Metered, ReadLog, SharedMemo};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,6 +57,11 @@ impl<'a> Method<'a> {
 
 /// Methods by the fqn of the class defining them (nested classes stay separate).
 type ByClass<'a> = BTreeMap<String, Vec<Method<'a>>>;
+
+heki_ir::tally! {
+    /// The tally of [`ClassMethods::checked`].
+    CheckedClasses = "class_methods::ClassMethods::checked";
+}
 
 /// The methods of every indexed file, from the summaries: the checks of one state of the index
 /// share them ([`crate::SharedTables`]).
@@ -140,7 +145,7 @@ fn relatives(decls: &ProjectDecls, class: &str) -> (Vec<String>, Vec<String>) {
 /// The methods of the project's classes: from the IR of the checked files, and from the
 /// summaries of the other indexed files.
 pub(super) struct ClassMethods<'a> {
-    checked: ByClass<'a>,
+    checked: Metered<ByClass<'a>, CheckedClasses>,
     /// The checked files, whose summaries hold their methods too.
     paths: FxHashSet<&'a Path>,
     /// `None` when every indexed file is checked.
@@ -189,7 +194,7 @@ impl<'a> ClassMethods<'a> {
         let others = !(cx.index.files.keys()).all(|path| paths.contains(path.as_path()));
         let shared = cx.tables.and_then(|tables| tables.methods.as_ref());
         Self {
-            checked,
+            checked: Metered::new(checked),
             paths,
             indexed: others.then(|| match shared {
                 Some(shared) => Indexed::Shared(shared),
@@ -202,7 +207,7 @@ impl<'a> ClassMethods<'a> {
     /// The methods of every indexed file, with none of them checked.
     pub(super) fn of_index(index: &'a ProjectIndex, decls: &ProjectDecls) -> Self {
         Self {
-            checked: ByClass::new(),
+            checked: Metered::default(),
             paths: FxHashSet::default(),
             indexed: Some(Indexed::Own(IndexedMethods::of(index, decls))),
             own_families: Families::default(),
@@ -250,14 +255,20 @@ impl<'a> ClassMethods<'a> {
     }
 
     /// The checked members of the family of `class`, whose classes `kin` holds, in the order of
-    /// [`Self::family`]: only the checked classes are looked up among the subclasses.
+    /// [`Self::family`]: the fewer of the subclasses and the checked classes are looked up among
+    /// the others.
     pub(super) fn checked_family(&self, class: &str, kin: &Kin) -> Vec<&Method<'a>> {
-        let below = |c: &&str| {
-            kin.subclasses
-                .binary_search_by(|s| s.as_str().cmp(c))
-                .is_ok()
+        let below = &kin.subclasses;
+        let subclasses: Vec<&str> = if below.len() < self.checked.len() {
+            (below.iter().map(String::as_str))
+                .filter(|c| self.checked.get(*c).is_some())
+                .collect()
+        } else {
+            self.checked()
+                .filter(|c| below.binary_search_by(|s| s.as_str().cmp(c)).is_ok())
+                .collect()
         };
-        let mut members = self.members(class, self.checked().filter(below), &kin.ancestors);
+        let mut members = self.members(class, subclasses.into_iter(), &kin.ancestors);
         members.retain(|m| m.checked.is_some());
         members
     }
