@@ -16372,10 +16372,7 @@ impl Bindings<'_> {
             .collect();
         let keywords: Option<Vec<VarId>> = (self.keywords.iter())
             .filter(|k| k.2.is_none())
-            .map(|k| match k.1 {
-                KwArg::Var(v) => Some(v),
-                KwArg::Held(_) => None,
-            })
+            .map(|k| k.1.var())
             .collect();
         let kwargs = decl.has_kwargs.then(|| decl.param_names.len() - 1);
         (decl.varargs_param().map(|p| (p, positions)).into_iter())

@@ -2,7 +2,6 @@
 //! a library function runs (`[[invokes]]`). They are kept beside the other calls, for the rules
 //! that follow them ([`Extractor::apart`]).
 
-use super::keywords::KwArg;
 use super::later_runs::Kept;
 use super::{Bindings, Call, Extractor};
 use crate::resolver::{Callee, FunctionDecl, Val};
@@ -76,9 +75,9 @@ impl<'a> Extractor<'a> {
         }
         let unpacks = call.kwargs.iter().any(|(name, _)| name.is_none());
         let mapped = unpacks.then(|| self.passed_keywords(call).named);
-        let by_mapping = |name: &str| match mapped.iter().flatten().find(|(k, _)| k == name)?.1 {
-            KwArg::Var(v) => Some(v),
-            KwArg::Held(_) => None,
+        let by_mapping = |name: &str| {
+            let (_, value) = mapped.iter().flatten().find(|(k, _)| k == name)?;
+            value.var()
         };
         let passed = |arg, name: Option<&str>| {
             let value = (call.passed().var((arg, name))).or_else(|| by_mapping(name?));
