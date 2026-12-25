@@ -1,0 +1,3 @@
+fails = ["faults"]
+faults = ["search-not-told", "test_faults"]
+heki = []
