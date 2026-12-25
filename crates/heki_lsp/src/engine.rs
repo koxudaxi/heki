@@ -1182,7 +1182,8 @@ impl Workspace {
 
     /// What the checks of many files against the current index share, built once for them.
     fn shared_tables(&self) -> SharedTables<'_> {
-        SharedTables::of(&self.index, &self.env.cfg, &self.selection)
+        let decls = self.decls.completed();
+        SharedTables::of(&self.index, decls, &self.env.cfg, &self.selection)
     }
 
     /// Judge the rules over the whole index for its current state, once, before the checks take

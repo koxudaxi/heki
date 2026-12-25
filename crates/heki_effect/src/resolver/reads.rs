@@ -76,6 +76,9 @@ pub enum KeyKind {
     ClassMethods,
     /// A name asked whether some function removes the value an object keeps under it.
     KeptRemoval,
+    /// A class whose place in the families of the classes with methods was asked for
+    /// ([`crate::ClassFamilies`]).
+    ClassFamilies,
 }
 
 /// Keys into the project declarations and the functions of the index: what one analysis read of

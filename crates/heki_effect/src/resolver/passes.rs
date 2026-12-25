@@ -309,7 +309,7 @@ impl DeclPasses {
 
     /// Put modules in the second pass together, each named once, each with itself in pass 1,
     /// which holds them already ([`Self::restructure`]) and answers `restructured` differently
-    /// since. Returns what the declarations answer differently.
+    /// since. Returns what the declarations answer differently, and as they were when they do.
     ///
     /// It is told by comparing the state before with the one after, both whole: an answer the
     /// modules in between would have changed and changed back is the one every analysis read.
@@ -319,14 +319,14 @@ impl DeclPasses {
         &mut self,
         modules: impl Iterator<Item = (&'p Placed, &'p Completed)> + Clone,
         restructured: DeclKeys,
-    ) -> DeclKeys {
+    ) -> (DeclKeys, Option<ProjectDecls>) {
         let before = self.completed.put(modules.clone().map(|(_, m)| &m.placed));
         let mut differ = (modules)
             .filter(|(structure, completed)| !completed.reads_the_same(structure))
             .map(|(_, completed)| completed)
             .peekable();
         let Some(before) = before.filter(|_| differ.peek().is_some()) else {
-            return DeclKeys::default();
+            return Default::default();
         };
         let mut changed = restructured;
         // Completion names a base through the project (`complete_decls`), so the same pass 1 can
@@ -337,21 +337,21 @@ impl DeclPasses {
         }
         self.completed.join_changes(&before, &mut changed);
         (self.completed).module_changes(differ.map(|m| &m.placed), &mut changed);
-        changed
+        (changed, Some(before))
     }
 }
 
 impl ProjectDecls {
     /// Put the `modules` this pass does not hold in place, forgetting those that are gone, and
-    /// give the indexes and the answers it had before; `None` when it holds them all. The indexes
-    /// are derived again from every module, once for all of them, because a base may be
+    /// give the pass as it was, with the answers it had found; `None` when it holds them all. The
+    /// indexes are derived again from every module, once for all of them, because a base may be
     /// canonicalized through any module: as new declarations of the same modules derive them.
     fn put<'p>(&mut self, modules: impl Iterator<Item = &'p Placed>) -> Option<Self> {
         let mut changed = modules.filter(|m| !m.stays()).peekable();
         changed.peek()?;
         let mut now = Self {
-            modules: std::mem::take(&mut self.modules),
-            data_directories: std::mem::take(&mut self.data_directories),
+            modules: self.modules.clone(),
+            data_directories: self.data_directories.clone(),
             ..Self::default()
         };
         for module in changed {

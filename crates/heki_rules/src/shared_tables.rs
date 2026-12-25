@@ -32,12 +32,17 @@ pub struct SharedTables<'a> {
 }
 
 impl<'a> SharedTables<'a> {
-    pub fn of(index: &'a ProjectIndex, config: &HekiConfig, selection: &RuleSelection) -> Self {
+    pub fn of(
+        index: &'a ProjectIndex,
+        decls: &ProjectDecls,
+        config: &HekiConfig,
+        selection: &RuleSelection,
+    ) -> Self {
         let families = (IndexedMethods::RULES.iter()).any(|rule| selection.is_enabled(rule));
         let sites = families || config.declares_contracts();
         Self {
             sites: sites.then(|| SharedSites::new(index)),
-            methods: families.then(|| IndexedMethods::of(index)),
+            methods: families.then(|| IndexedMethods::of(index, decls)),
             hand_ons: (selection.is_enabled("EFF119")).then(|| index.hand_ons()),
             call_edges: OnceLock::new(),
             sentinel_tests: OnceLock::new(),

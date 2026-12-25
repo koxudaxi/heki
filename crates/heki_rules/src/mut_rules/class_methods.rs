@@ -3,7 +3,7 @@
 
 use super::{StaleWrite, private_methods_called_from_init, private_methods_named_in_initializers};
 use crate::{CheckContext, ModuleUnit};
-use heki_effect::{Asker, DeclKeys, FuncKey, MethodsByClass, ProjectDecls, ProjectIndex};
+use heki_effect::{ClassFamilies, DeclKeys, FuncKey, MethodsByClass, ProjectDecls, ProjectIndex};
 use heki_ir::IrFunction;
 use heki_ir::walk::{Budget, Metered, SharedMemo};
 use heki_semantic::mangling;
@@ -67,6 +67,7 @@ heki_ir::tally! {
 /// share them ([`crate::SharedTables`]).
 pub(crate) struct IndexedMethods<'a> {
     by_class: MethodsByClass<Method<'a>>,
+    in_family_of: ClassFamilies,
     families: Families,
 }
 
@@ -75,8 +76,6 @@ pub(crate) struct IndexedMethods<'a> {
 /// member.
 #[derive(Default)]
 struct Families {
-    /// The classes with methods whose families a class is in ([`ClassMethods::family`]).
-    near: SharedMemo<String, Arc<[String]>, DeclKeys>,
     kin: SharedMemo<String, Arc<Kin>, DeclKeys>,
     stale: SharedMemo<String, Arc<[StaleWrite]>, DeclKeys>,
 }
@@ -96,20 +95,14 @@ impl<'a> IndexedMethods<'a> {
     /// The rules reading them.
     pub(crate) const RULES: [&'static str; 5] = ["MUT101", "MUT107", "MUT111", "MUT112", "MUT113"];
 
-    pub(crate) fn of(index: &'a ProjectIndex) -> Self {
+    pub(crate) fn of(index: &'a ProjectIndex, decls: &ProjectDecls) -> Self {
+        let by_class = index.methods_by_class(|key, path| Method::new(key.clone(), path, None));
         Self {
-            by_class: index.methods_by_class(|key, path| Method::new(key.clone(), path, None)),
+            in_family_of: by_class.families(decls),
+            by_class,
             families: Families::default(),
         }
     }
-}
-
-/// The project subclasses of `class`, and its project ancestors, nearest first.
-fn relatives(decls: &ProjectDecls, class: &str) -> (Vec<String>, Vec<String>) {
-    (
-        decls.subclasses_of(class, Asker::Tests),
-        decls.ancestors_of(class),
-    )
 }
 
 /// The methods of the project's classes: from the IR of the checked files, and from the
@@ -168,25 +161,18 @@ impl<'a> ClassMethods<'a> {
             paths,
             indexed: others.then(|| match shared {
                 Some(shared) => Indexed::Shared(shared),
-                None => Indexed::Own(IndexedMethods::of(cx.index)),
+                None => Indexed::Own(IndexedMethods::of(cx.index, cx.decls)),
             }),
             own_families: Families::default(),
         }
     }
 
     /// The classes with methods whose families may have a checked one, in order.
-    pub(super) fn near_checked(&self, decls: &ProjectDecls) -> BTreeSet<String> {
-        let mut out: BTreeSet<String> = self.checked.keys().cloned().collect();
+    pub(super) fn near_checked(&self) -> BTreeSet<&str> {
+        let mut out: BTreeSet<&str> = self.checked.keys().map(String::as_str).collect();
         if let Some(indexed) = &self.indexed {
-            let near = |class: &String| {
-                (indexed.get().families.near).ask(decls, class.clone(), || {
-                    let below = decls.subclasses_of(class, Asker::Tests);
-                    let mut near = [below, decls.classes_above(class)].concat();
-                    near.retain(|relative| self.of(relative).next().is_some());
-                    near.into()
-                })
-            };
-            out.extend((self.checked.keys()).flat_map(|class| near(class).to_vec()));
+            let families = |class: &String| indexed.get().in_family_of.around(class);
+            out.extend((self.checked.keys()).flat_map(families).map(String::as_str));
         }
         out
     }
@@ -209,7 +195,7 @@ impl<'a> ClassMethods<'a> {
     /// reported for does not depend on which other files are checked with it (the language
     /// server checks one).
     pub(super) fn family(&self, decls: &ProjectDecls, class: &str) -> Vec<&Method<'a>> {
-        let (subclasses, ancestors) = relatives(decls, class);
+        let (subclasses, ancestors) = decls.relatives_of(class);
         self.members(class, subclasses.iter().map(String::as_str), &ancestors)
     }
 
@@ -259,7 +245,7 @@ impl<'a> ClassMethods<'a> {
     /// What the family of `class` decides for each of its members.
     pub(super) fn kin(&self, index: &ProjectIndex, decls: &ProjectDecls, class: &str) -> Arc<Kin> {
         (self.families().kin).ask(decls, class.to_owned(), || {
-            let (subclasses, ancestors) = relatives(decls, class);
+            let (subclasses, ancestors) = decls.relatives_of(class);
             let family = self.members(class, subclasses.iter().map(String::as_str), &ancestors);
             Arc::new(Kin {
                 init_called: private_methods_called_from_init(index, &family),

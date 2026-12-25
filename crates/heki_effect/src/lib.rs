@@ -51,7 +51,7 @@ pub mod held;
 pub mod imports;
 mod index_files;
 mod index_reads;
-pub use index_reads::{ByFunction, MethodsByClass, SitesByCaller};
+pub use index_reads::{ByFunction, ClassFamilies, MethodsByClass, SitesByCaller};
 mod index_update;
 mod infer;
 mod invalidation;
@@ -5515,13 +5515,6 @@ impl ProjectIndex {
             };
             self.file_of(&module)
         })
-    }
-
-    /// The declaration of a summarized function, from its file's declarations.
-    pub(crate) fn function_decl(&self, func: &FuncKey) -> Option<&FunctionDecl> {
-        note_function(KeyKind::FunctionBody, func);
-        let file = self.files.get(self.func_files.get(func)?)?;
-        file.decls.functions.get(&func.qualname).map(Box::as_ref)
     }
 
     /// Whether the call `site` changes in place, through `bc`'s callee whose body runs at the

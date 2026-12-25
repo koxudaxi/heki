@@ -88,7 +88,7 @@ impl Indexed {
             (kept.shared).judge(units, cfg, kb, index, selection, extras);
             let tables = SharedTables {
                 left: self.allowance_uses.is_some().then(LeftSearches::default),
-                ..SharedTables::of(index, cfg, selection)
+                ..SharedTables::of(index, decls, cfg, selection)
             };
             let explainer = heki_effect::MustExplainer::new(index);
             let of_file = CheckExtras {

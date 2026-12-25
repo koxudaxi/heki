@@ -411,7 +411,7 @@ pub(crate) fn mut101_mut111(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     let facts = (cx.index, cx.decls, cx.kb);
     if report_writes {
         let mut seen = FxHashSet::default();
-        for class in &classes.near_checked(cx.decls) {
+        for class in classes.near_checked() {
             let methods: Vec<&Method<'_>> = classes.of(class).collect();
             if !has_cached_property(cx.index, &methods) {
                 continue;
@@ -6967,7 +6967,7 @@ pub(crate) fn mut107(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     let mut seen = FxHashSet::default();
     let mut sites: Option<Cow<'_, SitesByCaller<'_>>> = None;
     let classes = ClassMethods::new(cx);
-    for class in &classes.near_checked(cx.decls) {
+    for class in classes.near_checked() {
         let hashes: Vec<_> = (classes.of(class))
             .filter(|h| h.name() == "__hash__" && !writes_may_run_descriptors(cx.decls, h))
             .filter_map(|h| Some((h, cx.index.summary(&h.key)?)))

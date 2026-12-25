@@ -1936,6 +1936,39 @@ class Labeled(Named):
     pass
 ";
 
+/// The same instance attribute behind a cached property (`MUT101`), and a subclass elsewhere that
+/// writes it and one that does not.
+const NAMED_CACHED: &str = "from functools import cached_property
+
+
+class Named:
+    def __init__(self, name):
+        self.name = name
+
+    @cached_property
+    def label(self):
+        return self.name.upper()
+";
+const RENAMED: &str = "from named import Named
+
+
+class Renamed(Named):
+    def rename(self, name):
+        self.name = name
+";
+const RENAMED_SILENT: &str = "from named import Named
+
+
+class Renamed(Named):
+    def rename(self, name):
+        return name
+";
+const TWO_ROOTS: &str = "select = [\"MUT101\"]
+
+[tool.heki]
+src = [\"a\", \"b\"]
+";
+
 const READ_ELSEWHERE: &[ReadElsewhere] = &[
     // A boundary reaches a call it forbids beside one it allows, two calls below its scope.
     ReadElsewhere {
@@ -2109,10 +2142,7 @@ const READ_ELSEWHERE: &[ReadElsewhere] = &[
     ReadElsewhere {
         config: "select = [\"MUT101\"]\n",
         files: &[
-            (
-                "named.py",
-                "from functools import cached_property\n\n\nclass Named:\n    def __init__(self, name):\n        self.name = name\n\n    @cached_property\n    def label(self):\n        return self.name.upper()\n",
-            ),
+            ("named.py", NAMED_CACHED),
             (
                 "sub.py",
                 "from os import environ\n\nfrom named import Named\n\nif environ.get(\"FAST\"):\n\n    class Renamed(Named):\n        def rename(self, name):\n            return name\n\nelse:\n\n    class Renamed:\n        pass\n",
@@ -2124,9 +2154,48 @@ const READ_ELSEWHERE: &[ReadElsewhere] = &[
         ),
         reported: "sub",
     },
+    // The file defining the module of the base holds no class: another one of the module does.
+    ReadElsewhere {
+        config: TWO_ROOTS,
+        files: &[
+            ("a/named.py", NAMED_CACHED),
+            ("b/named.py", ""),
+            ("b/sub.py", RENAMED_SILENT),
+        ],
+        edited: ("b/sub.py", RENAMED),
+        reported: "b/sub",
+    },
+    // That base gets its first method, which changes no declaration of its module.
+    ReadElsewhere {
+        config: TWO_ROOTS,
+        files: &[
+            ("a/named.py", "class Named:\n    pass\n"),
+            ("b/named.py", ""),
+            ("b/sub.py", RENAMED),
+        ],
+        edited: ("a/named.py", NAMED_CACHED),
+        reported: "b/sub",
+    },
+    // The name of the class with the write is bound to another class after it.
+    ReadElsewhere {
+        config: "select = [\"MUT101\"]\n",
+        files: &[
+            ("named.py", NAMED_CACHED),
+            ("other.py", "class Renamed:\n    pass\n"),
+            (
+                "sub.py",
+                "from named import Named\n\n\nclass Renamed(Named):\n    def rename(self, name):\n        return name\n\n\nLocal = Renamed\nfrom other import Renamed\n",
+            ),
+        ],
+        edited: (
+            "sub.py",
+            "from named import Named\n\n\nclass Renamed(Named):\n    def rename(self, name):\n        self.name = name\n\n\nLocal = Renamed\nfrom other import Renamed\n",
+        ),
+        reported: "sub",
+    },
     // A subclass gets its first method in the file that does not define its module.
     ReadElsewhere {
-        config: "select = [\"MUT101\"]\n\n[tool.heki]\nsrc = [\"a\", \"b\"]\n",
+        config: TWO_ROOTS,
         files: &[
             ("a/pkg/__init__.py", ""),
             ("b/pkg/__init__.py", ""),

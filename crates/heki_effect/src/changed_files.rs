@@ -195,7 +195,7 @@ impl ProjectIndex {
         }
         let modules = (known.iter().map(|k| (&k.structure, k.completed())))
             .chain(others.iter().map(|(s, c)| (s, c)));
-        let changed = decls.put_completed(modules, changed);
+        let (mut changed, before) = decls.put_completed(modules, changed);
 
         let held = &*decls;
         let summaries = of_each(&texts, |at, text, _| {
@@ -206,13 +206,15 @@ impl ProjectIndex {
         });
         let mut summaries =
             (known.into_iter().zip(summaries)).map(|(known, summary)| summary.or(known.summary));
-        let files = (files.iter())
+        let paths: Vec<&Path> = files.iter().map(|(path, _)| *path).collect();
+        let files: Vec<Option<FileSummary>> = (files.iter())
             .map(|(_, now)| match now {
                 FileNow::Text(_) => summaries.next().flatten(),
                 FileNow::Unread(module) => Some(FileSummary::unread(module)),
                 FileNow::Gone => None,
             })
             .collect();
+        changed.extend(self.changed_families(&paths, &files, before.as_ref(), decls.completed()));
         Redeclared {
             changed,
             files,

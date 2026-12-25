@@ -12,9 +12,10 @@ use crate::resolver::reads::{
 };
 use crate::resolver::{DeclKeys, KeyKind};
 use crate::{
-    CallSite, ClassOwner, DecoratedFunction, EffectSummary, ExternalAccess, FileSummary, Files,
-    FuncKey, FunctionDecl, ModuleInput, ProjectIndex, positions,
+    Asker, CallSite, ClassOwner, DecoratedFunction, EffectSummary, ExternalAccess, FileSummary,
+    Files, FuncKey, FunctionDecl, ModuleInput, ProjectDecls, ProjectIndex, positions,
 };
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -64,6 +65,47 @@ impl<T> MethodsByClass<T> {
         note_indexed(KeyKind::ClassMethods, [class]);
         self.0.get(class).map_or(&[], Vec::as_slice)
     }
+
+    /// The families of the classes, whose hierarchy `decls` holds.
+    pub fn families(&self, decls: &ProjectDecls) -> ClassFamilies {
+        ClassFamilies::of(decls, self.0.keys())
+    }
+}
+
+/// By class, the classes with methods whose families it is in: those with it among their
+/// [`ProjectDecls::relatives_of`]. Reading those of a class notes that they were asked for.
+pub struct ClassFamilies(FxHashMap<String, Vec<String>>);
+
+impl ClassFamilies {
+    /// The families of `classes`. A recording takes none of what finding them reads: it takes
+    /// the classes asked for, which an update compares ([`ProjectIndex::changed_families`]).
+    fn of<'c>(decls: &ProjectDecls, classes: impl Iterator<Item = &'c String>) -> Self {
+        decls.apart(|| {
+            let mut out: FxHashMap<String, Vec<String>> = FxHashMap::default();
+            for class in classes {
+                let (subclasses, ancestors) = decls.relatives_of(class);
+                for relative in subclasses.into_iter().chain(ancestors) {
+                    out.entry(relative).or_default().push(class.clone());
+                }
+            }
+            Self(out)
+        })
+    }
+
+    pub fn around(&self, class: &str) -> &[String] {
+        note_indexed(KeyKind::ClassFamilies, [class]);
+        self.0.get(class).map_or(&[], Vec::as_slice)
+    }
+}
+
+impl ProjectDecls {
+    /// The project subclasses of `class`, and its project ancestors, nearest first.
+    pub fn relatives_of(&self, class: &str) -> (Vec<String>, Vec<String>) {
+        (
+            self.subclasses_of(class, Asker::Tests),
+            self.ancestors_of(class),
+        )
+    }
 }
 
 /// The call sites of functions, each with the file it is in, in source order.
@@ -85,6 +127,13 @@ impl ProjectIndex {
     /// Whether `paths` hold every file of the project.
     pub fn is_all_of(&self, paths: &FxHashSet<&Path>) -> bool {
         self.files.keys().all(|path| paths.contains(path.as_path()))
+    }
+
+    /// The declaration of a summarized function, from its file's declarations.
+    pub(crate) fn function_decl(&self, func: &FuncKey) -> Option<&FunctionDecl> {
+        note_function(KeyKind::FunctionBody, func);
+        let file = self.files.get(self.func_files.get(func)?)?;
+        file.decls.functions.get(&func.qualname).map(Box::as_ref)
     }
 
     /// The file defining `func`, for the facts of the code of its module body.
@@ -170,6 +219,44 @@ impl ProjectIndex {
         MethodsByClass(by_class)
     }
 
+    /// The classes around which [`ClassFamilies`] holds others once the files at `paths` are
+    /// `files`. `before`: the declarations as they were, when they answered otherwise than
+    /// `decls`.
+    pub(crate) fn changed_families(
+        &self,
+        paths: &[&Path],
+        files: &[Option<FileSummary>],
+        before: Option<&ProjectDecls>,
+        decls: &ProjectDecls,
+    ) -> DeclKeys {
+        let old = classes(paths.iter().filter_map(|path| self.files.get(*path)));
+        let new = classes(files.iter().flatten());
+        if before.is_none() && old == new {
+            return DeclKeys::default();
+        }
+        let paths: FxHashSet<&Path> = paths.iter().copied().collect();
+        let others = self.files.iter();
+        let others = others.filter(|(path, _)| !paths.contains(path.as_path()));
+        let others = classes(others.map(|(_, file)| file));
+        let around = |class: &(&str, &str), changed: &FxHashSet<_>, decls: &ProjectDecls| {
+            if !changed.contains(class) && !others.contains(class) {
+                return FxHashSet::default();
+            }
+            let (subclasses, ancestors) = decls.relatives_of(&format!("{}.{}", class.0, class.1));
+            let relatives = subclasses.iter().chain(&ancestors);
+            relatives
+                .map(|relative| key_hash(KeyKind::ClassFamilies, [relative]))
+                .collect()
+        };
+        let all: FxHashSet<_> = others.iter().chain(&old).chain(&new).collect();
+        let moved = all.into_par_iter().flat_map_iter(|class| {
+            let was = around(class, &old, before.unwrap_or(decls));
+            let is = around(class, &new, decls);
+            was.symmetric_difference(&is).copied().collect::<Vec<u64>>()
+        });
+        DeclKeys::from_hashes(moved.collect())
+    }
+
     /// Whether a function of the project removes the value an object keeps under `name` by its
     /// name, on its own instance or on another object ([`FileSummary::kept_removals`]).
     pub fn removes_kept(&self, name: &str) -> bool {
@@ -232,6 +319,17 @@ fn methods(file: &FileSummary) -> impl Iterator<Item = (String, &FuncKey)> {
         let class = summary.owner_class_qualname.as_deref()?;
         Some((format!("{}.{class}", key.module), key))
     })
+}
+
+/// The classes with methods in `files`, each by its module and its name in it.
+fn classes<'a>(files: impl Iterator<Item = &'a FileSummary>) -> FxHashSet<(&'a str, &'a str)> {
+    files
+        .flat_map(|file| &file.local_functions)
+        .filter_map(|(key, summary)| {
+            let class = summary.owner_class_qualname.as_deref()?;
+            Some((key.module.as_str(), class))
+        })
+        .collect()
 }
 
 /// The code of one function in a file, as the methods above give it.
