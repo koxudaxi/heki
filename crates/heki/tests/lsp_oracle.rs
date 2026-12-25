@@ -25903,7 +25903,7 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
             vec![save("pkg/__init__.py", "from pkg import clock, cache\n")],
         )
         .present(&[("pkg/cache.py", "IMP302")])
-        .leaves_open("pkg/cache.py", &["First failure: earlier-import"]),
+        .leaves_open("pkg/cache.py", &[]),
         Step::new(
             "that module switches imports to lazy ones",
             vec![save(
@@ -25914,11 +25914,8 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
         .present(&[("pkg/cache.py", "IMP302")])
         .leaves_open("pkg/cache.py", &["Unchanged imports: changed-imports"]),
         Step::new(
-            "it imports the distribution again, after the first failure",
-            vec![
-                save("pkg/clock.py", "import pytest\n"),
-                save("pkg/__init__.py", "from pkg import cache, clock\n"),
-            ],
+            "it no longer does",
+            vec![save("pkg/clock.py", "import pytest\n")],
         )
         .leaves_open("pkg/cache.py", &[]),
         Step::new(

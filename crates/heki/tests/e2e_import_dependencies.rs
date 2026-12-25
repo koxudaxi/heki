@@ -2178,6 +2178,10 @@ fn a_report_without_a_lock_of_the_project_is_exact_only_without_dependencies() {
     );
     let without = LOCKED.replace("\"httpx\"", "");
     let (exact, open) = (redis_report(""), redis_report(NO_LOCK));
+    let asks = |terms: &str| {
+        let httpx = "requires-dist = [{ name = \"httpx\"";
+        good.replace(httpx, &format!("{httpx}, {terms}"))
+    };
     let unread: &[(&str, &str, Option<String>, &[String])] = &[
         (
             "the lock of the project",
@@ -2227,6 +2231,77 @@ fn a_report_without_a_lock_of_the_project_is_exact_only_without_dependencies() {
             "an extra asked of a dependency since",
             &LOCKED.replace("\"httpx\"", "\"httpx[cache]\""),
             Some(good.clone()),
+            &open,
+        ),
+        (
+            "another URL of a dependency since",
+            &LOCKED.replace("\"httpx\"", "\"httpx @ https://a.b/httpx-2.tar.gz\""),
+            Some(asks("url = \"https://a.b/httpx-1.tar.gz\"")),
+            &open,
+        ),
+        (
+            "a dependency no longer from a URL",
+            LOCKED,
+            Some(asks("url = \"https://a.b/httpx-1.tar.gz\"")),
+            &open,
+        ),
+        (
+            "a marker taken out since",
+            LOCKED,
+            Some(asks("marker = \"sys_platform == 'win32'\"")),
+            &open,
+        ),
+        (
+            "a marker, as uv writes it",
+            &LOCKED.replace(
+                "\"httpx\"",
+                "\"httpx; (python_version >= \\\"3.13\\\" and 'win32' == sys_platform)\"",
+            ),
+            Some(asks(
+                "marker = \"python_full_version >= '3.13' and sys_platform == 'win32'\"",
+            )),
+            &exact,
+        ),
+        (
+            "a marker of a later Python since",
+            &LOCKED.replace("\"httpx\"", "\"httpx; python_version >= '3.14'\""),
+            Some(asks("marker = \"python_full_version >= '3.13'\"")),
+            &open,
+        ),
+        (
+            "a marker heki does not compare",
+            &LOCKED.replace("\"httpx\"", "\"httpx; os_name == 'a' or os_name == 'b'\""),
+            Some(asks("marker = \"os_name == 'a' or os_name == 'b'\"")),
+            &open,
+        ),
+        (
+            "a dependency from Git",
+            &format!("{LOCKED}\n[tool.uv.sources]\nhttpx = {{ git = \"https://a.b/httpx\" }}\n"),
+            Some(asks("git = \"https://a.b/httpx\"")),
+            &open,
+        ),
+        (
+            "a dependency from Git since",
+            &format!("{LOCKED}\n[tool.uv.sources]\nHTTPX = {{ git = \"https://a.b/httpx\" }}\n"),
+            Some(good.clone()),
+            &open,
+        ),
+        (
+            "a dependency no longer from Git",
+            LOCKED,
+            Some(asks("git = \"https://a.b/httpx\"")),
+            &open,
+        ),
+        (
+            "an override since",
+            &format!("{LOCKED}\n[tool.uv]\noverride-dependencies = [\"anyio>=4\"]\n"),
+            Some(good.clone()),
+            &open,
+        ),
+        (
+            "an override taken out since",
+            LOCKED,
+            Some(format!("{good}\n[manifest]\noverrides = [{{ name = \"anyio\" }}]\n")),
             &open,
         ),
         (
@@ -2335,6 +2410,16 @@ fn another_build_of_the_distribution_of_an_extra_may_provide_its_module() {
             "{installed}: {pyproject}"
         );
     }
+    // Two modules of one distribution are one report, also when only one of them is settled.
+    let settled = format!(
+        "{LOCKED}\n[tool.heki.imports]\nmodule-distributions = {{ \"redis.asyncio\" = [\"redis\"] }}\n"
+    );
+    let files = [
+        ("acme/__init__.py", "import redis\nimport redis.asyncio\n"),
+        ("uv.lock", &lock("redis-lite")),
+    ];
+    let p = project("import_dependencies_one_report", &settled, &files);
+    assert_eq!(open_premises(&p, "IMP302"), redis_report(OTHER_BUILD));
     // The catalog: `cv2` comes from `opencv-python` or its headless build, `pynvml` from
     // `nvidia-ml-py`.
     for (extra, installed, module) in [
@@ -2467,12 +2552,11 @@ fn a_report_only_a_command_runs_into_stays_heuristic() {
     );
 }
 
-/// Importing the base module stops at its first failure, and needs each module on the way: a report
-/// whose import may not run in an installation stays heuristic.
+/// An installation may lack a module on the way, or give the import a module: such a report stays
+/// heuristic. Another import that fails before it leaves the claim true.
 #[test]
 fn an_import_an_installation_may_not_reach_leaves_a_premise_open() {
     const NOT_SHIPPED: &str = "Load chain: not-package-module";
-    const EARLIER: &str = "First failure: earlier-import";
     const CHANGED: &str = "Unchanged imports: changed-imports";
     let listed = |packages: &str| {
         format!(
@@ -2526,102 +2610,22 @@ fn an_import_an_installation_may_not_reach_leaves_a_premise_open() {
             vec![at("acme/c.py", 1, "")],
         ),
         (
-            "two extras in a row",
-            String::new(),
-            init("import yaml\nimport redis\n"),
-            vec![first(1, ""), first(2, EARLIER)],
-        ),
-        (
-            "another extra in a module loaded before",
+            "imports that fail too before it, which each have to be mended",
             String::new(),
             vec![
-                ("acme/__init__.py", "import acme.a\nimport redis\n"),
+                (
+                    "acme/__init__.py",
+                    "import acme._speed\nimport pytest\nimport yaml\nimport redis\nimport acme.a\n",
+                ),
                 ("acme/a.py", "import yaml\n"),
             ],
-            vec![first(2, EARLIER), at("acme/a.py", 1, "")],
-        ),
-        (
-            "another extra in a module loaded after",
-            String::new(),
-            vec![
-                ("acme/__init__.py", "import redis\nimport acme.a\n"),
-                ("acme/a.py", "import yaml\n"),
-            ],
-            vec![first(1, ""), at("acme/a.py", 1, EARLIER)],
-        ),
-        (
-            "another extra whose failure is a hint",
-            String::new(),
-            init(
-                "try:\n    import yaml\nexcept ImportError as e:\n    raise ImportError(\"acme[yaml]\") from e\nimport redis\n",
-            ),
-            vec![first(5, EARLIER)],
-        ),
-        (
-            "another extra with a fallback",
-            String::new(),
-            init("try:\n    import yaml\nexcept ImportError:\n    yaml = None\nimport redis\n"),
-            vec![first(5, "")],
-        ),
-        (
-            "another extra on a branch",
-            String::new(),
-            init("import os\n\nif os.name == \"nt\":\n    import yaml\nimport redis\n"),
-            vec![first(5, EARLIER)],
-        ),
-        (
-            "another extra in a function",
-            String::new(),
-            init("def load():\n    import yaml\n\n\nimport redis\n"),
-            vec![first(5, "")],
-        ),
-        (
-            "a distribution of a development group",
-            String::new(),
-            init("import pytest\nimport redis\n"),
-            vec![first(2, EARLIER)],
-        ),
-        (
-            "a module the project's files lack",
-            String::new(),
-            init("import acme._speed\nimport redis\n"),
-            vec![first(2, EARLIER)],
-        ),
-        (
-            "a module the build leaves out",
-            listed("\"acme\""),
-            vec![
-                ("acme/__init__.py", "import acme.sub\nimport redis\n"),
-                ("acme/sub/__init__.py", ""),
-            ],
-            vec![first(2, EARLIER)],
-        ),
-        (
-            "an import a name decides",
-            String::new(),
-            init("import os\n\n__import__(os.name)\nimport redis\n"),
-            vec![first(4, "")],
+            vec![first(3, ""), first(4, ""), at("acme/a.py", 1, "")],
         ),
         (
             "imports switched to lazy ones",
             String::new(),
             init("import sys\n\nsys.set_lazy_imports(\"all\")\nimport redis\n"),
             vec![first(4, CHANGED)],
-        ),
-        (
-            "a second extra beside a change of the import system",
-            String::new(),
-            vec![
-                (
-                    "acme/__init__.py",
-                    "import yaml\nimport redis\nimport acme.a\n",
-                ),
-                ("acme/a.py", "import sys\n\nsys.path.append(\"plugins\")\n"),
-            ],
-            vec![
-                first(1, CHANGED),
-                first(2, &format!("{EARLIER}, {CHANGED}")),
-            ],
         ),
     ];
     for (how, settings, files, expected) in shapes {

@@ -407,7 +407,8 @@ impl Declared {
         let supported = Supported::of(requires_python);
         let supported = supported.as_ref();
         if let Some(project) = project {
-            declared.read_project(project, supported);
+            let uv = tool.and_then(|tool| tool.get("uv")?.as_table());
+            declared.read_project(project, uv, supported);
         }
         if let Some(poetry) = poetry {
             declared.read_poetry(poetry);
@@ -463,12 +464,13 @@ impl Declared {
         Some(declared)
     }
 
-    fn read_project(&mut self, project: &Table, supported: Option<&Supported>) {
+    fn read_project(&mut self, project: &Table, uv: Option<&Table>, supported: Option<&Supported>) {
         self.requires_python = (project.get("requires-python"))
             .and_then(Value::as_str)
             .map(str::to_owned);
         let mut asks = |by: Option<&str>, list: Option<&Value>| {
-            (self.asked).extend(strings(list).filter_map(|text| Asked::of(by, text, supported)));
+            let asked = strings(list).filter_map(|text| Asked::of(by, text, uv, supported));
+            self.asked.extend(asked);
         };
         asks(None, project.get("dependencies"));
         for (extra, list) in table_entries(project.get("optional-dependencies")) {

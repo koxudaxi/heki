@@ -28,21 +28,8 @@ pub const LOAD_CHAIN: Premise = Premise {
 pub const MAY_NOT_SHIP: OpenCause = OpenCause {
     id: "not-package-module",
     premise: &LOAD_CHAIN,
-    states: "the base module or a module the chain enters is no package code heki can tell: the build leaves it out, it is a test module or a member of a workspace, or heki does not read the build, which may leave modules out or rename them (another backend, a `setup.py`, a `setup.cfg` that configures setuptools, or a setting of Hatch or uv that adds files to the wheel, renames them or takes them out), so the installation may lack it",
+    states: "the base module or a module the chain enters is no package code heki can tell: the build leaves it out, it is a test module or a member of a workspace, or heki does not read the build, which may leave modules out or rename them (another backend, a `setup.py`, a `setup.cfg` that configures setuptools, or a setting that may add files to the wheel, rename them or take them out), so the installation may lack it",
     closer: Closer::None,
-};
-
-pub const FAILS_FIRST: Premise = Premise {
-    name: "First failure",
-    states: "no import that may run before the reported one as the base module loads, also on a branch, may end that load: none whose `ModuleNotFoundError` no handler takes is of a module whose distributions the project declares and the installation lacks, of a project module that is no package code, or of a module below a project package that the project's files lack",
-    decided_in: &["heki_effect::imports::ImportGraph::first_failure"],
-};
-
-pub const EARLIER_FAILURE: OpenCause = OpenCause {
-    id: "earlier-import",
-    premise: &FAILS_FIRST,
-    states: "an import that may run before the reported one as the base module loads may fail first, and the reported one then never runs: another import of a distribution the installation lacks, one of a project module that is no package code (a test module, a module the build leaves out), or one of a module the project's files lack",
-    closer: Closer::Code,
 };
 
 pub const UNHANDLED_FAILURE: Premise = Premise {

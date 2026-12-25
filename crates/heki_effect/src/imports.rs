@@ -16,7 +16,6 @@ mod established;
 mod handlers;
 mod imported;
 mod loadable;
-mod loaded;
 mod loading;
 mod modules;
 mod targets;
@@ -30,7 +29,6 @@ use established::namespace_submodule;
 pub use handlers::ImportFailure;
 pub(crate) use handlers::ImportHandlers;
 pub use imported::{ImportedModule, ImportedModules, ImportedName, MAX_IMPORTED, STATEMENT};
-pub use loaded::{FirstFailure, LoadedFrom};
 use loading::{AnnotationLoads, LoadReads, read_by_annotations};
 pub use modules::ProjectModules;
 pub use targets::{ImportTargets, Sites};
@@ -2050,6 +2048,29 @@ impl ImportTime {
             names.sort_unstable();
             names
         })
+    }
+}
+
+/// What loading some project modules loads while they load ([`ImportGraph::loaded_from`]).
+pub struct LoadedFrom {
+    /// The starts, then the modules reached, in the order of their distance from the starts.
+    pub order: Vec<u32>,
+    /// The hop into each module reached that is no start.
+    into: FxHashMap<u32, ImportHop>,
+}
+
+impl LoadedFrom {
+    /// The hops from the start nearest to the module `m` reached into it, in order: none for a
+    /// start.
+    pub fn chain(&self, m: u32) -> Vec<ImportHop> {
+        let mut hops = Vec::new();
+        let mut at = m;
+        while let Some(&hop) = self.into.get(&at) {
+            hops.push(hop);
+            at = hop.from;
+        }
+        hops.reverse();
+        hops
     }
 }
 

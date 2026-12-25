@@ -132,23 +132,17 @@ impl<'d> Distributions<'d> {
         (packages.chain([module]).rev()).find_map(|p| self.user.get(p))
     }
 
-    /// The distributions the project declares that may provide `module`, when installing the
-    /// package installs none that may: an import of it fails there.
-    pub fn not_installed(&self, module: &str) -> Vec<String> {
-        let mut providing = self.providing(module);
-        if !providing.is_disjoint(&self.installed) {
-            return Vec::new();
-        }
-        providing.retain(|d| self.names.contains(d.as_str()));
-        providing.into_iter().collect()
-    }
-
     /// The extras declaring each distribution that may provide `module`, when the project
     /// declares at least one, and each one it declares in an extra, and no distribution that may
     /// provide it is installed with the package.
     pub fn declared_only(&self, module: &str) -> Option<DeclaredOnly> {
+        let mut providing = self.providing(module);
+        if !providing.is_disjoint(&self.installed) {
+            return None;
+        }
+        providing.retain(|d| self.names.contains(d.as_str()));
         let mut distributions = Vec::new();
-        for d in self.not_installed(module) {
+        for d in providing {
             let extras: Vec<String> = (self.declared.extras.iter())
                 .filter(|(_, members)| members.contains(&d))
                 .map(|(name, _)| name.clone())

@@ -14086,34 +14086,6 @@ fn dependency_chain(modules: usize) -> Project {
     p
 }
 
-/// The top-level modules `m0`, `m1`, ... of a src layout, each importing the next one and then a
-/// distribution of an extra.
-fn chained_base_modules(modules: usize) -> Project {
-    let p = Project::new("bounds_chained_base_modules");
-    p.write(
-        "pyproject.toml",
-        "[project]\nname = \"d\"\ndependencies = []\n\n[project.optional-dependencies]\nredis = [\"redis\"]\n\n[tool.heki.lint]\nselect = [\"IMP302\"]\n",
-    );
-    for i in 0..modules {
-        let next = if i + 1 < modules {
-            format!("import m{}\n", i + 1)
-        } else {
-            String::new()
-        };
-        p.write(&format!("src/m{i}.py"), &format!("{next}import redis\n"));
-    }
-    p
-}
-
-/// The first failure of each base module's load is one walk of what it loads, and the walks of all
-/// of them share one budget: past it, a report stays heuristic.
-#[test]
-fn the_first_failures_of_many_base_modules_share_a_budget() {
-    let modules = 400;
-    let diags = check_past_budgets(modules, &["import_first_failure"], chained_base_modules);
-    assert_eq!(diags.len(), modules);
-}
-
 /// What the base module loads is walked once: the import of the extra's distribution is
 /// reported with the whole chain from the package.
 #[test]

@@ -12,7 +12,7 @@ crates/heki_effect/src/cache_flow.rs 3149
 crates/heki_effect/src/callgraph.rs 4468
 crates/heki_effect/src/dispatch.rs 2255
 crates/heki_effect/src/guards.rs 4612
-crates/heki_effect/src/imports.rs 2121
+crates/heki_effect/src/imports.rs 2142
 crates/heki_effect/src/infer.rs 5848
 crates/heki_effect/src/lib.rs 6167
 crates/heki_effect/src/order_flow.rs 3221

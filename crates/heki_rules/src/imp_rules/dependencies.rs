@@ -6,8 +6,8 @@
 //! [`Distributions::declared_only`], from the project's `uv.lock` when it has one
 //! ([`HekiConfig::read_uv_lock`]). A report is heuristic while a premise ([`premises::of_rule`])
 //! is open: heki does not know all that installing the package installs, only the load of a command
-//! runs the import, the build may leave a module on the way out, an import before it may fail
-//! first, or code of the package changes what an import finds.
+//! runs the import, the build may leave a module on the way out, or code of the package changes what
+//! an import finds.
 
 use super::{chosen_cut, cut_help, hop_text, when_text};
 use crate::{CheckContext, ProjectLayout, RuleSelection, premises};
@@ -15,12 +15,10 @@ use heki_diagnostics::{Diagnostic, OpenRecord};
 use heki_effect::ProjectIndex;
 use heki_effect::code_kind::{CodeKind, names_import_package};
 use heki_effect::imports::{
-    DeclaredOnly, Distributions, FirstFailure, ImportGraph, ImportHop, ModuleRef, Target, Timing,
-    Unsettled,
+    DeclaredOnly, Distributions, ImportGraph, ImportHop, ModuleRef, Timing, Unsettled,
 };
 use heki_effect::resolver::{Distribution, ProjectDecls};
 use heki_env::HekiConfig;
-use heki_ir::walk::{Answer, Budget};
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::FxHashMap;
 use std::cell::{OnceCell, RefCell};
@@ -106,7 +104,8 @@ fn findings(
     let mut candidates: FxHashMap<u32, Vec<(usize, ModuleRef)>> = FxHashMap::default();
     for (m, j, e) in judged {
         let sites = candidates.entry(m).or_default();
-        if !sites.iter().any(|(_, seen)| only[seen] == only[&e]) {
+        let of = |e: &ModuleRef| only[e].as_ref().map(|declared| &declared.distributions);
+        if !sites.iter().any(|(_, seen)| of(seen) == of(&e)) {
             sites.push((j, e));
         }
     }
@@ -206,13 +205,11 @@ pub(crate) fn imp302(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     }
     let judged = Judged {
         starts: starts(&graph, cx.config, kinds.all()).concat(),
-        declared: &declared,
+        follows_the_lock: declared.follow_the_lock(),
         kinds: kinds.all(),
         unread_build: (cx.layout)
             .is_some_and(|l| matches!(l.modules.distribution, Distribution::Unread(_))),
         cuts: RefCell::default(),
-        budget: graph.budget("import_first_failure"),
-        first_failures: RefCell::default(),
         change_finds: graph.may_change_finds(enters(kinds.all())),
     };
     for finding in found {
@@ -223,15 +220,13 @@ pub(crate) fn imp302(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
 /// The base modules ([`starts`]), the kind of code of each module, and what several findings share.
 struct Judged<'k> {
     starts: Vec<u32>,
-    declared: &'k Distributions<'k>,
+    /// The project's `uv.lock` says what an installation has.
+    follows_the_lock: bool,
     kinds: &'k [CodeKind],
     /// The build may ship other modules than heki takes for package code.
     unread_build: bool,
     /// The help naming a cut ([`cut`]) of each module with findings, which share its chain.
     cuts: RefCell<FxHashMap<u32, Option<String>>>,
-    budget: Budget,
-    /// Per base module, the first import that may end its load ([`Self::fails_first`]).
-    first_failures: RefCell<FxHashMap<u32, FirstFailure>>,
     /// Code an installation has may change what the import finds.
     change_finds: bool,
 }
@@ -244,43 +239,14 @@ impl Judged<'_> {
         !self.unread_build && modules.all(|m| self.kinds[m as usize] == CodeKind::Package)
     }
 
-    /// Whether no import that may run before the one of `finding`, as its base module loads, may
-    /// fail there: one of a distribution the installation lacks, or of a project module that is
-    /// no package code or that the project's files lack.
-    fn fails_first(&self, graph: &ImportGraph<'_>, finding: &Finding) -> bool {
-        let fails = |m: u32, j: usize| {
-            let target = &graph.sites(m).expect("a site of the module")[j].1;
-            let packaged = |hop: ImportHop| self.kinds[hop.to as usize] == CodeKind::Package;
-            match target.certain() {
-                Some(e @ ModuleRef::External(_)) => {
-                    !self.declared.not_installed(graph.name(e)).is_empty()
-                }
-                Some(ModuleRef::Project(_)) => !graph.hops(m, j).into_iter().all(packaged),
-                None => matches!(target, Target::Missing(_)),
-            }
-        };
-        let start = finding.start;
-        let holders = graph.parents(ModuleRef::Project(start)).into_iter();
-        let loaded = holders.filter_map(ModuleRef::project).chain([start]);
-        let first = *(self.first_failures.borrow_mut().entry(start))
-            .or_insert_with(|| graph.first_failure(&self.budget, loaded, fails));
-        first == Answer::Known(Some((finding.module, finding.site)))
-    }
-
     /// The causes that leave premises of the claim of `finding` open, in the order of the premises.
-    fn open(
-        &self,
-        graph: &ImportGraph<'_>,
-        finding: &Finding,
-    ) -> Vec<&'static premises::OpenCause> {
+    fn open(&self, finding: &Finding) -> Vec<&'static premises::OpenCause> {
         let mut open = Vec::new();
         if finding.command {
             open.push(&premises::OF_A_COMMAND);
         }
         if !self.is_shipped(finding) {
             open.push(&premises::MAY_NOT_SHIP);
-        } else if !self.fails_first(graph, finding) {
-            open.push(&premises::EARLIER_FAILURE);
         }
         open.extend(finding.declared.open.map(|open| match open {
             Unsettled::NoLock => &premises::NO_LOCK,
@@ -399,7 +365,7 @@ fn report(
     message.push_str(&format!(
         ", and the project declares {declared}: `import {start}` needs {needs}"
     ));
-    if judged.declared.follow_the_lock() {
+    if judged.follows_the_lock {
         message.push_str(
             ", and an installation without extras has no such distribution, as `uv.lock` resolves",
         );
@@ -437,7 +403,7 @@ fn report(
         &[],
     ) {
         d.related = related;
-        let open = judged.open(graph, finding);
+        let open = judged.open(finding);
         d.certainty = premises::tier(CODE, open.is_empty()).at_most(d.certainty);
         if cx.open_premises {
             let records = open.iter().map(|cause| cause.open_at(None, None));

@@ -2,8 +2,8 @@
 //! development groups. The answer holds at least what any such installation has: every version the
 //! lock has of a distribution counts, and every environment marker counts as true.
 
-use super::{Declared, installed_name, normalize_distribution, requirement_marker};
-use crate::markers::Supported;
+use super::{Declared, installed_name, normalize_distribution, requirement_marker, table_entries};
+use crate::markers::{Conditions, Supported};
 use crate::{HekiConfig, settings_files};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,40 +22,98 @@ pub enum Locked {
     Installs(BTreeSet<String>),
 }
 
-/// A requirement of a project as uv resolves it, without its environment marker.
+/// A requirement of a project as uv resolves it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Asked {
     /// The extra of the project that lists it, normalized; `None` for a dependency.
     by: Option<String>,
     /// The distribution, normalized.
     name: String,
-    /// The extras it asks of the distribution, normalized.
-    extras: BTreeSet<String>,
-    /// The clauses of its version specifier, without spaces.
-    versions: BTreeSet<String>,
+    /// `None` when heki cannot compare them with those of another requirement.
+    terms: Option<Terms>,
 }
 
+/// What a requirement asks of its distribution.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Terms {
+    /// The extras, normalized.
+    extras: BTreeSet<String>,
+    /// The clauses of the version specifier, without spaces.
+    versions: BTreeSet<String>,
+    /// The direct URL.
+    url: Option<String>,
+    marker: Conditions,
+}
+
+/// The tables and lists of `[tool.uv]` that change what uv resolves for the requirements of any
+/// project, itself included.
+const RESOLUTION: [&str; 4] = [
+    "constraint-dependencies",
+    "dependency-metadata",
+    "exclude-dependencies",
+    "override-dependencies",
+];
+
 impl Asked {
-    /// The PEP 508 requirement `text`, listed by the extra `by`; `None` when it installs nothing
-    /// on a Python `supported` admits.
-    pub(super) fn of(by: Option<&str>, text: &str, supported: Option<&Supported>) -> Option<Self> {
+    /// The PEP 508 requirement `text`, listed by the extra `by`, in a project with the settings `uv`
+    /// (`[tool.uv]`), which may take its distribution from another place; `None` when it installs
+    /// nothing on a Python `supported` admits.
+    pub(super) fn of(
+        by: Option<&str>,
+        text: &str,
+        uv: Option<&toml::Table>,
+        supported: Option<&Supported>,
+    ) -> Option<Self> {
         let name = installed_name(text, supported)?;
-        let marker = requirement_marker(text).map_or(0, |marker| marker.len() + 1);
-        let text = &text[..text.len() - marker];
+        let mut sources = table_entries(uv.and_then(|uv| uv.get("sources")));
+        let resolved_as_written = !sources.any(|(of, _)| normalize_distribution(of) == name)
+            && !uv.is_some_and(|uv| RESOLUTION.iter().any(|key| uv.contains_key(*key)));
+        let marker = requirement_marker(text);
+        let text = &text[..text.len() - marker.map_or(0, |marker| marker.len() + 1)];
         // `name[extras] >= 1`, or `name[extras] @ url`, which has no specifier.
-        let text = text.split('@').next().unwrap_or(text);
+        let (text, url) = (text.split_once('@')).map_or((text, None), |(t, url)| (t, Some(url)));
         let (head, versions) =
             text.split_at(text.find(['<', '>', '=', '!', '~']).unwrap_or(text.len()));
         let extras = head.split_once('[').map_or("", |(_, extras)| extras);
-        Some(Self {
-            by: by.map(normalize_distribution),
-            name,
+        let terms = Conditions::of(marker.unwrap_or_default()).map(|marker| Terms {
             extras: (extras.split([',', ']', '(']).map(str::trim))
                 .filter(|extra| !extra.is_empty())
                 .map(normalize_distribution)
                 .collect(),
             versions: clauses(versions.trim_end().trim_end_matches(')')),
+            url: url.map(|url| url.trim().to_owned()),
+            marker,
+        });
+        Some(Self {
+            by: by.map(normalize_distribution),
+            name,
+            terms: terms.filter(|_| resolved_as_written),
         })
+    }
+
+    /// The requirement uv read from a `pyproject.toml`, `read`. uv writes the extra that lists it as
+    /// `extra == 'redis'`, joined to its marker.
+    fn read(read: &Read) -> Self {
+        let by = read.marker.split_once("extra == '").map(|(_, extra)| extra);
+        let terms = Conditions::of(&read.marker).map(|marker| Terms {
+            extras: read.extras.clone(),
+            versions: clauses(&read.specifier),
+            url: read.url.clone(),
+            marker,
+        });
+        Self {
+            by: by.and_then(|by| Some(by.split_once('\'')?.0.to_owned())),
+            name: read.name.clone(),
+            terms: terms.filter(|_| read.source.is_empty()),
+        }
+    }
+
+    /// The requirement on the Pythons `supported` admits; `None` when heki cannot compare it.
+    fn within(&self, supported: Option<&Supported>) -> Option<Self> {
+        let mut asked = self.clone();
+        let terms = asked.terms.as_mut()?;
+        terms.marker = terms.marker.clone().within(supported);
+        Some(asked)
     }
 }
 
@@ -71,6 +129,8 @@ fn clauses(specifier: &str) -> BTreeSet<String> {
 struct Lock {
     version: u32,
     requires_python: Option<String>,
+    /// The settings of `[tool.uv]` it was resolved with ([`RESOLUTION`]), among others.
+    manifest: toml::Table,
     #[serde(rename = "package")]
     packages: Vec<Package>,
 }
@@ -90,19 +150,27 @@ struct Package {
 #[serde(default, rename_all = "kebab-case")]
 struct Metadata {
     /// The requirements of the project as uv read them from `pyproject.toml`.
-    requires_dist: Vec<Requirement>,
+    requires_dist: Vec<Read>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Requirement {
     name: String,
-    /// The extras a resolved requirement asks for.
     extra: Vec<String>,
-    /// The extras a requirement of `requires-dist` asks for.
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Read {
+    name: String,
     extras: BTreeSet<String>,
     marker: String,
     specifier: String,
+    url: Option<String>,
+    /// Where `[tool.uv.sources]` takes the distribution from.
+    #[serde(flatten)]
+    source: toml::Table,
 }
 
 impl HekiConfig {
@@ -182,24 +250,25 @@ fn without_files(text: &str) -> String {
 /// lists of the extras.
 fn is_current(lock: &Lock, entry: &Package, declared: &Declared) -> bool {
     let supported = Supported::of(lock.requires_python.as_deref());
-    let never = |marker: &str| supported.as_ref().is_some_and(|s| s.never_holds(marker));
-    let resolved = (entry.metadata.requires_dist.iter()).filter(|r| !never(&r.marker));
-    // uv writes the extra that lists a requirement as `extra == 'redis'`, joined to its marker.
-    let resolved = resolved.map(|r| Asked {
-        by: (r.marker.split_once("extra == '"))
-            .and_then(|(_, extra)| Some(extra.split_once('\'')?.0.to_owned())),
-        name: r.name.clone(),
-        extras: r.extras.clone(),
-        versions: clauses(&r.specifier),
-    });
+    let supported = supported.as_ref();
+    let never = |marker: &str| supported.is_some_and(|s| s.never_holds(marker));
     let of_extras = declared.dependencies.contains(&entry.name);
-    let compared = |asked: &Asked| of_extras || asked.by.is_none();
-    let resolved: BTreeSet<Asked> = resolved.filter(compared).collect();
-    let written = declared.asked.iter().filter(|asked| compared(asked));
+    // `None` when heki cannot compare one of them.
+    let compared = |asked: &mut dyn Iterator<Item = Asked>| -> Option<BTreeSet<Asked>> {
+        let asked = asked.filter(|asked| of_extras || asked.by.is_none());
+        asked.map(|asked| asked.within(supported)).collect()
+    };
+    let resolved = (entry.metadata.requires_dist.iter()).filter(|r| !never(&r.marker));
+    let resolved = compared(&mut resolved.map(Asked::read));
     // Without `requires-python`, uv takes the Python it ran on.
     let written_for = declared.requires_python.as_deref();
-    (written_for.is_none() || Supported::of(written_for) == supported)
-        && resolved.iter().eq(written)
+    (written_for.is_none() || Supported::of(written_for).as_ref() == supported)
+        && !RESOLUTION.iter().any(|key| {
+            let key = key.trim_end_matches("-dependencies");
+            lock.manifest.keys().any(|of| of.starts_with(key))
+        })
+        && resolved.is_some()
+        && resolved == compared(&mut declared.asked.iter().cloned())
 }
 
 #[cfg(test)]

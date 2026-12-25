@@ -33,12 +33,15 @@ the extra `redis`, is not reported.
 
 ## What a report states
 
-A report states that importing the base module it names raises `ModuleNotFoundError` in an
-installation of the package that follows the project's `uv.lock`, without its extras and its
-development groups: loading the base module runs the reported import whenever it loads, no import
-before it fails, the project declares every distribution that may provide the imported module only
-in extras, and nothing that installation installs provides it. A project without dependencies needs no lock:
-the claim is then about any installation without extras.
+A report states that whenever the reported import runs in an installation of the package that
+follows the project's `uv.lock`, without its extras and its development groups, it raises
+`ModuleNotFoundError`. Importing the base module runs it whenever it loads, unless an import before
+it fails: the project declares every distribution that may provide the imported module only in
+extras, and nothing that installation installs provides it. A project without dependencies needs no
+lock: the claim is then about any installation without extras.
+
+Of two imports that fail in a row, such as those of two extras, each has a report, and each report
+is true: the later one shows once the first is mended.
 
 Its premises:
 
@@ -63,13 +66,6 @@ Its premises:
   raises (`raise`, `raise ImportError("pip install acme[redis]") from e`, another error), the
   project means the failure, and there is no report. When that first clause names a type heki
   cannot resolve, it does not certainly match, and the report stays.
-- **First failure**: no import that may run before the reported one, as the base module loads, may
-  end that load, as only the first failure happens. heki takes the imports in the order Python runs
-  them, also those on a branch and those whose failure a handler raises again, but none whose
-  failure a handler takes. One of these may end the load: an import of a module whose distributions
-  the project declares, in an extra or a development group, and the installation lacks, of a
-  project module that is no package code, or of a module below a project package that the project's
-  files lack.
 - **Distribution**: the distributions that may provide the imported module are, when
   `[tool.heki.imports] module-distributions` names the module or a package holding it, the ones it
   lists. Otherwise the ones the catalog lists for it (`PyYAML` provides `yaml`, `pytest` provides
@@ -90,8 +86,10 @@ Its premises:
   has and with every marker taken as true, so it finds at least what is installed. A dependency
   that the lock leaves out, as one limited to some environments may, counts as installed too. The
   lock has to be the project's and current: its entry for the project is in the lock's own
-  directory and has the dependencies of `pyproject.toml`, with the extras and the versions they ask
-  for, and the lock has its `requires-python`. A dependency whose `python_version` or `python_full_version` marker is false
+  directory and has the dependencies of `pyproject.toml`, each with the same extras, versions, URL
+  and marker, and the lock has its `requires-python`. heki takes a lock for no current one when it
+  cannot compare them: a marker with `or`, a dependency `[tool.uv.sources]` takes from another place
+  (Git, a path, an index, a workspace), or constraints and overrides in `[tool.uv]`. A dependency whose `python_version` or `python_full_version` marker is false
   on every Python `requires-python` admits installs nothing (`typing-extensions; python_version <
   '3.12'` with `requires-python = ">=3.12"`). A marker that holds on some supported Python, that
   depends on anything else (`sys_platform`), or that heki cannot decide, still counts. A version
@@ -112,8 +110,8 @@ Its premises:
   the claim as it is, unlike that of [`IMP102`](circular-import-failure.md), which depends on the
   order of the loads.
 
-Every premise but **Base module**, **Load chain**, **First failure**, **Not installed otherwise** and
-**Unchanged imports** is established for every report, or there is no report, and a distribution
+Every premise but **Base module**, **Load chain**, **Not installed otherwise** and **Unchanged
+imports** is established for every report, or there is no report, and a distribution
 installed with the package that provides the module leaves no report. These leave a premise open:
 
 - `command-module` (**Base module**): only the module of a script entry point, or a package holding
@@ -123,12 +121,9 @@ installed with the package that provides the module leaves no report. These leav
   heki can tell: a module the build leaves out (a subpackage that `[tool.setuptools] packages` does
   not name), a test module, or a member of a workspace. A build that heki does not read may leave
   out or rename any module: a backend other than setuptools, Hatch, uv and Flit, a root `setup.py`,
-  a `setup.cfg` that configures setuptools, or a setting of Hatch or uv that adds files to the
-  wheel, renames them or takes them out ([`IMP104`](development-code-import.md) lists them). A chain
-  through package code only is preferred where there is one.
-- `earlier-import` (**First failure**): an import that may run before the reported one may fail
-  first. Of two imports of extras in a row, only the first runs. Without the other extra, the
-  reported one fails once the first is installed.
+  a `setup.cfg` that configures setuptools, or a setting that may add files to the wheel, rename
+  them or take them out ([`IMP104`](development-code-import.md) says which). A chain through package
+  code only is preferred where there is one.
 - `no-lock` (**Not installed otherwise**): the project has dependencies and no `uv.lock` heki can
   use, so heki knows only the part of what they install that the catalog lists, and another
   distribution one of them installs may provide the module.

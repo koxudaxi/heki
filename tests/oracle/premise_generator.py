@@ -1795,13 +1795,12 @@ def imp201(rng, strip):
 
 
 # The ways `imp302` strips each premise of its claim. Importing the package completes: nothing it
-# loads imports the module, a handler takes the failure, or an installed distribution provides it.
-# In `IMP302_FAILS_EARLIER`, it fails before it runs the import of the claim.
+# loads imports the module, a handler takes the failure, or an installed distribution provides it. The
+# package of `left-out` fails where it imports the module that its build leaves out.
 IMP302_WAYS = {
     "Base module": ["unloaded", "plugin", "command"],
     "Load chain": ["function", "branch", "type-checking", "left-out"],
     "Unhandled failure": ["module-not-found", "import-error", "suppress"],
-    "First failure": ["hint", "group", "missing-module"],
     "Distribution": ["mapped", "unknown"],
     "No copy": ["vendored"],
     "Known dependencies": ["dynamic"],
@@ -1834,7 +1833,9 @@ IMP302_FINDER = [
     "class Stands:",
     "    def find_spec(self, name, path=None, target=None):",
     "        if name in NAMES:",
-    "            return importlib.util.spec_from_loader(name, self, is_package=True)",
+    "            spec = importlib.util.spec_from_loader(name, self, is_package=True)",
+    "            spec.submodule_search_locations = sys.path",
+    "            return spec",
     "",
     "    def create_module(self, spec):",
     "        return None",
@@ -1876,15 +1877,6 @@ def _imp302_changes(way, names):
         "lazy-filter": [["import sys"], ["sys.set_lazy_imports_filter(lambda *names: True)", 'sys.set_lazy_imports("all")']],
         "exec": [[f"exec({chr(10).join(['import sys', 'import types', *stands])!r})"]],
     }[way]
-
-# The ways that leave the import of the claim behind another failure, with the statement that fails;
-# `left-out` fails where the package imports the module that its build leaves out.
-IMP302_FAILS_EARLIER = {
-    "hint": 'raise ImportError("install app[fast]") from error',
-    "group": "import pytest",
-    "missing-module": "import app._speed",
-    "left-out": None,
-}
 
 # The distributions of the extra `more`, with the module each provides.
 IMP302_EXTRAS = [("redis", "redis"), ("PyYAML", "yaml"), ("ruamel.yaml", "ruamel.yaml")]
@@ -1932,17 +1924,13 @@ def imp302(rng, strip):
         statement = "import blobs"
     hops = [_hop(rng, "app", target, rng.choice([True, False])) for target in chain[1:]]
     broken = rng.randrange(len(chain)) if strip in ("Load chain", "Unhandled failure") and way != "left-out" else None
-    fails_early = IMP302_FAILS_EARLIER.get(way)
     # A subpackage that `packages` does not name.
     paths = {loaded: f"{base}/{loaded}/__init__.py" if way == "left-out" and loaded == "store" else f"{base}/{loaded}.py" for loaded in chain}
     files = {f"{base}/__init__.py": ""}
     for i, (loaded, line) in enumerate(zip(chain, [*hops, statement])):
         imports, body, in_helper = [], [line], []
         if i != broken:
-            if fails_early and line == statement:
-                imports = [fails_early]
-                if way == "hint":
-                    imports = block("try:", ["import orjson"]) + block("except ImportError as error:", imports)
+            pass
         elif way == "function":
             body, in_helper = [], [line, ""]
         elif way == "branch":
@@ -2007,10 +1995,6 @@ def imp302(rng, strip):
 
     listed = "" if way == "dynamic" else f"dependencies = [{required}]\n"
     extra = f'\n[project.optional-dependencies]\nmore = ["{distribution}"]\n'
-    if way == "hint":
-        extra += 'fast = ["orjson"]\n'
-    elif way == "group":
-        extra += '\n[dependency-groups]\ntest = ["pytest"]\n'
     settings = _backend_settings(backend, src)
     if way == "dynamic":
         listed = 'dynamic = ["dependencies"]\n'
@@ -2027,8 +2011,8 @@ def imp302(rng, strip):
     files["pyproject.toml"] = table + 'requires-python = ">=3.12"\n' + listed + extra + settings
     last = files[paths[chain[-1]]]
     fails_at = None
-    if strip is None or fails_early:
-        fails_at = [f"app/{chain[-1]}.py", _line_of(last, fails_early or statement)]
+    if strip is None:
+        fails_at = [f"app/{chain[-1]}.py", _line_of(last, statement)]
     elif way == "left-out":
         fails_at = ["app/__init__.py", _line_of(files[paths["__init__"]], hops[0])]
     return ImportProgram(files, "app", fails_at=fails_at, source_root=src, builds=True, installs=installs)

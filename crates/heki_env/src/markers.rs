@@ -12,6 +12,7 @@
 //! the whole version.
 
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 
 use crate::{VersionClause, VersionOp};
 
@@ -39,6 +40,55 @@ impl Supported {
     /// Whether `marker` is false on every supported release. An undecided marker is not.
     pub(crate) fn never_holds(&self, marker: &str) -> bool {
         Parser::parse(marker).is_some_and(|expr| expr.can_hold().meet(&self.releases).is_empty())
+    }
+}
+
+/// What a marker asks, in a form its spellings share: its comparisons all have to hold.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Conditions {
+    /// The releases on which the comparisons of the Python version hold.
+    releases: Releases,
+    /// The other comparisons, each a variable, an operator and a text.
+    others: BTreeSet<[String; 3]>,
+}
+
+impl Conditions {
+    /// `None` for a marker heki cannot compare with another: one with an `or`, or with a comparison
+    /// of the Python version it cannot decide.
+    pub(crate) fn of(marker: &str) -> Option<Self> {
+        let mut asked = Self {
+            releases: Releases::all(),
+            others: BTreeSet::new(),
+        };
+        if !marker.trim().is_empty() {
+            asked.add(&Parser::parse(marker)?)?;
+        }
+        Some(asked)
+    }
+
+    fn add(&mut self, expr: &Expr) -> Option<()> {
+        match expr {
+            Expr::Or(parts) if parts.len() != 1 => return None,
+            Expr::Or(parts) | Expr::And(parts) => parts.iter().try_for_each(|p| self.add(p))?,
+            Expr::Compare(left, op, right) => {
+                let compared = operands(left, op, right)?;
+                if compared[0].starts_with("python_") {
+                    self.releases = self.releases.meet(&decided(compared)?);
+                } else {
+                    self.others.insert(compared.map(str::to_owned));
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// The conditions in an installation of an extra, on the Pythons `supported` admits.
+    pub(crate) fn within(mut self, supported: Option<&Supported>) -> Self {
+        self.others.retain(|[variable, ..]| variable != "extra");
+        if let Some(supported) = supported {
+            self.releases = self.releases.meet(&supported.releases);
+        }
+        self
     }
 }
 
@@ -109,14 +159,14 @@ fn trimmed(release: &[u32]) -> Vec<u32> {
 }
 
 /// The releases strictly between two cuts.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Span {
     from: Cut,
     to: Cut,
 }
 
 /// A set of releases: sorted, disjoint, non-empty spans.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Releases(Vec<Span>);
 
 impl Releases {
@@ -364,22 +414,26 @@ impl Expr {
             }
             Self::And(parts) => (parts.iter()).fold(Releases::all(), |r, p| r.meet(&p.can_hold())),
             Self::Compare(left, op, right) => {
-                decided(left, op, right).unwrap_or_else(Releases::all)
+                (operands(left, op, right).and_then(decided)).unwrap_or_else(Releases::all)
             }
         }
     }
 }
 
+/// The variable, the operator and the text of a comparison, the variable first.
+fn operands<'e>(left: &'e Operand, op: &'e str, right: &'e Operand) -> Option<[&'e str; 3]> {
+    match (left, right) {
+        (Operand::Variable(v), Operand::Text(t)) => Some([v, op, t]),
+        (Operand::Text(t), Operand::Variable(v)) => Some([v, swapped(op)?, t]),
+        _ => None,
+    }
+}
+
 /// The releases on which a comparison holds, or `None` when heki cannot decide it.
-fn decided(left: &Operand, op: &str, right: &Operand) -> Option<Releases> {
-    let (variable, op, text) = match (left, right) {
-        (Operand::Variable(v), Operand::Text(t)) => (v, op, t),
-        (Operand::Text(t), Operand::Variable(v)) => (v, swapped(op)?, t),
-        _ => return None,
-    };
+fn decided([variable, op, text]: [&str; 3]) -> Option<Releases> {
     // The segments the variable shows: `python_version` the major and minor version,
     // `python_full_version` the release.
-    let segments = match variable.as_str() {
+    let segments = match variable {
         "python_version" => 2,
         "python_full_version" => 3,
         _ => return None,
