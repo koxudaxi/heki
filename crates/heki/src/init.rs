@@ -9,7 +9,6 @@
 //! a heki file only with `--force`. Exit codes: 0 written (or shown with `--dry-run`), 2 refused,
 //! or a file that cannot be read, analyzed, or written.
 
-mod places;
 mod stop_hook;
 mod workflow;
 
@@ -31,7 +30,7 @@ use heki_diagnostics::{
 use heki_env::discovery::configurations;
 use heki_env::{ConfigLayout, Docs, Problem, RequiresPython, RequiresPythonFit, Severity};
 use heki_rules::project::{
-    Facts, FileError, INLINE_SUPPRESSION, Indexed, Project, ProjectOptions, canonical,
+    Facts, FileError, INLINE_SUPPRESSION, Indexed, Project, ProjectOptions,
     canonical_allowing_missing, find_root, rel_posix,
 };
 use heki_rules::recommend::contracts::{ContractKind, MAX_BLOCKS_SHOWN};
@@ -131,7 +130,6 @@ pub(crate) fn run(args: &InitArgs) -> Result<ExitCode> {
     // The contracts `--agent` stands for are for a new configuration, and ask for none.
     let (keeps_configuration, args) = (only_adds(args), &with_agent(args));
     let plan = plan(args, keeps_configuration)?;
-    places::check(&plan)?;
     write(&plan, args.dry_run, args.color)?;
     summarize(&plan, args, &stderr_styles(args.color));
     finish(OutputFormat::Full, &plan.problems, ExitCode::SUCCESS)
@@ -172,10 +170,9 @@ struct Plan {
     texts: Vec<TextFile>,
     /// The script of the Stop hook, which has to be executable.
     script: Option<PathBuf>,
-    workflow: Option<PathBuf>,
     baseline: Option<NewBaseline>,
-    /// The baseline the configuration names, new or there already.
-    baseline_file: Option<PathBuf>,
+    /// The files that decide a check, which a maintainer should own.
+    owned: Vec<PathBuf>,
     /// Where the skill is installed.
     skills: Vec<PathBuf>,
     advice: Option<Advice>,
@@ -199,8 +196,8 @@ struct Plan {
 }
 
 impl Plan {
-    /// Adds what `args` name beside the configuration.
-    fn add_files(&mut self, args: &InitArgs) -> Result<()> {
+    /// Adds what `args` name beside the configuration, which `has_baseline` or not.
+    fn add_files(&mut self, args: &InitArgs, has_baseline: bool) -> Result<()> {
         let agents = [SkillAgent::ClaudeCode, SkillAgent::Codex];
         for agent in agents.into_iter().filter(|a| args.skill.contains(a)) {
             let is_kept = !args.force && skill::is_current(&skill::below(&self.root, agent));
@@ -218,9 +215,28 @@ impl Plan {
             stop_hook::add(self, args.force)?;
         }
         if args.ci.is_some() {
-            workflow::add(self, args.force)?;
+            workflow::add(self, has_baseline, args.force)?;
         }
         Ok(())
+    }
+
+    /// The path of `rel` below `top`, a file that decides a check. No part of it may be a link, which
+    /// is found by the path alone: Git records no file behind one, and it may lead anywhere.
+    fn place(&mut self, top: &Path, rel: &str) -> Result<PathBuf> {
+        let path = top.join(rel);
+        let mut below_top = path.ancestors().take_while(|at| *at != top);
+        if let Some(link) = below_top.find(|at| at.is_symlink()) {
+            return Err(Problem::new(format!(
+                "{} is a link, and Git records no file behind it",
+                shown_text(link)
+            ))
+            .at_file(&shown_path(&path))
+            .help("put a real file or folder there, or add the file or its entry by hand")
+            .docs(Docs::Init)
+            .into());
+        }
+        self.owned.push(path.clone());
+        Ok(path)
     }
 
     /// Adds the file at `path` with the text `new`. One there with another text is replaced only
@@ -245,18 +261,18 @@ impl Plan {
 fn additions(args: &InitArgs, root: PathBuf, file: &'static str) -> Result<Plan> {
     let path = root.join(file);
     let config = heki_env::HekiConfig::load_from_file(&path, &root)?;
-    let place = |file| canonical_allowing_missing(&root.join(file)).ok();
-    let baseline_file = config.baseline.and_then(place);
-    let there = baseline_file.clone().filter(|file| file.exists());
-    let kept = iter::once(path).chain(there);
+    let has_baseline = config.baseline.is_some();
+    let baseline = (config.baseline).map(|file| canonical_allowing_missing(&root.join(file)));
     let mut plan = Plan {
-        kept: kept.map(|file| (file, "stays as it is")).collect(),
         root,
         file,
-        baseline_file,
+        owned: iter::once(path.clone())
+            .chain(baseline.and_then(Result::ok))
+            .collect(),
+        kept: vec![(path, "stays as it is")],
         ..Plan::default()
     };
-    plan.add_files(args)?;
+    plan.add_files(args, has_baseline)?;
     Ok(plan)
 }
 
@@ -404,8 +420,9 @@ fn plan(args: &InitArgs, keeps_configuration: bool) -> Result<Plan> {
         }
     }
     added.problems.extend(failure::of_files(unread));
-    added.baseline_file = baseline.as_ref().map(|it| it.path.clone());
-    added.add_files(args)?;
+    let owned = baseline.iter().map(|it| &it.path);
+    added.owned = iter::once(&config_path).chain(owned).cloned().collect();
+    added.add_files(args, baseline.is_some())?;
     let text = Config {
         baseline: baseline.is_some(),
         denies_comments,
@@ -621,15 +638,7 @@ fn summarize(plan: &Plan, args: &InitArgs, styles: &Stylesheet) {
         ));
     }
     let (top, _) = workflow::repository(&plan.root);
-    let from_top = |file: &Path, end: &str| Some(path_text(file.strip_prefix(&top).ok()?) + end);
-    let owned = [
-        from_top(&plan.root.join(plan.file), ""),
-        (plan.baseline_file.as_ref()).and_then(|file| from_top(file, "")),
-        (plan.script.as_ref()).and_then(|_| from_top(&plan.root.join(".claude"), "/")),
-        (plan.workflow.as_ref()).and_then(|file| from_top(file.parent()?, "/")),
-    ];
-    let owned: Vec<&str> = owned.iter().flatten().map(String::as_str).collect();
-    lines.push(codeowners_line(&top, &owned));
+    lines.extend(codeowners_line(&top, &plan.owned));
     let notes = lines.iter().map(|line| styles.code_spans(line)).collect();
     let recorded = plan.baseline.as_ref().map_or_else(Vec::new, |baseline| {
         recorded_lines(baseline, plan.denies_comments, &verbs, styles)
@@ -1480,7 +1489,7 @@ fn skill_destination(root: &Path, agent: SkillAgent, force: bool) -> Result<Path
 
 /// The agents' instruction files of the project that take the heki section, with their text:
 /// `AGENTS.md` and `CLAUDE.md`, without a `CLAUDE.md` that imports `AGENTS.md` (an `@AGENTS.md`
-/// line) or is a link to it, whose agent reads the section there.
+/// line), whose agent reads the section there.
 fn instruction_files(root: &Path) -> Result<Vec<(&'static str, String)>> {
     let mut files = Vec::new();
     for name in [AGENTS_MD, CLAUDE_MD] {
@@ -1489,11 +1498,8 @@ fn instruction_files(root: &Path) -> Result<Vec<(&'static str, String)>> {
             files.push((name, read_text(&path)?));
         }
     }
-    let place = |name: &str| canonical(&root.join(name)).ok();
     files.retain(|(name, text)| {
-        *name != CLAUDE_MD
-            || place(name) != place(AGENTS_MD)
-                && !text.lines().any(|line| line.trim() == "@AGENTS.md")
+        *name != CLAUDE_MD || !text.lines().any(|line| line.trim() == "@AGENTS.md")
     });
     Ok(files)
 }
@@ -1691,35 +1697,28 @@ fn advice_lines(
     lines
 }
 
-/// The line on giving the heki files `owned` (relative to the top of the repository) an owner: the
-/// code owners file there when it has one and does not name them yet.
-fn codeowners_line(top: &Path, owned: &[&str]) -> String {
-    let them = if owned.len() == 1 { "it" } else { "them" };
-    let and = |names: &[&str]| match names.split_last() {
-        Some((last, first)) if !first.is_empty() => format!("{} and {last}", first.join(", ")),
-        _ => names.concat(),
+/// The hint which of the files `owned` should have an owner: those no line of the code owners file
+/// at `top` gives one by their path or by a folder they are in. A pattern may cover one it names.
+fn codeowners_line(top: &Path, owned: &[PathBuf]) -> Option<String> {
+    let mut places = CODEOWNERS.iter().map(|name| top.join(name));
+    let path = places
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| top.join(CODEOWNERS[0]));
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    // The last line on a file decides, also one that names no owner.
+    let has_owner = |file: &&Path| {
+        let mut lines = text.lines().rev().map(str::split_whitespace);
+        let owner = lines.find_map(|mut words| {
+            let is_on_it = file.starts_with(words.next()?.trim_start_matches('/'));
+            is_on_it.then(|| words.next().is_some_and(|owner| !owner.starts_with('#')))
+        });
+        owner == Some(true)
     };
-    let reason = format!("so that a maintainer reviews every change to {them}");
-    let Some(path) = CODEOWNERS.iter().map(|n| top.join(n)).find(|p| p.is_file()) else {
-        return format!(
-            "Give {} an owner in CODEOWNERS (.github/CODEOWNERS), {reason}.",
-            and(owned)
-        );
-    };
-    let named = std::fs::read_to_string(&path).unwrap_or_default();
-    // A line that names an owner for the file, or for a folder it is in.
-    let covers = |file: &str, line: &str| {
-        let mut words = line.split_whitespace();
-        let pattern = words.next().unwrap_or_default().trim_matches('/');
-        let rest = file.strip_prefix(pattern);
-        let holds = rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-        words.next().is_some() && (holds || pattern.strip_prefix(file) == Some("heki.yml"))
-    };
-    let missing: Vec<&str> = (owned.iter().copied())
-        .filter(|file| !named.lines().any(|line| covers(file, line)))
+    let files = owned.iter().filter_map(|file| file.strip_prefix(top).ok());
+    let files: Vec<String> = files
+        .filter(|file| !has_owner(file))
+        .map(path_text)
         .collect();
-    if missing.is_empty() {
-        return format!("{} gives {} an owner.", shown_text(&path), and(owned));
-    }
-    format!("Add {} to {}, {reason}.", and(&missing), shown_text(&path))
+    let place = shown_text(&path);
+    (!files.is_empty()).then(|| format!("Files that should have an owner in {place}, so that a maintainer reviews every change: {}", files.join(", ")))
 }

@@ -36,15 +36,18 @@ pub(super) fn add(plan: &mut Plan, force: bool) -> Result<()> {
     let script = include_str!("../../templates/heki-stop.sh")
         .replace("{version}", env!("CARGO_PKG_VERSION"))
         .replace("{arguments}", &arguments);
-    let path = plan.root.join(SCRIPT_FILE);
-    plan.script = Some(path.clone());
-    plan.add_file(path, script, force)?;
-    let path = plan.root.join(SETTINGS_FILE);
+    let root = plan.root.clone();
+    let (script_path, path) = (
+        plan.place(&root, SCRIPT_FILE)?,
+        plan.place(&root, SETTINGS_FILE)?,
+    );
+    plan.script = Some(script_path.clone());
+    plan.add_file(script_path, script, force)?;
     if !path.exists() {
         return plan.add_file(path, SETTINGS.to_owned(), force);
     }
     let old = read_text(&path)?;
-    match with_entry(&old) {
+    match with_entry(&old, &root) {
         Ok(None) => plan.kept.push((path, "registers the Stop hook already")),
         Ok(Some(new)) => plan.texts.push(TextFile {
             path,
@@ -95,22 +98,24 @@ fn entry(level: usize) -> Vec<&'static str> {
     lines[level..lines.len() - level].to_vec()
 }
 
-/// Whether a word of the shell command `command` is the script of the project Claude Code is
-/// started in, and not the one of another folder.
-fn names_script(command: &str) -> bool {
+/// Whether a word of the shell command `command` is the script of the project at `root`, where
+/// Claude Code is started, and not the one of another folder.
+fn names_script(command: &str, root: &Path) -> bool {
+    let own = ["", ".", "$CLAUDE_PROJECT_DIR", "${CLAUDE_PROJECT_DIR}"].map(Path::new);
+    // Paths are compared by their parts, among which a `.` or a second slash is none.
+    let is_script = |word| {
+        let mut folders = own.iter().chain([&root]);
+        folders.any(|folder| folder.join(SCRIPT_FILE) == Path::new(word))
+    };
     let bare = command.replace(['"', '\''], "");
-    let mut words = bare.split(|c: char| c.is_whitespace() || ";&|()".contains(c));
-    words.any(|word| {
-        let folder = word.strip_suffix(SCRIPT_FILE);
-        let own = ["", "./", "$CLAUDE_PROJECT_DIR/", "${CLAUDE_PROJECT_DIR}/"];
-        folder.is_some_and(|folder| own.contains(&folder))
-    })
+    bare.split(|c: char| c.is_whitespace() || ";&|()".contains(c))
+        .any(is_script)
 }
 
 /// The settings `text` with the entry at the end of the innermost of `hooks.Stop`, `hooks` and
 /// the file that is there, `None` when it holds the entry. The entry goes into the text, with the
 /// indentation of the file: the rest stays as people laid it out.
-fn with_entry(text: &str) -> serde_json::Result<Option<String>> {
+fn with_entry(text: &str, root: &Path) -> serde_json::Result<Option<String>> {
     let (mut around, mut level) = (text.trim(), 1);
     for key in ["hooks", "Stop"] {
         let members: BTreeMap<String, &RawValue> = serde_json::from_str(around)?;
@@ -119,11 +124,12 @@ fn with_entry(text: &str) -> serde_json::Result<Option<String>> {
     }
     if level == 3 {
         let groups: Vec<Value> = serde_json::from_str(around)?;
-        let mut hooks = groups
+        let hooks = groups
             .iter()
             .filter_map(|it| it["hooks"].as_array())
             .flatten();
-        if hooks.any(|hook| hook["command"].as_str().is_some_and(names_script)) {
+        let mut commands = hooks.filter_map(|hook| hook["command"].as_str());
+        if commands.any(|command| names_script(command, root)) {
             return Ok(None);
         }
     }

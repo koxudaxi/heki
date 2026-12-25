@@ -80,7 +80,7 @@ handler.py:4:5: EFF101 [error] `handler` runs the waiting call `time.sleep` on t
 No wall is enabled: the imports of sample-service show no package that only the top of the project uses, none that the rest builds on, no private modules that stay inside their packages, and no test package the program leaves alone. Declare the walls you intend: https://heki.koxudaxi.dev/adoption/#a-layered-application
 heki recommend found 1 fine-grained contract candidate(s): run `heki recommend --all` to inspect them.
 heki recommend found 1 exact type suggestion group(s): `heki recommend --focus types --diff | git apply` adds the annotations (heki init changes no Python file).
-Give heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to them.
+Files that should have an owner in .github/CODEOWNERS, so that a maintainer reviews every change: heki.toml, heki-baseline.toml
 
 Next: `heki check`, and `heki recommend` for what else fits the project.
 ```
@@ -176,11 +176,9 @@ version of the skill, the workflow or the hook script) stops it with exit code 2
 `--force` is given. `--dry-run` prints the text files, the baseline included, as diffs and writes nothing, so `git apply` of its output
 does what the run would do, apart from the skill. In a project it sets up new, `heki check` passes
 afterwards. A project that had a configuration keeps it and the reports it had.
-No file is written through a link that leads out of the project or to nothing, nor through one that
-makes it the same file as another the run writes or keeps. The workflow is written through no link at
-all, since Git records no file behind one. The run then stops with exit code 2 before it writes
-anything, also with `--force`, and names the link and where it leads. A `CLAUDE.md` that is a link to
-`AGENTS.md` is fine: the section is written once.
+The workflow, the hook script and `.claude/settings.json` are written through no link, since Git
+records no file behind one. A link at one of them, or at a folder on the way to it, stops the run with
+exit code 2 before it writes anything, also with `--force`.
 
 `--agent`, `--ci` and `--hook` also add their files to a project that has a heki configuration. It
 stays as it is, with its baseline, and nothing is analyzed: `heki init --ci github` in such a

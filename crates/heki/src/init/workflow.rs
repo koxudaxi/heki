@@ -17,7 +17,7 @@ pub(super) fn repository(root: &Path) -> (PathBuf, String) {
 }
 
 /// Adds the workflow to `plan`, with a check of the whole project when that has a baseline.
-pub(super) fn add(plan: &mut Plan, force: bool) -> Result<()> {
+pub(super) fn add(plan: &mut Plan, has_baseline: bool, force: bool) -> Result<()> {
     let (top, folder) = repository(&plan.root);
     let with = "        with:\n";
     let input = if folder.is_empty() {
@@ -28,7 +28,7 @@ pub(super) fn add(plan: &mut Plan, force: bool) -> Result<()> {
         format!("{with}          working-directory: {folder}\n")
     };
     let uses = concat!("      - uses: koxudaxi/heki@v", env!("CARGO_PKG_VERSION"));
-    let steps = if plan.baseline_file.is_some() {
+    let steps = if has_baseline {
         let with = if input.is_empty() { with } else { &input };
         format!(
             "{uses}   # what the pull request adds\n{input}{uses}   # the whole project, with its baseline\n{with}          since: none\n"
@@ -37,7 +37,6 @@ pub(super) fn add(plan: &mut Plan, force: bool) -> Result<()> {
         format!("{uses}\n{input}")
     };
     let text = include_str!("../../templates/heki.yml").to_owned() + &steps;
-    let path = top.join(FILE);
-    plan.workflow = Some(path.clone());
+    let path = plan.place(&top, FILE)?;
     plan.add_file(path, text, force)
 }

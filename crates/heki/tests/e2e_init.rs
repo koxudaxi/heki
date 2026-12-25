@@ -190,7 +190,7 @@ fn yes_writes_the_configuration_and_a_baseline_of_the_reports_now() {
     assert_eq!(
         stderr,
         format!(
-            "Created heki.toml\nCreated heki-baseline.toml (1 entries, 1 diagnostic(s))\n\n{RECORDED_BLOCKING}\nGive heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to them.\n{NEXT}"
+            "Created heki.toml\nCreated heki-baseline.toml (1 entries, 1 diagnostic(s))\n\n{RECORDED_BLOCKING}\nFiles that should have an owner in .github/CODEOWNERS, so that a maintainer reviews every change: heki.toml, heki-baseline.toml\n{NEXT}"
         )
     );
     // The baseline is the one `heki check --update-baseline` writes, and the reports it records
@@ -464,7 +464,7 @@ fn a_dry_run_writes_nothing() {
     assert_eq!(
         stderr,
         format!(
-            "Would create heki.toml\nWould create heki-baseline.toml (1 entries, 1 diagnostic(s))\nWould update AGENTS.md\nWould install the heki Agent Skill (experimental) at .agents/skills/heki\n\n{}\nAdd heki.toml and heki-baseline.toml to .github/CODEOWNERS, so that a maintainer reviews every change to them.\n{NEXT}",
+            "Would create heki.toml\nWould create heki-baseline.toml (1 entries, 1 diagnostic(s))\nWould update AGENTS.md\nWould install the heki Agent Skill (experimental) at .agents/skills/heki\n\n{}\nFiles that should have an owner in .github/CODEOWNERS, so that a maintainer reviews every change: heki.toml, heki-baseline.toml\n{NEXT}",
             RECORDED_BLOCKING
                 .replace("records", "would record")
                 .replace("no longer shows", "would no longer show")
@@ -1466,7 +1466,7 @@ fn a_baseline_there_is_replaced_only_with_force() {
     assert_eq!(
         stderr,
         format!(
-            "Created heki.toml\nUpdated heki-baseline.toml (1 entries, 1 diagnostic(s))\n\n{RECORDED_BLOCKING}\n.github/CODEOWNERS gives heki.toml and heki-baseline.toml an owner.\n{NEXT}"
+            "Created heki.toml\nUpdated heki-baseline.toml (1 entries, 1 diagnostic(s))\n\n{RECORDED_BLOCKING}{NEXT}"
         )
     );
     assert_eq!(p.heki(&["check"]).0, 0);
