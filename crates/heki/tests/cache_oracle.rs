@@ -912,6 +912,42 @@ fn a_file_replaced_by_a_link_is_no_longer_the_module_it_was() {
     );
 }
 
+/// Modules that links replace together are gone in one step: what reads the whole index is judged
+/// once, however many there are.
+#[cfg(unix)]
+#[test]
+fn modules_replaced_by_links_together_are_judged_once() {
+    let store = |n: usize| format!("class Store{n}:\n    def save(self) -> None:\n        pass\n");
+    let user = |n: usize| {
+        format!(
+            "from pkg.store{n} import Store{n}\n\n\ndef save{n}(store: Store{n}) -> None:\n    store.save()\n"
+        )
+    };
+    let p = Project::new("cache_oracle_links_together");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"saves\"\ntargets = [\"**.save\"]\nallowed-callers = [\"owner\"]\n",
+    )
+    .write("pkg/__init__.py", "");
+    for n in 0..10 {
+        p.write(&format!("pkg/store{n}.py"), &store(n))
+            .write(&format!("pkg/user{n}.py"), &user(n))
+            .write(&format!(".shared/store{n}.py"), &store(n));
+    }
+    let cache = p.dir.join(".heki_cache");
+    let ((_, out, _), way) = p.heki_incrementally(&cache, &["check", "--heuristic"]);
+    assert!(way.starts_with("cold"), "{way}");
+    assert_eq!(out.matches("MUT204").count(), 10, "{out}");
+    for n in 0..10 {
+        let path = p.dir.join(format!("pkg/store{n}.py"));
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(format!("../.shared/store{n}.py"), &path).unwrap();
+    }
+    let ((_, out, _), way) = p.heki_incrementally(&cache, &["check", "--heuristic"]);
+    assert!(way.ends_with(", 1 judgment over the whole index)"), "{way}");
+    assert_eq!(out.matches("MUT204").count(), 0, "{out}");
+}
+
 /// A link to a file of the project is that file: when another file with the same text becomes the
 /// link, and when an edit goes through it, the callers of the file are judged by its text.
 #[cfg(unix)]
