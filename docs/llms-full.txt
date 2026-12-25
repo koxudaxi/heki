@@ -6277,6 +6277,13 @@ def cancel(appointment: Appointment) -> None:
     appointment.status = "cancelled"
 ```
 
+The entry allows what the tests and the helpers of the test modules do themselves. It allows
+nothing to the rest of the project: a function outside the test modules is judged as if the
+allowed tests did not call it. One that only tests call is reported as it is without them, and
+one that a handler calls too is reported for the handler. Code written for the tests outside the
+test modules, such as a helper in `clinic/testing.py` that sets a status, is an entry of its own:
+`allowed-writers = ["clinic.domain.schedule.Schedule", "clinic.testing", "<tests>"]`.
+
 A module pattern such as `"tests.*"` names a top-level `tests` package only, not
 `clinic/tests/`, a `test_*.py` beside the code, or a `conftest.py` at the root. `<tests>` is an
 entry of any list of functions, `forbidden-*` and the `exclude` of a
@@ -6374,7 +6381,9 @@ These need no announcement:
   (not the objects reached through its attributes) and objects the function constructs or
   copies.
 - writes to objects the function gets from a call.
-- a function whose every caller announces the change after calling it.
+- a function whose every caller announces the change after calling it. A test announces nothing
+  for a function outside the test modules: one that only tests call must announce the change
+  itself.
 
 These are not seen:
 
@@ -6429,6 +6438,9 @@ takes the function from the project calls that lead to the access. `invalidation
   project code calls, or only its own recursion, is judged itself.
 - A function is allowed when every path of project calls into it starts in an allowed function or
   in a class's own initialization. It needs no entry of its own.
+- The call of a test the contract allows counts for code of the test modules only: a function
+  outside them, a private helper too, is judged by its other callers, or itself without any
+  ([Tests and walls](https://heki.koxudaxi.dev/contracts/ownership/#tests-and-walls)).
 - Any other function outside the allowed code is reported, at the access in its body or at its
   call of the private helper.
 - A function an allowed list names is allowed whoever calls it, a private one too. With
