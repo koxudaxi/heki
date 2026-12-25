@@ -726,9 +726,11 @@ of two thousand asked at once (made to pass the budget the walks share), three h
 each importing every other, a package importing two thousand submodules, two thousand reads of
 a lazy name bound on two branches, each after a branch, and five hundred lazy names each bound
 on two branches and read after five hundred branches (made to pass the budget the walks to the
-bindings share), an edit of one of a thousand modules that import one module under
-`import-boundaries` contracts, checked from a kept analysis, for `heki baseline upgrade`, thousands of entries of an older baseline each
-taking the key of the one report of its function, for the declarations, forty layers of
+bindings share), for `heki check` from the analysis the run before an edit kept, an edit of one of
+a thousand modules that import one module under `import-boundaries` contracts, an edit of an
+eighth of a thousand modules that define classes and subclasses, and an edit of one module of
+those with every rule selected, for `heki baseline upgrade`, thousands of entries of an older
+baseline each taking the key of the one report of its function, for the declarations, forty layers of
 dependency groups each including both groups of the next layer, thousands of `str` enums beside as
 many functions adding two strings, and thousands of protocols beside as many classes, one of which
 implements one of them.
