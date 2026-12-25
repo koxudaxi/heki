@@ -135,7 +135,6 @@ def test_any_other_file_is_code(
         pytest.param(["CHANGELOG.md"], "scripts", id="changelog alone"),
         pytest.param(
             [
-                "CHANGELOG.md",
                 "scripts/agent_eval/cli.py",
                 "scripts/agent_eval/agents.toml",
                 "scripts/tests/test_agent_eval_tasks.py",
@@ -144,6 +143,7 @@ def test_any_other_file_is_code(
             "scripts",
             id="scripts no build or check reads",
         ),
+        pytest.param(["CHANGELOG.md", "scripts/release_check.py"], "docs", id="changelog and a script"),
         pytest.param(["scripts/agent_eval/cli.py", "docs/development.md"], "docs", id="scripts and docs"),
         pytest.param(["scripts/agent_eval/cli.py", "docs/schemas/check.json"], "code", id="scripts and a schema"),
         pytest.param(["scripts/agent_eval/cli.py", "scripts/check_memory.py"], "code", id="a script a gate runs"),
@@ -500,7 +500,7 @@ def test_only_the_release_scripts_job_reads_a_file_of_the_scripts_class(
     scripts = class_patterns(workflow, "SCRIPTS")
     pages = class_patterns(workflow, "DOCS")
     files = tracked_files()
-    listed = [path for path in files if is_in(path, scripts) and path != "CHANGELOG.md"]
+    listed = [path for path in files if is_in(path, scripts)]
     for pattern in scripts:
         assert any(pattern.fullmatch(path) for path in files), pattern.pattern
     # A package or directory by its name, a module by its stem: an import names no path.
@@ -523,7 +523,10 @@ def test_only_the_release_scripts_job_reads_a_file_of_the_scripts_class(
             text = (ROOT / path).read_text(encoding="utf-8")
         except (UnicodeDecodeError, IsADirectoryError):
             continue
-        if found := {name for name in names if re.search(rf"(?<!\w){name}(?!\w)", text)}:
+        # The plain search first: the expression over every file for every name takes seconds.
+        if found := {
+            name for name in names if name in text and re.search(rf"(?<!\w){name}(?!\w)", text)
+        }:
             named[path] = found
     assert named == {
         # The class and the job that runs the tests (`readers` below).

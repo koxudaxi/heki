@@ -35,10 +35,11 @@ jobs:
   changes:
     name: changed files
     # Which jobs a pull request needs, by the files it changes (`class`):
-    # - `scripts`: files no job below reads but the release scripts' tests (`SCRIPTS`): scripts no
-    #   build, test, or gate of heki uses, their tests, and CHANGELOG.md. The docs workflow builds
-    #   the changelog page and checks the text of every file on every pull request.
-    #   `test_ci_workflow.py` checks that nothing else names one of the scripts.
+    # - `scripts`: files only the release scripts' tests read (`SCRIPTS`): scripts no build, test,
+    #   or gate of heki uses, and their tests. `test_ci_workflow.py` checks that nothing else names
+    #   one of the scripts. CHANGELOG.md alone is of this class too, and with one of them it is
+    #   documentation, whose tests read the section of the release. The docs workflow builds the
+    #   changelog page and checks the text of every file on every pull request.
     # - `docs`: documentation alone (`DOCS`, CHANGELOG.md included). Only the docs workflow
     #   (`build_docs.py --check`, `build_llms_txt.py --check`, the site), the release scripts'
     #   tests (the version pins of the pages), and the tests of the `docs-tests` job read these
@@ -75,7 +76,6 @@ jobs:
             \.github/pull_request_template\.md
             \.github/ISSUE_TEMPLATE/.*
           SCRIPTS: |-
-            CHANGELOG\.md
             scripts/agent_eval/.*
             scripts/bench_check\.py
             scripts/prepare_release_draft_analysis\.py
@@ -97,7 +97,7 @@ jobs:
             echo "$files"
             if [ -z "$files" ]; then
               :
-            elif ! grep -qvxE -f <(printf '%s\n' "$SCRIPTS") <<< "$files"; then
+            elif [ "$files" = CHANGELOG.md ] || ! grep -qvxE -f <(printf '%s\n' "$SCRIPTS") <<< "$files"; then
               class=scripts
             elif ! grep -qvxE -f <(printf '%s\n' "$DOCS" "$SCRIPTS") <<< "$files" && ! grep -q '^docs/schemas/' <<< "$files"; then
               class=docs
