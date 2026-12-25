@@ -80,6 +80,15 @@ def silent_fault(record: dict[str, Any]) -> bool:
 
 
 def report(records: Sequence[dict[str, Any]], tasks: Sequence[Task]) -> str:
+    """The two conditions side by side, for each agent of its own."""
+    names = sorted({record["agent"] for record in records})
+    return "\n\n".join(
+        f"## {name}\n\n" + _of_one_agent([r for r in records if r["agent"] == name], tasks)
+        for name in names
+    )
+
+
+def _of_one_agent(records: Sequence[dict[str, Any]], tasks: Sequence[Task]) -> str:
     broken = [r["run"] for r in records if not r["finished"] and not r["out_of_time"]]
     whole = [record for record in records if record["run"] not in broken]
     groups = {

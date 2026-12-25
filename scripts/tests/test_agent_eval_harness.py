@@ -302,7 +302,13 @@ def test_scripted_agents_are_graded(small: tuple[Harness, tasks.Task]) -> None:
     again = {r["run"]: r["grade"] for r in harness.grade_all([task], jobs=4)}
     assert again == {name: record["grade"] for name, record in done.items()}
     text = comparison.report(list(done.values()), [task])
-    assert "| small | 2/4 | 1/4 | 1/4 | 2/4 |" in text
+    assert [line for line in text.splitlines() if line.startswith("## ")] == [
+        "## listens",
+        "## nothing",
+        "## right",
+        "## wrong",
+    ]
+    assert "| small | 1/1 | 0/1 | 0/1 | 1/1 |" in text
 
 
 def test_a_run_that_cannot_be_graded_does_not_end_the_others(
@@ -338,6 +344,16 @@ def test_no_model_is_reached_without_a_word(
         main(command)
     with pytest.raises(SystemExit, match="needs ANTHROPIC_API_KEY"):
         main([*command, "--allow-model-calls"])
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "none")
+    with pytest.raises(SystemExit, match="needs --model"):
+        main([*command, "--allow-model-calls"])
+
+
+def test_each_model_has_results_of_its_own() -> None:
+    agent = agents()["claude-code"].with_model("maker/large")
+    assert agent.command[agent.command.index("--model") + 1] == "maker/large"
+    [run] = schedule(tasks.load(["bin-swap"]), "A", [agent], 1)
+    assert run.id == "bin-swap-A-claude-code-maker-large-1"
 
 
 def test_the_command_starts_from_the_folder() -> None:

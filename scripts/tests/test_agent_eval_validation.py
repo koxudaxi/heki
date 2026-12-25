@@ -91,7 +91,8 @@ def test_a_report_of_a_folder(tmp_path: Path, capsys: pytest.CaptureFixture[str]
     assert "no graded runs" in capsys.readouterr().err
     for name in ("bin-swap", "best-offers"):
         for condition, agent in (("A", "wrong"), ("B", "right")):
-            run = record(agent, condition) | {"task": name, "run": f"{name}-{condition}"}
+            names = {"task": name, "run": f"{name}-{condition}", "agent": "one"}
+            run = record(agent, condition) | names
             folder = tmp_path / "results/runs" / run["run"]
             folder.mkdir(parents=True)
             (folder / "run.json").write_text(json.dumps(run))
@@ -101,7 +102,7 @@ def test_a_report_of_a_folder(tmp_path: Path, capsys: pytest.CaptureFixture[str]
     (tmp_path / "results/runs/later/run.json").write_text(json.dumps(ungraded))
     assert main(command) == 0
     text = capsys.readouterr().out
-    assert text.startswith("4 runs, 0 left out")
+    assert text.startswith("## one\n\n4 runs, 0 left out")
     assert "| working code with a fault | all tasks with a trap | 2/2 | 0/2 | +100%" in text
     assert "| bin-swap | 1/1 | 0/1 | 0/1 | 1/1 |" in text
     assert "| tokens without cache reads | 7 | 7 | 1.00 (1.00 to 1.00) |" in text

@@ -19,7 +19,7 @@ import traceback
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +55,11 @@ class Agent:
     hosts: tuple[str, ...] = ()
     environment: tuple[str, ...] = ()
     visible: dict[str, str] = field(default_factory=dict)
+
+    def with_model(self, model: str) -> Agent:
+        """The agent with this model, which has a name and so results of its own."""
+        command = tuple(model if word == "{model}" else word for word in self.command)
+        return replace(self, name=f"{self.name}-{model.replace('/', '-')}", command=command)
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,7 +195,6 @@ class Harness:
     templates: Path
     results: Path
     limits: Limits
-    model: str = ""
 
     def run_all(self, runs: Iterable[Run], jobs: int = 1) -> Iterator[dict[str, Any]]:
         """Do the runs that have no grade yet, and give the record of each as it ends."""
@@ -247,8 +251,7 @@ class Harness:
         """Start the agent and tell what it took."""
         agent = run.agent
         log = record / "events.jsonl"
-        words = {"{prompt}": run.task.prompt, "{model}": self.model}
-        command = [words.get(argument, argument) for argument in agent.command]
+        command = [run.task.prompt if word == "{prompt}" else word for word in agent.command]
         with ExitStack() as stack:
             folder = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="agent-")))
             mounts = {"script": _script(folder, run.task)} if agent.script else {}

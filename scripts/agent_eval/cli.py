@@ -115,9 +115,11 @@ def _validate(options: argparse.Namespace) -> int:
 
 def _run(options: argparse.Namespace) -> int:
     agent = agents(options.agents)[options.agent] if options.agents else agents()[options.agent]
+    if options.model:
+        agent = agent.with_model(options.model)
     _allow(agent, options.allow_model_calls)
     limits = Limits(seconds=options.seconds, memory_mb=options.memory_mb)
-    harness = _harness(options, limits, options.model)
+    harness = _harness(options, limits)
     conditions = options.condition or overlay.CONDITIONS
     runs = schedule(tasks.load(options.task), conditions, [agent], options.repeats)
     return _tell(harness.run_all(runs, options.jobs))
@@ -150,6 +152,8 @@ def _allow(agent: Agent, allowed: bool) -> None:
     missing = [name for name in agent.environment if name not in os.environ]
     if missing:
         raise SystemExit(f"`{agent.name}` needs {', '.join(missing)}")
+    if "{model}" in agent.command:
+        raise SystemExit(f"`{agent.name}` needs --model")
 
 
 def _report(options: argparse.Namespace) -> int:
@@ -167,9 +171,9 @@ def _power(options: argparse.Namespace) -> int:
     return 0
 
 
-def _harness(options: argparse.Namespace, limits: Limits, model: str = "") -> Harness:
+def _harness(options: argparse.Namespace, limits: Limits) -> Harness:
     state = options.state.resolve()
     if not (state / "templates/B").exists():
         raise SystemExit(f"nothing is prepared in {state}: run `prepare` first")
     results = (options.results or state / "results" / options.name).resolve()
-    return Harness(load_sandbox(state), state / "templates", results, limits, model)
+    return Harness(load_sandbox(state), state / "templates", results, limits)
