@@ -30,9 +30,10 @@ use heki_semantic::SemanticModel;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use thiserror::Error;
 
+pub mod check_reads;
 mod checks;
 mod facts;
 mod file_reports;
@@ -1756,6 +1757,8 @@ pub struct Indexed {
 pub struct KeptState {
     /// The judgments the checks of this index share, kept past them.
     pub shared: crate::ProjectShared,
+    /// What the check of each file read of the declarations, once the checks were made.
+    pub reads: OnceLock<check_reads::CheckReads>,
     /// Pass 1 of the declarations where it is not the projection of the completed ones
     /// ([`ProjectDeclarations::take_pass1`]).
     pub pass1: Vec<(String, Arc<heki_effect::resolver::ModuleDecls>)>,
@@ -1826,6 +1829,7 @@ impl Indexed {
             allowance_uses: built.allowance_uses.map(AllowanceUses::attributed),
             kept: Some(KeptState {
                 shared: crate::ProjectShared::default(),
+                reads: OnceLock::new(),
                 pass1,
                 derived,
             }),
@@ -1911,20 +1915,6 @@ impl Indexed {
             &self.rules_run(),
             hidden,
         );
-    }
-
-    /// Every report of the selected rules in `units`, before inline suppressions and the
-    /// heuristic reports the selection withholds.
-    pub(crate) fn reports(
-        &self,
-        units: &[ModuleUnit<'_>],
-        open_premises: bool,
-    ) -> Result<Vec<Diagnostic>, RuleConfigError> {
-        let env = &self.project.env;
-        let uses = self.allowance_uses.as_ref();
-        let shared = self.kept.as_ref().map(|kept| &kept.shared);
-        let run = (&env.cfg, &self.selection);
-        self.reports_with(run, &self.index, (uses, shared), units, open_premises)
     }
 }
 

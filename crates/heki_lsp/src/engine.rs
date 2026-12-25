@@ -1712,12 +1712,10 @@ impl Workspace {
 }
 
 mod affected;
-mod check_reads;
 mod reload;
 mod round;
 
-pub use check_reads::KeptReads;
-use check_reads::{CheckReads, KeySet};
+use heki_rules::project::check_reads::{CheckReads, KeptReads, KeySet};
 
 // The `panels` project of the end-to-end tests, which `lsp_oracle`'s `registrations` group
 // edits through the server.

@@ -4654,6 +4654,7 @@ pub struct UnreadModule {
 }
 
 /// One module handed to the analyzer. The IR is borrowed only during summarization.
+#[derive(Clone)]
 pub struct ModuleInput<'a> {
     pub path: PathBuf,
     /// Project-relative POSIX path (`per-file-ignores`, test-path relaxation, the directory a
@@ -5028,11 +5029,10 @@ pub struct OptInFacts {
 /// The local summaries of every module of a project with `contracts`, recording what each read
 /// of the project declarations (`FileSummary::decl_reads`), for an index that incremental
 /// updates keep current, and both passes of the declarations they were made against, which
-/// [`ProjectIndex::redeclare`] keeps current: pass 1 is what an edit of an
-/// unchanged module computes again. The summaries come in the order of `modules`, then one per
-/// `unread` module. `input` gives the analysis input of a module. Each module is dropped as soon
-/// as its summary is made, and [`ProjectIndex::build_with`] propagates the summaries without
-/// any IR.
+/// [`ProjectIndex::redeclare`] keeps current: pass 1 is what an edit of an unchanged module
+/// computes again. The summaries come in the order of `modules`, then one per `unread` module.
+/// `input` gives the analysis input of a module. Each module is dropped as soon as its summary is
+/// made, and [`ProjectIndex::build_with`] propagates the summaries without any IR.
 pub fn summarize_project_with_reads<M: Send>(
     modules: Vec<M>,
     input: impl Fn(&M) -> ModuleInput<'_> + Sync,

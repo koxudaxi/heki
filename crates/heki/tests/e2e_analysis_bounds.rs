@@ -20707,20 +20707,25 @@ fn modules_behind_import_boundaries(n: usize) -> Project {
     p
 }
 
-/// The reports of `heki check` after `edit`, and the steps of its walks: the run takes the
-/// analysis the run before the edit kept, and checks `files` by themselves. Those are all of the
-/// project when a fact changed, since the run before recorded no reads of its checks.
-fn after_an_edit_counted(
-    p: &Project,
-    files: usize,
-    edit: impl Fn(&Project),
-) -> (Vec<Value>, StepsByOwner) {
+/// What `heki check` does after an edit of a project ([`checked_after`]).
+struct AfterEdit {
+    reports: Vec<Value>,
+    /// How many files it checks.
+    checked: usize,
+    /// The steps of its walks.
+    steps: StepsByOwner,
+    /// The steps of the walks of the run before the edit.
+    steps_before: StepsByOwner,
+}
+
+/// `heki check` after `edit`. The run before the edit checks every file by itself and keeps its
+/// analysis with what each check read; the run after it takes that, and checks by themselves the
+/// files the edit reaches.
+fn checked_after(p: &Project, edit: impl Fn(&Project)) -> AfterEdit {
     let cache = p.dir.join("cache");
-    let (steps, no_steps) = (
-        p.dir.join(".walk-steps.json"),
-        p.dir.join(".steps-before.json"),
-    );
-    let checked = |steps: &Path| {
+    let path = p.dir.join(".walk-steps.json");
+    let steps = path.as_path();
+    let run = || {
         let args = ["check", "--output-format", "json", "--walk-steps"];
         let (code, out, err) = common::output(
             common::heki_command()
@@ -20732,29 +20737,47 @@ fn after_an_edit_counted(
                 .env("HEKI_CACHE_TRACE", "1"),
         );
         assert!(code == 0 || code == 1, "exit {code}: {out}{err}");
-        (serde_json::from_str(&out).unwrap(), err)
+        (serde_json::from_str(&out).unwrap(), err, walk_steps(steps))
     };
-    let (_, way) = checked(&no_steps);
+    let (_, way, steps_before) = run();
     assert!(way.starts_with("heki cache: cold ("), "{way}");
     edit(p);
-    let (reports, way) = checked(&steps);
-    let again = format!("heki cache: warm ({files} files ");
-    assert!(way.replace(',', "").starts_with(&again), "{way}");
-    (reports, walk_steps(&steps))
+    let (reports, way, steps) = run();
+    let files = (way.strip_prefix("heki cache: warm (")).and_then(|way| way.split_once(" file"));
+    let (files, _) = files.unwrap_or_else(|| panic!("{way}"));
+    AfterEdit {
+        reports,
+        checked: files.replace(',', "").parse().unwrap(),
+        steps,
+        steps_before,
+    }
 }
 
-/// [`after_an_edit_counted`] of an edit that gives `app.m1` an import the contracts forbid.
+/// The reports of [`checked_after`], and the steps of both runs together.
+fn both_runs_counted(p: &Project, edit: impl Fn(&Project)) -> (Vec<Value>, StepsByOwner) {
+    let after = checked_after(p, edit);
+    let mut taken = after.steps_before;
+    for (key, steps) in after.steps {
+        let both = taken.entry(key).or_default();
+        both.taken += steps.taken;
+        both.budgets += steps.budgets;
+        both.limits += steps.limits;
+        both.spent |= steps.spent;
+    }
+    (after.reports, taken)
+}
+
+/// [`both_runs_counted`] of an edit that gives `app.m1` an import the contracts forbid.
 fn after_a_forbidden_import_counted(p: &Project) -> (Vec<Value>, StepsByOwner) {
-    let files = std::fs::read_dir(p.dir.join("app")).unwrap().count();
-    after_an_edit_counted(p, files, |p| {
+    both_runs_counted(p, |p| {
         let dumps = "import json\n\n\ndef dumped() -> str:\n    return json.dumps(1)\n";
         p.write("app/m1.py", dumps);
     })
 }
 
 /// What the import graph and the walks of the contracts take from the whole project is made once
-/// per state of it: the run after an edit, which checks every file by itself, reads each file and
-/// walks from each importer a number of times, not once per file checked.
+/// per state of it: a run that checks every file by itself reads each file and walks from each
+/// importer a number of times, not once per file checked.
 #[test]
 fn checks_of_single_files_share_the_import_graph_and_its_walks() {
     let diags = past_budgets(
@@ -20794,15 +20817,17 @@ fn checks_of_single_files_walk_no_contract_that_holds_again() {
 #[test]
 fn files_that_only_moved_leave_the_walks_of_the_contracts_standing() {
     let (p, moved) = (modules_behind_import_boundaries(256), 16);
-    let (diags, steps) = after_an_edit_counted(&p, moved, |p| {
+    let after = checked_after(&p, |p| {
         for i in 0..moved {
             let path = format!("app/m{i}.py");
             let text = std::fs::read_to_string(p.dir.join(&path)).unwrap();
             p.write(&path, &format!("# Moved.\n{text}"));
         }
     });
-    assert_eq!(diags, [] as [Value; 0]);
-    assert_eq!(steps[&("import_kept_walks".to_owned(), None)].budgets, 1);
+    assert_eq!(after.reports, [] as [Value; 0]);
+    assert_eq!(after.checked, moved);
+    let walks = ("import_kept_walks".to_owned(), None);
+    assert_eq!(after.steps[&walks].budgets, 1);
 }
 
 /// The modules of the class and of the subclass `i`, which calls the method `pulled` the class
@@ -20841,7 +20866,7 @@ fn classes_and_subclasses(n: usize) -> Project {
 fn files_changed_together_share_what_is_derived_from_all_modules() {
     let diags = past_budgets(1_024, &[], classes_and_subclasses, |p| {
         let files = std::fs::read_dir(p.dir.join("app")).unwrap().count();
-        after_an_edit_counted(p, files, |p| {
+        both_runs_counted(p, |p| {
             for (path, text) in (0..files / 16).flat_map(|i| class_and_subclass(i, "fetch")) {
                 p.write(&path, &text);
             }
