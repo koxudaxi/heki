@@ -112,7 +112,7 @@ impl CheckReads {
         }
         let kept = |read: &KeySet| {
             let read = read.ids().into_iter().map(|id| places[id as usize]);
-            let read = KeySet::dense(order.len(), read).ids();
+            let read = KeySet::new(read.collect()).ids();
             let first = (0..).zip(&read).take_while(|(n, place)| n == *place);
             let all_before = first.count();
             KeptKeys {
@@ -177,22 +177,17 @@ pub(super) enum KeySet {
 
 impl KeySet {
     pub(super) fn new(mut ids: Vec<u32>) -> Self {
-        ids.sort_unstable();
-        let words = ids.last().map_or(0, |&max| max as usize / 64 + 1);
+        let words = ids.iter().max().map_or(0, |&max| max as usize / 64 + 1);
         if words * 2 < ids.len() {
-            Self::dense(words * 64, ids.into_iter())
+            let mut bits = vec![0u64; words];
+            for id in ids {
+                bits[id as usize / 64] |= 1 << (id % 64);
+            }
+            Self::Dense(bits.into_boxed_slice())
         } else {
+            ids.sort_unstable();
             Self::Sparse(ids.into_boxed_slice())
         }
-    }
-
-    /// The bitset of `ids`, each below `end`.
-    fn dense(end: usize, ids: impl Iterator<Item = u32>) -> Self {
-        let mut bits = vec![0u64; end.div_ceil(64)];
-        for id in ids {
-            bits[id as usize / 64] |= 1 << (id % 64);
-        }
-        Self::Dense(bits.into_boxed_slice())
     }
 
     fn contains(&self, id: u32) -> bool {

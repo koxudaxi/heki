@@ -49,8 +49,6 @@ pub(crate) struct BoundNames(BTreeMap<String, BTreeSet<String>>);
 
 impl BoundNames {
     fn of(index: &ProjectIndex, decls: &ProjectDecls) -> Self {
-        let modules = (index.files.values())
-            .filter_map(|file| Some((&file.module_name, decls.module(&file.module_name)?)));
         let bound = |module: &ModuleDecls| {
             let names = (module.imports.keys().chain(module.aliases.keys()))
                 .chain(module.classes.keys().chain(module.functions.keys()))
@@ -58,9 +56,11 @@ impl BoundNames {
             let names = names.filter(|name| !name.contains('.') && module.binds(name));
             names.cloned().collect()
         };
+        // Files of several source roots may share a module name, and with it the declarations.
+        let modules: BTreeSet<&String> = index.files.values().map(|f| &f.module_name).collect();
         Self(
-            modules
-                .map(|(name, module)| (name.clone(), bound(module)))
+            (modules.into_iter())
+                .filter_map(|name| Some((name.clone(), bound(decls.module(name)?))))
                 .collect(),
         )
     }
