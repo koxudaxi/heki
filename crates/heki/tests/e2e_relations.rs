@@ -18,8 +18,7 @@ class Base(DeclarativeBase):
         time.sleep(1)
 ";
 
-/// The annotation of a relation types it, whatever the call names, as the annotation of any
-/// other attribute does, unless a subclass binds the attribute to something else.
+/// The annotation of a relation types it, whatever the call names.
 #[test]
 fn annotated_relations() {
     let models = "\
@@ -58,7 +57,7 @@ from app.models import Author, Book, Novel, Report
 
 
 async def one(book: Book):
-    book.author.load()  # exact EFF101
+    book.author.load()  # heuristic EFF101
 
 
 async def one_or_none(book: Book):
@@ -66,20 +65,20 @@ async def one_or_none(book: Book):
 
 
 async def one_or_none_in_a_string(book: Book):
-    book.reader.load()  # exact EFF101
+    book.reader.load()  # heuristic EFF101
 
 
 async def of_a_subclass(novel: Novel):
-    novel.author.load()  # exact EFF101
+    novel.author.load()  # heuristic EFF101
 
 
 async def many(author: Author):
     for book in author.books:
-        book.load()  # exact EFF101
+        book.load()  # heuristic EFF101
 
 
 async def through_two(author: Author):
-    author.books[0].author.load()  # exact EFF101
+    author.books[0].author.load()  # heuristic EFF101
 
 
 async def dynamic(author: Author):
@@ -313,12 +312,12 @@ from app.models import Hero, Team
 
 
 async def one(hero: Hero):
-    hero.team.load()  # exact EFF101
+    hero.team.load()  # heuristic EFF101
 
 
 async def many(team: Team):
     for hero in team.heroes:
-        hero.load()  # exact EFF101
+        hero.load()  # heuristic EFF101
 ";
     check_tiers(
         "relations_sqlmodel",
@@ -465,8 +464,8 @@ async def two_models_of_the_name(entry: Entry):
     check_tiers("relations_django", "EFF101", &files);
 }
 
-/// A string names a class the library knows: a class the module imports under the same name is
-/// another one.
+/// A string names a class the library knows: a class of the same name that is no model is another
+/// one, imported or beside the relation. A model may derive from a library's class.
 #[test]
 fn a_string_names_a_model_and_not_an_import() {
     let dto = "\
@@ -489,20 +488,49 @@ class Product(models.Model):
     def fetch(self):
         time.sleep(1)
 ";
+    let line = "\
+import time
+from django.db import models
+
+
+class Product:
+    def load(self):
+        time.sleep(1)
+
+
+class Line(models.Model):
+    product = models.ForeignKey(\"Product\", on_delete=models.CASCADE)
+";
+    let member = "\
+import time
+from django.contrib.auth.models import AbstractUser
+
+
+class Member(AbstractUser):
+    def load(self):
+        time.sleep(1)
+";
     let order = "\
+import time
 from app.dto import Product
 from django.db import models
 
 
 class Order(models.Model):
     product = models.ForeignKey(\"Product\", on_delete=models.CASCADE)
+    member = models.ForeignKey(\"users.Member\", on_delete=models.CASCADE)
+
+    def load(self):
+        time.sleep(1)
 
 
 def show(product: Product):
     return product
 ";
     let used = "\
+from shop.models.line import Line
 from shop.models.order import Order
+from users.models import Member
 
 
 async def of_the_import(order: Order):
@@ -511,6 +539,23 @@ async def of_the_import(order: Order):
 
 async def of_the_model(order: Order):
     order.product.fetch()  # heuristic EFF101
+
+
+async def of_a_class_beside_it(line: Line):
+    line.product.load()
+
+
+async def of_the_model_beside_it(line: Line):
+    line.product.fetch()  # heuristic EFF101
+
+
+async def of_a_library_class(order: Order):
+    order.member.load()  # heuristic EFF101
+
+
+async def back_to_it(member: Member):
+    for order in member.order_set.all():
+        order.load()  # heuristic EFF101
 ";
     let files = [
         ("app/dto.py", dto),
@@ -518,13 +563,15 @@ async def of_the_model(order: Order):
         ("shop/models/__init__.py", ""),
         ("shop/models/product.py", product),
         ("shop/models/order.py", order),
+        ("shop/models/line.py", line),
+        ("users/__init__.py", ""),
+        ("users/models.py", member),
         ("use.py", used),
     ];
     check_tiers("relations_string", "EFF101", &files);
 }
 
-/// A subclass may declare the relation again with another class, so a read on the base is never
-/// certain, with an annotation or without one.
+/// A subclass may declare the relation again with another class, whose own reads give that one.
 #[test]
 fn a_relation_declared_again_in_a_subclass() {
     let models = "\
@@ -591,7 +638,7 @@ async def annotated(book: Book):
 
 
 async def annotated_once(book: Book):
-    book.editor.load()  # exact EFF101
+    book.editor.load()  # heuristic EFF101
 ";
     let files = [
         ("app/base.py", BASE),
@@ -731,9 +778,16 @@ async def of_a_model(article: Article):
 #[test]
 fn relations_said_beside_the_foreign_keys() {
     let models = "\
-from sqlalchemy import ForeignKey
+from sqlalchemy import ForeignKey, Table
 from sqlalchemy.orm import Mapped, WriteOnlyMapped, mapped_column, relationship
 from app.base import Base
+
+
+friends = Table(\"friends\", Base.metadata)
+
+
+class Kind:
+    pass
 
 
 class Parent(Base):
@@ -742,6 +796,8 @@ class Parent(Base):
     written: WriteOnlyMapped[\"Child\"] = relationship(\"Child\")
     unread: \"Missing[Child]\" = relationship(\"Child\")
     pets: Mapped[list[\"Pet\"]] = relationship(backref=\"owner\")
+    by_kind: Mapped[dict[Kind, \"Child\"]] = relationship(backref=\"holder\")
+    friends = relationship(\"Pet\", friends, backref=\"hosts\")
 
 
 class Child(Base):
@@ -757,7 +813,20 @@ class Pet(Base):
     keeper = relationship(Parent, backref=\"kept\")
 ";
     let used = "\
-from app.models import Child, Parent, Pet
+from app.models import Child, Kind, Parent, Pet
+
+
+async def back_of_a_mapping(kind: Kind):
+    for parent in kind.holder:
+        parent.load()
+    kind.holder.load()
+
+
+async def many_to_many_by_position(parent: Parent, pet: Pet):
+    for friend in parent.friends:
+        friend.load()  # heuristic EFF101
+    for host in pet.hosts:
+        host.load()  # heuristic EFF101
 
 
 async def many_said(child: Child):
@@ -830,7 +899,7 @@ class Timed(models.Model):
 
 
 class Comment(models.Model):
-    post = models.ForeignKey(Post, related_name=\"comments\", on_delete=models.CASCADE)
+    post = models.ForeignKey(Post, models.CASCADE, \"comments\")
     live = BusyManager()
 
 
@@ -846,6 +915,10 @@ class Draft(models.Model):
 
 class Link(models.Model):
     post = models.ForeignKey(Post, related_name=\"links\", on_delete=models.CASCADE)
+    tagged = models.ManyToManyField(Post, \"tags\")
+
+    def load(self):
+        time.sleep(1)
 ";
     let used = "\
 from app.models import Post
@@ -854,6 +927,11 @@ from app.models import Post
 async def of_another_name(post: Post):
     post.comments.busy()  # heuristic EFF101
     post.comments.count()  # heuristic EFF101
+
+
+async def items_of_the_model(post: Post):
+    for link in post.tags.all():
+        link.load()  # heuristic EFF101
 
 
 async def inherited(post: Post):
@@ -869,4 +947,47 @@ async def of_the_library(post: Post):
 ";
     let files = [("app/models.py", models), ("app/use.py", used)];
     check_tiers("relations_default_manager", "EFF101", &files);
+}
+
+/// The base of the models may be an object a library makes, which heki knows no class of.
+#[test]
+fn relations_below_a_made_base() {
+    let models = "\
+import time
+from sqlalchemy import Column, ForeignKey
+from sqlalchemy.orm import declarative_base, relationship
+
+Base = declarative_base()
+
+
+class Author(Base):
+    __tablename__ = \"author\"
+    books = relationship(\"Book\")
+
+    def load(self):
+        time.sleep(1)
+
+
+class Book(Base):
+    __tablename__ = \"book\"
+    author_id = Column(ForeignKey(\"author.id\"))
+    author = relationship(\"Author\")
+
+    def load(self):
+        time.sleep(1)
+";
+    let used = "\
+from app.models import Author, Book
+
+
+async def one(book: Book):
+    book.author.load()  # heuristic EFF101
+
+
+async def many(author: Author):
+    for book in author.books:
+        book.load()  # heuristic EFF101
+";
+    let files = [("app/models.py", models), ("app/use.py", used)];
+    check_tiers("relations_made_base", "EFF101", &files);
 }

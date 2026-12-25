@@ -28147,3 +28147,63 @@ fn a_model_name_many_packages_share_is_looked_up_once_per_relation() {
     let blocking = found.iter().filter(|d| d["rule_code"] == "EFF101").count();
     assert_eq!(blocking, 640);
 }
+
+/// `n` functions that read the related manager of a model with `n` fields: the default manager of
+/// a model is found once, also when it has none heki knows. The reports are of one call, so one
+/// is left.
+#[test]
+fn the_default_manager_of_a_wide_model_is_found_once() {
+    for (kind, managers, reports) in [
+        ("one", "    live = models.Manager()\n", 1),
+        ("two", "    live = models.Manager()\n    other = Own()\n", 0),
+    ] {
+        let found = check_linear(512, |n| {
+            let p = Project::new(&format!("bounds_default_manager_{kind}_{n}"));
+            let fields: String = (0..n)
+                .map(|i| format!("    f{i} = models.IntegerField()\n"))
+                .collect();
+            let reads: String = (0..n)
+                .map(|i| format!("\n\nasync def run{i}(post: Post):\n    post.notes.count()\n"))
+                .collect();
+            p.write(
+                "m.py",
+                &format!(
+                    "from django.db import models\n\n\nclass Own(models.Manager):\n    pass\n\n\nclass Post(models.Model):\n    pass\n\n\nclass Note(models.Model):\n    post = models.ForeignKey(Post, related_name=\"notes\", on_delete=models.CASCADE)\n{fields}{managers}{reads}"
+                ),
+            );
+            p
+        });
+        let blocking = found.iter().filter(|d| d["rule_code"] == "EFF101").count();
+        assert_eq!(blocking, reports, "{kind}");
+    }
+}
+
+/// A model with `n` foreign keys that name the column of a class, and a relation for each: which
+/// side has many objects is looked up among the keys.
+#[test]
+fn the_foreign_keys_of_a_wide_model_are_read_once() {
+    let found = check_linear(640, |n| {
+        let p = Project::new(&format!("bounds_foreign_keys_{n}"));
+        let items: String = (0..n)
+            .map(|i| {
+                format!("class Item{i}(Base):\n    __tablename__ = \"item{i}\"\n    id = Column(Integer)\n\n\n")
+            })
+            .collect();
+        let relations: String = (0..n)
+            .map(|i| {
+                format!("    item{i}_id = Column(ForeignKey(Item{i}.id))\n    item{i} = relationship(Item{i})\n")
+            })
+            .collect();
+        p.write(
+            "m.py",
+            &format!(
+                "import time\n\nfrom sqlalchemy import Column, ForeignKey, Integer\nfrom sqlalchemy.orm import DeclarativeBase, relationship\n\n\nclass Base(DeclarativeBase):\n    def load(self):\n        time.sleep(1)\n\n\n{items}class Hub(Base):\n    __tablename__ = \"hub\"\n{relations}\n\nasync def run(hub: Hub):\n    hub.item0.load()\n"
+            ),
+        );
+        p
+    });
+    assert_eq!(
+        found.iter().filter(|d| d["rule_code"] == "EFF101").count(),
+        1
+    );
+}

@@ -7,8 +7,8 @@
 use super::sentinels::called_name;
 use super::stores::untyped_key;
 use super::{
-    Asker, KeyKind, ModuleDecls, ProjectDecls, TypeCtx, dotted_text, first_arg, is_unknown_base,
-    subscript, unquote,
+    BoundArg, KeyKind, ModuleDecls, ProjectDecls, TypeCtx, bound_arg, dotted_text, first_arg,
+    is_unknown_base, subscript, unquote,
 };
 use crate::attempts::{CallArgs, call_args};
 use crate::readonly::ContainerFamily;
@@ -58,8 +58,12 @@ struct Gives {
 /// different things.
 pub(super) type Reads = FxHashMap<String, BTreeMap<String, Option<Ty>>>;
 
-/// The tables the foreign keys of each class point to, and the name each gives its table.
-type Keys<'d> = (FxHashMap<String, Vec<&'d str>>, FxHashMap<String, &'d str>);
+/// Where the foreign keys of each class point to (a class, or a table by its name with and without
+/// `_`), and the name each class gives its table.
+type Keys<'d> = (
+    FxHashMap<String, FxHashSet<String>>,
+    FxHashMap<String, &'d str>,
+);
 
 /// The project class a string may mean, by its name, a place ([`ProjectDecls::models_named`]) and
 /// a base of the class; `None` where several do.
@@ -93,10 +97,12 @@ impl<'s> Call<'s> {
         })
     }
 
-    fn keyword(&self, name: &str) -> Option<VarId> {
-        let mut passed = self.passed.kwargs.iter();
-        let (_, value) = passed.find(|(k, _)| k.as_deref() == Some(name))?;
-        Some(*value)
+    /// What the call passes at the position `arg` or by the keyword `name`.
+    fn given(&self, arg: Option<u8>, name: Option<&str>) -> Option<VarId> {
+        match bound_arg(self.passed.args, self.passed.kwargs, None, (arg, name)) {
+            BoundArg::Var(v) => Some(v),
+            BoundArg::Unbound | BoundArg::Unpacked => None,
+        }
     }
 
     /// The string `var` holds.
@@ -106,16 +112,16 @@ impl<'s> Call<'s> {
 
     /// How many objects the relation gives as the keywords say it, `side` where none does.
     fn gives(&self, row: &Relation, side: Option<Side>) -> Gives {
-        let one = (row.one_unless.as_deref()).and_then(|name| self.keyword(name));
+        let one = self.given(None, row.one_unless.as_deref());
         let one = one.and_then(|v| self.shape.bool_const(self.shape.copy_root(v)));
-        let many = (row.many_with.as_deref()).is_some_and(|name| self.keyword(name).is_some());
+        let many = (self.given(row.many_with.arg, row.many_with.param.as_deref())).is_some();
         let side = match one {
             Some(false) => Some(Side::One),
             one => (one.is_some() || many).then_some(Side::Many).or(side),
         };
         let replaced = (row.other_collections.iter()).any(|(name, values)| {
             let kept = |s: &str| !values.is_empty() && !values.iter().any(|v| v == s);
-            (self.keyword(name)).is_some_and(|v| !self.text(v).is_some_and(kept))
+            (self.given(None, Some(name))).is_some_and(|v| !self.text(v).is_some_and(kept))
         });
         let many = (!replaced).then(|| row.many.clone());
         Gives { side, many }
@@ -161,22 +167,17 @@ impl Finder<'_> {
             return;
         };
         let decls = names.0;
-        let position = row.target.arg.map_or(usize::MAX, usize::from);
-        let passed = (call.passed.args.get(position).copied())
-            .or_else(|| call.keyword(row.target.param.as_deref()?));
-        let text = passed.and_then(|v| call.text(v));
-        let by_name = text.is_some_and(|name| !decls.classes.contains_key(name));
-        let name = (text.map(str::to_owned)).or_else(|| dotted_text(shape, passed?));
+        let passed = call.given(row.target.arg, row.target.param.as_deref());
+        let text = passed.and_then(|v| call.text(v)).map(str::to_owned);
+        let by_name = text.is_some();
+        let named = || decls.resolve_dotted(&dotted_text(shape, passed?)?, true);
         let annotation = (shape.f.local_annotations.iter()).find(|a| a.target == attr);
         let said = annotation.map(|a| annotated(row, &a.annotation, decls));
         self.found.declared.push(Declared {
             class: class.clone(),
             attr: attr.to_owned(),
             base,
-            target: name.and_then(|name| match by_name {
-                true => Some(name),
-                false => decls.resolve_dotted(&name, true),
-            }),
+            target: text.or_else(named),
             by_name,
             gives: call.gives(row, row.gives),
             annotated: said,
@@ -217,10 +218,11 @@ fn reverse(
 ) -> Option<(String, Gives)> {
     let back = row.reverse.as_ref()?;
     // Many to many is so from both classes.
-    let both = (row.many_with.as_deref()).and_then(|name| call.keyword(name));
+    let both = call.given(row.many_with.arg, row.many_with.param.as_deref());
     let side = both.map(|_| Side::Many).or(back.gives);
     let many = Some(row.many.clone());
-    let (name, gives) = match call.keyword(&back.param).map(|var| (var, call.text(var))) {
+    let named = call.given(back.arg, Some(&back.param));
+    let (name, gives) = match named.map(|var| (var, call.text(var))) {
         None => {
             let class = call.shape.f.qualname.rsplit('.').next()?.to_lowercase();
             let name = back.default.as_ref()?.replace("{class}", &class);
@@ -243,56 +245,54 @@ impl TypeCtx<'_> {
     /// collection a library also keeps on each class, Django's manager, is of a class deriving
     /// from the one the related class has.
     pub(crate) fn relation_read(&self, class: &str, attr: &str) -> Option<Ty> {
-        let read = self.project.relation_read(class, attr, self.asker())?;
-        let collection = read.through_open().obj().map(|o| o.class.as_str());
-        let keeps = |row: &&ClassAttribute| Some(split_items(&row.class).0) == collection;
+        let read = self.project.relation_read(class, attr)?;
+        let collection = read.obj()?;
+        let keeps = |row: &&ClassAttribute| split_items(&row.class).0 == collection.class;
         let Some(kept) = self.kb.class_attributes.iter().find(keeps) else {
             return Some(read);
         };
-        let related = read.through_open().obj()?.args.item().ty()?;
-        let related = &related.through_open().obj()?.class;
+        let related = &collection.args.item().ty()?.obj()?.class.clone();
         let own = self.default_kept(related, kept)?;
         Some(self.class_row(&own, related)?.opened())
     }
 
     /// The class of the object of `row` that the library takes from `class` for the relations
     /// leading to it, Django's default manager: the one the first class along the MRO to bind any
-    /// binds, whatever its name, or the one the library makes, or a base heki does not know may
-    /// bind. `None` where that class binds several, whose order heki does not keep.
+    /// binds, whatever its name (`None` where it binds several, whose order heki does not keep), or
+    /// the library's.
     fn default_kept(&self, class: &str, row: &ClassAttribute) -> Option<String> {
-        let (project, kept) = (self.project, [split_items(&row.class).0]);
-        let mro = project.mro(class);
-        let bound = (mro.iter().filter_map(|c| Some((c, project.class(c)?))))
-            .map(|(c, decl)| Vec::from_iter(project.may_bind_instances_of(c, decl, &kept)));
-        let bound = { bound }.find(|names| !names.is_empty());
-        let library = mro.iter().find(|c| project.of_library(c));
-        let name = match bound.as_deref() {
-            None if library.is_some_and(|c| *c != row.base) => return Some(row.class.clone()),
-            None => &row.attribute,
-            Some([name]) => *name,
-            Some(_) => return None,
+        let (project, asker) = (self.project, self.asker());
+        let find = || {
+            let (kept, mro) = ([split_items(&row.class).0], project.mro(class));
+            let bound = (mro.iter().filter_map(|c| Some((c, project.class(c)?))))
+                .map(|(c, decl)| Vec::from_iter(project.may_bind_instances_of(c, decl, &kept)));
+            let bound = { bound }.find(|names| !names.is_empty());
+            let library = mro.iter().find(|c| project.of_library(c));
+            let held = |name| project.class_object_attribute(class, name, false, self.kb, asker);
+            match bound.as_deref() {
+                None if library.is_some_and(|c| *c != row.base) => Some((row.class.clone(), true)),
+                None => held(&row.attribute),
+                Some([name]) => held(name),
+                Some(_) => None,
+            }
         };
-        let held = project.class_object_attribute(class, name, false, self.kb, self.asker());
-        Some(held?.0)
+        // Kept with the answers for one attribute: the class of the row names none.
+        let key = (class.to_owned(), row.class.clone(), false, asker);
+        Some(project.class_object_attributes.ask(project, key, find)?.0)
     }
 }
 
 impl ProjectDecls {
     /// What reading `attr` on an instance of `class` gives when the attribute is a relation: the
-    /// one of the first class along the MRO that has the attribute, opened unless it is the same
-    /// for every class the instance may be of.
-    fn relation_read(&self, class: &str, attr: &str, asker: Asker) -> Option<Ty> {
+    /// one of the first class along the MRO that has the attribute, open, as the library decides at
+    /// run time what it gives.
+    fn relation_read(&self, class: &str, attr: &str) -> Option<Ty> {
         self.read(|k| k.note(KeyKind::GrownGlobal, &untyped_key(attr)));
         let reads = self.elsewhere.relations.get(attr)?;
-        let along = |mro: &[String]| {
-            let binds = |c: &&String| self.class(c).is_some_and(|c| c.members.contains(attr));
-            let first = mro.iter().find(|c| reads.contains_key(*c) || binds(c))?;
-            reads.get(first)?.as_ref()
-        };
-        let read = along(&self.mro(class))?;
-        let known = read.is_open()
-            || (self.row_of_every_value(&self.canonical(class), asker, along)).is_some();
-        Some(if known { read.clone() } else { read.opened() })
+        let binds = |c: &String| self.class(c).is_some_and(|c| c.members.contains(attr));
+        let mro = self.mro(class);
+        let first = (mro.iter()).find(|c| reads.contains_key(*c) || binds(c))?;
+        Some(reads.get(first)?.as_ref()?.opened())
     }
 
     /// Whether `class` is one of a library, whose bases heki does not know (`AbstractUser`).
@@ -300,8 +300,7 @@ impl ProjectDecls {
         !(class.starts_with("builtins.") || self.is_project_class(class))
     }
 
-    /// [`super::stores::Elsewhere::relations`]. An annotation is taken as any other is. Without
-    /// one the read is open: the library decides at run time what it gives.
+    /// [`super::stores::Elsewhere::relations`]. An annotation wins over the call.
     pub(super) fn relation_reads(&self) -> Reads {
         let mut reads = Reads::default();
         let mut declared: Vec<(String, &Declared)> = Vec::new();
@@ -310,8 +309,10 @@ impl ProjectDecls {
             let relations = &sparse.relations;
             let fqn = |class: &str| format!("{}.{class}", m.module_name);
             declared.extend(relations.declared.iter().map(|d| (fqn(&d.class), d)));
-            for (class, table) in &relations.keys {
-                keys.0.entry(fqn(class)).or_default().push(table);
+            for (class, to) in &relations.keys {
+                // The library names the table after the class (`order_item`).
+                let names = [self.canonical(to), to.replace('_', "")];
+                keys.0.entry(fqn(class)).or_default().extend(names);
             }
             let tables = relations.tables.iter();
             (keys.1).extend(tables.map(|(class, table)| (fqn(class), &**table)));
@@ -324,10 +325,8 @@ impl ProjectDecls {
                 .or_insert(read);
         };
         for (class, d) in &declared {
-            let derives = |base: &String| {
-                (self.mro(class).iter()).any(|c| self.of_library(c) || *c == self.canonical(base))
-            };
-            if !d.base.as_ref().is_none_or(derives) {
+            let of = |c: &String, base| self.of_library(c) || *c == self.canonical(base);
+            if (d.base.as_ref()).is_some_and(|base| !self.mro(class).iter().any(|c| of(c, base))) {
                 continue;
             }
             let target = d.target.as_ref().and_then(|name| match d.by_name {
@@ -343,36 +342,30 @@ impl ProjectDecls {
                 })
             };
             let read = match &d.annotated {
-                Some(said) => self.annotated_read(said),
-                None => (target.as_ref())
-                    .and_then(|target| gives(class, target, &d.gives))
-                    .map(|read| read.opened()),
+                Some(said) => self.declared_ty(said).filter(|t| {
+                    let known =
+                        |c: &str| self.is_project_class(c) || ContainerFamily::of(c).is_some();
+                    t.obj().is_some_and(|o| known(&o.class))
+                }),
+                None => (target.as_ref()).and_then(|target| gives(class, target, &d.gives)),
             };
-            let of = |read: &Ty| {
-                let item = read.obj()?.args.item().ty();
-                Some(item.as_ref().unwrap_or(read).obj()?.class.clone())
+            // The class with a backref: none where the relation gives a mapping.
+            let related = |read: &Ty| match &read.obj()?.args {
+                Args::Items(item) => Some(item.clone().ty()?.obj()?.class.clone()),
+                _ => Some(read.obj()?.class.clone()),
             };
-            let target = target.or_else(|| of(read.as_ref()?));
+            let target = target.or_else(|| related(read.as_ref()?));
             file(class, &d.attr, read);
             if let (Some((name, back)), Some(target)) = (&d.reverse, &target) {
-                file(target, name, gives(target, class, back).map(|t| t.opened()));
+                file(target, name, gives(target, class, back));
             }
         }
         reads
     }
 
-    /// What the annotation `said` of a relation says a read gives: an instance of a project class,
-    /// or a collection.
-    fn annotated_read(&self, said: &Ty) -> Option<Ty> {
-        let read = self.declared_ty(said)?;
-        let class = &read.obj()?.class;
-        let known = self.is_project_class(class) || ContainerFamily::of(class).is_some();
-        known.then_some(read)
-    }
-
     /// The classes the strings of the relations `declared` may mean, each at `""`, at its package
-    /// with a dot after it, and at the paths a string may give before its name: Django names an app
-    /// by one part of the module's path, SQLAlchemy a module by its end.
+    /// with a dot after it, and at the paths a string may give before its name (one part of the
+    /// module's path in Django, its end in SQLAlchemy). The base `""` is any class of a library.
     fn models_named<'d>(&'d self, declared: &[(String, &'d Declared)]) -> Models<'d> {
         let asked = declared.iter().filter(|(_, d)| d.by_name);
         let asked = asked.filter_map(|(_, d)| Some(last_name(d.target.as_ref()?)));
@@ -387,7 +380,8 @@ impl ProjectDecls {
                 let fqn = format!("{module}.{class}");
                 let mro = self.mro(&fqn);
                 let shared = |base: &&String| *base != "builtins.object" && !is_unknown_base(base);
-                for base in mro.iter().filter(shared) {
+                let library = mro.iter().any(|c| self.of_library(c)).then(String::new);
+                for base in mro.iter().filter(shared).cloned().chain(library) {
                     for place in &places {
                         (models.entry((last_name(class), place, base.clone())))
                             .and_modify(|held| *held = None)
@@ -400,38 +394,36 @@ impl ProjectDecls {
     }
 
     /// The class the library finds under `name` for a relation of `class`: itself (`"self"`),
-    /// or the one class of the name that derives from a base of `class`, below the path the name
-    /// gives (`"shop.Order"`), else beside `class` or anywhere.
+    /// or the one class of the name that derives from a base of `class` below the path the name
+    /// gives (`"shop.Order"`), or in the module of `class`, beside it or anywhere. In the first of
+    /// these places it may be any class of a library's.
     fn model_named(&self, class: &str, name: &str, models: &Models<'_>) -> Option<String> {
         if name == "self" {
             return Some(class.to_owned());
         }
-        let beside = package(class.rsplit_once('.')?.0);
-        let (path, name) = name.rsplit_once('.').unwrap_or((beside, name));
-        let mro = self.mro(class);
-        let only = |place: &str| {
-            let of = |base: &String| models.get(&(name, place, base.clone()));
-            let mut found = mro.iter().filter_map(of);
-            let first = found.next()?.as_ref()?;
-            (found.all(|model| model.as_ref() == Some(first))).then(|| first.clone())
+        let module = class.rsplit_once('.')?.0;
+        let (places, name) = match name.rsplit_once('.') {
+            Some((path, name)) => (vec![path], name),
+            None => (vec![module, package(module), ""], name),
         };
-        only(path).or_else(|| only("").filter(|_| path == beside))
+        let named = |place, base: &str| models.get(&(name, place, base.to_owned()))?.clone();
+        let (own, mro) = (places[0], self.mro(class));
+        let mut places = places.into_iter();
+        let shared = places.find_map(|place| mro.iter().find_map(|base| named(place, base)));
+        shared.or_else(|| named(own, ""))
     }
 
     /// How many objects of the class `to` belong to one of `from`: the class whose table holds
     /// the foreign key has one of the other.
     fn side_by_keys(&self, from: &str, to: &str, (keys, tables): &Keys<'_>) -> Option<Side> {
         let points = |from: &str, to: &str| {
-            let table = self.mro(to).iter().find_map(|c| tables.get(c).copied());
-            let points_to = |key: &&str| match table {
-                // A key names a table without a dot, or the class of a column.
-                _ if key.contains('.') => self.mro(to).contains(&self.canonical(key)),
-                Some(table) => *key == table,
-                // The library names the table after the class (`order_item`).
-                None => key.replace('_', "") == last_name(to).to_lowercase(),
+            let (from, classes) = (self.mro(from), self.mro(to));
+            let table = classes.iter().find_map(|c| tables.get(c).copied());
+            let table = table.map_or_else(|| last_name(to).to_lowercase(), str::to_owned);
+            let is = |to: &FxHashSet<String>| {
+                to.contains(&table) || classes.iter().any(|c| to.contains(c))
             };
-            let from = self.mro(from);
-            (from.iter().filter_map(|c| keys.get(c)).flatten()).any(points_to)
+            from.iter().filter_map(|c| keys.get(c)).any(is)
         };
         match (points(from, to), points(to, from)) {
             (true, false) => Some(Side::One),

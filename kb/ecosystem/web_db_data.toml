@@ -2839,7 +2839,7 @@ target = { arg = 0, param = "argument" }
 wrappers = ["sqlalchemy.orm.Mapped", "sqlalchemy.orm.base.Mapped"]
 many = "builtins.list"
 one-unless = "uselist"
-many-with = "secondary"
+many-with = { arg = 1, param = "secondary" }
 other-collections = { collection_class = [], lazy = ["dynamic", "write_only"] }
 key = "ForeignKey"
 table = "__tablename__"
@@ -5916,7 +5916,7 @@ owner = "django.db.models.Model"
 target = { arg = 0, param = "to" }
 gives = "one"
 many = "django.db.models.Manager"
-reverse = { param = "related_name", default = "{class}_set", gives = "many" }
+reverse = { param = "related_name", arg = 2, default = "{class}_set", gives = "many" }
 versions = "Django 5.2.20, 6.1.4"
 
 [[relations]]
@@ -5934,7 +5934,7 @@ owner = "django.db.models.Model"
 target = { arg = 0, param = "to" }
 gives = "many"
 many = "django.db.models.Manager"
-reverse = { param = "related_name", default = "{class}_set", gives = "many" }
+reverse = { param = "related_name", arg = 1, default = "{class}_set", gives = "many" }
 versions = "Django 5.2.20, 6.1.4"
 
 [[relations]]

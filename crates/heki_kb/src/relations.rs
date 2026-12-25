@@ -57,9 +57,9 @@ pub struct Relation {
     /// The keyword that says whether the read gives many (`uselist`).
     #[serde(default)]
     pub one_unless: Option<String>,
-    /// The keyword only a relation of many to many takes (`secondary`).
+    /// The argument only a relation of many to many takes (`secondary`).
     #[serde(default)]
-    pub many_with: Option<String>,
+    pub many_with: ArgSlot,
     /// The keywords that make the collection of another class, with the strings that do (any
     /// value without one): a read of many is then not typed.
     #[serde(default)]
@@ -89,8 +89,10 @@ pub enum Side {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reverse {
-    /// The keyword naming it (`related_name`), a string or a call passing it first.
+    /// The keyword naming it (`related_name`), a string or a call passing it first, or its position.
     pub param: String,
+    #[serde(default)]
+    pub arg: Option<u8>,
     /// Its name without the keyword, where `{class}` is the name of the declaring class in
     /// lower case (`{class}_set`); without the key there is none.
     #[serde(default)]
