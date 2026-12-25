@@ -21083,6 +21083,62 @@ fn checks_of_single_files_share_the_sentinel_tests() {
     assert_eq!(diags.len(), 1_024, "{:#?}", diags.first());
 }
 
+/// `n` modules, each changing, reading, and settling an order, and a test of each, under a contract
+/// of each kind that allows the tests and judges its allowances.
+fn orders_beside_their_tests(n: usize) -> Project {
+    let order = "class Order:\n    def __init__(self) -> None:\n        self._status = \"open\"\n\n    def settle(self) -> None:\n        pass\n\n    def refresh(self) -> None:\n        pass\n";
+    let handle = |i: usize| {
+        let text = format!(
+            "from app.order import Order\n\n\ndef handle_{i}(order: Order) -> None:\n    order._status = str(order._status)\n    order.settle()\n"
+        );
+        (format!("app/desk{i}.py"), text)
+    };
+    let test = |i: usize| {
+        let text = format!(
+            "from app.desk{i} import handle_{i}\nfrom app.order import Order\n\n\ndef test_handle(order: Order) -> None:\n    handle_{i}(order)\n"
+        );
+        (format!("tests/test_desk{i}.py"), text)
+    };
+    let files = (0..n).flat_map(|i| [handle(i), test(i)]);
+    let files = files.chain([("app/order.py".to_owned(), order.to_owned())]);
+    let p = files_under_rules("beside_tests", "[]", n, files.collect());
+    let status = "targets = [\"app.order.Order._*\"]\nunresolved = \"report\"";
+    let allowed = "[\"<tests>\", \"tests.test_desk0.test_handle\", \"app.desk0\"]";
+    let contracts = [
+        ("write-owners", "writers", status),
+        ("read-owners", "readers", status),
+        ("call-owners", "callers", "targets = [\"app.order.Order.settle\"]\nunresolved = \"report\""),
+        ("invalidation", "writers", "targets = [\"app.order.Order._status\"]\ninvalidators = [\"app.order.Order.refresh\"]"),
+    ]
+    .map(|(kind, code, targets)| {
+        format!("\n[[tool.heki.{kind}]]\nname = \"orders\"\n{targets}\nallowed-{code} = {allowed}\nunused-allowances = \"error\"\n")
+    });
+    p.write(
+        "pyproject.toml",
+        &format!("[project]\nname = \"t\"\n{}", contracts.concat()),
+    );
+    p
+}
+
+/// Which entries name a test, and what the code outside the tests calls and stores, is found once
+/// for the contracts of a project, not once per file checked.
+#[test]
+fn checks_of_single_files_share_what_the_tests_are_to_the_contracts() {
+    let diags = past_budgets(512, &[], orders_beside_their_tests, |p| {
+        both_runs_counted(p, |p| {
+            _ = p.write(
+                "app/desk0.py",
+                "from app.order import Order\n\n\ndef handle_0(order: Order) -> None:\n    order.settle()\n",
+            )
+        })
+    });
+    // The edited module only settles its order: its entry allows no write and no read now.
+    let (unused, broken): (Vec<&Value>, Vec<&Value>) =
+        (diags.iter()).partition(|d| d["rule_code"] == "unused-allowances");
+    assert_eq!(broken.len(), 4 * 511, "{:#?}", broken.first());
+    assert_eq!(unused.len(), 3, "{unused:#?}");
+}
+
 /// `n` unrelated classes of one module, each changing what its `__hash__` reads.
 fn classes_with_a_hash(n: usize) -> Project {
     let class = |i: usize| {

@@ -1796,6 +1796,8 @@ pub struct ProjectShared {
     pub(crate) function_keys: OnceLock<FxHashMap<String, FuncKey>>,
     /// The functions `MUT201`'s reports can name as allowed writers.
     pub(crate) write_examples: OnceLock<mut_rules::KeptWriteExamples>,
+    /// The functions `MUT208`'s reports can name as announcing writers.
+    pub(crate) announcing_writers: shared_tables::OncePerState<mut_rules::AnnouncingWriters>,
     /// The attributes that may hold one container at once, which the contracts' targets of
     /// writes are matched through (read while judging the whole index).
     pub(crate) shared_holders: OnceLock<mut_rules::SharedHolders>,

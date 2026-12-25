@@ -2019,3 +2019,69 @@ fn allowances_used_in_files_not_checked_again_stay_used() {
     std::fs::remove_file(p.dir.join("pkg/other.py")).unwrap();
     assert!(used().starts_with("warm"));
 }
+
+/// A contract that allows the tests is judged on the calls outside them, and no entry naming a
+/// test is called unused: both follow the tests that come, go, and change, in files checked again
+/// and in the others.
+#[test]
+fn a_cached_run_beside_tests_a_contract_allows_prints_what_a_run_with_no_cache_prints() {
+    let order = "class Order:\n    def __init__(self) -> None:\n        self._status = \"open\"\n\n    def settle(self) -> None:\n        pass\n\n    def refresh(self) -> None:\n        pass\n";
+    let desk = "from pkg.order import Order\n\n\ndef handle(order: Order) -> None:\n    order._status = str(order._status)\n    order.settle()\n\n\ndef _close(slip) -> None:\n    slip._note = \"closed\"\n";
+    let test = |call: &str| {
+        format!(
+            "from pkg.desk import _close, handle\nfrom pkg.order import Order\n\n\ndef test_handle(order: Order) -> None:\n    {call}\n"
+        )
+    };
+    let allowed = "[\"pkg.owner.*\", \"tests.test_desk.test_handle\", \"<tests>\"]\nunused-allowances = \"warning\"\n";
+    let owned = "name = \"orders\"\nunresolved = \"report\"\ntargets";
+    let contracts = format!(
+        "\n[[tool.heki.write-owners]]\n{owned} = [\"pkg.order.Order._*\"]\nallowed-writers = {allowed}\n[[tool.heki.read-owners]]\n{owned} = [\"pkg.order.Order._*\"]\nallowed-readers = {allowed}\n[[tool.heki.call-owners]]\n{owned} = [\"pkg.order.Order.settle\"]\nallowed-callers = {allowed}\n[[tool.heki.invalidation]]\nname = \"announced\"\ntargets = [\"pkg.order.Order._status\"]\ninvalidators = [\"pkg.order.Order.refresh\"]\nallowed-writers = {allowed}"
+    );
+    let config = CONFIG.replace("\"MUT204\"", "\"MUT204\", \"MUT208\"") + &contracts;
+    let owner = "from pkg.desk import handle\nfrom pkg.order import Order\n\n\ndef own(order: Order) -> None:\n    handle(order)\n    order.refresh()\n";
+    let p = project("cache_oracle_tests_allowed");
+    p.write("pyproject.toml", &config)
+        .write("pkg/order.py", order)
+        .write("pkg/desk.py", desk)
+        .write("tests/__init__.py", "")
+        .write("tests/test_desk.py", &test("handle(order)"));
+    let steps = [
+        step(
+            "a file no contract is about changes",
+            vec![write("pkg/leaf_3.py", "THREE = 3\n")],
+            Way::Warm(&["pkg/leaf_3.py"]),
+        ),
+        step(
+            "an owner calls the code the test calls",
+            vec![write("pkg/owner.py", owner)],
+            Way::Warm(&["pkg/owner.py"]),
+        ),
+        step(
+            "the test hands the order to a private function that stores an attribute of its own",
+            vec![write("tests/test_desk.py", test("_close(order)"))],
+            Way::Warm(&["tests/test_desk.py"]),
+        ),
+        step(
+            "the code outside the tests stores it too",
+            vec![write(
+                "pkg/order.py",
+                format!("{order}\n    def note(self) -> None:\n        self._note = \"\"\n"),
+            )],
+            Way::Warm(&["pkg/order.py"]),
+        ),
+        step(
+            "the test an entry names is gone",
+            vec![Edit::Remove("tests/test_desk.py")],
+            Way::Warm(&[]),
+        ),
+        step(
+            "it is back, beside a caller outside the owners",
+            vec![
+                write("tests/test_desk.py", test("handle(order)")),
+                write("pkg/other.py", owner.replace("    order.refresh()\n", "")),
+            ],
+            Way::Warm(&["tests/test_desk.py", "pkg/other.py"]),
+        ),
+    ];
+    run_steps(&p, &steps);
+}

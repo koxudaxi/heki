@@ -1064,7 +1064,7 @@ mod sentinel_copies;
 mod stale_reads;
 mod unset_restores;
 
-use allowed_examples::{AllowedExamples, contract_help, place_functions, placed_functions};
+use allowed_examples::{AllowedExamples, contract_help, placed_functions};
 pub use allowed_examples::{EXAMPLE_RULES, ExampleOwners, example_digest, example_digests};
 use call_views::{CallViews, Made};
 pub(crate) use class_methods::IndexedMethods;
@@ -7751,7 +7751,7 @@ pub(crate) use conditional_ownership::mut112;
 
 mod invalidation;
 
-pub(crate) use invalidation::{mark_exempt_writers, run as mut208};
+pub(crate) use invalidation::{AnnouncingWriters, mark_exempt_writers, run as mut208};
 
 // ==================================================================================== MUT209
 

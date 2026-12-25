@@ -8,8 +8,9 @@
 //! announced either), and a function every caller path of which announces the change after
 //! calling it (invalidation in bulk by a caller) is not reported.
 
+use super::allowed_examples::{AllowedExamples, ExampleTable, place_functions};
 use super::call_views::Made;
-use super::{Accessed, MergedReports, is_private, place_functions};
+use super::{Accessed, MergedReports, is_private};
 use crate::allowance_uses::{AllowanceUses, EntryMarks};
 use crate::contracts::{ConfigContracts, InvalidationNames};
 use crate::{CheckContext, RuleConfigError, SitesByCaller};
@@ -145,53 +146,14 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
         }
     }
     for (c, m) in merged.into_iter().enumerate() {
-        let rule = &cx.config.invalidation[c];
-        let contract = &names.invalidations[c];
-        let bit = u8::try_from(c).expect("at most `MAX_INVALIDATIONS` contracts");
         let emitted = out.len();
         m.emit(cx, ("MUT208", "announcing writers"), out, |examples| {
-            let reported = |class: &str, attr: &str| {
-                let classes = ContractClass::lineage(cx.decls, class);
-                let (_, target) = contract.target(&classes, attr)?;
-                Some(reported_names(&rule.name, target, class, attr))
-            };
-            let mut add = |key, path, (report_target, named): (String, String)| {
-                let quoted = format!("`{named}`");
-                let name = super::Named {
-                    target: &report_target,
-                    named: &quoted,
-                    rank: 0,
-                    contract: c,
-                };
-                examples.add((&report_target, name), key, path);
-            };
-            for (key, path, s) in place_functions(cx, |_| true) {
-                // An exempt writer's writes need no announcement of their own.
-                if exempt[c].exempts_writer(cx, key) {
-                    let own = s
-                        .typed_field_write_sites
-                        .own
-                        .iter()
-                        .filter(|w| w.via_chain.is_empty() && !w.construction.is_new());
-                    for w in own.filter_map(|w| reported(&w.class_qualname, &w.attr)) {
-                        add(key, path, w);
-                    }
-                }
-                // A function that leaves one write of a target unannounced, its own or a
-                // helper's, announces none: calling it leaves the change unannounced.
-                let unannounced: FxHashSet<String> = (s.unmet_invalidation.iter())
-                    .filter(|u| u.contract == bit)
-                    .filter_map(|u| reported(&u.class_qualname, &u.attr))
-                    .map(|(report_target, _)| report_target)
-                    .collect();
-                let flows = cx.index.files[path].flows.get(key).into_iter().flatten();
-                let writes = flows.flat_map(|f| &f.writes);
-                let targets = (writes.filter(|w| w.contracts & (1 << c) != 0))
-                    .filter_map(|w| reported(&w.class_qualname, &w.attr));
-                for w in targets.filter(|(target, _)| !unannounced.contains(target)) {
-                    add(key, path, w);
-                }
-            }
+            let found = cx.shared_tables().announcing_writers.get(cx.decls, || {
+                (0..names.invalidations.len())
+                    .map(|c| AllowedExamples::every(|every| announcing(cx, (c, &names), every)))
+                    .collect()
+            });
+            examples.take_from(&found[c]);
         });
         for d in &mut out[emitted..] {
             let entry = entries[c].get(d.target.as_str());
@@ -201,6 +163,63 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
         }
     }
     Ok(())
+}
+
+/// The functions doing what a report of each contract can show ([`announcing`]).
+pub(crate) type AnnouncingWriters = Vec<ExampleTable<String>>;
+
+/// Find the functions that write a target of the contract at `c` and announce it, and its exempt
+/// writers.
+fn announcing<'a>(
+    cx: &CheckContext<'a>,
+    (c, names): (usize, &ConfigContracts),
+    examples: &mut AllowedExamples<'a, String>,
+) {
+    let contract = &names.invalidations[c];
+    let bit = u8::try_from(c).expect("at most `MAX_INVALIDATIONS` contracts");
+    let reported = |class: &str, attr: &str| {
+        let classes = ContractClass::lineage(cx.decls, class);
+        let (_, target) = contract.target(&classes, attr)?;
+        let name = &cx.config.invalidation[c].name;
+        Some(reported_names(name, target, class, attr))
+    };
+    let mut add = |key, path, (report_target, named): (String, String)| {
+        let quoted = format!("`{named}`");
+        let name = super::Named {
+            target: &report_target,
+            named: &quoted,
+            rank: 0,
+            contract: c,
+        };
+        examples.add((&report_target, name), key, path);
+    };
+    for (key, path, s) in place_functions(cx) {
+        // An exempt writer's writes need no announcement of their own.
+        if contract.exempts(cx.decls, key) {
+            let own = s
+                .typed_field_write_sites
+                .own
+                .iter()
+                .filter(|w| w.via_chain.is_empty() && !w.construction.is_new());
+            for w in own.filter_map(|w| reported(&w.class_qualname, &w.attr)) {
+                add(key, path, w);
+            }
+        }
+        // A function that leaves one write of a target unannounced, its own or a
+        // helper's, announces none: calling it leaves the change unannounced.
+        let unannounced: FxHashSet<String> = (s.unmet_invalidation.iter())
+            .filter(|u| u.contract == bit)
+            .filter_map(|u| reported(&u.class_qualname, &u.attr))
+            .map(|(report_target, _)| report_target)
+            .collect();
+        let flows = cx.index.files[path].flows.get(key).into_iter().flatten();
+        let writes = flows.flat_map(|f| &f.writes);
+        let targets = (writes.filter(|w| w.contracts & (1 << c) != 0))
+            .filter_map(|w| reported(&w.class_qualname, &w.attr));
+        for w in targets.filter(|(target, _)| !unannounced.contains(target)) {
+            add(key, path, w);
+        }
+    }
 }
 
 /// What makes a function an exempt writer of one contract: its `allowed-writers` entries (the
