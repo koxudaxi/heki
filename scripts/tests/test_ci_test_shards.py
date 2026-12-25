@@ -11,9 +11,8 @@ import pytest
 
 CONFIGURATIONS = [
     "linux-coverage",
-    "macos-full",
-    "windows-full",
-    "windows-pull-request",
+    "macos",
+    "windows",
 ]
 TABLE = shards.read_table(shards.table_path("linux-coverage"))
 
@@ -36,7 +35,7 @@ def test_the_table_lists_only_names_the_filterset_can_spell(name: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["", "missing", "../ci_test_shards", "linux_coverage", "macos-full.tsv"]
+    "name", ["", "missing", "../ci_test_shards", "linux_coverage", "macos.tsv"]
 )
 def test_a_name_that_is_no_table_is_an_error_not_a_fallback(name: str) -> None:
     with pytest.raises(SystemExit, match="no duration table"):
@@ -78,10 +77,10 @@ def test_durations_write_the_table_of_their_configuration(
     monkeypatch.setattr(shards, "TABLES", tmp_path / "tables")
     monkeypatch.setattr(
         "sys.argv",
-        ["ci_test_shards.py", "durations", "--table", "macos-full", str(log)],
+        ["ci_test_shards.py", "durations", "--table", "macos", str(log)],
     )
     assert shards.main() == 0
-    assert shards.read_table(tmp_path / "tables" / "macos-full.tsv") == [
+    assert shards.read_table(tmp_path / "tables" / "macos.tsv") == [
         (12.0, "heki::lsp_oracle", "editing::a")
     ]
 

@@ -551,9 +551,9 @@ def build_steps(
 def test_every_test_build_goes_through_the_opt_level_wrapper(
     workflow: dict[str, Any],
 ) -> None:
-    """The harness crates are built at opt-level 0 and nothing else changes: each build step sets
-    the mode and sources the script that builds and exports the wrapper. No step names
-    `RUSTC_WORKSPACE_WRAPPER` in its environment (sccache's tests above)."""
+    """The harness crates are built at opt-level 0 and nothing else changes: each build step
+    sources the script that builds and exports the wrapper, and none sets a level of its own. No
+    step names `RUSTC_WORKSPACE_WRAPPER` in its environment (sccache's tests above)."""
     builds = [
         ("test-build-macos", "cargo nextest archive"),
         ("coverage-build", "coverage-tests.tar.zst"),
@@ -562,35 +562,23 @@ def test_every_test_build_goes_through_the_opt_level_wrapper(
     ]
     for job, command in builds:
         at, steps = build_steps(workflow, job, command)
-        assert "CI_TEST_OPT0" in steps[at]["env"], (job, command)
         assert ". scripts/ci_test_wrapper.sh\n" in steps[at]["run"], (job, command)
-    # The coverage builds lower the unit tests too, push runs the integration tests only; a pull
-    # request lowers nothing on Windows, where the whole workspace stays at 0.
-    for job, command in builds[1:]:
-        at, steps = build_steps(workflow, job, command)
-        assert steps[at]["env"]["CI_TEST_OPT0"] == "all"
-    at, steps = build_steps(workflow, "test-build-macos", "cargo nextest archive")
-    env = steps[at]["env"]
-    assert env["CI_TEST_OPT0"] == "${{ github.event_name != 'pull_request' && 'tests' || '' }}"
-    assert "runner.os == 'Windows' && '0' || '1'" in env["CARGO_PROFILE_CI_OPT_LEVEL"]
+        assert not [name for name in steps[at].get("env", {}) if "OPT" in name], (job, command)
+    assert workflow["jobs"]["test-build-windows"]["steps"] == workflow["jobs"]["test-build-macos"]["steps"]
 
 
 @pytest.mark.skipif(shutil.which("rustc") is None, reason="needs rustc")
 @pytest.mark.parametrize(
-    ("mode", "arguments", "lowered"),
+    ("arguments", "lowered"),
     [
-        ("all", ["--test", "src/lib.rs"], True),
-        ("all", ["--test", "tests/e2e.rs"], True),
-        ("tests", ["--test", "tests/e2e.rs"], True),
-        ("tests", ["--test", "src/lib.rs"], False),
-        ("tests", ["--crate-type", "lib", "tests/e2e.rs"], False),
-        ("all", ["--crate-type", "lib", "src/lib.rs"], False),
-        ("", ["--test", "tests/e2e.rs"], False),
-        ("other", ["--test", "tests/e2e.rs"], False),
+        (["--test", "src/lib.rs"], True),
+        (["--test", "tests/e2e.rs"], True),
+        (["--crate-type", "lib", "src/lib.rs"], False),
+        (["--crate-type", "bin", "src/main.rs"], False),
     ],
 )
-def test_the_wrapper_lowers_only_the_harnesses_of_its_mode(
-    tmp_path: Path, mode: str, arguments: list[str], lowered: bool
+def test_the_wrapper_lowers_only_the_harnesses(
+    tmp_path: Path, arguments: list[str], lowered: bool
 ) -> None:
     wrapper = tmp_path / "wrapper"
     subprocess.run(
@@ -603,11 +591,7 @@ def test_the_wrapper_lowers_only_the_harnesses_of_its_mode(
     rustc.chmod(0o755)
     given = ["-C", "opt-level=1", "-Copt-level=1", "-C", "debuginfo=1", *arguments]
     out = subprocess.run(
-        [str(wrapper), str(rustc), *given],
-        check=True,
-        capture_output=True,
-        text=True,
-        env={**os.environ, "CI_TEST_OPT0": mode},
+        [str(wrapper), str(rustc), *given], check=True, capture_output=True, text=True
     ).stdout.split()
     expected = [
         arg.replace("opt-level=1", "opt-level=0") if lowered else arg for arg in given
