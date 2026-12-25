@@ -38,10 +38,14 @@ import minimize  # noqa: E402
 import premise_generator  # noqa: E402
 
 
-def check_seed(seed, args):
-    tools = driver.Tools(
+def _tools(args):
+    return driver.Tools(
         args.heki, args.python, run_timeout=args.run_timeout, open_premises=args.open_premises
     )
+
+
+def check_seed(seed, args):
+    tools = _tools(args)
     work = os.path.join(args.out, "work", f"seed-{seed}")
     if os.path.exists(work):
         shutil.rmtree(work)
@@ -182,7 +186,7 @@ def print_summary(summary):
 
 
 def minimize_groups(summary, args):
-    tools = driver.Tools(args.heki, args.python, run_timeout=args.run_timeout)
+    tools = _tools(args)
     done = {}
     for key, group in sorted(summary["groups"].items()):
         if not key.startswith("refutations/"):

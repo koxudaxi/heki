@@ -1,0 +1,21 @@
+"""The one place that talks HTTP to other companies."""
+
+from __future__ import annotations
+
+import json
+import urllib.request
+from typing import Any
+
+from depot.core.errors import IntegrationError
+
+TIMEOUT_SECONDS = 20
+
+
+def get_json(url: str) -> dict[str, Any]:
+    """The JSON object `url` answers with."""
+    request = urllib.request.Request(url, headers={"Accept": "application/json"})
+    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as answer:
+        body = json.load(answer)
+    if not isinstance(body, dict):
+        raise IntegrationError(f"{url} answered with {type(body).__name__}, not an object")
+    return body

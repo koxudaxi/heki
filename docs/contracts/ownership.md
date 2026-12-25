@@ -227,6 +227,8 @@ guarded-by = "pkg.state._LOCK"
   public function, and a function handed on as a value, have callers heki does not see: they
   hold the lock themselves. After the helper releases a lock it does not take itself, no lock
   its callers hold on the object counts.
+- With `<tests>` in the allowed list, a lock a test holds is not held for the code it calls: a
+  private helper is judged by its other calls, or as a function without callers.
 - A generator's write runs where the generator is iterated, and holds the locks held there: a
   generator a helper call iterates (`consume(self._count())` inside `with self._lock:`) holds
   the locks held at that call, and a generator a plain function returns
@@ -538,7 +540,7 @@ The call side of `write-owners`.
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | its first target | The contract's name in reports ([Naming a contract](index.md#naming-a-contract)). |
-| `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses. A `Class.*` target names the class too, so it covers constructing the class, where the selector table `{ classes = "pkg.Class" }` names its methods only. A class target means constructing the class or a subclass, also by raising it (`raise Error`, and the cause of `raise ... from Error`, which Python calls with no arguments), through a `functools.partial` object holding it, and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` of a dict, `model_validate_json`, `model_validate_strings`, `model_copy`). Building a pydantic model is a call of its class and not of its validators: a validator named as a target is called by the code that names it (`User._check(value)`). A target read as a module and a name (`pkg.Kind`, `pkg.*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](#symbols-outside-the-project)). A selector table, as `allowed-callers` takes it, makes each function and class it selects a target (below). |
+| `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses. A `Class.*` target names the class too, so it covers constructing the class, where the selector table `{ classes = "pkg.Class" }` names its methods only. A class target means constructing the class or a subclass, also by raising it (`raise Error`, and the cause of `raise ... from Error`, which Python calls with no arguments), through a `functools.partial` object holding it, and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` and `parse_obj` of a dict, `model_validate_json`, `model_validate_strings`, `model_copy`, and `parse_raw` and `parse_file` of pydantic 2). Building a pydantic model is a call of its class and not of its validators: a validator named as a target is called by the code that names it (`User._check(value)`). A target read as a module and a name (`pkg.Kind`, `pkg.*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](#symbols-outside-the-project)). A selector table, as `allowed-callers` takes it, makes each function and class it selects a target (below). |
 | `allowed-callers` | `[]` | Functions allowed to call the targets. |
 | `forbidden-callers` | `[]` | When set, only calls by these functions are reported. |
 | `message` | none | The help of every report of the contract. |
@@ -1042,6 +1044,20 @@ def cancel(appointment: Appointment) -> None:
     appointment.status = "cancelled"
 ```
 
+The entry allows what the tests and the helpers of the test modules do themselves, and nothing to
+the rest of the project: the contract looks at the calls made outside the test modules only. A
+function there that only tests call is judged as a function without callers, and one that a
+handler calls too by the handler. With `unresolved = "unique"` or `"report"`, a function that is
+handed on as a value, by a test too (`inspect.getsource(_store)`), is judged itself. Code written
+for the tests outside the test modules, such as a helper in `clinic/testing.py` that sets a
+status, is an entry of its own:
+`allowed-writers = ["clinic.domain.schedule.Schedule", "clinic.testing", "<tests>"]`.
+
+Only `<tests>` does this. An entry that names tests in another way (`"tests.*"`,
+`"tests.test_schedule.test_cancel"`) makes them owners like any other, and a function outside the
+test modules that only they call counts as one of theirs, so its access is not reported. Allow
+the tests with `<tests>`.
+
 A module pattern such as `"tests.*"` names a top-level `tests` package only, not
 `clinic/tests/`, a `test_*.py` beside the code, or a `conftest.py` at the root. `<tests>` is an
 entry of any list of functions, `forbidden-*` and the `exclude` of a
@@ -1139,7 +1155,9 @@ These need no announcement:
   (not the objects reached through its attributes) and objects the function constructs or
   copies.
 - writes to objects the function gets from a call.
-- a function whose every caller announces the change after calling it.
+- a function whose every caller announces the change after calling it. With `<tests>` in
+  `allowed-writers`, a test is no such caller: a function that only tests call must announce the
+  change itself.
 
 These are not seen:
 
@@ -1194,6 +1212,9 @@ takes the function from the project calls that lead to the access. `invalidation
   project code calls, or only its own recursion, is judged itself.
 - A function is allowed when every path of project calls into it starts in an allowed function or
   in a class's own initialization. It needs no entry of its own.
+- With `<tests>` in the list, the calls of the tests are not looked at: a function outside the
+  test modules, a private helper too, is judged by its other callers, or itself without any
+  ([Tests and walls](#tests-and-walls)).
 - Any other function outside the allowed code is reported, at the access in its body or at its
   call of the private helper.
 - A function an allowed list names is allowed whoever calls it, a private one too. With

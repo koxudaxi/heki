@@ -1,7 +1,7 @@
 //! What a call makes or hands a library that runs later: a coroutine, a lazy iterator, a
 //! function the library keeps.
 
-use super::{Call, Extractor};
+use super::{Call, Extractor, run_on_worker};
 use crate::CallSite;
 use crate::resolver::{Callee, FunctionDecl, Val};
 use heki_ir::walk::{Answer, Visit, reach};
@@ -15,37 +15,45 @@ pub(super) struct Kept {
     /// The arguments the library calls it with.
     pub args: Vec<VarId>,
     pub kwargs: Vec<(Option<String>, VarId)>,
-    /// Whether those are all.
-    pub known: bool,
+    /// The position heki does not know the arguments from, `None` when those are all.
+    pub star_from: Option<u8>,
     /// Whether the library awaits the coroutine the callable returns.
     pub awaited: bool,
-    /// Where the object the call returns runs the callable, once something starts it.
+    /// Where another thread or process runs the callable.
     pub party: Option<OffloadsTo>,
+    /// The object the call returns runs the callable, once something starts it.
+    pub unstarted: bool,
 }
 
 impl Kept {
     /// The callable the argument at `arg` of `call` holds, run with the arguments past it when
     /// the call `hands_on` those, and with others heki does not see when it does not.
-    pub(super) fn new(
-        (arg, callable): (Option<u8>, VarId),
-        call: &Call<'_>,
-        hands_on: bool,
-    ) -> Self {
-        let known = hands_on && call.star_from.is_none();
-        let first = arg
-            .filter(|_| known)
-            .map_or(call.args.len(), |i| usize::from(i) + 1);
+    pub(super) fn new((arg, value): (Option<u8>, VarId), call: &Call<'_>, hands_on: bool) -> Self {
+        let first = arg.filter(|_| hands_on);
+        let first = first.map_or(call.args.len(), |i| usize::from(i) + 1);
+        let known = call.star_from.map_or(call.args.len(), usize::from);
+        let args = call.args.get(first..known).unwrap_or_default().to_vec();
+        let kwargs = if hands_on { call.kwargs } else { &[] };
         Self {
-            callable,
-            args: call.args.get(first..).unwrap_or_default().to_vec(),
-            kwargs: if hands_on {
-                call.kwargs.to_vec()
-            } else {
-                Vec::new()
-            },
-            known,
+            callable: value,
+            star_from: (!hands_on || call.star_from.is_some()).then_some(args.len() as u8),
+            args,
+            kwargs: kwargs.to_vec(),
             awaited: false,
             party: None,
+            unstarted: false,
+        }
+    }
+}
+
+/// Put the `sites` kept beside the others, made for one call, where `worker` makes that call, if
+/// it does; with `never_runs`, nothing makes it.
+pub(super) fn run_beside(sites: &mut [CallSite], worker: Option<OffloadsTo>, never_runs: bool) {
+    for site in sites {
+        let never_runs = never_runs || site.never_runs;
+        match worker {
+            Some(target) => run_on_worker(std::slice::from_mut(site), target, never_runs),
+            None => site.never_runs = never_runs,
         }
     }
 }
@@ -93,13 +101,14 @@ impl Extractor<'_> {
         let elements = args.and_then(|v| self.display_elements(v));
         Kept {
             callable,
-            known: args.is_none() || elements.is_some(),
+            star_from: (args.is_some() && elements.is_none()).then_some(0),
             args: elements.unwrap_or_default().to_vec(),
             kwargs: passed(1, "kwargs").map_or_else(Vec::new, |v| {
                 self.display_entries(v).unwrap_or_else(|| vec![(None, v)])
             }),
             awaited: false,
             party: Some(party),
+            unstarted: true,
         }
     }
 

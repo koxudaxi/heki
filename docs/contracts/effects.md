@@ -40,7 +40,7 @@ forbid = ["reads-environment", "import-probes"]
 | `forbid` | `[]` | What the scope functions must not reach (tokens below). |
 | `forbid-writes` | `[]` | `Class.attr` entries (and `Class[*]` items) whose writes the scope functions must not reach: a reached write of one that `allow-writes` does not name is reported, once per written `Class.attr`. `Class.attr["key"]` names one entry, `Class[*]` / `Class["key"]` the items of a container class, `pkg.api.HANDLERS` a name of a module's namespace, and an [attribute table](advanced.md#attribute-tables) the members of the classes it selects, as in `write-owners`. An attribute pattern (`Class.*`) does not name the items. |
 | `forbid-reads` | `[]` | `Class.attr` entries whose reads the scope functions must not reach: a reached read of one that `allow-reads` does not name is reported, once per read `Class.attr` or name. Reads as `read-owners` sees them, also inside property getters. A container entry or items target is a configuration error. An [attribute table](advanced.md#attribute-tables) names the members of the classes it selects, as in `read-owners` (`{ classes = { modules = ["pkg.state"], exclude = ["pkg.state.ArgsView"] }, attributes = "*" }`). An entry can also name an attribute of a module outside the project by its full name (`sys.platform`, `os.environ`, below), or a name of a project module ([below](#names-of-a-project-module-in-read-entries)). |
-| `forbid-calls` | `[]` | Functions, methods, or classes the scope functions must not call, matched as the `targets` of `call-owners`. A pydantic validator runs where a call validates the input of its model (`User(...)`, `User.model_validate(...)`): the effects, writes and calls in it count there, for the first 64 validators of a model. An entry naming the validator itself matches only the code that names it. An entry can also name a function or class outside the project by its full name (`os.getenv`, `platform.*`, below). |
+| `forbid-calls` | `[]` | Functions, methods, or classes the scope functions must not call, matched as the `targets` of `call-owners`. A pydantic validator runs where a call validates the input of its model (`User(...)`, `User.model_validate(...)`), also a call that a library makes of what it is handed (`pool.submit(User, row)`): the effects, writes and calls in it count there, for the first 64 validators of a model. An entry naming the validator itself matches only the code that names it. An entry can also name a function or class outside the project by its full name (`os.getenv`, `platform.*`, below). |
 | `allow-writes` | `[]` | `Class.attr` writes (and `Class[*]` items) or attribute tables the boundary allows of those `forbid-writes` names. Needs `forbid-writes`. |
 | `allow-reads` | `[]` | `Class.attr` reads, attribute tables, names of a project module, or attributes of a module outside the project, the boundary allows of those `forbid-reads` names. Needs `forbid-reads`. |
 | `allow-calls` | `[]` | Functions, classes, modules, or ecosystem symbols whose effects are allowed: paths through them are not followed, and calls of them are no `forbid-calls` violation. A [function table](advanced.md#function-tables) names a method and its overrides in the project subclasses of a class (`{ subclasses-of = ["pkg.Base"], methods = "run" }`). A method of a protocol or of a base class allows the calls through a value typed with it ([Calls through a protocol or a base class](#calls-through-a-protocol-or-a-base-class)). |
@@ -128,15 +128,16 @@ These are not seen under any key:
   items (`list(rows)`, `sorted(rows)`, `print(order)`). `heki inspect` does not see it either. What
   `for`, a comprehension, `yield from`, `await`, `with` and `async with` run of the class of their
   value is seen, and so is what [the other operations heki
-  follows](ownership.md#how-contracts-report) run, and the special method that `copy.copy`,
-  `copy.deepcopy`, `copy.replace`, `dataclasses.replace`, `bytes`, `divmod` and `dir` call.
+  follows](ownership.md#how-contracts-report) run.
 - a function of which heki knows nothing, handed over where the library takes text or a function:
   in `re.sub(pattern, new, text)` an untyped `new` counts as text. Annotated as a `Callable`, it is
   a call that cannot be resolved.
-- an implementation registered with a `functools.singledispatch` function in another module, or by
-  a call (`show.register(int, show_number)`).
 - a function handed to the standard library in a container (the `converters` of `ConfigParser`),
-  to a logging filter, or to run in another interpreter, and the commands of `tkinter` widgets.
+  by `**` of a mapping that differs by branch, to `shutil.rmtree`, to a call that returns what the
+  function returns (`Context.run(f)`, `operator.call(f)`), to a logging filter, or to run in
+  another interpreter, and the commands of `tkinter` widgets.
+- a change such a function makes to the arguments that `ThreadPoolExecutor(initargs=)`,
+  `ThreadPool` or `_thread.start_new_thread` hands it.
 
 ### A pure core
 
@@ -265,10 +266,6 @@ it reads the object again:
   written: one the call runs at once (`re.sub(pattern, work, text)`, `json.dumps(x, default=work)`,
   `heapq.nlargest(3, rows, key=work)`) and one it keeps to run later (`loop.call_soon(work)`,
   `atexit.register(work)`, `ExitStack.callback(work)`, `defaultdict(work)`).
-- a `default_factory` of a dataclass field or a pydantic `Field` counts where an instance is built
-  without that field: in `Order()`, not in `Order(lines=[])`.
-- a call of a `functools.singledispatch` function does what each implementation does that its
-  module registers with `@show.register`.
 
 ### Calls through a protocol or a base class
 

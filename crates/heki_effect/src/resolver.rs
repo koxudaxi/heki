@@ -71,6 +71,7 @@ mod chained_methods;
 mod class_access;
 pub(crate) use class_access::{class_read, module_receiver_read};
 mod decorated;
+mod distribution;
 mod fields;
 pub(crate) mod fixtures;
 pub use fixtures::{
@@ -90,10 +91,9 @@ mod returns;
 mod sentinels;
 pub(crate) mod stores;
 mod tree;
+pub use distribution::Distribution;
 pub use tree::ProjectTree;
 mod type_names;
-mod unwritten;
-pub use unwritten::DefaultFactories;
 mod workspace;
 
 /// The tallies of the tables of [`ProjectDecls`] ([`Metered`]).
@@ -181,7 +181,7 @@ use models::{
 pub use models::{FirstParam, Validator};
 use results_by_argument::ResultByArgument;
 pub use returns::{CallItems, NoItems, PassedArgument, PassedItems, ReturnFact, ReturnedItems};
-pub use sentinels::{TakenRead, object_sentinel_calls};
+pub use sentinels::object_sentinel_calls;
 pub(crate) use type_names::{dotted_text, type_expression_text};
 
 /// The derived indexes of a [`ProjectDecls`] version (`ProjectDecls::index_changes`).
@@ -551,46 +551,6 @@ pub struct ModuleLayout {
     pub distribution: Distribution,
 }
 
-/// What decides the files the project's distribution ships, as far as heki reads it
-/// ([`ModuleLayout::distribution`]).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum Distribution {
-    /// A build heki reads: setuptools (also when no backend is named), Hatch, uv or Flit,
-    /// without a setting heki does not read.
-    #[default]
-    Read,
-    /// No packaging metadata: no `pyproject.toml` with a `[build-system]` or `[project]` table,
-    /// no `setup.py`, and no `setup.cfg` that configures setuptools. Nothing says the project
-    /// is a distribution that ships its files.
-    Undeclared,
-    /// What heki does not read decides them, named here: a backend other than those, a setting
-    /// of one that adds or renames files, a `setup.cfg` setuptools reads, or a `setup.py`.
-    Unread(String),
-}
-
-impl Distribution {
-    /// The distribution of the project at `root`, as its `pyproject.toml` describes the build
-    /// (`build`), with the build files at the root (`files`): a `setup.py`, and a `setup.cfg`
-    /// that configures setuptools ([`heki_env::setup_cfg_builds`]).
-    fn detect(root: &Path, build: Option<&heki_env::Build>, files: &ProjectTree) -> Self {
-        let setup_cfg = root.join("setup.cfg");
-        let configures = || {
-            files.is_file(&setup_cfg)
-                && (files.read_text(&setup_cfg)).is_ok_and(|text| heki_env::setup_cfg_builds(&text))
-        };
-        match build.filter(|b| b.declares) {
-            Some(heki_env::Build {
-                unread: Some(what), ..
-            }) => Self::Unread(what.clone()),
-            _ if files.is_file(&root.join("setup.py")) => Self::Unread("`setup.py`".to_owned()),
-            Some(b) if b.setuptools && configures() => Self::Unread("`setup.cfg`".to_owned()),
-            Some(_) => Self::Read,
-            None if configures() => Self::Unread("`setup.cfg`".to_owned()),
-            None => Self::Undeclared,
-        }
-    }
-}
-
 impl ModuleLayout {
     /// The `pyproject.toml` of every workspace member of the project at `root`: the files that
     /// decide which packages the layout holds ([`Self::detect`]), besides the root's own.
@@ -627,7 +587,7 @@ impl ModuleLayout {
         Self {
             root_package: root_is_package.then(|| Arc::new(root_package(root, files))),
             build_script: files.is_file(&root.join("setup.py")),
-            distribution: Distribution::detect(root, cfg.build.as_ref(), files),
+            distribution: Distribution::detect(root, cfg.build.as_ref(), files, &source_roots),
             source_roots,
             member_packages,
         }
@@ -3501,13 +3461,28 @@ pub struct SparseDecls {
     /// qualname ([`ProjectDecls::accessor`]).
     #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
     pub accessors: SmallMap<String, [Installed; 2]>,
-    /// The default factories of the fields of the module's classes, by class qualname.
-    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
-    pub default_factories: SmallMap<Box<str>, DefaultFactories>,
-    /// The qualnames of the functions registered with each `functools.singledispatch` function
-    /// or `singledispatchmethod` of the same scope, by its qualname.
-    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
-    pub registered: SmallMap<Box<str>, Vec<Box<str>>>,
+}
+
+/// A member the code of a module reads off an object it names (`Store.export`), to bind it in a
+/// class body, store it, or hand it a receiver of its own ([`SparseDecls::taken_reads`]).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct TakenRead {
+    /// What it reads the member off, by the fqn the module gives that name: a class of the
+    /// module, an import, or a dotted path below one (`pkg.store.Store`).
+    pub holder: String,
+    /// The member's name as the class holds it (`_Store__export`), empty for any member, where
+    /// the code computes it and nothing tells which names it may be (`getattr(Store, name)`).
+    pub name: String,
+    /// The class whose instances run it as `self`, by the fqn the module gives it: the class
+    /// whose body reads it, the class object a store binds it on, or the class of the object
+    /// the code hands it. The bases of a class without a name of its own (`type(name, bases,
+    /// namespace)`), and none where any object may.
+    pub binder: Vec<String>,
+    /// The method of the binder handing on its own `self` (`Store.export(self)`), by qualname:
+    /// every other object that runs the method runs the member too
+    /// ([`ProjectDecls::members_handed_on`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handed_by: Option<String>,
 }
 
 /// The members classes take from bases outside the project, by class qualname
@@ -17204,7 +17179,6 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         (decls.sparse.get_or_insert_with(Box::default)).default_globals = default_globals;
     }
     own_changes::record(input.ir, &mut decls);
-    unwritten::record(input, &mut decls);
     let signature_classes: Box<[SignatureClasses]> =
         signature_classes.into_values().flatten().collect();
     if !signature_classes.is_empty() {

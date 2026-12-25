@@ -65,7 +65,7 @@ impl Extractor<'_> {
     }
 
     /// The instances of one class of the project each that `val` may be.
-    pub(super) fn project_instances(&self, val: Option<&Val>) -> Vec<Val> {
+    fn project_instances(&self, val: Option<&Val>) -> Vec<Val> {
         let Some(val) = val.map(Val::closed) else {
             return Vec::new();
         };
@@ -92,13 +92,13 @@ impl Extractor<'_> {
 
     /// The call of `method` that the code at `span` in the block `bb` makes on what `on` holds,
     /// or on an object it does not name, without writing it.
-    pub(super) fn unwritten_call<'m>(
+    pub(super) fn unwritten_call(
         &self,
         bb: BlockId,
         on: Option<VarId>,
-        method: &'m str,
+        method: &'static str,
         span: Span,
-    ) -> Call<'m> {
+    ) -> Call<'static> {
         let (recv, recv_is_self) = on.map_or_else(Default::default, |on| self.receiver(on, bb));
         Call {
             dst: None,

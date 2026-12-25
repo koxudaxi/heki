@@ -30,7 +30,7 @@ fn open_question_help(given: &str, options: &str) -> String {
 /// agent's shell sets heki up with.
 fn agent_help(given: &str) -> String {
     format!(
-        "  = help: in a coding agent's shell, run `heki init{given} --yes --agents-md --skill claude-code` (`--skill codex` for Codex): the default answers set up no agent\n"
+        "  = help: in a coding agent's shell, run `heki init{given} --agent claude-code` (`--agent codex` for Codex): the default answers set up no agent\n"
     )
 }
 /// What the summary says of the report of [`BLOCKING`] in `app.py` that a new baseline records,
@@ -190,7 +190,7 @@ fn yes_writes_the_configuration_and_a_baseline_of_the_reports_now() {
     assert_eq!(
         stderr,
         format!(
-            "Created heki.toml\nCreated heki-baseline.toml (1 entries, 1 diagnostic(s))\n\n{RECORDED_BLOCKING}\nGive heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to them.\n{NEXT}"
+            "Created heki.toml\nCreated heki-baseline.toml (1 entries, 1 diagnostic(s))\n\n{RECORDED_BLOCKING}\nFiles that should have an owner in .github/CODEOWNERS, so that a maintainer reviews every change: heki.toml, heki-baseline.toml\n{NEXT}"
         )
     );
     // The baseline is the one `heki check --update-baseline` writes, and the reports it records
@@ -209,7 +209,7 @@ fn yes_writes_the_configuration_and_a_baseline_of_the_reports_now() {
     assert_eq!(
         stderr,
         format!(
-            "error: heki.toml: the project has a heki configuration already\n  = help: pass `--force` to replace it with the one `heki init` writes, or add the keys `heki recommend` lists to it by hand\n  = docs: {DOCS}\n"
+            "error: heki.toml: the project has a heki configuration already\n  = help: pass `--force` to replace it with the one `heki init` writes, or add the keys `heki recommend` lists to it by hand\n  = help: `heki init --ci github` and `heki init --hook claude-code` alone leave it as it is\n  = docs: {DOCS}\n"
         )
     );
     assert_eq!(files(&p.dir), before);
@@ -464,7 +464,7 @@ fn a_dry_run_writes_nothing() {
     assert_eq!(
         stderr,
         format!(
-            "Would create heki.toml\nWould create heki-baseline.toml (1 entries, 1 diagnostic(s))\nWould update AGENTS.md\nWould install the heki Agent Skill (experimental) at .agents/skills/heki\n\n{}\nAdd heki.toml and heki-baseline.toml to .github/CODEOWNERS, so that a maintainer reviews every change to them.\n{NEXT}",
+            "Would create heki.toml\nWould create heki-baseline.toml (1 entries, 1 diagnostic(s))\nWould update AGENTS.md\nWould install the heki Agent Skill (experimental) at .agents/skills/heki\n\n{}\nFiles that should have an owner in .github/CODEOWNERS, so that a maintainer reviews every change: heki.toml, heki-baseline.toml\n{NEXT}",
             RECORDED_BLOCKING
                 .replace("records", "would record")
                 .replace("no longer shows", "would no longer show")
@@ -818,8 +818,8 @@ fn the_answers_choose_what_is_written() {
     std::fs::create_dir_all(p.dir.join(".claude")).unwrap();
     // The table of `pyproject.toml` (after an answer that is neither), the agents:
     // the skill for Claude Code by default (`.claude/` is there), not for Codex, and a new
-    // `AGENTS.md`, then the baseline by default. The keys `heki recommend` proposes are no question.
-    let (code, stdout, stderr) = answered(&p, &["--no-recommend"], "maybe\nn\nY\n\n\nyes\n\n");
+    // `AGENTS.md`, then the Stop hook and the baseline by default. The keys `heki recommend` proposes are no question.
+    let (code, stdout, stderr) = answered(&p, &["--no-recommend"], "maybe\nn\nY\n\n\nyes\n\n\n");
     assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
     let prompts = [
         "heki init in .: Enter takes the answer in capitals.\n",
@@ -829,8 +829,9 @@ fn the_answers_choose_what_is_written() {
         "Install the heki Agent Skill for Claude Code in .claude/skills/heki? [Y/n] ",
         "Install the heki Agent Skill for Codex in .agents/skills/heki? [y/N] ",
         "Create AGENTS.md with a heki section? [y/N] ",
+        "Run heki check when Claude Code ends its turn (a Stop hook in .claude/settings.json)? [Y/n] ",
         "heki check reports 1 diagnostic(s) now: record them in heki-baseline.toml, so that only new ones fail? [Y/n] ",
-        "Updated pyproject.toml\nCreated heki-baseline.toml (1 entries, 1 diagnostic(s))\nCreated AGENTS.md\nInstalled the heki Agent Skill (experimental) at .claude/skills/heki\n",
+        "Updated pyproject.toml\nCreated heki-baseline.toml (1 entries, 1 diagnostic(s))\nCreated AGENTS.md\nCreated .claude/hooks/heki-stop.sh\nCreated .claude/settings.json\nInstalled the heki Agent Skill (experimental) at .claude/skills/heki\n",
     ]
     .concat();
     assert!(stderr.starts_with(&prompts), "{stderr}");
@@ -985,8 +986,17 @@ fn the_skill_is_installed_for_each_agent_named() {
         assert!(stderr.contains(&line), "{stderr}");
     }
     assert_eq!(stderr.matches("Installed").count(), 2, "{stderr}");
-    // An installed skill is replaced only with `--force`: nothing is written before the refusal.
+    // The skill of this heki stays as it is. Another one is replaced only with `--force`: nothing
+    // is written before the refusal.
     std::fs::remove_file(p.dir.join("heki.toml")).unwrap();
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend", "--skill", "codex"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.starts_with("Created heki.toml\n.agents/skills/heki is up to date\n"),
+        "{stderr}"
+    );
+    std::fs::remove_file(p.dir.join("heki.toml")).unwrap();
+    p.write(".agents/skills/heki/SKILL.md", "edited");
     let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend", "--skill", "codex"]);
     assert_eq!(code, 2);
     assert_eq!(
@@ -994,7 +1004,6 @@ fn the_skill_is_installed_for_each_agent_named() {
         "error: .agents/skills/heki: the skill is already installed\n  = help: pass `--force` to replace it with the skill of this heki\n  = docs: https://heki.koxudaxi.dev/coding-agents/#install-the-skill\n"
     );
     assert!(!p.dir.join("heki.toml").exists());
-    p.write(".agents/skills/heki/SKILL.md", "edited");
     let (code, _, stderr) = p.heki(&[
         "init",
         "--yes",
@@ -1457,7 +1466,7 @@ fn a_baseline_there_is_replaced_only_with_force() {
     assert_eq!(
         stderr,
         format!(
-            "Created heki.toml\nUpdated heki-baseline.toml (1 entries, 1 diagnostic(s))\n\n{RECORDED_BLOCKING}\n.github/CODEOWNERS gives heki.toml and heki-baseline.toml an owner.\n{NEXT}"
+            "Created heki.toml\nUpdated heki-baseline.toml (1 entries, 1 diagnostic(s))\n\n{RECORDED_BLOCKING}{NEXT}"
         )
     );
     assert_eq!(p.heki(&["check"]).0, 0);

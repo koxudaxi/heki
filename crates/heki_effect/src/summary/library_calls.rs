@@ -1,10 +1,11 @@
 //! What the calls of the library a function makes do, written in it or made by an API it hands
 //! the library's function to, and what the configuration declares of the function itself.
 
+use super::later_runs::Kept;
 use super::object_steps::ObjectAt;
-use super::{BLOCKING_EFFECTS, Extractor, Passed, container_mutator};
+use super::{BLOCKING_EFFECTS, Call, Extractor, Passed, container_mutator};
 use crate::environment::{self, AccessKind, ExternalAccess};
-use crate::resolver::BoundArg;
+use crate::resolver::{BoundArg, Callee};
 use crate::{Runner, guards};
 use heki_ast::Span;
 use heki_ir::small::SmallSet;
@@ -51,6 +52,27 @@ impl LibraryCall {
     }
 }
 
+/// The keywords an API passes on to the callable it is handed, and from which argument on heki does
+/// not see what it passes: the call's arguments past the callable, from position `after`, and maybe
+/// its keywords, what a library keeps for a later call, or values heki does not see (items, a
+/// facade).
+pub(super) fn passed_on<'c>(
+    call: &Call<'c>,
+    kept: Option<&'c Kept>,
+    worker: Option<&EcosystemEntry>,
+    after: Option<usize>,
+) -> (&'c [(Option<String>, VarId)], Option<u8>) {
+    if let Some(kept) = kept {
+        return (&kept.kwargs, kept.star_from);
+    }
+    let forwards = (worker.and_then(|e| e.result_of)).is_some_and(|r| r.keywords);
+    let star_from = match after {
+        Some(after) => call.star_from.map(|s| s.saturating_sub(after as u8)),
+        None => Some(0),
+    };
+    (if forwards { call.kwargs } else { &[] }, star_from)
+}
+
 impl Extractor<'_> {
     /// Who makes the call of a special method an `async` statement awaits (`__aenter__`), when a
     /// reader asks for one: the statement for the rules on checkpoints, an API otherwise, whose
@@ -88,6 +110,29 @@ impl Extractor<'_> {
         if made.by != MadeBy::Api || self.opt_in.callbacks {
             self.external_call(symbol.to_owned(), passed, made);
         }
+    }
+
+    /// The call of the `close` of what the call of `callee` in block `bb` is given, which
+    /// `with closing(thing):` runs at its end, for the rules that follow the calls the code does
+    /// not write ([`Self::apart`]).
+    pub(super) fn call_of_close(
+        &self,
+        bb: BlockId,
+        callee: &Callee,
+        call: &Call<'_>,
+    ) -> Option<(Callee, Call<'static>)> {
+        let method = match callee {
+            _ if !self.opt_in.callbacks => return None,
+            Callee::External(symbol) if symbol == "contextlib.closing" => "close",
+            Callee::External(symbol) if symbol == "contextlib.aclosing" => "aclose",
+            _ => return None,
+        };
+        let thing = call.passed().var((Some(0), Some("thing")))?;
+        let callee = self.cx.resolve_method(self.val(thing), method);
+        Some((
+            callee,
+            self.unwritten_call(bb, Some(thing), method, call.span),
+        ))
     }
 
     /// Whether the call of `entry` passing `passed` sets no locale: `locale.setlocale(category)`

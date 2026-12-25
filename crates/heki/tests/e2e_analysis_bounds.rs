@@ -39,14 +39,15 @@
 //! re-exports and bases the declaration reader follows through library stubs, the classes many
 //! class decorators hand on to one helper, the namespaces of a Python environment library types
 //! read, the modules a function imports through many calls or down a long chain of helpers, the
+//! iterators wrapped or passed over many times, the
 //! places a `walk-mirrors` home hands down a chain of helpers doubling them, the files a run
 //! restoring a kept analysis analyzes again, the import graph its checks of single files read, the
 //! statement many calls build for a session that finds
 //! objects of its class, the `str` enums whose special methods as many string additions may run,
-//! what thousands of functions below a `pure` boundary do outside their calls, the default
-//! factories down a chain of classes, the verdicts `heki inspect` gives thousands of functions
-//! above one chain, the classes that may implement thousands of protocols, and the contract entries
-//! the trial of a source root matches against thousands of files.
+//! what thousands of functions below a `pure` boundary do outside their calls, the verdicts
+//! `heki inspect` gives thousands of functions above one chain, the classes that may implement
+//! thousands of protocols, and the contract entries the trial of a source root matches against
+//! thousands of files.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them, and `heki baseline upgrade
@@ -11821,39 +11822,6 @@ fn changes_down_a_long_item_chain_decide_each_element_once() {
     assert_eq!(found, vec![1]);
 }
 
-/// A thousand dataclasses, each with a field whose default factory is the class before it, twice,
-/// under a `pure` boundary: what an instance of the last one builds is found once per class, not
-/// once per way down to it.
-#[test]
-fn default_factories_down_a_chain_of_classes_are_found_once() {
-    let shape = |classes: usize| {
-        let mut lines = vec![
-            "from dataclasses import dataclass, field".to_owned(),
-            "class C0:".to_owned(),
-            "    def __init__(self): print(self)".to_owned(),
-        ];
-        for i in 1..=classes {
-            let before = i - 1;
-            lines.push(format!("@dataclass\nclass C{i}:"));
-            lines.push(format!("    a: object = field(default_factory=C{before})"));
-            lines.push(format!("    b: object = field(default_factory=C{before})"));
-        }
-        lines.push(format!("def build():\n    return C{classes}()"));
-        let p = Project::new(&format!("bounds_default_factories_{classes}"));
-        p.write(
-            "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"m.build\"]\nforbid = [\"pure\"]\n",
-        )
-        .write("m.py", &(lines.join("\n") + "\n"));
-        p
-    };
-    let found: Vec<String> = check_linear(1_000, shape)
-        .iter()
-        .map(|d| d["target"].as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(found, ["pure:output"]);
-}
-
 /// A scope under a `mutates-params` boundary calling two thousand helpers in turn before handing
 /// its parameter to the last of them, each helper handing its own to the one before, the first
 /// changing it: the calls are found in the scope's order, against the order the parameter flows
@@ -12484,6 +12452,95 @@ fn the_read_owners_walk_up_a_chain_of_private_gates_once() {
         readers.iter().all(|m| m.starts_with("`pub_")),
         "{readers:?}"
     );
+}
+
+/// Private readers of an attribute each, with a contract of its own, called by `readers` private
+/// gates in a chain, or by that many public ones with none between them. Every other contract
+/// allows the tests, and is judged on the calls outside them.
+#[cfg(unix)]
+fn contracts_over_gates(readers: usize, chained: bool) -> Project {
+    let gate = if chained { "_gate" } else { "gate" };
+    let mut lines = vec![
+        "class Box:".to_owned(),
+        "    def __init__(self):".to_owned(),
+    ];
+    lines.extend((0..readers).map(|n| format!("        self.value_{n} = 0")));
+    let mut contracts = String::new();
+    for n in 0..readers {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def _read_{n}(b: Box):"),
+            format!("    return b.value_{n}"),
+            String::new(),
+            String::new(),
+            format!("def {gate}_{n}(b: Box):"),
+            format!("    _read_{n}(b)"),
+        ]);
+        if chained && n + 1 < readers {
+            lines.push(format!("    _gate_{}(b)", n + 1));
+        }
+        let tests = if n % 2 == 0 { ", \"<tests>\"" } else { "" };
+        contracts += &format!(
+            "[[read-owners]]\nname = \"value-{n}\"\ntargets = [\"app.Box.value_{n}\"]\nallowed-readers = [\"app.{gate}_*\"{tests}]\n\n"
+        );
+    }
+    let p = Project::new(&format!("bounds_contracts_over_{gate}s"));
+    p.write("app.py", &(lines.join("\n") + "\n"))
+        .write(
+            "tests/test_app.py",
+            &format!("import app\n\n\ndef test_gates():\n    app.{gate}_0(app.Box())\n"),
+        )
+        .write("heki.toml", &contracts);
+    p
+}
+
+/// Public functions reading one global object, each calling the next: judged lexically each
+/// answers for its own read, whoever calls it, with a test in the project as without.
+#[test]
+fn lexical_reads_along_a_chain_beside_a_test_stay_linear() {
+    let shape = |n: usize| {
+        let mut code =
+            "class Box:\n    def __init__(self):\n        self.value = 0\n\n\nBOX = Box()\n"
+                .to_owned();
+        for i in 0..n {
+            let next = if i + 1 < n {
+                format!("    read_{}()\n", i + 1)
+            } else {
+                String::new()
+            };
+            code += &format!("\n\ndef read_{i}():\n    print(BOX.value)\n{next}");
+        }
+        let p = Project::new(&format!("bounds_lexical_chain_{n}"));
+        p.write("app.py", &code)
+            .write("tests/test_app.py", "import app\n\n\ndef test_read():\n    app.read_0()\n")
+            .write(
+                "heki.toml",
+                "[[read-owners]]\nname = \"value\"\ntargets = [\"app.Box.value\"]\nallowed-readers = [\"<tests>\"]\nattribution = \"lexical\"\n",
+            );
+        p
+    };
+    let _ = check_linear(300, shape);
+}
+
+/// Whether a private function hands its accesses up is kept once for all contracts: a table per
+/// contract would hold the whole chain for each of them.
+#[cfg(unix)]
+#[test]
+fn contracts_over_one_private_chain_share_what_its_functions_hand_up() {
+    let shapes = [false, true].map(|chained| contracts_over_gates(1_500, chained));
+    let heki = common::heki_exe();
+    let peaks = shapes.each_ref().map(|p| {
+        let measure = format!(
+            "import os, resource, subprocess\nos.environ[\"HEKI_NO_CACHE\"] = \"true\"\ndone = subprocess.run([{:?}, \"check\", \"--select\", \"MUT203\"], capture_output=True)\nassert done.returncode == 0, done\nprint(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n",
+            heki.to_str().unwrap()
+        );
+        p.write("measure.txt", &measure);
+        let peak = common::run_python(&p.dir, "measure.txt");
+        peak.trim().parse::<u64>().unwrap()
+    });
+    let [flat, chained] = peaks;
+    assert!(2 * chained < 3 * flat, "{chained} against {flat}");
 }
 
 /// A public function and a private one no call runs, each calling the head of a chain of
@@ -28152,4 +28209,36 @@ fn a_captured_variable_bound_before_each_call_is_handed_on_up_to_a_bound() {
         pure_project(&format!("bounds_captured_{n}"), "m.entry", &lines)
     });
     assert_eq!(boundary_reports(&found), [("entry", "pure:global-state")]);
+}
+
+/// An iterator wrapped `n` times and passed over twice, and one passed over `n` times, by calls
+/// by loops, under a test, or before a `return` each: whether it may give items again takes a step
+/// per wrapper, and which passes end before another takes two steps per block.
+#[test]
+fn whether_an_iterator_is_spent_takes_linear_time() {
+    let lines = |n: usize| {
+        let passes = "    print(list(it))\n";
+        let wrapped = format!(
+            "    it = iter(xs)\n{}",
+            "    it = enumerate(it)\n".repeat(n)
+        );
+        format!(
+            "def wrapped(xs: list[int]):\n{wrapped}{}\n\ndef passes(xs: list[int]):\n    it = iter(xs)\n{}\n\ndef apart(xs: list[int]):\n{}    it = iter(xs)\n    for _ in range(2):\n        print(list(it))\n\ndef loops(xs: list[int]):\n    it = iter(xs)\n{}\n\ndef tested(xs: list[int], c):\n    it = iter(xs)\n{}\n\ndef exclusive(xs: list[int], c):\n    it = iter(xs)\n{}",
+            passes.repeat(2),
+            passes.repeat(n),
+            "    for _ in enumerate(xs):\n        pass\n".repeat(n),
+            "    for x in it:\n        print(x)\n".repeat(n),
+            "    if c():\n        print(list(it))\n".repeat(n),
+            "    if c():\n        return list(it)\n".repeat(n),
+        )
+    };
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_spent_iterator_{n}"));
+        p.write("app.py", &lines(n));
+        p
+    };
+    let found = past_budgets(400, &[], shape, |p| {
+        check_counted_with(p, &["--select", "MUT106"])
+    });
+    assert_eq!(found.len(), 1 + 399 + 1 + 399 + 399);
 }

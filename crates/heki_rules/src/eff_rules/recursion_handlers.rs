@@ -54,7 +54,7 @@ const RECURSION_ERROR_CLASSES: &[&str] = &[
 ];
 
 /// Calls that never return normally: they end the process.
-const EXITS: &[&str] = &[
+pub(crate) const EXITS: &[&str] = &[
     "sys.exit",
     "os._exit",
     "os.abort",

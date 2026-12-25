@@ -7286,6 +7286,48 @@ fn steps_validators_of_a_model() -> Vec<Step> {
     ]
 }
 
+/// Whether a call that validates a dict leaves it as it is: what the validators and the methods of a
+/// model of another module say, and of the subclasses a third one defines.
+fn steps_input_of_a_model() -> Vec<Step> {
+    const MODEL: &str =
+        "from pydantic import BaseModel\n\n\nclass Open(BaseModel):\n    wait: bool = False\n";
+    const BELOW: &str = "from pydantic import model_validator\n\nfrom pkg.valinp_model import Open\n\n\nclass Below(Open):\n    @model_validator(mode=\"before\")\n    @classmethod\n    def fill(cls, data):\n        return data\n";
+    const USE: &str = "import requests\n\nfrom pkg.valinp_model import Open\n\n\ndef fetch(wait):\n    if wait:\n        requests.get(\"https://example.com\", timeout=5)\n\n\nasync def of_any_class(kind: type[Open]):\n    options = {\"wait\": False}\n    kind.parse_obj(options)\n    fetch(**options)\n";
+    let no_validator = BELOW.replace("    @model_validator(mode=\"before\")\n", "");
+    let own_method = no_validator.replace("def fill", "def model_validate");
+    let shadowed = MODEL.replace("wait: bool = False", "parse_obj = staticmethod(dict)");
+    const ANY: Reported = &[(14, "EFF101 [heuristic]")];
+    let is = |label, path, text: &str, reported| {
+        Step::new(label, vec![save(path, text)]).reported("pkg/valinp_use.py", reported)
+    };
+    vec![
+        Step::new(
+            "a subclass validates the dict first",
+            vec![
+                Action::Create("pkg/valinp_model.py", MODEL.to_owned()),
+                Action::Create("pkg/valinp_below.py", BELOW.to_owned()),
+                Action::Create("pkg/valinp_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/valinp_use.py", ANY),
+        is("it does not", "pkg/valinp_below.py", &no_validator, &[]),
+        is(
+            "it has its own method",
+            "pkg/valinp_below.py",
+            &own_method,
+            ANY,
+        ),
+        is("it has none", "pkg/valinp_below.py", &no_validator, &[]),
+        is(
+            "the model binds the name",
+            "pkg/valinp_model.py",
+            &shadowed,
+            ANY,
+        ),
+        is("it does not any more", "pkg/valinp_model.py", MODEL, &[]),
+    ]
+}
+
 /// Whether a function of another module gives batches (`ReturnFact::batches`).
 fn steps_helper_gives_batches() -> Vec<Step> {
     const BATCHES: &str = "def chunked(items, size):\n    for i in range(0, len(items), size):\n        yield items[i : i + size]\n";
@@ -10185,123 +10227,6 @@ fn steps_kept_callables() -> Vec<Step> {
     ]
 }
 
-/// A default factory or a registered implementation that changes in the file of its class moves the
-/// report of a boundary over the file that builds the instance or makes the call.
-fn steps_unwritten_calls() -> Vec<Step> {
-    let config = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"no-files\"\nscopes = [\"pkg.uc_scope.*\"]\nforbid = [\"fs\"]\n"
-    );
-    let model = |factory: &str, implementation: &str| {
-        format!(
-            "import functools\nfrom dataclasses import dataclass, field\n\n\ndef opens(*args):\n    return open(\"b.txt\")\n\n\ndef idle(*args):\n    return None\n\n\n@dataclass\nclass Row:\n    source: object = field(default_factory={factory})\n\n\n@functools.singledispatch\ndef shown(value):\n    return None\n\n\n@shown.register\ndef shown_text(value: str):\n    return {implementation}(value)\n"
-        )
-    };
-    let builds = "from pkg.uc_model import Row\n\n\ndef run():\n    return Row()\n";
-    let shows =
-        "from pkg.uc_model import shown\n\n\ndef run(value: str):\n    return shown(value)\n";
-    const BUILDS: &[(&str, &str)] = &[("pkg/uc_scope/builds.py", "EFF201")];
-    const SHOWS: &[(&str, &str)] = &[("pkg/uc_scope/shows.py", "EFF201")];
-    vec![
-        Step::new(
-            "neither the default factory nor the implementation opens a file",
-            vec![
-                Action::Configure(config),
-                Action::Create("pkg/uc_model.py", model("idle", "idle")),
-                Action::Create("pkg/uc_scope/__init__.py", String::new()),
-                Action::Create("pkg/uc_scope/builds.py", builds.to_owned()),
-                Action::Create("pkg/uc_scope/shows.py", shows.to_owned()),
-            ],
-        )
-        .absent(&[
-            ("pkg/uc_scope/builds.py", "EFF201"),
-            ("pkg/uc_scope/shows.py", "EFF201"),
-        ]),
-        Step::new(
-            "the default factory opens one",
-            vec![save("pkg/uc_model.py", &model("opens", "idle"))],
-        )
-        .present(BUILDS)
-        .absent(SHOWS),
-        Step::new(
-            "the implementation opens one in its place",
-            vec![save("pkg/uc_model.py", &model("idle", "opens"))],
-        )
-        .absent(BUILDS)
-        .present(SHOWS),
-        Step::new(
-            "the same function is registered no more",
-            vec![save(
-                "pkg/uc_model.py",
-                &model("idle", "opens").replace("@shown.register\n", ""),
-            )],
-        )
-        .absent(SHOWS),
-        Step::new(
-            "the files and the contracts are restored",
-            vec![
-                Action::Delete("pkg/uc_scope/shows.py"),
-                Action::Delete("pkg/uc_scope/builds.py"),
-                Action::Delete("pkg/uc_scope/__init__.py"),
-                Action::Delete("pkg/uc_model.py"),
-                Action::Configure(CONFIG.to_owned()),
-            ],
-        ),
-    ]
-}
-
-/// The special method a library call runs on an instance of a class of another module, once the
-/// class or its base has one.
-fn steps_library_methods() -> Vec<Step> {
-    let config = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"no-files\"\nscopes = [\"pkg.lm_scope.*\"]\nforbid = [\"fs\"]\n"
-    );
-    let model = |base: &str, method: &str| {
-        format!(
-            "class Base:\n{base}\n\nclass Row(Base):\n    def {method}(self):\n        return open(\"b.txt\")\n"
-        )
-    };
-    let idle = "    size = 1\n";
-    let opens = "    def __copy__(self):\n        return open(\"c.txt\")\n";
-    let copies = "import copy\n\nfrom pkg.lm_model import Row\n\n\ndef run(row: Row):\n    return copy.copy(row)\n";
-    const COPIES: &[(&str, &str)] = &[("pkg/lm_scope/copies.py", "EFF201")];
-    vec![
-        Step::new(
-            "the class has no method that a copy runs",
-            vec![
-                Action::Configure(config),
-                Action::Create("pkg/lm_model.py", model(idle, "read")),
-                Action::Create("pkg/lm_scope/__init__.py", String::new()),
-                Action::Create("pkg/lm_scope/copies.py", copies.to_owned()),
-            ],
-        )
-        .absent(COPIES),
-        Step::new(
-            "the class has one that opens a file",
-            vec![save("pkg/lm_model.py", &model(idle, "__copy__"))],
-        )
-        .present(COPIES),
-        Step::new(
-            "it has none again",
-            vec![save("pkg/lm_model.py", &model(idle, "read"))],
-        )
-        .absent(COPIES),
-        Step::new(
-            "its base has one",
-            vec![save("pkg/lm_model.py", &model(opens, "read"))],
-        )
-        .present(COPIES),
-        Step::new(
-            "the files and the contracts are restored",
-            vec![
-                Action::Delete("pkg/lm_scope/copies.py"),
-                Action::Delete("pkg/lm_scope/__init__.py"),
-                Action::Delete("pkg/lm_model.py"),
-                Action::Configure(CONFIG.to_owned()),
-            ],
-        ),
-    ]
-}
-
 /// A call target with a module part naming a name the package binds to a class of another
 /// module: a read of it through the package object is reported while the package imports the
 /// class, not once the package stops binding it, and again when it binds it back.
@@ -12751,9 +12676,32 @@ fn steps_one_function_rules() -> Vec<Step> {
         let absent: &'static [(&str, &str)] = Vec::leak(vec![(file, code)]);
         steps.push(Step::new(code, vec![save(file, fixed)]).absent(absent));
     }
+    let two_passes = "from pkg.pass_take import take\n\n\ndef report(rows: list[int]) -> tuple[list[int], list[int]]:\n    it = iter(rows)\n    return list(it), take(it)\n";
+    let reported: &[(&str, &str)] = &[("pkg/two_passes.py", "MUT106")];
+    steps.push(
+        Step::new(
+            "the second pass is a library call another module names",
+            vec![
+                Action::Create("pkg/pass_take.py", "take = list\n".to_owned()),
+                Action::Create("pkg/two_passes.py", two_passes.to_owned()),
+            ],
+        )
+        .present(reported),
+    );
+    steps.push(
+        Step::new(
+            "the function it calls is one of the project, so the message of the pass changes",
+            vec![save(
+                "pkg/pass_take.py",
+                "def take(rows):\n    return list(rows)\n",
+            )],
+        )
+        .present(reported),
+    );
     let mut restored: Vec<Action> = ONE_FUNCTION_RULES
         .map(|(file, ..)| Action::Delete(file))
         .into();
+    restored.extend(["pkg/pass_take.py", "pkg/two_passes.py"].map(Action::Delete));
     restored.push(Action::Configure(CONFIG.to_owned()));
     steps.push(Step::new(
         "the files and the selection are restored",
@@ -22679,6 +22627,7 @@ sessions!(editing, Session::start, {
     decorator_runs_the_function: steps_decorator_runs_the_function,
     decorator_name_bound_in_a_class: steps_decorator_name_bound_in_a_class,
     validators_of_a_model: steps_validators_of_a_model,
+    input_of_a_model: steps_input_of_a_model,
     helper_gives_batches: steps_helper_gives_batches,
     library_client_decorated: steps_library_client_decorated,
     library_client_mounted: steps_library_client_mounted,
@@ -22722,8 +22671,6 @@ sessions!(editing, Session::start, {
     bases_and_attribution: steps_bases_and_attribution,
     unstarted_workers: steps_unstarted_workers,
     kept_callables: steps_kept_callables,
-    library_methods: steps_library_methods,
-    unwritten_calls: steps_unwritten_calls,
     module_members: steps_module_members,
     listed_functions: steps_listed_functions,
     class_object_names: steps_class_object_names,
@@ -25580,9 +25527,9 @@ fn lsp_diagnostics_equal_a_full_check_through_edits_of_a_module_many_import() {
 
 /// The re-analyses an edit queues, side by side or one at a time, publish the same: the server
 /// on one thread and twice on four gives the same diagnostics after each step, the files the
-/// edit affects in the same order, and the edited module as often. The edited module's place
-/// among them is not compared: its delayed change is analyzed when its debounce ends, before or
-/// after the save's analysis of what it affects, whichever the time between the two
+/// edit affects in the same order, and the edited module. Its place among them and how often it is
+/// published are not compared: its delayed change is analyzed when its debounce ends, before or
+/// after the save's analysis of what it affects, or with it, whichever the time between the two
 /// notifications makes it (docs/lsp.md, "When the server re-analyzes").
 #[test]
 fn edits_of_a_module_many_import_publish_the_same_on_one_thread_and_on_four() {
@@ -25602,7 +25549,7 @@ fn edits_of_a_module_many_import_publish_the_same_on_one_thread_and_on_four() {
                 .partition(|file| file == FAN_BASE);
             published_after.push((
                 step.name,
-                edited.len(),
+                !edited.is_empty(),
                 affected,
                 published(&s.lsp, &s.root),
             ));
@@ -26298,12 +26245,63 @@ fn lsp_diagnostics_equal_a_full_check_through_writes_a_helper_of_another_file_ha
     run_steps(s, &steps);
 }
 
+// ------------------------------------------------------------- tests calling production code
+
+// A write owner that allows the tests, and two functions that write outside the owners. The call
+// of a test says nothing about them, of a production module it does: the reports of `pkg.orders`
+// follow whether the module of its callers is test code, which the pytest settings change too.
+const TESTED_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\nheuristic = true\n\n[[tool.heki.write-owners]]\nname = \"status\"\ntargets = [\"pkg.orders.Order.status\"]\nallowed-writers = [\"<tests>\"]\n";
+const TESTED_ORDERS: &str = "class Order:\n    def __init__(self) -> None:\n        self.status = \"open\"\n\n\ndef reopen(order: Order) -> None:\n    order.status = \"open\"\n\n\ndef _archive(order: Order) -> None:\n    order.status = \"old\"\n";
+const TESTED_CALLS: &str = "from pkg.orders import Order, _archive, reopen\n\n\ndef check(order: Order) -> None:\n    reopen(order)\n    _archive(order)\n";
+
+#[test]
+fn lsp_diagnostics_equal_a_full_check_as_test_code_calls_production_code() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/orders.py", TESTED_ORDERS.to_owned()),
+    ];
+    let s = Session::start_with("lsp_oracle_tested_code", TESTED_CONFIG, files, false);
+    let both: Reported = &[(7, "MUT201"), (11, "MUT201")];
+    let steps = [
+        Step::new("initial index", Vec::new()).reported("pkg/orders.py", both),
+        Step::new(
+            "a new test calls both functions",
+            vec![Action::Create(
+                "tests/test_orders.py",
+                TESTED_CALLS.to_owned(),
+            )],
+        )
+        .reported("pkg/orders.py", both),
+        Step::new(
+            "a production module calls them too",
+            vec![Action::Create(
+                "pkg/check_orders.py",
+                TESTED_CALLS.to_owned(),
+            )],
+        )
+        .reported("pkg/orders.py", &[(7, "MUT201")])
+        .present(&[("pkg/check_orders.py", "MUT201")]),
+        Step::new(
+            "the pytest settings make that module test code",
+            vec![Action::Write(
+                "pytest.ini",
+                "[pytest]\npython_files = check_*.py\n".to_owned(),
+            )],
+        )
+        .reported("pkg/orders.py", both)
+        .absent(&[("pkg/check_orders.py", "MUT201")]),
+        Step::new("it is deleted", vec![Action::Delete("pkg/check_orders.py")])
+            .reported("pkg/orders.py", both),
+    ];
+    run_steps(s, &steps);
+}
+
 // ------------------------------------------------ builders of a library base class (session)
 
 // A class call target, met by `model_construct` / `model_validate` calls on a model of another
 // module: whether the call builds the class comes from the class's bases there (the catalog's
 // `builds_receiver` of `pydantic.BaseModel`'s methods) and from a method a project base may
-// define over them.
+// define over them, or over the one they call (`parse_raw`, by `model_validate`).
 const BUILDERS_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"maps\"\ntargets = [\"pkg.models.DataType\"]\n";
 const BUILDERS_MODEL: &str =
     "from pydantic import BaseModel\n\n\nclass DataType(BaseModel):\n    is_dict: bool = False\n";
@@ -26314,6 +26312,8 @@ const BUILDERS_OWN: &str = "from pydantic import BaseModel\n\n\nclass Base(BaseM
 const BUILDERS_ON_BASE: &str =
     "from pkg.base import Base\n\n\nclass DataType(Base):\n    is_dict: bool = False\n";
 const BUILDERS_USE: &str = "from pkg.models import DataType\n\n\ndef construct():\n    return DataType.model_construct(is_dict=True)\n\n\ndef validate():\n    return DataType.model_validate({\"is_dict\": True})\n";
+const PARSES_USE: &str =
+    "from pkg.models import DataType\n\n\ndef parse(text):\n    return DataType.parse_raw(text)\n";
 
 #[test]
 fn lsp_diagnostics_equal_a_full_check_through_builders_of_a_library_base() {
@@ -26322,9 +26322,10 @@ fn lsp_diagnostics_equal_a_full_check_through_builders_of_a_library_base() {
         ("pkg/models.py", BUILDERS_MODEL.to_owned()),
         ("pkg/base.py", BUILDERS_BASE.to_owned()),
         ("pkg/use.py", BUILDERS_USE.to_owned()),
+        ("pkg/parse.py", PARSES_USE.to_owned()),
     ];
     let mut s = Session::start_with("lsp_oracle_builders", BUILDERS_CONFIG, files, false);
-    let reported: &[(&str, &str)] = &[("pkg/use.py", "MUT204")];
+    let reported: &[(&str, &str)] = &[("pkg/use.py", "MUT204"), ("pkg/parse.py", "MUT204")];
     let steps = [
         Step::new("initial index", Vec::new()).present(reported),
         Step::new(
@@ -26354,6 +26355,80 @@ fn lsp_diagnostics_equal_a_full_check_through_builders_of_a_library_base() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
     s.lsp.stop(true);
+}
+
+// ----------------------------------------------------- models a pool builds (session)
+
+// A model whose class a helper of another module hands to a pool: its validators run there, for a
+// contract on what they do, and no code calls them, for a contract on their callers, until the
+// helper hands over the validator itself.
+const POOL_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"net\"\nscopes = [\"pkg.core.reads\"]\nforbid-calls = [\"requests.get\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"private\"\nscopes = [\"pkg.core.calls\"]\nforbid-calls = [\"pkg.models.User._check\"]\n";
+const POOL_MODEL: &str = "import requests\nfrom pydantic import BaseModel, field_validator\n\n\nclass User(BaseModel):\n    email: str = \"\"\n\n    @field_validator(\"email\")\n    @classmethod\n    def _check(cls, value: str) -> str:\n        requests.get(value)\n        return value\n";
+const POOL_BUILDS: &str = "from concurrent.futures import ThreadPoolExecutor\n\nfrom pkg.models import User\n\n\ndef run(pool: ThreadPoolExecutor, row):\n    return pool.submit(User, email=row)\n";
+const POOL_CORE: &str = "from pkg.helper import run\n\n\ndef reads(pool, row):\n    return run(pool, row)\n\n\ndef calls(pool, row):\n    return run(pool, row)\n";
+
+#[test]
+fn lsp_diagnostics_equal_a_full_check_through_a_model_a_pool_builds() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/models.py", POOL_MODEL.to_owned()),
+        ("pkg/helper.py", POOL_BUILDS.to_owned()),
+        ("pkg/core.py", POOL_CORE.to_owned()),
+    ];
+    let s = Session::start_with("lsp_oracle_pool_models", POOL_CONFIG, files, false);
+    let runs: Reported = &[(5, "EFF201")];
+    let both: Reported = &[(5, "EFF201"), (9, "EFF201")];
+    let steps = [
+        Step::new("initial index", Vec::new()).reported("pkg/core.py", runs),
+        Step::new(
+            "the helper hands the pool the validator by name",
+            vec![save(
+                "pkg/helper.py",
+                &POOL_BUILDS.replace("submit(User, email=row)", "submit(User._check, row)"),
+            )],
+        )
+        .reported("pkg/core.py", both),
+        Step::new(
+            "it hands over the class again",
+            vec![save("pkg/helper.py", POOL_BUILDS)],
+        )
+        .reported("pkg/core.py", runs),
+        Step::new(
+            "the method validates nothing any more",
+            vec![save(
+                "pkg/models.py",
+                &POOL_MODEL.replace("    @field_validator(\"email\")\n", ""),
+            )],
+        )
+        .reported("pkg/core.py", &[]),
+        Step::new(
+            "it validates again",
+            vec![save("pkg/models.py", POOL_MODEL)],
+        )
+        .reported("pkg/core.py", runs),
+        Step::new(
+            "the helper hands the pool the method that reads a file",
+            vec![save(
+                "pkg/helper.py",
+                &POOL_BUILDS.replace("submit(User, email=row)", "submit(User.parse_file, row)"),
+            )],
+        )
+        .reported("pkg/core.py", runs),
+        Step::new(
+            "the model defines the method that one calls",
+            vec![save(
+                "pkg/models.py",
+                &format!("{POOL_MODEL}\n    @classmethod\n    def parse_obj(cls, obj):\n        return KEPT[cls]\n"),
+            )],
+        )
+        .reported("pkg/core.py", &[]),
+        Step::new(
+            "the library's own builds the model again",
+            vec![save("pkg/models.py", POOL_MODEL)],
+        )
+        .reported("pkg/core.py", runs),
+    ];
+    run_steps(s, &steps);
 }
 
 // ------------------------------------------- accesses through protocols a contract names

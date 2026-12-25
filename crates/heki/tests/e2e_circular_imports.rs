@@ -7,6 +7,7 @@ mod common;
 
 use common::Project;
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 /// The `IMP102` reports of `heki check --select IMP102`, as JSON.
 fn diagnostics(p: &Project) -> Vec<Value> {
@@ -279,95 +280,6 @@ fn an_import_of_the_module_does_not_fail() {
     assert_eq!(reports(&p), Vec::<String>::new());
     p.write("pkg/b.py", "from pkg.a import helper_a\n");
     assert_eq!(reports(&p), ["pkg/b.py:1 [pkg.a.helper_a] pkg.a"]);
-}
-
-/// The shape of H7 with each premise broken once, by one file: the report goes, and CPython
-/// imports each module cleanly (`tests/import_verify/fixtures/circular`).
-#[test]
-fn each_premise_broken_alone_leaves_no_report() {
-    const A: &str = "from pkg.b import helper_b\n\n\ndef helper_a():\n    return 1\n";
-    const B: &str = "def helper_b():\n    return 2\n\n\nfrom pkg.a import helper_a\n";
-    let base = || {
-        project(
-            "circular_imports_premises",
-            &[("pkg/__init__.py", ""), ("pkg/a.py", A), ("pkg/b.py", B)],
-        )
-    };
-    // Importing `pkg.a` first fails in `pkg/b.py`; `pkg.b` binds `helper_b` before it imports.
-    assert_eq!(reports(&base()), ["pkg/b.py:5 [pkg.a.helper_a] pkg.a"]);
-    let broken: &[(&str, &str, &str)] = &[
-        (
-            "a handler takes the ImportError",
-            "pkg/b.py",
-            "def helper_b():\n    return 2\n\n\ntry:\n    from pkg.a import helper_a\nexcept ImportError:\n    helper_a = None\n",
-        ),
-        (
-            "`except Exception` takes it",
-            "pkg/b.py",
-            "def helper_b():\n    return 2\n\n\ntry:\n    from pkg.a import helper_a\nexcept Exception:\n    helper_a = None\n",
-        ),
-        (
-            "a `with` block may suppress it",
-            "pkg/b.py",
-            "import contextlib\n\n\ndef helper_b():\n    return 2\n\n\nwith contextlib.suppress(ImportError):\n    from pkg.a import helper_a\n",
-        ),
-        (
-            "the module binds the name before the import it is paused at",
-            "pkg/a.py",
-            "def helper_a():\n    return 1\n\n\nfrom pkg.b import helper_b\n",
-        ),
-        (
-            "the module binds the name on a branch before it",
-            "pkg/a.py",
-            "import os\n\nif os.environ.get(\"X\"):\n    helper_a = None\nfrom pkg.b import helper_b\n",
-        ),
-        (
-            "a star import before it may bind the name",
-            "pkg/a.py",
-            "from pkg.common import *\nfrom pkg.b import helper_b\n",
-        ),
-        (
-            "a module `__getattr__` before it supplies the name",
-            "pkg/a.py",
-            "def __getattr__(name):\n    return len\n\n\nfrom pkg.b import helper_b\n\n\ndef helper_a():\n    return 1\n",
-        ),
-        (
-            "a function binds the name under `global`",
-            "pkg/a.py",
-            "from pkg.b import helper_b\n\n\ndef setup():\n    global helper_a\n    helper_a = len\n",
-        ),
-        (
-            "the module may bind any name through `globals()`",
-            "pkg/a.py",
-            "from pkg.b import helper_b\n\nglobals()[\"helper_a\"] = len\n",
-        ),
-        (
-            "another module binds the name in the module",
-            "pkg/b.py",
-            "def helper_b():\n    return 2\n\n\nimport pkg.a as _a\n\n_a.helper_a = len\nfrom pkg.a import helper_a\n",
-        ),
-        (
-            "the import that pauses the module runs on one branch",
-            "pkg/a.py",
-            "import os\n\nif os.environ.get(\"X\"):\n    from pkg.b import helper_b\n\n\ndef helper_a():\n    return 1\n",
-        ),
-        (
-            "the name is a submodule",
-            "pkg/b.py",
-            "def helper_b():\n    return 2\n\n\nfrom pkg.a import helper_a\n",
-        ),
-    ];
-    for (why, path, text) in broken {
-        let p = base();
-        p.write("pkg/common.py", "def helper_a():\n    return 1\n");
-        if *why == "the name is a submodule" {
-            p.write("pkg/a/__init__.py", A);
-            p.write("pkg/a/helper_a.py", "");
-            std::fs::remove_file(p.dir.join("pkg/a.py")).unwrap();
-        }
-        p.write(path, text);
-        assert_eq!(reports(&p), Vec::<String>::new(), "{why}");
-    }
 }
 
 /// `except` clauses that pass an `ImportError` on, `ModuleNotFoundError` (a subclass) among
@@ -982,6 +894,257 @@ fn a_failure_in_package_code_leaves_no_premise_open() {
         "def helper_b():\n    return 2\n\n\nfrom pkg.a import helper_a  # heki: ignore[IMP102]\n",
     )]);
     assert!(open_premises(&suppressed).is_empty());
+}
+
+/// The premises a report always establishes, each stripped from the exact report of
+/// [`tier_project`] by one file: no report is left, and one is once heki takes the premise as
+/// established. In CPython `import pkg.a` then completes, but for "Not loaded before", which heki
+/// takes as open wherever a function of the project imports the cycle. The other premises of the
+/// claim leave a heuristic report when they are open, which the tests below strip.
+#[test]
+fn a_premise_every_report_establishes_leaves_no_report_when_it_is_stripped() {
+    const CAN_BE_OPEN: [&str; 4] = [
+        "Nothing else loads the cycle",
+        "Installed names",
+        "Spelled names",
+        "No dynamic loading",
+    ];
+    let before = |statements: &str| format!("{statements}\n{TIER_A}");
+    let b = |statements: &str| format!("def helper_b():\n    return 2\n\n\n{statements}\n");
+    // The premise, how it is stripped, and the file that does it.
+    let strips: Vec<(&str, &str, &str, String)> = vec![
+        (
+            "Chain",
+            "a function imports the name",
+            "pkg/b.py",
+            b("def use():\n    from pkg.a import helper_a\n\n    return helper_a()"),
+        ),
+        (
+            "Chain",
+            "a function runs the import that pauses the module",
+            "pkg/a.py",
+            "def load():\n    from pkg.b import helper_b\n\n    return helper_b()\n\n\ndef helper_a():\n    return 1\n"
+                .to_owned(),
+        ),
+        (
+            "Chain",
+            "the import that pauses the module is on a branch",
+            "pkg/a.py",
+            "import os\n\nif os.environ.get(\"X\"):\n    from pkg.b import helper_b\n\n\ndef helper_a():\n    return 1\n"
+                .to_owned(),
+        ),
+        (
+            "Chain",
+            "the statement is on a branch",
+            "pkg/b.py",
+            b("import os\n\nif os.environ.get(\"X\"):\n    from pkg.a import helper_a"),
+        ),
+        (
+            "Not loaded before",
+            "a function may import the cycle while the package that loads it is loading",
+            "pkg/__init__.py",
+            "def load():\n    from pkg import b\n\n    return b\n\n\nfrom pkg import a\n"
+                .to_owned(),
+        ),
+        (
+            "No ImportError handler",
+            "a handler around the statement",
+            "pkg/b.py",
+            b("try:\n    from pkg.a import helper_a\nexcept ImportError:\n    helper_a = None"),
+        ),
+        (
+            "No ImportError handler",
+            "a handler of every exception",
+            "pkg/b.py",
+            b("try:\n    from pkg.a import helper_a\nexcept Exception:\n    helper_a = None"),
+        ),
+        (
+            "No ImportError handler",
+            "a `with` block that suppresses it",
+            "pkg/b.py",
+            b("import contextlib\n\nwith contextlib.suppress(ImportError):\n    from pkg.a import helper_a"),
+        ),
+        (
+            "No ImportError handler",
+            "a handler around the import that pauses the module",
+            "pkg/a.py",
+            "try:\n    from pkg.b import helper_b\nexcept ImportError:\n    helper_b = None\n\n\ndef helper_a():\n    return 1\n"
+                .to_owned(),
+        ),
+        (
+            "Not a submodule",
+            "the package has a module of the name",
+            "pkg/a/helper_a.py",
+            String::new(),
+        ),
+        (
+            "Not a submodule",
+            "the import system sets the name",
+            "pkg/b.py",
+            b("from pkg.a import __name__ as name_a"),
+        ),
+        (
+            "Not bound yet",
+            "the module defines the name first",
+            "pkg/a.py",
+            before("def helper_a():\n    return 0\n\n"),
+        ),
+        (
+            "Not bound yet",
+            "the module binds the name on a branch first",
+            "pkg/a.py",
+            before("import os\n\nif not os.environ.get(\"X\"):\n    helper_a = None"),
+        ),
+        (
+            "Not bound yet",
+            "a star import may bind the name",
+            "pkg/a.py",
+            before("from pkg.common import *"),
+        ),
+        (
+            "Not bound yet",
+            "the module's `__getattr__` gives the name",
+            "pkg/a.py",
+            before("def __getattr__(name):\n    return len\n\n"),
+        ),
+        (
+            "Not bound yet",
+            "the module binds the name through `globals()`",
+            "pkg/a.py",
+            before("globals()[\"helper_a\"] = len"),
+        ),
+        (
+            "Not bound yet",
+            "a function binds the name under `global`",
+            "pkg/a.py",
+            before("def setup():\n    global helper_a\n    helper_a = len\n\n\nsetup()"),
+        ),
+        (
+            "Not bound elsewhere",
+            "the other module stores the name into the module",
+            "pkg/b.py",
+            b("import pkg.a as _a\n\n_a.helper_a = len\nfrom pkg.a import helper_a"),
+        ),
+        (
+            "Not bound elsewhere",
+            "the other module stores a name heki cannot read",
+            "pkg/b.py",
+            b("import pkg.a as _a\n\nname = \"_\".join([\"helper\", \"a\"])\nsetattr(_a, name, len)\nfrom pkg.a import helper_a"),
+        ),
+    ];
+    // The files every shape has, and the package `pkg.a` in place of the module.
+    let common = ("pkg/common.py", "def helper_a():\n    return 1\n");
+    let as_package = |p: &Project| {
+        p.write("pkg/a/__init__.py", TIER_A);
+        std::fs::remove_file(p.dir.join("pkg/a.py")).unwrap();
+    };
+    let base = tier_project(&[common]);
+    assert_eq!(open_premises(&base), [EXACT_TIER]);
+    as_package(&base);
+    assert_eq!(open_premises(&base), [EXACT_TIER]);
+    for (premise, how, path, text) in &strips {
+        let p = tier_project(&[common, (path, text)]);
+        if path.starts_with("pkg/a/") {
+            as_package(&p);
+        }
+        assert_eq!(open_premises(&p), Vec::<String>::new(), "{premise}: {how}");
+    }
+    let (_, out, _) = tier_project(&[]).heki(&["rule", "IMP102", "--output-format", "json"]);
+    let rule: Value = serde_json::from_str(&out).unwrap();
+    let claimed: BTreeSet<&str> = (rule["premises"].as_array().unwrap().iter())
+        .map(|premise| premise["name"].as_str().unwrap())
+        .collect();
+    let stripped: BTreeSet<&str> = (strips.iter().map(|strip| strip.0))
+        .chain(CAN_BE_OPEN)
+        .collect();
+    assert_eq!(claimed, stripped);
+}
+
+/// A module the build leaves out of the distribution is no package code: a report that names it
+/// leaves "Installed names" open, below a source root and in a flat layout. Named by the build,
+/// or found by setuptools, it is.
+#[test]
+fn a_module_the_build_leaves_out_leaves_installed_names_open() {
+    const LEFT_OUT: &str = "Installed names: not-package-code";
+    let built = |backend: &str, settings: &str| {
+        format!(
+            "[build-system]\nrequires = [\"backend\"]\nbuild-backend = \"{backend}\"\n\n\
+             [project]\nname = \"entry\"\nversion = \"0\"\n{settings}"
+        )
+    };
+    let (setuptools, uv) = ("setuptools.build_meta", "uv_build");
+    for (backend, settings, open) in [
+        (setuptools, "", ""),
+        (
+            setuptools,
+            "\n[tool.setuptools]\npackage-dir = { \"\" = \"src\" }\npy-modules = [\"entry\", \"helper\"]\n",
+            "",
+        ),
+        (
+            setuptools,
+            "\n[tool.setuptools]\npackage-dir = { \"\" = \"src\" }\npy-modules = [\"entry\"]\n",
+            LEFT_OUT,
+        ),
+        (
+            setuptools,
+            "\n[tool.setuptools]\npackages = [\"entry\"]\n",
+            LEFT_OUT,
+        ),
+        (
+            uv,
+            "\n[tool.uv.build-backend]\nmodule-name = [\"entry\", \"helper\"]\n",
+            "",
+        ),
+        (
+            uv,
+            "\n[tool.uv.build-backend]\nmodule-name = [\"entry\", \"helper\"]\nwheel-exclude = [\"helper.py\"]\n",
+            LEFT_OUT,
+        ),
+        (uv, "", LEFT_OUT),
+        // Another backend may leave out or rename what heki takes for package code.
+        ("poetry.core.masonry.api", "", LEFT_OUT),
+    ] {
+        let pyproject = built(backend, settings);
+        let p = project(
+            "circular_imports_left_out",
+            &[
+                ("pyproject.toml", pyproject.as_str()),
+                (
+                    "src/entry.py",
+                    "from helper import show\n\n\ndef run():\n    return show()\n",
+                ),
+                (
+                    "src/helper.py",
+                    "from entry import run\n\n\ndef show():\n    return run\n",
+                ),
+            ],
+        );
+        let expected = ["entry", "helper"].map(|name| format!("src/{name}.py:1 [{open}]"));
+        assert_eq!(open_premises(&p), expected, "{backend}: {settings}");
+    }
+    // A subpackage that setuptools is given no name of is in no wheel.
+    let settings = "\n[tool.setuptools]\npackages = [\"pkg\"]\n";
+    let pyproject = built(setuptools, settings).replace("\"entry\"", "\"pkg\"");
+    let cycle = [
+        ("pyproject.toml", pyproject.as_str()),
+        ("pkg/__init__.py", ""),
+        ("pkg/sub/__init__.py", ""),
+        (
+            "pkg/sub/a.py",
+            "from pkg.sub.b import helper_b\n\n\ndef helper_a():\n    return 1\n",
+        ),
+        (
+            "pkg/sub/b.py",
+            "def helper_b():\n    return 2\n\n\nfrom pkg.sub.a import helper_a\n",
+        ),
+    ];
+    let p = project("circular_imports_left_out_package", &cycle);
+    assert_eq!(open_premises(&p), [format!("pkg/sub/b.py:5 [{LEFT_OUT}]")]);
+    p.write(
+        "pyproject.toml",
+        &pyproject.replace("[\"pkg\"]", "[\"pkg\", \"pkg.sub\"]"),
+    );
+    assert_eq!(open_premises(&p), ["pkg/sub/b.py:5 []"]);
 }
 
 /// `from pkg import settings` of a name the package's `__getattr__` returns loads no submodule,
@@ -2082,6 +2245,35 @@ fn forms_of_using_the_import_system_decide_the_premise() {
             ),
         ],
     );
+}
+
+/// An import by the path of a source root loads the module under that longer name too: the cycle
+/// does not fail for certain, also where another module of the source root is named so.
+#[test]
+fn an_import_by_the_path_of_a_source_root_leaves_spelled_names_open() {
+    let p = application(
+        "circular_imports_source_root_path",
+        &[
+            (
+                "src/a.py",
+                "from b import helper_b\n\n\ndef helper_a():\n    return 1\n",
+            ),
+            (
+                "src/b.py",
+                "def helper_b():\n    return 2\n\n\nfrom a import helper_a\n",
+            ),
+            ("src/other.py", ""),
+        ],
+    );
+    assert_eq!(open_premises(&p), ["src/b.py:5 []"]);
+    for import in ["import src.a\n", "import src.other\n"] {
+        p.write("main.py", import);
+        assert_eq!(
+            open_premises(&p),
+            ["src/b.py:5 [Spelled names: not-spelled]"],
+            "{import}"
+        );
+    }
 }
 
 /// Before Python 3.12 a comprehension is a function of its own, which receives the iterable.

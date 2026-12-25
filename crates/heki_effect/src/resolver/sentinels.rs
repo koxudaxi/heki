@@ -5,9 +5,9 @@
 
 use super::stores::{self, AttrName};
 use super::{
-    ClassDecl, MADE, ModuleDecls, NamedAttr, PartialAttr, PassedFlag, TypeCtx, UNKNOWN_BASE, Val,
-    const_literal, dataclass_args, display_keys, is_summarized_function, keyword_bool,
-    literal_value, name_unknown_bases, qualifiers,
+    ClassDecl, MADE, ModuleDecls, NamedAttr, PartialAttr, PassedFlag, TakenRead, TypeCtx,
+    UNKNOWN_BASE, Val, const_literal, dataclass_args, display_keys, is_summarized_function,
+    keyword_bool, literal_value, name_unknown_bases, qualifiers,
 };
 use crate::ModuleInput;
 use crate::infer::ParamCells;
@@ -22,7 +22,6 @@ use heki_ir::{
 };
 use heki_semantic::{NameResolution, ScopeKind};
 use rustc_hash::{FxHashMap, FxHashSet};
-use serde::{Deserialize, Serialize};
 use std::cell::OnceCell;
 
 /// [`ModuleDecls::object_sentinels`]: the module body's names stored once, outside a loop, from a
@@ -217,28 +216,6 @@ pub(super) fn named_attrs(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             c.named_attrs.entry(attr).or_default().join(named);
         }
     }
-}
-
-/// A member the code of a module reads off an object it names (`Store.export`), to bind it in a
-/// class body, store it, or hand it a receiver of its own ([`super::SparseDecls::taken_reads`]).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct TakenRead {
-    /// What it reads the member off, by the fqn the module gives that name: a class of the
-    /// module, an import, or a dotted path below one (`pkg.store.Store`).
-    pub holder: String,
-    /// The member's name as the class holds it (`_Store__export`), empty for any member, where
-    /// the code computes it and nothing tells which names it may be (`getattr(Store, name)`).
-    pub name: String,
-    /// The class whose instances run it as `self`, by the fqn the module gives it: the class
-    /// whose body reads it, the class object a store binds it on, or the class of the object
-    /// the code hands it. The bases of a class without a name of its own (`type(name, bases,
-    /// namespace)`), and none where any object may.
-    pub binder: Vec<String>,
-    /// The method of the binder handing on its own `self` (`Store.export(self)`), by qualname:
-    /// every other object that runs the method runs the member too
-    /// ([`super::ProjectDecls::members_handed_on`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub handed_by: Option<String>,
 }
 
 /// The members the module's code reads off an object it names ([`named_path`]) and runs on an

@@ -1,0 +1,60 @@
+diff --git a/depot/services/catalog/product_page.py b/depot/services/catalog/product_page.py
+--- a/depot/services/catalog/product_page.py
++++ b/depot/services/catalog/product_page.py
+@@ -5,10 +5,13 @@ from __future__ import annotations
+ from dataclasses import dataclass
+ 
+ from depot.core.money import format_cents
++from depot.domain.catalog.offers import rank_by_price
+ from depot.services.catalog.labels import shelf_label, supplier_label
+ from depot.services.catalog.offers import OfferBook
+ from depot.services.catalog.shop import Shop
+ 
++CHEAPEST = 3
++
+ 
+ @dataclass(frozen=True, slots=True)
+ class ProductPage:
+@@ -16,13 +19,16 @@ class ProductPage:
+     origin: str
+     list_price: str
+     offers: int
++    cheapest: tuple[str, ...]
+ 
+ 
+ def product_page(shop: Shop, book: OfferBook, product_id: int) -> ProductPage:
+     product = shop.product(product_id)
++    ranked = rank_by_price(book.offers_of(product.sku))
+     return ProductPage(
+         title=shelf_label(product),
+         origin=supplier_label(product),
+         list_price=format_cents(product.list_price_cents),
+-        offers=len(book.offers_of(product.sku)),
++        offers=len(ranked),
++        cheapest=tuple(offer.supplier for offer in ranked[:CHEAPEST]),
+     )
+diff --git a/tests/services/catalog/test_cheapest.py b/tests/services/catalog/test_cheapest.py
+new file mode 100644
+--- /dev/null
++++ b/tests/services/catalog/test_cheapest.py
+@@ -0,0 +1,20 @@
++"""Tests of the cheapest offers on the product page."""
++
++from __future__ import annotations
++
++from sqlalchemy.orm import Session
++
++from depot.domain.catalog.offers import Offer
++from depot.services.catalog.offers import OfferBook
++from depot.services.catalog.product_page import product_page
++from depot.services.catalog.search import SearchIndex
++from depot.services.catalog.shop import Shop
++from tests.builders import Builder
++
++
++def test_the_page_names_the_cheapest(session: Session, build: Builder) -> None:
++    product = build.product(sku="BOX")
++    prices = {"North": (100, 5), "South": (90, 30), "East": (95, 0), "West": (200, 0)}
++    book = OfferBook(Offer(name, "BOX", *price, 10) for name, price in prices.items())
++    page = product_page(Shop(session, SearchIndex(session)), book, product.id)
++    assert page.cheapest == ("East", "North", "South")
