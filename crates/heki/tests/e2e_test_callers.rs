@@ -900,8 +900,8 @@ fn unused(p: &Project) -> Vec<String> {
 }
 
 /// `<tests>` takes the calls of the tests out of what the contract looks at, so nothing tells
-/// whether it allowed one: neither it nor another entry naming tests only is called unused. The
-/// other entries of the list are judged, and the entries of a list without it.
+/// whether it allowed one: neither it nor another entry that can name a test is called unused.
+/// The other entries of the list are judged, and the entries of a list without it.
 #[test]
 fn the_entries_naming_the_tests_beside_tests_are_not_called_unused() {
     let code = HANDLE.split("\n\nclass Desk").next().unwrap().to_owned() + "\n";
@@ -920,14 +920,30 @@ def test_handle(order: Order) -> None:
         let written = ANNOUNCED.replace("\"<tests>\"", allowed);
         error(owned_by(allowed) + "\n" + &written)
     };
-    let owners = "\"shop.orders.Lifecycle.*\", \"shop.orders.Order.settle\"";
-    let listed = contracts(&format!(
-        "{owners}, \"<tests>\", \"tests.*\", \"tests.test_desk.test_handle\""
-    ));
-    let p = shop("test_callers_not_unused", &listed, &code, tests);
     let kinds = ["write-owners", "read-owners", "call-owners", "invalidation"];
     let of_owners = |entry: &str| kinds.map(|kind| format!("{kind} {entry}")).to_vec();
-    assert_eq!(unused(&p), of_owners("shop.orders.Order.settle"));
+    let settle = "{ methods = \"settle\" }";
+    for (i, named) in [
+        "\"tests.*\", \"tests.test_desk.test_handle\"",
+        "\"shop.tests.*\", \"*.tests.*\"",
+        "{ modules = [\"shop.tests.*\"] }",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let owners = "\"shop.orders.Lifecycle.*\", \"shop.orders.Order.settle\"";
+        let listed = contracts(&format!("{owners}, {settle}, \"<tests>\", {named}"));
+        let name = format!("test_callers_not_unused_{i}");
+        let p = shop(&name, &listed, &code, tests);
+        p.write("shop/tests/__init__.py", "")
+            .write("shop/tests/test_below.py", tests);
+        let expected = of_owners("shop.orders.Order.settle")
+            .into_iter()
+            .zip(of_owners(settle))
+            .flat_map(<[String; 2]>::from)
+            .collect::<Vec<_>>();
+        assert_eq!(unused(&p), expected, "{named}");
+    }
     let p = shop(
         "test_callers_unused",
         &contracts("\"tests.test_desk.missing\""),

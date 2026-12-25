@@ -127,8 +127,8 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   or an allowed caller of a function that only runs inside allowed functions. An
   `allowed-protocols` entry, the protocol the access
   goes through. A caller of a function that is reported anyway allowed nothing. In an ownership or
-  `invalidation` contract with `<tests>` in its list, that entry and the patterns that name test
-  modules only (`"tests.*"`) are never reported, since the calls of the tests are not looked at.
+  `invalidation` contract with `<tests>` in its list, that entry and every other that can name
+  test code (`"tests.*"`) are never reported, since the calls of the tests are not looked at.
 - An `import-boundaries` entry allowed an import the contract would report with its allowing
   keys empty: an `allow-imports` entry, a module it allows that `forbid-imports` names or
   that the contract would not allow otherwise (an open import only with

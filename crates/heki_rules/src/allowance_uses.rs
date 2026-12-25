@@ -8,9 +8,10 @@
 use crate::CheckContext;
 use crate::contract_view::sites::SiteNotes;
 use crate::selection::RuleSelection;
+use crate::selector::selected_functions;
 use crate::unchecked::{checks_nothing, passes_over};
 use crate::unmatched::reached::reaches;
-use heki_effect::FuncKey;
+use heki_effect::{Asker, FuncKey};
 use heki_env::{
     AttributeEntry, EntryPlace, FunctionEntry, HekiConfig, ImportExclusion, UnmatchedEntries,
     UnusedAllowances,
@@ -660,16 +661,18 @@ impl AllowanceUses {
         }
     }
 
-    /// Mark `<tests>`, and what else names test modules only, in each list that has `<tests>`:
-    /// such a contract looks at no call of a test (`mut_rules::call_views`), so whether an
-    /// entry allowed one is not judged.
+    /// Mark the entries that can name test code in each list that has `<tests>`: such a contract
+    /// looks at no call of a test (`mut_rules::call_views`), so whether an entry allowed one is
+    /// not judged.
     pub(crate) fn mark_the_tests(cx: &CheckContext<'_>) {
         let Some(uses) = cx.allowance_uses else {
             return;
         };
-        let (tests, others): (BTreeSet<&str>, BTreeSet<&str>) = (cx.index.files.values())
+        let tests: BTreeSet<&str> = (cx.index.files.values())
             .map(|file| file.module_name.as_str())
-            .partition(|module| cx.decls.module(module).is_some_and(|m| m.test_module));
+            .filter(|module| cx.decls.module(module).is_some_and(|m| m.test_module))
+            .collect();
+        let is_of_tests = |key: &FuncKey| cx.decls.asker_of(key) == Asker::Tests;
         for c in contracts(cx.config) {
             let Some(&Allowing::Code(entries, _)) = c.lists.first() else {
                 continue;
@@ -678,10 +681,18 @@ impl AllowanceUses {
             if !named || c.kind.rule == "EFF201" {
                 continue;
             }
-            let marks = uses.key(c.kind.kind, c.index, c.kind.keys[0]);
+            let key = c.kind.keys[0];
+            let marks = uses.key(c.kind.kind, c.index, key);
             for (position, entry) in entries.iter().enumerate() {
-                let only_tests = |text| reaches(text, &tests) && !reaches(text, &others);
-                if entry.names_the_tests() || entry.pattern().is_some_and(only_tests) {
+                let can_name_a_test = match entry {
+                    FunctionEntry::Pattern(text) => reaches(text, &tests),
+                    FunctionEntry::Table(table) if table.tests => true,
+                    FunctionEntry::Table(table) => {
+                        selected_functions(cx, (entry.text(), table), key, true)
+                            .is_ok_and(|selected| selected.iter().any(is_of_tests))
+                    }
+                };
+                if can_name_a_test {
                     marks.set(position);
                 }
             }

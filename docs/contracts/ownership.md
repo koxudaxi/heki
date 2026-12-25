@@ -1047,9 +1047,10 @@ def cancel(appointment: Appointment) -> None:
 The entry allows what the tests and the helpers of the test modules do themselves, and nothing to
 the rest of the project: the contract looks at the calls made outside the test modules only. A
 function there that only tests call is judged as a function without callers, and one that a
-handler calls too by the handler. A function that is handed on as a value, by a test too
-(`inspect.getsource(_store)`), is judged itself. Code written for the tests outside the test
-modules, such as a helper in `clinic/testing.py` that sets a status, is an entry of its own:
+handler calls too by the handler. With `unresolved = "unique"` or `"report"`, a function that is
+handed on as a value, by a test too (`inspect.getsource(_store)`), is judged itself. Code written
+for the tests outside the test modules, such as a helper in `clinic/testing.py` that sets a
+status, is an entry of its own:
 `allowed-writers = ["clinic.domain.schedule.Schedule", "clinic.testing", "<tests>"]`.
 
 Only `<tests>` does this. An entry that names tests in another way (`"tests.*"`,
