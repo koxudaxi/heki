@@ -1737,11 +1737,18 @@ To know them, heki also analyzes the project as it was at the merge base of `<re
 memory: the files Git has in that commit, with the text they had. The contracts are those the
 commit has in its configuration. The other settings, the ignore files, the Python environment and
 the files Git ignores are those of the run. It does so only when
-the project has a finding to compare, and such a run takes up to twice as long. When it has only
-comments for other tools to compare, heki analyzes just the changed files of the base, which takes
-little time. In a project without contracts, heki analyzes nothing when no file was deleted or moved
-and no Python file, ignore file or settings file changed. The two sides are matched as a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) matches its
-entries: by rule, path, function, target, the number of sites, and exact against heuristic. So a
+the project has a finding to compare. When it has only comments for other tools to compare, heki
+analyzes just the changed files of the base, which takes little time.
+
+The first run against a base takes two to three times as long as a check without `--since`. Its result for
+the base is kept in [the cache](https://heki.koxudaxi.dev/configuration/#the-cache), so the next runs against the same base,
+as after each edit on a branch, cost about what a check without `--since` does. With `--no-cache`,
+`--fix` or `--diff`, heki analyzes the base in every run. In a project without contracts, heki
+analyzes nothing when no file was deleted or moved and no Python file, ignore file or settings file
+changed.
+
+The two sides are matched as a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) matches its entries: by rule,
+path, function, target, the number of sites, and exact against heuristic. So a
 second blocking call of the same kind in a function is new and shows both, a finding that turns from
 heuristic to exact is new, and renaming a function brings its findings back. A file that Git shows
 as renamed keeps its findings, unless it moves out of the
@@ -11443,6 +11450,13 @@ the files whose facts they reach, as the language server does after an edit, and
 analysis of the whole project prints. A run analyzes the whole project instead when the kept
 analysis is missing or damaged, when the change reaches more than a quarter of the files, when the
 module layout moved, and with `--fix` or `--diff`.
+
+`heki check --since REF` also keeps what it found in the base, as one more result. A run against a
+base with the same files and settings takes it from there. Another base starts from the analysis of
+the project, with the files that differ analyzed again, and its result replaces the one before. heki
+analyzes the whole base when its contracts are others than those of the project, and where a run
+after an edit would analyze the whole project. A base with a file that is a symbolic link now is
+analyzed in every run.
 
 - `heki check -n` (`--no-cache`, or `HEKI_NO_CACHE=true`) reads and writes no cache.
 - `heki clean` removes the cache folder a run in the current directory uses (`--cache-dir`,

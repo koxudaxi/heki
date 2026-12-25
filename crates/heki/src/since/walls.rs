@@ -183,9 +183,9 @@ fn add_contract_edits(edits: &mut Edits, old: &HekiConfig, new: &HekiConfig, git
 /// too.
 fn places(
     sources: ProjectSources,
-    (_, selection, snapshot): SinceRun<'_>,
+    run: SinceRun<'_>,
 ) -> Result<BTreeMap<(ReportContract, usize), [u64; 2]>> {
-    let (selection, snapshot) = (selection.clone(), snapshot.cloned());
+    let (selection, snapshot) = (run.selection.clone(), run.snapshot.cloned());
     let mut indexed = Indexed::build(sources.parse()?, selection, snapshot, Facts::Contracts)?;
     indexed.project.env.cfg = allowing_nobody(&indexed.project.env.cfg);
     let sites = indexed.contract_sites()?;
@@ -372,9 +372,13 @@ impl ResolvedSince {
         analyzed: &Analyzed,
         args: &CheckArgs,
     ) {
-        let (format, walls, run) = (args.output_format, self.wall_changes.get(), analyzed.run());
+        let (format, walls, run) = (
+            args.output_format,
+            self.wall_changes.get(),
+            analyzed.run(args),
+        );
         let mut edits = Edits::of(format);
-        let (whole, cfg) = (analyzed.whole_project, &run.0.env.cfg);
+        let (whole, cfg) = (analyzed.whole_project, &run.project.env.cfg);
         let counts = args.deny_wall_changes && whole && cfg.declares_contracts();
         if counts && let Err(cause) = self.add_code_out_of_walls(run, &mut edits) {
             let message = format!(
@@ -396,9 +400,9 @@ impl ResolvedSince {
     /// Add to `edits` the contracts that check fewer places than at the ref while more cannot be
     /// tied to them: where a type is gone, code leaves a wall without an edit of a setting.
     fn add_code_out_of_walls(&self, run: SinceRun<'_>, edits: &mut Edits) -> Result<()> {
-        let (cfg, git_ref) = (run.0.env.cfg.as_written(), &self.git_ref);
+        let (cfg, git_ref) = (run.project.env.cfg.as_written(), &self.git_ref);
         let then = self.base.sources(run)?;
-        let now = ProjectSources::read_in(ProjectTree::disk(), run.0, cfg.clone())?;
+        let now = ProjectSources::read_in(ProjectTree::disk(), run.project, cfg.clone())?;
         let [old, new] = [&then, &now].map(|of| of.files.iter().map(|f| (&f.rel, &f.source)));
         if old.eq(new) {
             return Ok(());
@@ -438,7 +442,7 @@ impl ResolvedSince {
         run: SinceRun<'_>,
         edits: &mut Edits,
     ) {
-        let (cfg, key_path) = (&run.0.env.cfg, run.0.baseline_key());
+        let (cfg, key_path) = (&run.project.env.cfg, run.project.baseline_key());
         let then = (self.base.configuration.get()).and_then(|then| then.as_ref().ok());
         let new = then.map(|then| added(then, cfg)).unwrap_or_default();
         let same_place =

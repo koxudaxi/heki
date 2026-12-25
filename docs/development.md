@@ -28,13 +28,16 @@ $ cargo fmt --all -- --check
 - `lsp_oracle.rs` and `cache_oracle.rs` run each step's `heki check` with the cache the earlier
   steps left, which restores their analysis and analyzes again what the step changed, and the
   test fails unless it prints the bytes of a run with no cache. `HEKI_CACHE_TRACE=1` makes a run
-  name on stderr the way it took (`hit`, `warm`, or `cold` with the reason), and
+  name on stderr the way it took (`hit`, `warm`, or `cold` with the reason), and on a line of its
+  own the way to the base of `--since` (`base hit`, `base warm`, or `base cold`), and
   `HEKI_CACHE_REFRESH_LIMIT` sets how many files a restored run may analyze again before it
   analyzes the whole project (`none`: no limit). Both are for tests and measurements only.
 - `e2e_since_histories.rs` generates small Git histories and compares the reports of
   `heki check --since` with those of two full checks, one of the new files and one of a checkout of
-  the base: every report the base did not have, in any file. `HEKI_SINCE_HISTORIES=0..1000` runs that range of histories: run some hundreds after a
-  change to discovery, the module layout or baseline keys.
+  the base: every report the base did not have, in any file. It runs each `--since` with the cache
+  as well, with and without a limit on the files analyzed again, and the output must stay the same.
+  `HEKI_SINCE_HISTORIES=0..1000` runs that range of histories: run some hundreds after a
+  change to discovery, the module layout, baseline keys, or what the cache keeps.
 
 ### Coverage
 

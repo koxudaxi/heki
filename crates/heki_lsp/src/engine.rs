@@ -33,7 +33,6 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -627,13 +626,13 @@ pub struct RestoredCheck {
     pub diags: Vec<Diagnostic>,
     /// The heuristic reports of exact rules it withheld.
     pub withheld: Vec<Diagnostic>,
-    /// What it read of the declarations; `None` when that was not recorded.
-    pub reads: Option<DeclKeys>,
 }
 
 /// What [`Workspace::restore`] takes besides the configuration: the analysis a run kept.
 pub struct Restored {
     pub files: Vec<RestoredFile>,
+    /// What the checks of the files read of the declarations.
+    pub reads: KeptReads,
     /// Pass 1 of the declarations of the modules where it is not the projection of their
     /// completed ones ([`DeclPasses::of_passes`]).
     pub pass1: FxHashMap<String, std::sync::Arc<heki_effect::resolver::ModuleDecls>>,
@@ -648,130 +647,6 @@ pub struct Restored {
 /// Whether `selection` runs a rule reading the kept-value facts (`MUT101`, `MUT111`).
 fn kept_values(selection: &RuleSelection) -> bool {
     selection.is_enabled("MUT101") || selection.is_enabled("MUT111")
-}
-
-/// What the latest check of each file read of the declarations ([`DeclKeys`]). A check reads
-/// about every module and class of the project, so the keys would grow with the number of files
-/// times the number of declarations: every key is numbered once, and a file keeps the numbers of
-/// the keys its check read.
-#[derive(Debug, Default)]
-struct CheckReads {
-    /// Key ids by the hash of the key, and the hashes by id. Checks running side by side
-    /// number their keys into it.
-    ids: Mutex<(FxHashMap<u64, u32>, Vec<u64>)>,
-    files: FxHashMap<PathBuf, KeySet>,
-}
-
-impl CheckReads {
-    /// The ids of `keys`, giving each key read for the first time the next id.
-    fn intern(&self, keys: &DeclKeys) -> KeySet {
-        let read = {
-            let mut table = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
-            let (ids, hashes) = &mut *table;
-            (keys.hashes().iter())
-                .map(|&hash| {
-                    *ids.entry(hash).or_insert_with(|| {
-                        hashes.push(hash);
-                        (hashes.len() - 1) as u32
-                    })
-                })
-                .collect()
-        };
-        KeySet::new(read)
-    }
-
-    fn insert(&mut self, path: PathBuf, read: KeySet) {
-        self.files.insert(path, read);
-    }
-
-    fn remove(&mut self, path: &Path) {
-        self.files.remove(path);
-    }
-
-    /// Every file with a recorded check.
-    fn paths(&self) -> impl Iterator<Item = &PathBuf> {
-        self.files.keys()
-    }
-
-    /// The files whose latest check read a key of `change` (a key no check read has no id),
-    /// and those whose reads were not recorded, when `change` is not empty.
-    fn reading<'a>(&'a self, change: &DeclKeys) -> impl Iterator<Item = &'a PathBuf> + 'a {
-        let table = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
-        let changed: Vec<u32> = (change.hashes().iter())
-            .filter_map(|hash| table.0.get(hash).copied())
-            .collect();
-        let any = !change.is_empty();
-        self.files
-            .iter()
-            .filter(move |(_, read)| match read {
-                KeySet::All => any,
-                read => changed.iter().any(|&id| read.contains(id)),
-            })
-            .map(|(path, _)| path)
-    }
-
-    /// What the latest check of the file at `path` read; `None` when its reads were not
-    /// recorded or it has no check.
-    fn keys_of(&self, path: &Path) -> Option<DeclKeys> {
-        let read = self.files.get(path)?;
-        if *read == KeySet::All {
-            return None;
-        }
-        let table = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
-        let hashes = read.ids().into_iter().map(|id| table.1[id as usize]);
-        Some(DeclKeys::from_hashes(hashes.collect()))
-    }
-}
-
-/// A set of key ids: a bitset when that is smaller (a check that read most keys), else the
-/// sorted ids. `All` is every key, for a check whose reads were not recorded (a restored one a
-/// run without recording made): any change of the declarations may change it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum KeySet {
-    Sparse(Box<[u32]>),
-    Dense(Box<[u64]>),
-    All,
-}
-
-impl KeySet {
-    fn new(mut ids: Vec<u32>) -> Self {
-        ids.sort_unstable();
-        let words = ids.last().map_or(0, |&max| max as usize / 64 + 1);
-        if words * 2 < ids.len() {
-            let mut bits = vec![0u64; words];
-            for id in ids {
-                bits[id as usize / 64] |= 1 << (id % 64);
-            }
-            Self::Dense(bits.into_boxed_slice())
-        } else {
-            Self::Sparse(ids.into_boxed_slice())
-        }
-    }
-
-    fn contains(&self, id: u32) -> bool {
-        match self {
-            Self::Sparse(ids) => ids.binary_search(&id).is_ok(),
-            Self::Dense(bits) => bits
-                .get(id as usize / 64)
-                .is_some_and(|w| w & (1 << (id % 64)) != 0),
-            Self::All => true,
-        }
-    }
-
-    /// The ids of the set, and none for [`Self::All`].
-    fn ids(&self) -> Vec<u32> {
-        match self {
-            Self::Sparse(ids) => ids.to_vec(),
-            Self::Dense(bits) => (bits.iter().enumerate())
-                .flat_map(|(i, w)| {
-                    (0..64)
-                        .filter(move |b| w & (1 << b) != 0)
-                        .map(move |b| (i * 64 + b) as u32)
-                })
-                .collect(),
-            Self::All => Vec::new(),
-        }
-    }
 }
 
 /// Per function of one file: its project call sites without positions, and the cached
@@ -993,7 +868,7 @@ impl Workspace {
     /// that run, which compared with no Ratchet baseline, `facts` the facts its index read
     /// ([`IndexFacts::of`]), and `paths` the directories it walked. The facts that run did not
     /// record what they read of the declarations for depend on any change of them
-    /// ([`RestoredFile::summary_reads`], [`RestoredCheck::reads`]).
+    /// ([`RestoredFile::summary_reads`], [`Restored::reads`]).
     /// With `allowance_uses` (attributed), the checks mark the allowance entries they use, by
     /// judgment. `texts` gives the text of every file.
     #[allow(clippy::too_many_arguments)]
@@ -1009,6 +884,7 @@ impl Workspace {
     ) -> Result<Self, EngineError> {
         let Restored {
             files: restored_files,
+            reads,
             pass1,
             shared,
             derived,
@@ -1058,6 +934,7 @@ impl Workspace {
         let example_owners = ExampleOwners::new(&env.cfg);
         let completed = decls.completed();
         let tables = SideTables::of(&env, &selection, snapshot.as_ref(), &index, completed)?;
+        let (check_reads, mut read) = CheckReads::restored(reads);
         let mut ws = Self {
             env,
             selection,
@@ -1076,7 +953,7 @@ impl Workspace {
             example_reports: FxHashSet::default(),
             withheld: FxHashMap::default(),
             baseline_withheld: None,
-            check_reads: CheckReads::default(),
+            check_reads,
             patching_builtins,
             stale_writes: tables.stale_writes,
             sentinel_tests: tables.sentinel_tests,
@@ -1100,15 +977,8 @@ impl Workspace {
         let state = state.restored(shared, &env.cfg, &env.kb, index, selection, &extras);
         ws.project_shared = state.ok_or(EngineError::Restore)?;
         for (path, check) in checks {
-            let RestoredCheck {
-                diags,
-                withheld,
-                reads,
-            } = check;
-            let reads = match reads {
-                Some(keys) => ws.check_reads.intern(&keys),
-                None => KeySet::All,
-            };
+            let RestoredCheck { diags, withheld } = check;
+            let reads = read.remove(&path).unwrap_or(KeySet::All);
             let checked = ws.checked_from(&path, diags, withheld, reads);
             ws.take_check(&path, checked);
         }
@@ -1188,10 +1058,9 @@ impl Workspace {
         !self.unknown_reads.contains(path)
     }
 
-    /// What the latest check of the file at `path` read of the declarations; `None` when that
-    /// was not recorded or it has no check.
-    pub fn check_reads(&self, path: &Path) -> Option<DeclKeys> {
-        self.check_reads.keys_of(path)
+    /// What the latest check of each file read of the declarations, for a run to keep.
+    pub fn kept_reads(&self) -> KeptReads {
+        self.check_reads.kept()
     }
 
     /// Pass 1 of the declarations of the module `name` ([`DeclPasses::structural_of`]).
@@ -2844,7 +2713,11 @@ impl Workspace {
     }
 }
 
+mod check_reads;
 mod reload;
+
+pub use check_reads::KeptReads;
+use check_reads::{CheckReads, KeySet};
 
 // The `panels` project of the end-to-end tests, which `lsp_oracle`'s `registrations` group
 // edits through the server.
@@ -3045,12 +2918,17 @@ mod tests {
                     check: Some(RestoredCheck {
                         diags: found,
                         withheld: Vec::new(),
-                        reads: (kept.check_reads)(path, &ws),
                     }),
                     summary,
                 }
             })
             .collect();
+        let mut reads = CheckReads::default();
+        for path in ws.index.files.keys() {
+            if let Some(keys) = (kept.check_reads)(path, &ws) {
+                reads.insert(path.clone(), reads.intern(&keys));
+            }
+        }
         let shared = ws.shared_reports().unwrap();
         let shared = (shared.into_iter())
             .map(|lists| {
@@ -3061,6 +2939,7 @@ mod tests {
             .collect();
         let mut restored = Restored {
             files,
+            reads: reads.kept(),
             pass1: ws.decls.pass1_differing().into_iter().collect(),
             shared,
             derived: ws.decls.derived(),
@@ -3234,7 +3113,7 @@ mod tests {
                 let found = found.expect("`pkg/user.py` is checked again");
                 assert!(!found.iter().any(is_planted), "{found:?}");
                 assert_eq!(found, fresh(&folder));
-                assert!(ws.check_reads(&user(&folder)).is_some());
+                assert!(ws.check_reads.keys_of(&user(&folder)).is_some());
             }
         }
     }
@@ -3408,45 +3287,6 @@ mod tests {
         let out = ws.refresh_all(queued, &|p| Source::read(p), &texts);
         assert!(out.is_empty(), "{limit:?}");
         assert!(ws.refresh_exceeded(), "{limit:?}");
-    }
-
-    #[test]
-    fn the_unknown_key_set_is_read_by_every_change() {
-        let mut reads = CheckReads::default();
-        reads.insert(PathBuf::from("all.py"), KeySet::All);
-        reads.insert(PathBuf::from("none.py"), KeySet::new(Vec::new()));
-        let none: Vec<&PathBuf> = reads.reading(&DeclKeys::default()).collect();
-        assert!(none.is_empty(), "{none:?}");
-        let mut change = DeclKeys::default();
-        change.insert(KeyKind::Module, "pkg.never_read");
-        let reading: Vec<&PathBuf> = reads.reading(&change).collect();
-        assert_eq!(reading, [&PathBuf::from("all.py")]);
-        assert_eq!(reads.keys_of(Path::new("all.py")), None);
-        assert_eq!(
-            reads.keys_of(Path::new("none.py")),
-            Some(DeclKeys::default())
-        );
-    }
-
-    #[test]
-    fn key_sets_hold_exactly_their_ids_in_either_form() {
-        let cases: [(&[u32], bool); 5] = [
-            (&[], false),
-            (&[7], false),
-            (&[3, 900, 41], false),
-            (&[0, 1, 2, 63, 64, 5], true),
-            (&[130, 2, 129, 128, 70, 71, 4], true),
-        ];
-        for (ids, dense) in cases {
-            let set = KeySet::new(ids.to_vec());
-            assert_eq!(matches!(set, KeySet::Dense(_)), dense, "{ids:?}");
-            for id in 0..1000 {
-                assert_eq!(set.contains(id), ids.contains(&id), "{ids:?} {id}");
-            }
-        }
-        // The set of a check whose reads were not recorded holds every id and lists none.
-        assert!((0..1000).all(|id| KeySet::All.contains(id)));
-        assert_eq!(KeySet::All.ids(), Vec::<u32>::new());
     }
 
     #[test]

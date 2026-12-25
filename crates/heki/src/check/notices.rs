@@ -8,7 +8,7 @@ use heki_diagnostics::{NoticeKind, RunNotice};
 use heki_env::{EntryPlace, HekiConfig, Problem, Severity, UnmatchedEntries};
 use heki_rules::allowance_uses::Unchecked;
 use heki_rules::project::{
-    IgnoredBy, IgnoredImport, LeftOutImport, Project, ProjectEnv, ProjectSources, canonical,
+    Facts, IgnoredBy, IgnoredImport, LeftOutImport, Project, ProjectEnv, ProjectSources, canonical,
     ignored_imports, loaded_left_out, paths_leave_out, rel_posix,
 };
 use heki_rules::{RuleSelection, UnjudgedImporters, contracts_off, recommend};
@@ -383,6 +383,16 @@ pub(crate) fn judges_allowances<T, C>(
 pub(super) fn analyzes_whole_project<T, C>(project: &Project<T, C>) -> Result<bool> {
     let (left_out, complete) = paths_leave_out(project, 1, recommend::MAX_CENSUS_ENTRIES)?;
     Ok(left_out.is_empty() && complete)
+}
+
+/// The facts the index of a run holds. A run that leaves files out reads the import facts: the
+/// modules the imports load may be among those files ([`note_imports_left_out`]).
+pub(super) fn facts_of(whole_project: bool) -> Facts {
+    if whole_project {
+        Facts::Check
+    } else {
+        Facts::Imports
+    }
 }
 
 /// Note the project modules the analyzed files import and the paths of the run leave out

@@ -11,17 +11,20 @@ mod withheld;
 
 pub(crate) use self::notices::{Notices, judges_allowances, not_checked};
 use self::notices::{
-    analyzes_whole_project, note_imports_left_out, refuse_update, report_unmatched_entries,
-    report_unused_allowances, shown_modules, shown_root, warn_contracts_off,
+    analyzes_whole_project, facts_of, note_imports_left_out, refuse_update,
+    report_unmatched_entries, report_unused_allowances, shown_modules, shown_root,
+    warn_contracts_off,
 };
 use self::recording::{named_keys, recorded_lines, refusal_help};
 use self::upgradable::upgradable;
-use crate::cache::{BaselineInput, Cache, Captured, Command, Findings, Key};
+use crate::cache::restore::{WarmRun, taken};
+use crate::cache::{BaselineInput, Cache, Captured, Command, Findings, Keeps, Key};
 use crate::color::{print_part, stderr_styles, stdout_styles};
 use crate::failure;
 use crate::output::{self, closing_lines, not_failing_hint, not_shown_note, summary};
 pub(crate) use crate::output::{add_file_reports, rule_pages};
 use crate::progress::{Spinner, counted};
+use crate::since::kept::KeptRun;
 use crate::since::{ResolvedSince, SinceDiff, SinceRun};
 use crate::{AnalysisArgs, CheckArgs, OutputFormat, SnapshotArgs};
 use anyhow::{Result, bail};
@@ -35,6 +38,7 @@ use heki_diagnostics::{
 use heki_effect::{ProjectIndex, ProjectTree};
 use heki_env::problem::INVALID_SYNTAX;
 use heki_env::{Docs, LintConfig, Problem, Reasons, Setting, Severity, settings_files};
+use heki_lsp::engine::Workspace;
 use heki_rules::project::{
     CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, ParsedModule, Project, ProjectEnv,
     ProjectOptions, ProjectSources, RulesRun, RunScope, canonical, canonical_allowing_missing,
@@ -241,6 +245,10 @@ pub(crate) struct Analyzed {
     touched: Option<Touched>,
     /// The git diff of `--since`, when it is given.
     since: Option<ResolvedSince>,
+    /// The cache of the run and its key there, when it has one.
+    kept: Option<(Cache, Key)>,
+    /// The engine of a run that restored its analysis, left as [`Self::analysis`] is.
+    engine: std::cell::Cell<Option<Box<Workspace>>>,
     /// Whether the run analyzed every Python file of the project ([`analyzes_whole_project`]).
     pub(crate) whole_project: bool,
 }
@@ -255,8 +263,20 @@ impl Analyzed {
     }
 
     /// The run as the base of `--since` is checked.
-    pub(crate) fn run(&self) -> SinceRun<'_> {
-        (&self.project, &self.selection, self.snapshot.as_ref())
+    pub(crate) fn run<'a>(&'a self, args: &'a CheckArgs) -> SinceRun<'a> {
+        let kept = self.kept.as_ref().filter(|_| !(args.fix || args.diff));
+        SinceRun {
+            project: &self.project,
+            selection: &self.selection,
+            snapshot: self.snapshot.as_ref(),
+            kept: kept.map(|(cache, key)| KeptRun {
+                args,
+                cache,
+                key,
+                facts: facts_of(self.whole_project),
+                engine: &self.engine,
+            }),
+        }
     }
 
     /// The file errors the run reports on: of the files of `--touched`.
@@ -343,56 +363,32 @@ fn analyze(
         );
         (cache, key)
     });
-    // A run that leaves files out reads the import facts: the modules the imports load may be
-    // among those files ([`note_imports_left_out`]).
-    let facts = if whole_project {
-        Facts::Check
-    } else {
-        Facts::Imports
-    };
-    let kept = if let Some(pack) = cache
-        .as_ref()
-        .and_then(|(cache, key)| cache.read::<Findings>(key))
-        && (!(args.fix || args.diff)
-            || !pack
-                .result()
-                .diags
-                .iter()
-                .any(|d| applicable(d, args, &selection)))
-    {
-        crate::cache::restore::trace(|| "hit".to_owned());
-        Some(pack.restore(&mut sources))
-    } else if let Some((cache, key)) = &cache {
-        // A run of the same settings that kept its analysis: what changed since is analyzed again
-        // from it. `--fix` and `--diff` passes analyze the project.
-        let warm = if args.fix || args.diff {
-            Err("fixes are asked for".to_owned())
-        } else {
-            let run = crate::cache::restore::WarmRun {
-                cache,
-                key,
-                selection: &selection,
-                snapshot: snapshot.as_ref(),
-                facts,
-                judges_unmatched,
-                whole_project,
-                baseline: baseline.recorded.as_ref(),
-                format: args.output_format,
-            };
-            let _warming = heki_ir::walk::phase("warm");
-            crate::cache::restore::warm(&run, &mut sources)
+    let facts = facts_of(whole_project);
+    let applies = |d: &Diagnostic| applicable(d, args, &selection);
+    let applies: Option<&dyn Fn(&Diagnostic) -> bool> = (args.fix || args.diff).then_some(&applies);
+    let taken = cache.as_ref().and_then(|(cache, key)| {
+        let run = WarmRun {
+            cache,
+            key,
+            base_of: None,
+            selection: &selection,
+            snapshot: snapshot.as_ref(),
+            facts,
+            judges_unmatched,
+            whole_project,
+            baseline: baseline.recorded.as_ref(),
+            format: args.output_format,
         };
-        warm.inspect_err(|cause| crate::cache::restore::trace(|| format!("cold ({cause})")))
-            .ok()
-    } else {
-        None
-    };
-    if let Some(found) = kept {
+        taken(&run, &mut sources, applies)
+    });
+    if let Some((found, engine)) = taken {
         return Ok(Analyzed {
             touched: Touched::of_run(args, paths, &sources)?,
             since: since_diff.map(|s| s.resolve(&sources)),
             project: sources.without_catalogs(),
             analysis: None,
+            kept: cache,
+            engine: engine.into(),
             found,
             hidden: Vec::new(),
             selection,
@@ -448,7 +444,7 @@ fn analyze(
             key,
             &indexed.project.errors,
             crate::cache::library_reads(indexed.project.env.kb.environment.as_deref()),
-            (&found, captured),
+            (&found, Keeps::Own(captured.map(Box::new))),
             args.output_format,
         );
     }
@@ -467,6 +463,8 @@ fn analyze(
     Ok(Analyzed {
         project,
         analysis: Some((index, parsed)),
+        kept: cache,
+        engine: None.into(),
         found,
         hidden,
         selection,
@@ -1014,7 +1012,7 @@ fn fix_in_memory(
         baseline.keep_shown(&mut shown, &a.found.withheld, &key_path, a.touched.as_ref())?;
         if let Some(since) = &a.since {
             a.analysis = a.analysis.filter(|_| !since.compares(&shown, &a.project));
-            since.keep(&mut shown, &a.found.diags, a.run());
+            since.keep(&mut shown, &a.found.diags, a.run(args));
         }
         // The next pass replaces `a`, which the keys borrow.
         drop(key_path);
@@ -1196,7 +1194,7 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
         };
         let mut shown = run.last.shown_errors(args.output_format);
         if let Some(since) = &run.last.since {
-            since.keep_errors(&mut shown, args.output_format, run.last.run());
+            since.keep_errors(&mut shown, args.output_format, run.last.run(args));
         }
         // A file that does not parse has no fix: its report is shown, as `heki check` shows it,
         // and fails no preview, as in Ruff, where the exit code of `--diff` says whether fixes
@@ -1902,7 +1900,7 @@ fn report(
     let withheld_shown = baseline.withheld_shown(&diags, counted, &key_path, touched);
     let compared = baseline.keep_shown(&mut diags, withheld, &key_path, touched)?;
     if let Some((since, all)) = &since {
-        since.keep(&mut diags, all, analyzed.run());
+        since.keep(&mut diags, all, analyzed.run(args));
     }
     let held = compared.as_ref().map_or(0, |(_, held)| *held);
     if let (Some(bp), Some(baseline), Some((cmp, _))) = (baseline_path, recorded, compared)
