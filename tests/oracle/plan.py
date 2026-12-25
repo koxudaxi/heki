@@ -20,6 +20,7 @@ EXACT_RULES = (
     "EFF116",
     "DATA101",
     "MUT101",
+    "MUT106",
     "MUT110",
     "MUT111",
     "MUT114",
@@ -523,6 +524,19 @@ class Planner:
         self._site(claim, pos)
         claim["loop"] = self._loop(claim, source, loop, capture=[target])
         return True
+
+    def _mut106(self, claim, source, pos, report):
+        """The second pass is what a `for` loop or a comprehension iterates: the iterator itself,
+        or a call taking its items (`for x in sorted(it):`)."""
+        for node in source.ancestors(pos):
+            clauses = [node] if isinstance(node, (ast.For, ast.AsyncFor)) else getattr(node, "generators", [])
+            for clause in clauses:
+                if _node_pos(clause.iter) == list(pos):
+                    loop = node if clause is node else (clause, node)
+                    claim["loop"] = self._loop(claim, source, loop)
+                    claim["repeats"] = "previous iteration" in report["message"]
+                    return True
+        return False
 
     def _mut110(self, claim, source, pos, report):
         related = report.get("related", [])

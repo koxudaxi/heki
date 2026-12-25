@@ -149,6 +149,31 @@ class Eff116(unittest.TestCase):
         self.assertEqual(self.check(start(6, "rows")), (1, ["iterated"]))
 
 
+class Mut106(unittest.TestCase):
+    def check(self, repeats, *events):
+        claim = {"id": "k0", "rule": "MUT106", "loop": "L0", "repeats": repeats}
+        result = checkers.check(claim, [run(*events)])
+        return result["checked"], [r["kind"] for r in result["refutations"]]
+
+    def item(self, entry):
+        return ["iter", "L0", 1, entry, 4, 5, True, {}, {}, {}, [], 3]
+
+    def end(self, entry):
+        return ["exhaust", "L0", 1, entry, 6]
+
+    def test_a_second_pass_without_items_confirms(self):
+        self.assertEqual(self.check(False, self.end(1)), (1, []))
+
+    def test_an_item_in_the_second_pass_refutes(self):
+        self.assertEqual(self.check(False, self.item(1), self.end(1)), (1, ["got-items"]))
+
+    def test_the_first_run_of_a_repeated_pass_may_get_items(self):
+        self.assertEqual(self.check(True, self.item(1), self.end(1), self.end(2)), (1, []))
+
+    def test_an_item_in_a_later_run_refutes(self):
+        self.assertEqual(self.check(True, self.end(1), self.item(2), self.end(2)), (1, ["got-items"]))
+
+
 class AwaitedCalls(unittest.TestCase):
     def test_an_awaited_call_ends_after_its_await(self):
         import dis
