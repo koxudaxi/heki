@@ -115,11 +115,11 @@ pub struct Attempt<'f> {
 /// The receiver, positional and keyword arguments of a call instruction a source call writes,
 /// and its result.
 pub(crate) struct CallArgs<'f> {
-    recv: Option<VarId>,
+    pub(crate) recv: Option<VarId>,
     pub(crate) args: &'f [VarId],
     pub(crate) kwargs: &'f [(Option<String>, VarId)],
     pub(crate) unpacks: bool,
-    dst: VarId,
+    pub(crate) dst: VarId,
 }
 
 pub(crate) fn call_args(kind: &InstKind) -> Option<CallArgs<'_>> {

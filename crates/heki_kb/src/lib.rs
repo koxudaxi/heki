@@ -40,7 +40,7 @@ pub use builders::FieldValues;
 pub use effects::ExecEffectKind;
 pub use environment_rows::{EnvironmentReads, EnvironmentRows, Seen};
 pub use invokes::{InvokedValue, Invokes};
-pub use relations::{ClassAttribute, Relation, Reverse, Side};
+pub use relations::{ClassAttribute, Loading, Relation, RelationLoads, Reverse, Side};
 pub use results::{RowItems, SELF_ITEMS_SUFFIX, SELF_RETURN_TYPE, depends_on_call, split_items};
 pub use starts::{Party, PartyHandle, Starts, StdoutAt};
 pub use stubs::{

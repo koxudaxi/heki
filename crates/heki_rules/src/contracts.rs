@@ -1012,6 +1012,7 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
         waits: false,
         task_scopes: selection.is_enabled("EFF119"),
         fresh_returns: selection.is_enabled("MUT119"),
+        relation_reads: selection.is_enabled("EFF126"),
         // `EFF124` reads the module globals among the effects around raises.
         shared_state: selection.is_enabled("EFF124"),
         outer_state: false,

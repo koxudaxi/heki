@@ -42,7 +42,7 @@ struct Finding {
     chain: Vec<CallHop>,
 }
 
-pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mut Vec<Diagnostic>) {
+pub(crate) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mut Vec<Diagnostic>) {
     if !cx.enabled(CODE, unit) {
         return;
     }

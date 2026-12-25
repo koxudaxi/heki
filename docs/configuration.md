@@ -464,7 +464,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
   project has no heki configuration and the run no baseline, or when the command line has
   `--select` or `--extend-select`. `heki recommend --all` counts them on any project.
 - The opt-in rules (`DATA102`, `DATA103`, `DATA104`, `DATA105`, `EFF105`,
-  `EFF106`, `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF117`, `EFF118`, `EFF119`, `EFF121`, `EFF124`, `EFF125`, `IMP101`,
+  `EFF106`, `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF117`, `EFF118`, `EFF119`, `EFF121`, `EFF124`, `EFF125`, `EFF126`, `IMP101`,
   `IMP102`, `IMP104`, `IMP105`, `IMP106`, `IMP107`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`,
   `MUT111`, `MUT112`, `MUT113`, `MUT115`, `MUT118`, `MUT120`, `MUT121`, `OPT103`, `OPT110`, `OPT111`,
   `OPT112`, `OPT113`, `OPT120`, `OPT121`, `OPT130`) run only when they are selected. In `ignore`,

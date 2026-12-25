@@ -17,6 +17,7 @@
 //!    callee's guards across each call site (pruning the effects an argument switches off).
 //! 4. `report`: Boundary-Only Reporting.
 
+pub mod beside;
 mod blind_spots;
 pub use blind_spots::{Blind, BlindCall, BlindSpotReach, SlotRef, UnresolvedReason};
 pub mod attempts;
@@ -80,6 +81,7 @@ mod patches;
 pub mod positions;
 mod query;
 pub mod readonly;
+pub mod relation_reads;
 mod report;
 pub mod resolver;
 mod runner;
@@ -4397,6 +4399,10 @@ pub struct OptInTables {
     /// ([`OptInFacts::fresh_returns`]). Read through [`ProjectIndex::fresh_return`].
     #[serde(default)]
     pub fresh_returns: fresh::FreshReturns,
+    /// `EFF126`: where the objects come from whose relations the functions read, local and final
+    /// facts ([`OptInFacts::relation_reads`]). Read through [`ProjectIndex::relation_reads`].
+    #[serde(default)]
+    pub relation_reads: relation_reads::RelationReads,
     /// The file's import sites ([`imports::ModuleImports`]; local, IR-free; `None` unless
     /// [`OptInFacts::imports`], and for a typing stub, whose imports never run). Read through
     /// [`FileSummary::imports`].
@@ -4990,6 +4996,8 @@ pub struct OptInFacts {
     pub task_scopes: bool,
     /// [`OptInTables::fresh_returns`].
     pub fresh_returns: bool,
+    /// [`OptInTables::relation_reads`] (`EFF126`).
+    pub relation_reads: bool,
     /// [`OptInTables::imports`].
     pub imports: bool,
     /// [`EffectSummary::only_read_params`], [`EffectSummary::read_kinds`], and
@@ -5376,16 +5384,6 @@ impl ProjectIndex {
     /// per function with [`task_scopes::HandedOn::of`] ([`OptInFacts::task_scopes`]).
     pub fn hand_ons(&self) -> task_scopes::HandedOn<'_> {
         task_scopes::HandedOn::of_index(self)
-    }
-
-    /// The final `MUT119` fact of `func` ([`fresh::FreshReturns::resolved`]), if it has one.
-    pub fn fresh_return(&self, func: &FuncKey) -> Option<&fresh::FreshReturn> {
-        let file = self.files.get(self.func_files.get(func)?)?;
-        file.opt_in_tables
-            .as_ref()?
-            .fresh_returns
-            .resolved
-            .get(func)
     }
 
     fn shared_summary(&self, func: &FuncKey) -> Option<&Arc<EffectSummary>> {

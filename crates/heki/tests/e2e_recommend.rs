@@ -216,9 +216,9 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          \x20 OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        \
          no: slower code, not a bug\n\
          \x20 see the 3 report(s): heki check --extend-select EFF101,OPT101,OPT110\n\
-         \x20 No reports here: 36 rule(s); exact: EFF105, MUT101, OPT103, \
+         \x20 No reports here: 37 rule(s); exact: EFF105, MUT101, OPT103, \
          OPT111, OPT113, OPT120, OPT121, OPT130; heuristic: DATA102, DATA103, DATA104, DATA105, \
-         EFF106, EFF107, EFF110, EFF115, EFF118, EFF119, EFF121, EFF124, EFF125, IMP101, IMP102, \
+         EFF106, EFF107, EFF110, EFF115, EFF118, EFF119, EFF121, EFF124, EFF125, EFF126, IMP101, IMP102, \
          IMP104, IMP105, IMP106, IMP302, MUT106, MUT107, MUT108, MUT113, MUT115, MUT118, MUT120, \
          MUT121, OPT112\n\
          \x20 Not suggested, right about the code in under 70% of their measured reports: \
@@ -839,9 +839,9 @@ fn rules_worth_enabling_follow_the_policy() {
         \x20 Optional (experimental, never in the block)\n\
         \x20 EFF110        1      -  bug          not measured                      -          no: experimental\n\
         \x20 see the 7 report(s): heki check --extend-select EFF101,EFF107,MUT106,MUT107,OPT101,OPT110,EFF110\n\
-        \x20 No reports here: 32 rule(s); exact: EFF105, MUT101, OPT103, OPT111, \
+        \x20 No reports here: 33 rule(s); exact: EFF105, MUT101, OPT103, OPT111, \
         OPT113, OPT120, OPT121, OPT130; heuristic: DATA102, DATA103, DATA104, DATA105, EFF106, \
-        EFF115, EFF118, EFF119, EFF121, EFF124, EFF125, IMP101, IMP102, IMP104, IMP105, IMP106, \
+        EFF115, EFF118, EFF119, EFF121, EFF124, EFF125, EFF126, IMP101, IMP102, IMP104, IMP105, IMP106, \
         IMP302, MUT108, MUT113, MUT115, MUT118, MUT120, MUT121, OPT112\n\
         \x20 Not suggested, right about the code in under 70% of their measured reports: EFF112, \
         EFF114, EFF117, MUT111, MUT112\n\
@@ -1908,9 +1908,9 @@ fn a_rule_right_in_under_70_percent_of_its_measured_reports_is_not_suggested() {
             "  OPT103        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  36%        \
              no: slower code, not a bug",
             "  see the 1 report(s): heki check --extend-select OPT103",
-            "  No reports here: 36 rule(s); exact: EFF105, MUT101, OPT110, \
+            "  No reports here: 37 rule(s); exact: EFF105, MUT101, OPT110, \
              OPT111, OPT113, OPT120, OPT121, OPT130; heuristic: DATA102, DATA103, DATA104, \
-             DATA105, EFF106, EFF107, EFF110, EFF115, EFF118, EFF119, EFF121, EFF124, EFF125, \
+             DATA105, EFF106, EFF107, EFF110, EFF115, EFF118, EFF119, EFF121, EFF124, EFF125, EFF126, \
              IMP101, IMP102, IMP104, IMP105, IMP106, IMP302, MUT106, MUT107, MUT108, MUT113, \
              MUT115, MUT118, MUT120, MUT121, OPT112",
             "  Not suggested, right about the code in under 70% of their measured reports: EFF112, \
@@ -1973,10 +1973,10 @@ fn a_report_of_a_rule_not_suggested_alone_gives_no_command() {
         [
             "  rule    reports  exact  consequence  right about the code (published)  real harm  \
              block",
-            "  No reports here: 37 rule(s); exact: EFF105, MUT101, OPT103, \
+            "  No reports here: 38 rule(s); exact: EFF105, MUT101, OPT103, \
              OPT110, OPT111, OPT113, OPT120, OPT121, OPT130; heuristic: DATA102, DATA103, \
              DATA104, DATA105, EFF106, EFF107, EFF110, EFF115, EFF118, EFF119, EFF121, EFF124, \
-             EFF125, IMP101, IMP102, IMP104, IMP105, IMP106, IMP302, MUT106, MUT107, MUT108, \
+             EFF125, EFF126, IMP101, IMP102, IMP104, IMP105, IMP106, IMP302, MUT106, MUT107, MUT108, \
              MUT113, MUT115, MUT118, MUT120, MUT121, OPT112",
         ]
     );

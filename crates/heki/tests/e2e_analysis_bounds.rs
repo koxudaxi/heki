@@ -68,6 +68,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::LazyLock;
 
 /// How many times smaller the shape is that a shape's steps are compared with. Linear walks take
 /// `SCALE` times the steps on the full shape, quadratic ones `SCALE²` times.
@@ -12529,17 +12530,7 @@ fn lexical_reads_along_a_chain_beside_a_test_stay_linear() {
 #[test]
 fn contracts_over_one_private_chain_share_what_its_functions_hand_up() {
     let shapes = [false, true].map(|chained| contracts_over_gates(1_500, chained));
-    let heki = common::heki_exe();
-    let peaks = shapes.each_ref().map(|p| {
-        let measure = format!(
-            "import os, resource, subprocess\nos.environ[\"HEKI_NO_CACHE\"] = \"true\"\ndone = subprocess.run([{:?}, \"check\", \"--select\", \"MUT203\"], capture_output=True)\nassert done.returncode == 0, done\nprint(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n",
-            heki.to_str().unwrap()
-        );
-        p.write("measure.txt", &measure);
-        let peak = common::run_python(&p.dir, "measure.txt");
-        peak.trim().parse::<u64>().unwrap()
-    });
-    let [flat, chained] = peaks;
+    let [flat, chained] = shapes.each_ref().map(|p| peak_memory(p, "MUT203"));
     assert!(2 * chained < 3 * flat, "{chained} against {flat}");
 }
 
@@ -20611,6 +20602,93 @@ fn a_chain_of_cleanup_helpers_keeps_bounded_path_facts() {
     let diags = past_budgets(2_000, &[], shape, |p| counted_for(p, "EFF125"));
     let lines: Vec<&Value> = diags.iter().map(|d| &d["line"]).collect();
     assert_eq!(lines, [&json!(7)], "{diags:#?}");
+}
+
+/// A chain of thousands of functions, each reading a relation of the row it is given and passing
+/// it on to the next (`EFF126`), under a loop over the rows of a query: a function keeps a bounded
+/// number of the reads below it, so the facts grow with the chain.
+#[test]
+fn a_chain_of_relation_readers_keeps_bounded_facts() {
+    let shape = |n: usize| {
+        let mut src = String::from(RELATED_MODELS.as_str());
+        src.push_str("def run(session: Session):\n    for a in session.scalars(select(A)):\n        read0(a)\n");
+        for i in 0..n {
+            src.push_str(&format!(
+                "\n\ndef read{i}(a: A):\n    print(a.b{})\n",
+                i % 100
+            ));
+            if i + 1 < n {
+                src.push_str(&format!("    read{}(a)\n", i + 1));
+            }
+        }
+        let p = Project::new(&format!("bounds_relation_chain_{n}"));
+        p.write("m.py", &src);
+        p
+    };
+    let diags = past_budgets(2_000, &[], shape, |p| counted_for(p, "EFF126"));
+    assert_eq!(diags.len(), 1, "{diags:#?}");
+}
+
+/// The models of [`a_chain_of_relation_readers_keeps_bounded_facts`]: a class with a hundred
+/// relations.
+static RELATED_MODELS: LazyLock<String> = LazyLock::new(|| {
+    let mut src = String::from(
+        "from sqlalchemy import select\nfrom sqlalchemy.orm import DeclarativeBase, Mapped, Session, relationship\n\n\nclass Base(DeclarativeBase):\n    pass\n\n\nclass B(Base):\n    pass\n\n\nclass A(Base):\n",
+    );
+    for i in 0..100 {
+        src.push_str(&format!("    b{i}: Mapped[list[B]] = relationship()\n"));
+    }
+    src + "\n\n"
+});
+
+/// Thousands of rebound statements and rows in one function (`EFF126`): what each value holds is
+/// found once from the values it is made of, and the calls of the function once from each other.
+#[test]
+fn a_function_of_many_queries_keeps_linear_facts() {
+    let shape = |n: usize| {
+        let mut src = String::from(RELATED_MODELS.as_str());
+        src.push_str("def same(row):\n    return row\n\n\ndef run(session: Session, flags):\n    stmt = select(A)\n    row = session.get(A, 1)\n");
+        for i in 0..n {
+            src.push_str(&format!(
+                "    if flags[{i}]:\n        stmt = stmt.where(A.b0 == {i})\n    row = same(row)\n"
+            ));
+        }
+        src.push_str("    for a in session.scalars(stmt):\n        print(a.b1, row)\n");
+        let p = Project::new(&format!("bounds_relation_queries_{n}"));
+        p.write("m.py", &src);
+        p
+    };
+    let diags = past_budgets(1_000, &[], shape, |p| counted_for(p, "EFF126"));
+    assert_eq!(diags.len(), 1, "{diags:#?}");
+}
+
+/// Thousands of attributes stored from calls that take the same object (`EFF126`): the names a
+/// function stores are kept once, not with each argument.
+#[cfg(unix)]
+#[test]
+fn attributes_stored_beside_calls_are_kept_once() {
+    let p = Project::new("bounds_relation_stores");
+    let stores: String = (0..3_000)
+        .map(|i| format!("    x.f{i} = read(x)\n"))
+        .collect();
+    p.write(
+        "m.py",
+        &format!("def read(x):\n    return x\n\n\ndef fill(x):\n{stores}"),
+    );
+    let [other, relations] = ["EFF125", "EFF126"].map(|code| peak_memory(&p, code));
+    assert!(2 * relations < 3 * other, "{relations} against {other}");
+}
+
+/// The most memory `heki check --select <code>` of `p` holds.
+#[cfg(unix)]
+fn peak_memory(p: &Project, code: &str) -> u64 {
+    let measure = format!(
+        "import os, resource, subprocess\nos.environ[\"HEKI_NO_CACHE\"] = \"true\"\ndone = subprocess.run([{:?}, \"check\", \"--select\", {code:?}], capture_output=True)\nassert done.returncode == 0, done\nprint(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n",
+        common::heki_exe().to_str().unwrap()
+    );
+    p.write("measure.txt", &measure);
+    let peak = common::run_python(&p.dir, "measure.txt");
+    peak.trim().parse().unwrap()
 }
 
 /// `heki check --select <code>` of `p`, with the steps of its walks.

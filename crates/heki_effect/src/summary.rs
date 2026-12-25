@@ -12,7 +12,6 @@ use crate::construction::{Escape, Made, Pos, Recorder};
 use crate::consumption::{ItemArgs, IterFlow, PerItemCall, Roots, param_iteration};
 use crate::data_values;
 use crate::environment::{self, AccessKind, ExternalAccess};
-use crate::fresh;
 use crate::fs_paths;
 use crate::guarded;
 use crate::guards::{self, GuardInputs, LocalGuards, per_item_bit};
@@ -81,6 +80,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod accesses;
+mod beside;
 mod calls;
 mod computed_names;
 mod entries;
@@ -437,7 +437,7 @@ fn extract_module(
             mut callbacks,
             passed_functions,
             forwards_to,
-            fresh_return,
+            beside,
             mut class_runs,
             references_open,
             calls_beyond_sites,
@@ -604,13 +604,7 @@ fn extract_module(
             handoffs.dedup();
         }
         summary.environment_types = used_environment.get();
-        if file.local_functions.contains_key(&key) {
-            if let Some(tables) = &mut file.opt_in_tables {
-                tables.fresh_returns.join_definition(&key, fresh_return);
-            }
-        } else if let Some(fact) = fresh_return {
-            (file.opt_in_tables_mut().fresh_returns.local).insert(key.clone(), fact);
-        }
+        file.file_beside(&key, beside);
         // Same qualname defined twice (conditional definitions): keep the union of facts.
         match file.local_functions.get_mut(&key) {
             Some(existing) => {
@@ -1540,8 +1534,8 @@ struct Extracted {
     passed_functions: Vec<Option<Vec<FuncKey>>>,
     /// [`Extractor::forwarded_callees`].
     forwards_to: Option<Vec<FuncKey>>,
-    /// The local fact of [`crate::OptInTables::fresh_returns`].
-    fresh_return: Option<fresh::FreshReturn>,
+    /// [`Extractor::beside`].
+    beside: crate::beside::LocalBeside,
     /// [`Extractor::class_runs`].
     class_runs: FxHashMap<FunctionId, OnEveryReturn>,
 }
@@ -4802,11 +4796,7 @@ impl<'a> Extractor<'a> {
             self.summary.party_starts = starts::with_handle_uses(self.shape, pending);
         }
         self.wait_facts();
-        let fresh_return = if self.opt_in.fresh_returns {
-            self.fresh_return()
-        } else {
-            None
-        };
+        let beside = self.beside();
         if self.opt_in.set_order {
             let calls: Vec<order_flow::OrderCall<'_>> = self
                 .project_calls
@@ -4950,7 +4940,7 @@ impl<'a> Extractor<'a> {
             callbacks: self.callbacks,
             passed_functions,
             forwards_to,
-            fresh_return,
+            beside,
             class_runs: self.class_runs,
             references_open: self.references_open,
             calls_beyond_sites: self.calls_beyond_sites,
@@ -7789,41 +7779,6 @@ impl<'a> Extractor<'a> {
                 ownership::source(self.f, kind, callee, constructs, self.cx.kb, parts)
             }
         }
-    }
-
-    /// The local fact of [`crate::OptInTables::fresh_returns`] of the visited function, from
-    /// the callees its calls and property reads resolve to.
-    fn fresh_return(&self) -> Option<fresh::FreshReturn> {
-        let shape = self.shape;
-        let class_of = |v: VarId| match self.types.get(&v).map(Val::closed) {
-            Some(Val::Inst(class, _)) => Some(class.as_str()),
-            _ => None,
-        };
-        let source_of = |v: VarId| {
-            let Def::Inst(b, i) = shape.def(v) else {
-                return None;
-            };
-            let at = (b, i as usize);
-            let callee = self.callees.get(&at);
-            let complete =
-                matches!(callee, Some(Callee::Project(..))) && self.targets_complete_at(at);
-            let made = self.types.get(&v);
-            let inst = &shape.inst(v)?.kind;
-            match fresh::source(inst, callee, complete, made, class_of, self.cx.kb)? {
-                // What an open callee gives may be another object, as a copy may.
-                fresh::Source::Built(kind) if matches!(made, Some(Val::Open(_))) => {
-                    Some(fresh::Source::Copied(kind))
-                }
-                source => Some(source),
-            }
-        };
-        let inspects = |b: BlockId, i: u32| {
-            matches!(
-                self.callees.get(&(b, i as usize)),
-                Some(Callee::External(s)) if inspecting_builtin(s, true)
-            )
-        };
-        fresh::fresh_return(shape, &self.summary, &self.live, source_of, inspects)
     }
 
     /// Answer the construction queries of the visited function (`construction`): the

@@ -892,7 +892,7 @@ pub struct Sparse<'s> {
 }
 
 /// The facts of a [`fixpoint`], by node (`None`: no fact).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Facts<L>(Vec<Option<L>>);
 
 impl<L> Facts<L> {
