@@ -436,7 +436,8 @@ fn a_pydantic_builder_from_a_text_constructs_its_receivers_class() {
 }
 
 /// The methods of pydantic 1, which pydantic 2 keeps, build an instance too: `parse_obj` from a
-/// dict, or of version 1 from any object, `parse_raw` and `parse_file` from a text.
+/// dict, or of version 1 from any object, `parse_raw` and `parse_file` from a text. Of version 1,
+/// heki knows no more of those two than what they return.
 #[test]
 fn a_method_of_pydantic_1_constructs_its_receivers_class() {
     let models = "from pydantic import BaseModel\nfrom pydantic.v1 import BaseModel as OldModel\n\n\nclass User(BaseModel):\n    email: str = \"\"\n\n\nclass Old(OldModel):\n    email: str = \"\"\n";
@@ -468,18 +469,19 @@ def old_of_anything(value):
 
 
 def old_of_a_text(text):
-    return Old.parse_raw(text)  # built
+    return Old.parse_raw(text)
 
 
 def old_of_a_file(path):
-    return Old.parse_file(path)  # built
+    return Old.parse_file(path)
 "#;
     check_built("library_constructions_pydantic_old", models, uses);
 }
 
-/// `parse_obj` and `parse_raw` call `cls.model_validate`, and `parse_file` and the `parse_raw` of
-/// pydantic 1 call `cls.parse_obj`: a class that defines that method, takes it from a base of the
-/// project, or binds its name to another callable, may return an object it kept.
+/// `parse_obj` and `parse_raw` call `cls.model_validate`, and `parse_file` calls `cls.parse_obj`, as
+/// `parse_raw` does where pydantic 1 is installed: a class that defines one of them, takes it from a
+/// base of the project before pydantic's, or binds its name to another callable, may return an
+/// object it kept, and so may a subclass that a value may be.
 #[test]
 fn a_class_with_a_method_of_its_own_below_a_builder_decides_what_it_returns() {
     let models = r#"from pydantic import BaseModel
@@ -522,8 +524,26 @@ class OldUser(ByValidate, OldModel):
 
 class Bound(BaseModel):
     model_validate = staticmethod(dict)
+
+
+class Shadowed(BaseModel):
+    parse_obj = staticmethod(dict)
+
+
+class Mixed(BaseModel, ByValidate):
+    email: str = ""
+
+
+class Open(BaseModel):
+    email: str = ""
+
+
+class Below(Open, ByValidate):
+    @classmethod
+    def model_validate(cls, obj):
+        return KEPT[cls]
 "#;
-    let uses = r#"from pkg.models import Bound, Old, OldUser, Parsed, User
+    let uses = r#"from pkg.models import Bound, Mixed, Old, OldUser, Open, Parsed, Shadowed, User
 
 
 def of_a_dict(value):
@@ -534,8 +554,8 @@ def of_a_text(text):
     return User.parse_raw(text), Old.parse_raw(text)
 
 
-def of_a_text_alone(text):
-    return Parsed.parse_raw(text)  # built
+def of_a_text_by_another_parse_obj(text):
+    return Parsed.parse_raw(text)
 
 
 def bound(text):
@@ -554,8 +574,20 @@ def old_of_a_dict(value):
     return OldUser.parse_obj({"email": value})  # built
 
 
-def old_of_a_text(text):
-    return OldUser.parse_raw(text)  # built
+def shadowed(value):
+    return Shadowed.parse_obj({"email": value}), Shadowed.parse_file(value), Old.parse_obj({})
+
+
+def mixed(text):
+    return Mixed.parse_raw(text)  # built
+
+
+def of_the_class(text):
+    return Open.parse_raw(text)  # built
+
+
+def of_any_class(kind: type[Open], text):
+    return kind.parse_raw(text)
 "#;
     check_built("library_constructions_pydantic_own", models, uses);
 }

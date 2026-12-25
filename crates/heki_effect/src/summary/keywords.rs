@@ -3,7 +3,6 @@
 //! several on different paths), the class a library API builds an instance of
 //! (`EcosystemEntry::builds_receiver`), and the targets of a call its arguments can bind.
 
-use super::validators::Maker;
 use super::{Bindings, Call, Extractor};
 use crate::FuncKey;
 use crate::resolver::{self, Alternative, Callee, FunctionDecl, Val};
@@ -189,21 +188,20 @@ impl<'a> Extractor<'a> {
             Val::Ref(class) | Val::Class(class) | Val::Inst(class, _) => class,
             Val::Super(_) | Val::Union(_) | Val::OneOf(_) | Val::Open(_) => return None,
         };
-        let Maker::Library(fields) = self.maker(symbol, model)? else {
-            return None;
-        };
+        let fields = self.builder(symbol, model)?;
         if !self.cx.project.is_project_class(class) {
             return None;
         }
-        if fields.only_from_dict {
-            let mapping = self.field_mapping(call, fields)?;
-            let dict = matches!(self.mapping(mapping), Ways::Built(_))
-                || matches!(self.val(mapping), Some(Val::Inst(c, _)) if c == "builtins.dict");
-            if !dict {
-                return None;
-            }
+        if fields.only_from_dict && !self.is_a_dict(self.field_mapping(call, fields)?) {
+            return None;
         }
         Some(class.clone())
+    }
+
+    /// Whether `value` is a dict for certain, so no instance of a model.
+    pub(super) fn is_a_dict(&self, value: VarId) -> bool {
+        matches!(self.mapping(value), Ways::Built(_))
+            || matches!(self.val(value), Some(Val::Inst(c, _)) if c == "builtins.dict")
     }
 
     /// The project class of the object a call of the copy protocol `symbol`
@@ -669,8 +667,8 @@ impl<'a> Extractor<'a> {
 
     /// The argument a call reads as a mapping without keeping it: the one of `dict(m)`, and the
     /// field values of a library API building its receiver's class from a mapping
-    /// (`model_validate(m)`, `model_copy(update=m)`), unless the mapping itself goes further
-    /// ([`Self::hands_input_on`]).
+    /// (`model_validate(m)`, `model_copy(update=m)`), unless pydantic may hand the mapping itself
+    /// to a validator, or pydantic 1 keep it as the `__root__`.
     fn read_mapping(&self, kind: &InstKind) -> Option<VarId> {
         if let Some((args, _)) = self.dict_call(kind) {
             return args.first().copied();
@@ -690,11 +688,15 @@ impl<'a> Extractor<'a> {
             return None;
         };
         let model = self.val(*recv)?;
-        let Maker::Library(fields) = self.maker(&symbol, model)? else {
-            return None;
+        let fields = self.builder(&symbol, model)?;
+        let stays = match fields.only_from_dict {
+            true => (self.cx).every_model(model, |class| {
+                self.cx.validators_run(class, false).is_empty()
+            }),
+            false => fields.through.is_empty(),
         };
         let at = (fields.arg, fields.param.as_deref());
-        (!fields.keywords && !self.hands_input_on(&symbol, model, fields))
+        (!fields.keywords && stays)
             .then(|| resolver::passed_var(args, kwargs, *star_from, at))
             .flatten()
     }

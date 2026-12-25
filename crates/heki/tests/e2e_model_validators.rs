@@ -260,19 +260,22 @@ class Account(OfField):
     @classmethod
     async def make(cls, value):
         return cls(email=value)  # heuristic EFF101
-
-    @classmethod
-    async def load(cls, value):
-        return super().model_validate_json(value)  # heuristic EFF101
 "#;
     check_uses("validators_run", USES);
 }
 
+/// Which class `super()` builds is the caller's: heki adds no validators of it.
 #[test]
 fn a_call_that_runs_no_validator_adds_no_report() {
     const USES: &str = r#"import asyncio
 
 from app.models import OfField, OnOwnInit, OwnInit, Removed
+
+
+class Account(OfField):
+    @classmethod
+    async def load(cls, value):
+        return super().model_validate_json(value)
 
 
 async def handler(value, user: OfField):
@@ -659,11 +662,12 @@ def submitted(pool: ThreadPoolExecutor, text):
     check_boundary("handed_to_a_helper", (models, core), blocking, "blocks");
 }
 
-/// `parse_file` of a model calls the `parse_obj` of its class, and `parse_raw` and that one the
-/// `model_validate`: a method of the project runs instead of the validators, unless it calls the
-/// library's own.
+/// `parse_raw` and `parse_file` of a model call the `parse_obj` or `model_validate` of its class:
+/// where a class of the project binds one of them, heki does not know what runs, and counts the
+/// validators of `parse_raw`, but none of `parse_file`. The `parse_file` of pydantic 1 calls the
+/// class, whose `__init__` may run none.
 #[test]
-fn a_method_of_the_project_under_a_builder_decides_what_runs() {
+fn a_method_of_the_project_under_a_builder_takes_no_validator_away() {
     let models = r#"import requests
 from pydantic import BaseModel, model_validator
 from pydantic.v1 import BaseModel as OldModel, root_validator
@@ -671,12 +675,8 @@ from pydantic.v1 import BaseModel as OldModel, root_validator
 KEPT = {}
 
 
-class Kept(BaseModel):
+class Checked(BaseModel):
     email: str = ""
-
-    @classmethod
-    def parse_obj(cls, obj):
-        return KEPT[cls]
 
     @model_validator(mode="after")
     def check(self):
@@ -684,97 +684,202 @@ class Kept(BaseModel):
         return self
 
 
-class Asking(BaseModel):
-    email: str = ""
-
+class Kept(Checked):
     @classmethod
-    def model_validate(cls, obj):
-        requests.get("https://example.com/", timeout=5)
+    def parse_obj(cls, obj):
         return KEPT[cls]
 
 
-class Passing(BaseModel):
-    email: str = ""
+class Base(Checked):
+    @classmethod
+    def model_validate(cls, obj):
+        return KEPT[cls]
 
+
+class Child(Base):
+    @classmethod
+    def model_validate(cls, obj):
+        return cls(**obj)
+
+
+class Passing(Checked):
     @classmethod
     def model_validate(cls, obj):
         return super().model_validate(obj)
 
-    @model_validator(mode="after")
-    def check(self):
-        requests.get("https://example.com/", timeout=5)
-        return self
 
-
-class Bound(BaseModel):
+class Bound(Checked):
     model_validate = staticmethod(dict)
 
+
+class Mixin:
+    @classmethod
+    def model_validate(cls, obj):
+        return KEPT[cls]
+
+
+class Mixed(BaseModel, Mixin):
+    email: str = ""
+
     @model_validator(mode="after")
     def check(self):
         requests.get("https://example.com/", timeout=5)
         return self
 
 
-class Old(OldModel):
+class OldOwn(OldModel):
     email: str = ""
 
-    @classmethod
-    def parse_obj(cls, obj):
-        return KEPT[cls]
+    def __init__(self, email):
+        pass
 
     @root_validator
     def check(cls, values):
         requests.get("https://example.com/", timeout=5)
         return values
 "#;
-    let core = r#"from app.models import Asking, Bound, Kept, Old, Passing
+    let core = r#"from app.models import Base, Bound, Checked, Kept, Mixed, OldOwn, Passing
 
 
-def kept(path):
+def of_a_file(path):
+    return Checked.parse_file(path)  # reaches
+
+
+def of_a_file_kept(path):
     return Kept.parse_file(path)
 
 
-def built(text):
+def of_a_text(text):
     return Kept.parse_raw(text)  # reaches
 
 
-def built_from_json(text):
-    return Kept.model_validate_json(text)  # reaches
+def of_any_class(kind: type[Base], text):
+    return kind.parse_raw(text)  # reaches
 
 
-def asking_for_a_file(path):
-    return Asking.parse_file(path)  # reaches
+def of_a_file_of_any_class(kind: type[Checked], path):
+    return kind.parse_file(path)
 
 
-def asking_for_a_text(text):
-    return Asking.parse_raw(text)  # reaches
-
-
-def asking_nothing(text):
-    return Asking.model_validate_json(text)
-
-
-def passing_a_text(text):
+def passing(text):
     return Passing.parse_raw(text)  # reaches
 
 
-def passing_a_value(value):
-    return Passing.model_validate(value)  # reaches
-
-
 def bound(text):
-    return Bound.parse_raw(text)
+    return Bound.parse_raw(text)  # reaches
 
 
-def old_kept(path):
-    return Old.parse_file(path), Old.parse_raw(path)
+def mixed(text):
+    return Mixed.parse_raw(text)  # reaches
 
 
-def old_built(value):
-    return Old(email=value)  # reaches
+def mixed_of_a_file(path):
+    return Mixed.parse_file(path)  # reaches
+
+
+def old(path):
+    return OldOwn.parse_file(path)
 "#;
     let calls = "forbid-calls = [\"requests.get\"]";
     check_boundary("under_a_builder", (models, core), calls, "reaches");
+}
+
+/// A `model_validate` of the project under `parse_obj` changes the dict the caller hands over, which
+/// no contract takes for a global.
+#[test]
+fn a_method_of_the_project_under_a_builder_writes_no_global() {
+    let models = "from pydantic import BaseModel\n\n\nclass Changing(BaseModel):\n    wait: bool = False\n\n    @classmethod\n    def model_validate(cls, obj):\n        obj[\"wait\"] = True\n        return cls(**obj)\n";
+    let core = "from app.models import Changing\n\n\ndef build():\n    return Changing.parse_obj({})\n\n\ndef load(data):\n    return Changing.parse_obj(data)\n";
+    let state = "forbid = [\"global-state\"]";
+    check_boundary("method_that_writes", (models, core), state, "writes");
+}
+
+/// `pool.submit(User.parse_raw, text)` constructs `User` on the worker, for a contract that forbids
+/// the class, as `User.parse_raw(text)` does. A coroutine nothing awaits constructs none, and
+/// neither does a value that may be a `User` already.
+#[test]
+fn a_builder_an_api_is_handed_constructs_its_class() {
+    let models = "from pydantic import BaseModel\n\n\nclass User(BaseModel):\n    email: str = \"\"\n\n\nclass Own(User):\n    @classmethod\n    def model_validate(cls, obj):\n        return None\n";
+    let core = r#"import asyncio
+import copy
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+
+from app.models import Own, User
+
+
+def direct(text):
+    return User.parse_raw(text)  # builds
+
+
+def on_a_pool(pool: ThreadPoolExecutor, text):
+    return pool.submit(User.parse_raw, text)  # builds
+
+
+async def on_a_thread(text):
+    return await asyncio.to_thread(User.model_validate_json, text)  # builds
+
+
+async def never_awaited(text):
+    asyncio.to_thread(User.parse_raw, text)
+
+
+def own(pool: ThreadPoolExecutor, text):
+    return pool.submit(Own.parse_raw, text)
+
+
+def in_a_process(pool: ProcessPoolExecutor, row):
+    return pool.submit(User.model_validate, {"email": row})  # builds
+
+
+def of_any_value(pool: ThreadPoolExecutor, value):
+    return pool.submit(User.model_validate, value)
+
+
+def copied(pool: ThreadPoolExecutor, user: User):
+    return pool.submit(copy.deepcopy, user)  # builds
+"#;
+    let calls = "forbid-calls = [\"app.models.User\", \"app.models.Own\"]";
+    check_boundary("handed_builders", (models, core), calls, "builds");
+}
+
+/// What a function hands to one `allow-calls` names is its own: the validators of a model as the
+/// body of a function.
+#[test]
+fn a_callable_handed_to_an_allowed_function_is_the_callers() {
+    let models = r#"import requests
+from pydantic import BaseModel, model_validator
+
+
+class User(BaseModel):
+    email: str = ""
+
+    @model_validator(mode="after")
+    def check(self):
+        requests.get("https://example.com/", timeout=5)
+        return self
+
+
+def fetch(url):
+    return requests.get(url, timeout=5)
+
+
+def allowed(run, text):
+    return run(text)
+"#;
+    let core = r#"from concurrent.futures import ThreadPoolExecutor
+
+from app.models import User, allowed, fetch
+
+
+def function(pool: ThreadPoolExecutor, url):
+    return pool.submit(allowed, fetch, url)  # reaches
+
+
+def model(pool: ThreadPoolExecutor, text):
+    return pool.submit(allowed, User.model_validate_json, text)  # reaches
+"#;
+    let calls = "forbid-calls = [\"requests.get\"]\nallow-calls = [\"app.models.allowed\"]";
+    check_boundary("handed_to_an_allowed", (models, core), calls, "reaches");
 }
 
 /// Any pool passes the keywords of `submit` on to the class it builds: a `__new__` that changes
@@ -918,6 +1023,12 @@ class HandsOn(Model):
         super().__init__(**data)
 
 
+class Loaded(Model):
+    @classmethod
+    def load(cls, text):
+        return super().model_validate_json(text)
+
+
 class Counted(BaseModel):
     email: str
 
@@ -948,7 +1059,7 @@ class ByName(Model):
     def cached(cls, data, handler):
         return KEPT.get(data["email"]) or handler(data)
 "#;
-    const CORE: &str = r#"from app.models import ByName, Cached, Counted, HandsOn, Model, Reused
+    const CORE: &str = r#"from app.models import ByName, Cached, Counted, HandsOn, Loaded, Model, Reused
 
 
 def build(value):
@@ -965,6 +1076,10 @@ def load_made(value):
 
 def read(text):
     return Model.model_validate_json(text), Model.parse_raw(text), Model.parse_file(text)
+
+
+def load_below(text):
+    return Loaded.load(text)
 
 
 def load_typed(data: dict):
@@ -1015,15 +1130,15 @@ def reused_later(value):
 }
 
 /// A `before` validator gets the dict itself and may change it: what the function passes from it
-/// afterwards is not known, nor where a subclass that a value may be has such a validator, or a
-/// method of its own there. Pydantic 1 hands the validators a dict of its own, but takes the very
-/// dict as the value of a `__root__`. A method that changes no input leaves it as written.
+/// afterwards is not known, nor where the class, or a subclass that a value may be, has such a
+/// validator or binds a method the call looks up. Pydantic 1 may keep the dict itself as the value
+/// of a `__root__`. A method that changes no input leaves it as written.
 #[test]
 fn a_validator_may_change_the_dict_a_model_is_built_from() {
     const MODELS: &str = r#"from typing import Any
 
 from pydantic import BaseModel, model_validator
-from pydantic.v1 import BaseModel as OldModel, root_validator, validator
+from pydantic.v1 import BaseModel as OldModel
 
 
 class Changing(BaseModel):
@@ -1038,15 +1153,6 @@ class Changing(BaseModel):
 
 class Plain(BaseModel):
     wait: bool = False
-
-
-class Old(OldModel):
-    wait: bool = False
-
-    @root_validator(pre=True)
-    def fill(cls, values):
-        values["wait"] = True
-        return values
 
 
 class Open(BaseModel):
@@ -1072,15 +1178,8 @@ class Replacing(Replaced):
         return cls(**obj)
 
 
-class Root(OldModel):
-    __root__: dict[str, bool]
-
-
-class FilledRoot(Root):
-    @validator("__root__", pre=True)
-    def fill(cls, value):
-        value["wait"] = True
-        return value
+class Shadowed(BaseModel):
+    parse_obj = staticmethod(lambda obj: obj.update(wait=True))
 
 
 class KeptRoot(OldModel):
@@ -1088,7 +1187,7 @@ class KeptRoot(OldModel):
 "#;
     const VIEWS: &str = r#"import requests
 
-from app.models import Changing, FilledRoot, KeptRoot, Old, Open, Plain, Replaced
+from app.models import Changing, KeptRoot, Open, Plain, Replaced, Shadowed
 
 
 def fetch(wait):
@@ -1112,7 +1211,6 @@ async def left_alone():
     options = {"wait": False}
     Plain.model_validate(options)
     Plain.parse_obj(options)
-    Old.parse_obj(options)
     fetch(**options)
 
 
@@ -1167,9 +1265,9 @@ async def of_a_class_with_none_below(kind: type[Plain]):
     fetch(**options)
 
 
-async def of_a_root():
+async def of_a_class_with_another_parse_obj():
     options = {"wait": False}
-    FilledRoot.parse_obj(options)
+    Shadowed.parse_obj(options)
     fetch(**options)  # heuristic EFF101
 
 

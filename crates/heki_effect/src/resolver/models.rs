@@ -3,8 +3,9 @@
 
 use super::stores::CLASS_FIRST_METHODS;
 use super::{
-    Chase, DefinedOn, Excluded, InitStep, KeyKind, ModuleDecls, PLAIN_BASES, ProjectDecls, TypeCtx,
-    decorator_parts, head_of, keyword_bool, sentinels, split_top_level, subscript,
+    Chase, DefinedOn, Excluded, InitStep, InstReach, KeyKind, ModuleDecls, PLAIN_BASES,
+    ProjectDecls, TypeCtx, Val, decorator_parts, head_of, keyword_bool, sentinels, split_top_level,
+    subscript,
 };
 use crate::{FuncKey, ModuleInput};
 use heki_ast::Branches;
@@ -463,31 +464,27 @@ impl TypeCtx<'_> {
         run
     }
 
-    /// Whether the mapping a call validates for the project class `class`, or unless `exact` for a
-    /// project subclass, may go further than its entries: with `whole`, pydantic hands it to the
-    /// validators; else it calls the class with the entries, but a root model with the mapping.
-    /// Of a class with too many subclasses ([`ProjectDecls::every_instance_class`]), it may.
-    pub(crate) fn input_goes_on(&self, class: &str, exact: bool, whole: bool) -> bool {
-        let stays = |class: &str| match whole {
-            true => self.validators_run(class, false).is_empty(),
-            false => !self.project.is_root_model(class),
-        };
-        !match exact {
-            true => stays(class),
-            false => {
-                (self.project).every_instance_class(class, Excluded::NONE, self.asker(), stays)
+    /// Whether `each` holds for every class that `model`, a class or an instance of one, may be.
+    pub(crate) fn every_model(&self, model: &Val, mut each: impl FnMut(&str) -> bool) -> bool {
+        match model {
+            Val::Ref(class) | Val::Inst(class, InstReach::Exact) => each(class),
+            Val::Class(class) | Val::Inst(class, _) => {
+                (self.project).every_instance_class(class, Excluded::NONE, self.asker(), each)
             }
+            Val::Super(_) | Val::Union(_) | Val::OneOf(_) | Val::Open(_) => false,
         }
     }
 }
 
 impl ProjectDecls {
-    /// Whether the model `class` of pydantic 1 holds one value under `__root__` instead of fields.
-    fn is_root_model(&self, class: &str) -> bool {
+    /// Whether a lookup on the model `class` meets one of `names` in a class of the project before
+    /// pydantic's, bound to whatever object.
+    pub(crate) fn binds_before_model(&self, class: &str, names: &[String]) -> bool {
         let order = self.kept_mro(class, Chase::Reexports).order;
-        order.iter().any(|class| {
-            self.read(|k| k.note(KeyKind::ClassFact, class));
-            (self.class(class)).is_some_and(|decl| decl.members.contains("__root__"))
+        let mut before = (order.iter()).take_while(|c| !MODEL_BASES.contains(&c.as_str()));
+        before.any(|c| {
+            self.read(|k| k.note(KeyKind::ClassFact, c));
+            (self.class(c)).is_some_and(|d| names.iter().any(|n| d.members.contains(n)))
         })
     }
 

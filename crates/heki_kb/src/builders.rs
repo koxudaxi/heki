@@ -15,8 +15,8 @@ pub struct FieldValues {
     pub arg: Option<u8>,
     pub param: Option<String>,
     pub only_from_dict: bool,
-    /// The methods of the class the call makes the instance by (`parse_obj` calls
-    /// `cls.model_validate`): a class that defines one of them itself decides what the call gives
-    /// and runs.
+    /// The methods the call looks up on the class, itself and those it makes the instance by
+    /// (`parse_obj` calls `cls.model_validate`): of a class that binds one of them itself, heki
+    /// does not know whether the call builds one.
     pub through: Box<[String]>,
 }

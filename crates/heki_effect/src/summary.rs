@@ -13026,7 +13026,7 @@ impl<'a> Extractor<'a> {
         let target = partial.as_ref().map_or(callable, |p| p.callable);
         let worker = party.or_else(|| Some(self.offload_target(worker_entry?, &call.passed())));
         // What building an instance runs, kept beside the other calls.
-        let construct = |s: &mut Self, (calls, validators): Construction<'_>| {
+        let construct = |s: &mut Self, (calls, validators, built): Construction<'_>| {
             let first = s.callbacks.len();
             for (callee, call) in s.noted(bb, calls) {
                 s.apart(|s| s.call(bb, &callee, &call));
@@ -13037,6 +13037,7 @@ impl<'a> Extractor<'a> {
                     s.sites.push(validators::run(site));
                 });
             }
+            s.callbacks.extend(built);
             later_runs::run_beside(&mut s.callbacks[first..], worker, false);
         };
         // A class run per item, or handed to a project function that calls it, constructs objects
@@ -13048,7 +13049,7 @@ impl<'a> Extractor<'a> {
             let lambda = self.shares_its_name(target);
             if let Some(class) = class.as_ref().filter(|_| !never_runs && member.is_none()) {
                 let calls = self.unseen_construction((target, class), call);
-                construct(self, (calls, Vec::new()));
+                construct(self, (calls, Vec::new(), None));
             }
             if class.is_some() || lambda {
                 return None;
@@ -13141,7 +13142,8 @@ impl<'a> Extractor<'a> {
         };
         written.recv = recv_var;
         if !never_runs {
-            let made = self.handed_construction((target, &callee), written, call.span);
+            let at = (call.span, self.shape.loop_depth(bb));
+            let made = self.handed_construction((target, &callee), written, at);
             construct(self, made);
         }
         let Callee::Project(targets, _) = &callee else {

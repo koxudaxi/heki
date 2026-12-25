@@ -7286,20 +7286,17 @@ fn steps_validators_of_a_model() -> Vec<Step> {
     ]
 }
 
-/// Whether a call that validates a dict leaves it as it is: what the validators, the methods and
-/// the `__root__` of a model of another module say, and of the subclasses a third one defines.
+/// Whether a call that validates a dict leaves it as it is: what the validators and the methods of a
+/// model of another module say, and of the subclasses a third one defines.
 fn steps_input_of_a_model() -> Vec<Step> {
-    const MODEL: &str = "from pydantic import BaseModel, v1\n\n\nclass Open(BaseModel):\n    wait: bool = False\n\n\nclass OldBase(v1.BaseModel):\n    wait: bool = False\n\n\nclass Old(OldBase):\n    @v1.root_validator(pre=True)\n    def fill(cls, values):\n        return values\n";
+    const MODEL: &str =
+        "from pydantic import BaseModel\n\n\nclass Open(BaseModel):\n    wait: bool = False\n";
     const BELOW: &str = "from pydantic import model_validator\n\nfrom pkg.valinp_model import Open\n\n\nclass Below(Open):\n    @model_validator(mode=\"before\")\n    @classmethod\n    def fill(cls, data):\n        return data\n";
-    const USE: &str = "import requests\n\nfrom pkg.valinp_model import Old, Open\n\n\ndef fetch(wait):\n    if wait:\n        requests.get(\"https://example.com\", timeout=5)\n\n\nasync def of_any_class(kind: type[Open]):\n    options = {\"wait\": False}\n    kind.parse_obj(options)\n    fetch(**options)\n\n\nasync def old():\n    options = {\"wait\": False}\n    Old.parse_obj(options)\n    fetch(**options)\n";
+    const USE: &str = "import requests\n\nfrom pkg.valinp_model import Open\n\n\ndef fetch(wait):\n    if wait:\n        requests.get(\"https://example.com\", timeout=5)\n\n\nasync def of_any_class(kind: type[Open]):\n    options = {\"wait\": False}\n    kind.parse_obj(options)\n    fetch(**options)\n";
     let no_validator = BELOW.replace("    @model_validator(mode=\"before\")\n", "");
     let own_method = no_validator.replace("def fill", "def model_validate");
-    let root = MODEL.replace(
-        "class OldBase(v1.BaseModel):\n    wait: bool = False",
-        "class OldBase(v1.BaseModel):\n    __root__: dict",
-    );
+    let shadowed = MODEL.replace("wait: bool = False", "parse_obj = staticmethod(dict)");
     const ANY: Reported = &[(14, "EFF101 [heuristic]")];
-    const BOTH: Reported = &[(14, "EFF101 [heuristic]"), (20, "EFF101 [heuristic]")];
     let is = |label, path, text: &str, reported| {
         Step::new(label, vec![save(path, text)]).reported("pkg/valinp_use.py", reported)
     };
@@ -7320,13 +7317,14 @@ fn steps_input_of_a_model() -> Vec<Step> {
             &own_method,
             ANY,
         ),
+        is("it has none", "pkg/valinp_below.py", &no_validator, &[]),
         is(
-            "the old model is a root",
+            "the model binds the name",
             "pkg/valinp_model.py",
-            &root,
-            BOTH,
+            &shadowed,
+            ANY,
         ),
-        is("it is none any more", "pkg/valinp_model.py", MODEL, ANY),
+        is("it does not any more", "pkg/valinp_model.py", MODEL, &[]),
     ]
 }
 

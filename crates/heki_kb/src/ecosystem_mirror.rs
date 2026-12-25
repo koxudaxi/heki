@@ -1077,14 +1077,12 @@ fn category_rows() -> Vec<(Vec<String>, EcosystemEntry)> {
 /// How a pydantic model stores and deletes its attributes, and what a field left out at
 /// construction holds.
 pub(super) fn pydantic_models() -> Vec<(Vec<String>, EcosystemEntry)> {
-    let through = |methods| FieldValues {
-        through: s(methods).into(),
-        ..FieldValues::default()
-    };
-    let old = through(&["parse_obj"]);
-    let parses = |method: &str, fields: FieldValues| {
+    let parses = |method: &str, through: &[&str], fields: FieldValues| {
         let entry = EcosystemEntry {
-            builds_receiver: Some(Box::new(fields)),
+            builds_receiver: Some(Box::new(FieldValues {
+                through: s(through).into(),
+                ..fields
+            })),
             ..returning(SELF_RETURN_TYPE, entry(&[]))
         };
         (s(&[method]), entry)
@@ -1096,7 +1094,6 @@ pub(super) fn pydantic_models() -> Vec<(Vec<String>, EcosystemEntry)> {
     };
     let of_dict = FieldValues {
         only_from_dict: true,
-        through: s(&["model_validate"]).into(),
         ..of_obj.clone()
     };
     vec![
@@ -1166,15 +1163,29 @@ pub(super) fn pydantic_models() -> Vec<(Vec<String>, EcosystemEntry)> {
                 ..returning(SELF_RETURN_TYPE, entry(&[]))
             },
         ),
-        parses("pydantic.BaseModel.parse_obj", of_dict),
-        parses("pydantic.BaseModel.parse_raw", through(&["model_validate"])),
+        parses(
+            "pydantic.BaseModel.parse_obj",
+            &["parse_obj", "model_validate"],
+            of_dict,
+        ),
+        parses(
+            "pydantic.BaseModel.parse_raw",
+            &["parse_raw", "parse_obj", "model_validate"],
+            FieldValues::default(),
+        ),
         parses(
             "pydantic.BaseModel.parse_file",
-            through(&["parse_obj", "model_validate"]),
+            &["parse_file", "parse_obj", "model_validate"],
+            FieldValues::default(),
         ),
-        parses("pydantic.v1.BaseModel.parse_obj", of_obj),
-        parses("pydantic.v1.BaseModel.parse_raw", old.clone()),
-        parses("pydantic.v1.BaseModel.parse_file", old),
+        parses("pydantic.v1.BaseModel.parse_obj", &["parse_obj"], of_obj),
+        (
+            s(&[
+                "pydantic.v1.BaseModel.parse_raw",
+                "pydantic.v1.BaseModel.parse_file",
+            ]),
+            returning(SELF_RETURN_TYPE, entry(&[])),
+        ),
     ]
 }
 
