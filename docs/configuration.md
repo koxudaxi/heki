@@ -334,7 +334,7 @@ the installed release changed, and the changelog on GitHub lists every release.
   ``note: the analyzed files import 1 project file(s) that are left out, so no contract is checked in them: `cogs.config` (cogs/config.py, by an ignore file); add `!cogs/config.py` to `.hekiignore` to check one, or leave it if no contract is about it``.
   Imports under `if TYPE_CHECKING:` do not count. The run does not fail for them unless
   [`unchecked-contracts`](#rule-selection-toolhekilint) is `"error"`. An `import-boundaries`
-  contract still judges the import of such a file.
+  contract still judges the [import of such a file](contracts/imports.md#what-import-boundaries-reports).
 - Directories given are analyzed as given: heki takes the files it finds there as the whole
   program, so a chosen set such as `src` without `tests` keeps the claims of the tests out.
 - A file given is checked in its project. Whether a report in it holds depends on its callers,
@@ -372,9 +372,10 @@ imported modules the paths leave out is made from the files on disk at each run.
 The cache also keeps the analysis of each file. A run whose files changed since a run of the same
 settings restores that analysis and analyzes again only the changed, added, and removed files and
 the files whose facts they reach, as the language server does after an edit, and prints what the
-analysis of the whole project prints. A run analyzes the whole project instead when the kept
-analysis is missing or damaged, when the change reaches more than a quarter of the files, when the
-module layout moved, and with `--fix` or `--diff`.
+analysis of the whole project prints. When a file left out of the run that an import names was
+created or deleted since, it checks again the files that import it. A run analyzes the whole project
+instead when the kept analysis is missing or damaged, when the change reaches more than a quarter of
+the files, when the module layout moved, and with `--fix` or `--diff`.
 
 `heki check --since REF` also keeps what it found in the base, as one more result. A run against a
 base with the same files and settings takes it from there. Another base starts from the analysis of

@@ -2406,7 +2406,9 @@ Code actions edit the version of the document their diagnostics were computed on
   while it runs are checked or dropped. A file in nested folders shows the diagnostics of the
   innermost folder that has it.
 - A file belongs to the project when `heki check` would find it. A file that an ignore file, a
-  hidden directory, or `exclude` leaves out is not analyzed, also when it is created or opened.
+  hidden directory, or `exclude` leaves out is not analyzed, also when it is created or opened. An
+  [import contract](https://heki.koxudaxi.dev/contracts/imports/#what-import-boundaries-reports) judges the imports of it,
+  so the files that import it are checked again when it comes or goes.
 - A file that does not parse is a module heki knows nothing about until it parses again, as in
   `heki check`: a name in it resolves to nothing in the other files, while a module below it that
   parses is still known.
@@ -7518,13 +7520,23 @@ module body of the importer that runs it.
   `__import__` with a constant name count as imports of that module.
 - `import a.b.c` imports `a.b.c`, not `a` or `a.b`, which it loads first. `from a.b import c`
   imports the submodule `a.b.c` when the package has one and binds no `c` before importing it, and
-  `a.b` otherwise. A module below a package of the project that no analyzed file defines is left
-  out of the run or missing. Its import breaks a contract that forbids that module, or a name the
-  import takes of it, by `forbid-imports`, `layers`, `independent`, `entry-packages`, or
-  `relative-imports`, and none that only lists the modules it allows. `from a.b import c` of a name
-  `a.b` binds nowhere still imports `a.b`, and may import a module `a.b.c` outside the project's
-  files (a compiled extension module). A contract that forbids `a.b.c` reports the import either
-  way. When the package binds `c` to an object of its submodule after importing it
+  `a.b` otherwise.
+- A module can be left out of the run by `exclude`, an ignore file, or the paths given. A contract
+  that forbids modules (`forbid-imports`, `layers`, `independent`, `entry-packages`,
+  `relative-imports`) judges the import of it as that of an analyzed module: `from a.b import c`
+  imports `a.b.c` when there is a file `a/b/c.py`, and loading it loads the packages above it.
+  heki does not read the file, so the report is heuristic, and what the module itself imports is
+  not known.
+- A module below a package of the project that has no file is missing. Its import breaks a contract
+  that forbids that module, or a name the import takes of it, by one of the same keys.
+- A contract that only lists the modules it allows does not judge the import of a missing module,
+  or of one left out below a package that an analyzed file defines. `from a.b import c` then counts
+  as an import of `a.b` alone. With `reach`, the packages that load first are judged, with what
+  they import.
+- `from a.b import c` of a name `a.b` binds nowhere still imports `a.b`, and may import a module
+  `a.b.c` outside the project's files (a compiled extension module). A contract that forbids
+  `a.b.c` reports the import either way.
+- When the package binds `c` to an object of its submodule after importing it
   (`from .c import c`), `from a.b import c` imports `a.b`, and also `a.b.c` while the package has
   not run that binding yet.
 - One report per import and module. A report's target, which a
@@ -7598,9 +7610,9 @@ app/domain/order.py:1:8: IMP201 (import-boundary-violation) [error] `<module>` i
   at the module where it enters, so each import that breaks the order is reported once. The default
   `"statement"` judges each module's own imports.
 - A layer holds modules of the project only. A glob such as `"*.path"` does not name `os.path`,
-  and a package without an `__init__.py` is no module of its own. The import of a module that no
-  analyzed file defines is judged by its name where the statement names it whole
-  (`import app.api.views`); `from app.api import views` then counts as an import of `app.api` alone.
+  and a package without an `__init__.py` is no module of its own. The import of a module that has no
+  file is judged by its name where the statement names it whole (`import app.api.views`);
+  `from app.api import views` then counts as an import of `app.api` alone.
 - With `unresolved = "report"`, an import of which heki knows only the start of the name
   (`import_module("app." + name)`) is reported when a module of a higher layer that
   `allow-imports` does not list has a name that starts so.
@@ -11409,7 +11421,7 @@ the installed release changed, and the changelog on GitHub lists every release.
   ``note: the analyzed files import 1 project file(s) that are left out, so no contract is checked in them: `cogs.config` (cogs/config.py, by an ignore file); add `!cogs/config.py` to `.hekiignore` to check one, or leave it if no contract is about it``.
   Imports under `if TYPE_CHECKING:` do not count. The run does not fail for them unless
   [`unchecked-contracts`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint) is `"error"`. An `import-boundaries`
-  contract still judges the import of such a file.
+  contract still judges the [import of such a file](https://heki.koxudaxi.dev/contracts/imports/#what-import-boundaries-reports).
 - Directories given are analyzed as given: heki takes the files it finds there as the whole
   program, so a chosen set such as `src` without `tests` keeps the claims of the tests out.
 - A file given is checked in its project. Whether a report in it holds depends on its callers,
@@ -11447,9 +11459,10 @@ imported modules the paths leave out is made from the files on disk at each run.
 The cache also keeps the analysis of each file. A run whose files changed since a run of the same
 settings restores that analysis and analyzes again only the changed, added, and removed files and
 the files whose facts they reach, as the language server does after an edit, and prints what the
-analysis of the whole project prints. A run analyzes the whole project instead when the kept
-analysis is missing or damaged, when the change reaches more than a quarter of the files, when the
-module layout moved, and with `--fix` or `--diff`.
+analysis of the whole project prints. When a file left out of the run that an import names was
+created or deleted since, it checks again the files that import it. A run analyzes the whole project
+instead when the kept analysis is missing or damaged, when the change reaches more than a quarter of
+the files, when the module layout moved, and with `--fix` or `--diff`.
 
 `heki check --since REF` also keeps what it found in the base, as one more result. A run against a
 base with the same files and settings takes it from there. Another base starts from the analysis of
