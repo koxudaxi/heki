@@ -99,6 +99,13 @@ count as writes:
   change in the initialization of the object handing the container on, through its own `self`,
   comes before it hands it on and writes its own attribute alone.
 
+Two files can define one module, such as `main.py` in two folders of `src`, or `foo.py` beside
+`foo/__init__.py`: when their texts are equal, a write is reported in each of them, with a
+baseline entry for each, and one that a private helper makes only in the file whose functions
+heki follows calls into (the package before the module, else the last path). When the texts
+differ, heki looks the functions up in that file alone, so a report in the other file can be
+missing or wrong.
+
 These are allowed without an entry:
 
 - the class's own initialization through `self` (`__init__`, `__post_init__`, `__new__`,

@@ -77,7 +77,8 @@ What runs while a generator is suspended depends on where its generator object g
 A change written in the loop's body itself is the linters' check (Ruff's `B909` and
 `PLE4703`), and not reported. The rule reports one diagnostic per iteration of a suspended
 generator, at the iteration, naming one changing method and listing each one as a related
-location, and one per call in a loop's body that changes the container, at the call.
+location, and one per call in a loop's body that changes the container, at the call. Two files
+that define one module with equal text each have their own reports.
 
 ## What a report states
 
