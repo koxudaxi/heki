@@ -15,7 +15,7 @@ import pytest
 from agent_eval import comparison, events, relay, source, tasks
 from agent_eval.cli import main, parser
 from agent_eval.comparison import Pair, compare
-from agent_eval.harness import Harness, agents, make_template, schedule
+from agent_eval.harness import Agent, Harness, UnfinishedError, agents, make_template, schedule
 from agent_eval.sandbox import Limits, Sandbox
 from helpers import ROOT
 
@@ -316,9 +316,23 @@ def test_a_run_that_cannot_be_graded_does_not_end_the_others(
 ) -> None:
     harness, task = small
     broken = tasks.Task("broken", task.folder.with_name("missing"), (), (), ())
-    runs = schedule([broken, task], "A", [agents()["right"]], 1)
-    assert [r["run"] for r in harness.run_all(runs)] == ["small-A-right-1"]
+    done = harness.run_all(schedule([broken, task], "A", [agents()["right"]], 1))
+    assert next(done)["run"] == "small-A-right-1"
+    with pytest.raises(UnfinishedError, match="1 that failed, 0 that were stopped"):
+        next(done)
     assert "FileNotFoundError" in capsys.readouterr().err
+
+
+def test_no_run_starts_once_nobody_takes_the_records(
+    small: tuple[Harness, tasks.Task], tmp_path: Path
+) -> None:
+    harness, task = small
+    agent = Agent("counted", ("sh", "-c", f"echo x >>{tmp_path / 'started'}"))
+    done = harness.run_all(schedule([task], "AB", [agent], 5))
+    next(done)
+    done.close()
+    # The second one may have started before the first was handed out.
+    assert len((tmp_path / "started").read_text().split()) <= 2
 
 
 def test_a_run_ends_at_its_time_limit(small: tuple[Harness, tasks.Task], tmp_path: Path) -> None:
@@ -353,7 +367,9 @@ def test_each_model_has_results_of_its_own() -> None:
     agent = agents()["claude-code"].with_model("maker/large")
     assert agent.command[agent.command.index("--model") + 1] == "maker/large"
     [run] = schedule(tasks.load(["bin-swap"]), "A", [agent], 1)
-    assert run.id == "bin-swap-A-claude-code-maker-large-1"
+    assert run.id == "bin-swap-A-claude-code@maker%2Flarge-1"
+    models = ["maker/large", "maker-large", "maker%2Flarge", "maker@large", "Maker/large"]
+    assert len({agents()["claude-code"].with_model(model).name for model in models}) == len(models)
 
 
 def test_the_command_starts_from_the_folder() -> None:

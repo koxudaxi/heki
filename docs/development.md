@@ -805,6 +805,9 @@ $ python3 scripts/agent_eval report
 - Each run gets a fresh copy in a sandbox without a network, with a memory and a time limit. The
   sandbox shows the tools, and nothing of this repository or the home folder. The files a run
   changed are kept, so `grade` can grade a folder of runs again without an agent.
+- An interrupt (Ctrl+C, SIGTERM, or a closed terminal) ends the agents that run and starts no other.
+  The same command continues later: it plays what was stopped again and keeps the rest. The exit
+  status is 1 when a run or a grader failed, and 130 after an interrupt.
 - Four graders judge the final files: `checks` (the commands of `AGENTS.md` and the tests of the
   repository as they were), `feature` and `faults` (hidden tests, a run-time monitor, and the import
   graph), and `settings` (changed settings, silenced checks, removed tests). What heki reports on

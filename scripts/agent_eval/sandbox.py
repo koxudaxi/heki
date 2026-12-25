@@ -8,15 +8,17 @@ same way, since what they run is the code an agent wrote.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import subprocess
-import sys
 import tempfile
+import threading
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 WORK = "/work/depot"
 HOME = "/home/agent"
@@ -32,10 +34,12 @@ SYSTEM_FILES = (
     "/etc/nsswitch.conf",
     "/etc/ssl",
 )
-# Notes how often the kernel ended a process for its memory, which only the group itself knows.
-COUNT_KILLS = (
-    'out=$1; shift; "$@"; status=$?; '
-    'cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.events" >"$out"; exit $status'
+# bubblewrap reads its options from a file: they hold the variables of the command, and everybody on
+# the machine can read the arguments of a process. Afterwards the shell notes how often the kernel
+# ended a process for its memory, which only the group itself knows.
+INSIDE = (
+    'options=$1; events=$2; shift 2; bwrap --args 9 -- "$@" 9<"$options"; status=$?; '
+    'cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.events" >"$events"; exit $status'
 )
 
 
@@ -54,6 +58,41 @@ class Outcome:
     out_of_memory: bool
 
 
+class StoppedError(Exception):
+    """The command did not come to its end, or did not start, because everything was stopped."""
+
+
+class Running:
+    """The commands that run now, so that all of them can be ended at once."""
+
+    def __init__(self) -> None:
+        # A signal handler that stops everything may interrupt the thread that holds the lock.
+        self._lock = threading.RLock()
+        self._processes: set[subprocess.Popen[bytes]] = set()
+        self.stopped = False
+
+    def start(self, command: Sequence[str], **options: Any) -> subprocess.Popen[bytes]:
+        with self._lock:
+            if self.stopped:
+                raise StoppedError
+            process = subprocess.Popen(command, start_new_session=True, **options)
+            self._processes.add(process)
+            if self.stopped:
+                _kill(process)
+            return process
+
+    def forget(self, process: subprocess.Popen[bytes]) -> None:
+        with self._lock:
+            self._processes.discard(process)
+
+    def stop(self) -> None:
+        """End every command, and start none from now on."""
+        self.stopped = True
+        with self._lock:
+            for process in self._processes:
+                _kill(process)
+
+
 @dataclass(frozen=True, slots=True)
 class Sandbox:
     """The tools a command finds: `tools` has a `bin` folder, and `heki` is the binary.
@@ -62,6 +101,7 @@ class Sandbox:
     tools: Path
     heki: Path | None = None
     confined: bool = True
+    running: Running = field(default_factory=Running, compare=False)
 
     def run(
         self,
@@ -103,14 +143,15 @@ class Sandbox:
                 seen = {TOOLS: self.tools, **(visible or {}), **_user(Path(scratch))}
                 if with_heki and self.heki:
                     seen[f"{HEKI}/heki"] = self.heki
-                walls = _walls(work, mounts, seen, variables)
-                filled = [*_memory(limits), "sh", "-c", COUNT_KILLS, "sh", str(events)] + [
-                    *walls,
+                options = Path(scratch) / "options"
+                options.write_bytes("\0".join(_walls(work, mounts, seen, variables)).encode())
+                filled = [
+                    *(*_memory(limits), "sh", "-c", INSIDE, "sh", str(options), str(events)),
                     *filled,
                 ]
                 variables = dict(os.environ)
             started = time.monotonic()
-            status, out_of_time = _wait(filled, work, log, variables, limits.seconds)
+            status, out_of_time = self._wait(filled, work, log, variables, limits.seconds)
             seconds = time.monotonic() - started
             return Outcome(status, round(seconds, 2), out_of_time, _killed_for_memory(events))
 
@@ -126,11 +167,42 @@ class Sandbox:
             "USER": "agent",
         }
 
+    def _wait(
+        self,
+        command: Sequence[str],
+        work: Path,
+        log: Path,
+        variables: Mapping[str, str],
+        seconds: float,
+    ) -> tuple[int, bool]:
+        errors = log.with_name(f"{log.name}.err")
+        with log.open("wb") as out, errors.open("wb") as err:
+            process = self.running.start(
+                command,
+                cwd=work,
+                env=dict(variables),
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=err,
+            )
+            out_of_time = False
+            try:
+                process.wait(seconds)
+            except subprocess.TimeoutExpired:
+                out_of_time = True
+            finally:
+                _kill(process)
+                status = process.wait()
+                self.running.forget(process)
+        if self.running.stopped and status == -signal.SIGKILL:
+            raise StoppedError
+        return status, out_of_time
+
 
 def _walls(
     work: Path, mounts: Mapping[str, Path], seen: Mapping[str, Path], variables: Mapping[str, str]
 ) -> list[str]:
-    walls = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv"]
+    walls = ["--unshare-all", "--die-with-parent", "--new-session", "--clearenv"]
     walls += ["--hostname", "depot", "--uid", str(USER_ID), "--gid", str(USER_ID)]
     for name, text in variables.items():
         walls += ["--setenv", name, text]
@@ -144,7 +216,7 @@ def _walls(
         walls += ["--ro-bind", str(path), place]
     for name, path in mounts.items():
         walls += ["--bind" if name == "out" else "--ro-bind", str(path), f"/{name}"]
-    return [*walls, "--bind", str(work), WORK, "--chdir", WORK, "--"]
+    return [*walls, "--bind", str(work), WORK, "--chdir", WORK]
 
 
 def _user(folder: Path) -> dict[str, Path]:
@@ -174,35 +246,11 @@ def _memory(limits: Limits) -> list[str]:
     return ["systemd-run", "--user", "--scope", "--quiet", "--collect", *options]
 
 
-def _wait(
-    command: Sequence[str], work: Path, log: Path, variables: Mapping[str, str], seconds: float
-) -> tuple[int, bool]:
-    errors = log.with_name(f"{log.name}.err")
-    with log.open("wb") as out, errors.open("wb") as err:
-        process = subprocess.Popen(
-            command,
-            cwd=work,
-            env=dict(variables),
-            stdin=subprocess.DEVNULL,
-            stdout=out,
-            stderr=err,
-            start_new_session=True,
-        )
-        try:
-            return process.wait(seconds), False
-        except subprocess.TimeoutExpired:
-            return _end(process), True
-        except BaseException:
-            _end(process)
-            raise
-
-
-def _end(process: subprocess.Popen[bytes]) -> int:
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        print("the command ended by itself in the last moment", file=sys.stderr)
-    return process.wait()
+def _kill(process: subprocess.Popen[bytes]) -> None:
+    """End a command with everything it started, unless it ended by itself."""
+    if process.poll() is None:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
 
 
 def _killed_for_memory(events: Path) -> bool:

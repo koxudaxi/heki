@@ -4,22 +4,64 @@ from __future__ import annotations
 
 import argparse
 import os
+import signal
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import Generator, Iterator, Sequence
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
 from . import comparison, overlay, tasks, validation
-from .harness import REPOSITORY, Agent, Harness, agents, load_sandbox, prepare, records, schedule
-from .sandbox import Limits
+from .harness import (
+    REPOSITORY,
+    Agent,
+    Harness,
+    UnfinishedError,
+    agents,
+    load_sandbox,
+    prepare,
+    records,
+    schedule,
+)
+from .sandbox import Limits, Sandbox
 
 LIMITS = Limits()
+# What a shell reports for a command that ended at an interrupt.
+INTERRUPTED = 130
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
     options = parser().parse_args(arguments)
-    status: int = options.command(options)
+    # Every command of a run has its own working folder, where a relative path leads elsewhere.
+    options.state = options.state.resolve()
+    if getattr(options, "results", None):
+        options.results = options.results.resolve()
+    try:
+        status: int = options.command(options)
+    except UnfinishedError as error:
+        print(error, file=sys.stderr)
+        return INTERRUPTED if error.stopped else 1
     return status
+
+
+@contextmanager
+def _stopping(sandbox: Sandbox) -> Iterator[None]:
+    """An interrupt ends what runs and what waits. The command then tells what is done."""
+
+    def stop(number: int, _: object) -> None:
+        sandbox.running.stop()
+        print(f"{signal.Signals(number).name}: every run is stopped", file=sys.stderr, flush=True)
+
+    signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    # `nohup` has a signal ignored, and it stays so.
+    before = {n: old for n in signals if (old := signal.getsignal(n)) is not signal.SIG_IGN}
+    for number in before:
+        signal.signal(number, stop)
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -99,8 +141,12 @@ def _validate(options: argparse.Namespace) -> int:
         print(f"{'ok ' if holds else 'BAD'} {wall}", flush=True)
     runs = schedule(chosen, overlay.CONDITIONS, [known[name] for name in validation.AGENTS], 1)
     by_name = {task.name: task for task in chosen}
-    for _ in harness.run_all(runs, options.jobs):
-        pass
+    try:
+        with _stopping(harness.sandbox):
+            for _ in harness.run_all(runs, options.jobs):
+                pass
+    except UnfinishedError as error:
+        print(error, file=sys.stderr)
     wanted = {run.id for run in runs}
     done = [record for record in _graded(harness.results) if record["run"] in wanted]
     failures += len(runs) - len(done)
@@ -122,19 +168,20 @@ def _run(options: argparse.Namespace) -> int:
     harness = _harness(options, limits)
     conditions = options.condition or overlay.CONDITIONS
     runs = schedule(tasks.load(options.task), conditions, [agent], options.repeats)
-    return _tell(harness.run_all(runs, options.jobs))
+    return _tell(harness, harness.run_all(runs, options.jobs))
 
 
 def _grade(options: argparse.Namespace) -> int:
-    return _tell(_harness(options, LIMITS).grade_all(tasks.load(options.task), options.jobs))
+    harness = _harness(options, LIMITS)
+    return _tell(harness, harness.grade_all(tasks.load(options.task), options.jobs))
 
 
-def _tell(done: Iterable[dict[str, Any]]) -> int:
-    for record in done:
-        failed = ", ".join(record["grade"]["failed"]) or "passes"
-        print(
-            f"{record['run']}: {failed}, {record['turns']} turns, {record['seconds']} s", flush=True
-        )
+def _tell(harness: Harness, done: Generator[dict[str, Any]]) -> int:
+    with _stopping(harness.sandbox), closing(done):
+        for record in done:
+            failed = ", ".join(record["grade"]["failed"]) or "passes"
+            took = f"{record['turns']} turns, {record['seconds']} s"
+            print(f"{record['run']}: {failed}, {took}", flush=True)
     return 0
 
 
@@ -172,8 +219,8 @@ def _power(options: argparse.Namespace) -> int:
 
 
 def _harness(options: argparse.Namespace, limits: Limits) -> Harness:
-    state = options.state.resolve()
+    state = options.state
     if not (state / "templates/B").exists():
         raise SystemExit(f"nothing is prepared in {state}: run `prepare` first")
-    results = (options.results or state / "results" / options.name).resolve()
+    results = options.results or state / "results" / options.name
     return Harness(load_sandbox(state), state / "templates", results, limits)

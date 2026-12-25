@@ -16,18 +16,19 @@ import subprocess
 import tempfile
 import tomllib
 import traceback
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from . import events, overlay, source
 from .grading import PYTEST, Grader
 from .relay import Relay
 from .repository.generator import build
-from .sandbox import TOOLS, Limits, Sandbox
+from .sandbox import TOOLS, Limits, Running, Sandbox, StoppedError
 from .tasks import Task
 
 HERE = Path(__file__).parent
@@ -57,9 +58,10 @@ class Agent:
     visible: dict[str, str] = field(default_factory=dict)
 
     def with_model(self, model: str) -> Agent:
-        """The agent with this model, which has a name and so results of its own."""
+        """The agent with this model, which has a name and so results of its own. The name goes
+        into the name of a folder, and no two models share it."""
         command = tuple(model if word == "{model}" else word for word in self.command)
-        return replace(self, name=f"{self.name}-{model.replace('/', '-')}", command=command)
+        return replace(self, name=f"{self.name}@{quote(model, safe='')}", command=command)
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,6 +191,14 @@ def _check_template(sandbox: Sandbox, template: Path, *, with_heki: bool) -> Non
 # ------------------------------------------------------------------------- the runs
 
 
+class UnfinishedError(Exception):
+    """Some runs have no grade, though everything else is done."""
+
+    def __init__(self, failed: int, stopped: int) -> None:
+        super().__init__(f"without a grade: {failed} that failed, {stopped} that were stopped")
+        self.stopped = stopped
+
+
 @dataclass(frozen=True, slots=True)
 class Harness:
     sandbox: Sandbox
@@ -196,17 +206,21 @@ class Harness:
     results: Path
     limits: Limits
 
-    def run_all(self, runs: Iterable[Run], jobs: int = 1) -> Iterator[dict[str, Any]]:
+    def run_all(self, runs: Iterable[Run], jobs: int = 1) -> Generator[dict[str, Any]]:
         """Do the runs that have no grade yet, and give the record of each as it ends."""
         self.results.mkdir(parents=True, exist_ok=True)
         waiting = [run for run in runs if "grade" not in (self._played(run) or {})]
-        return _each(self.run, waiting, jobs)
+        return _each(self.run, waiting, jobs, self.sandbox.running)
 
-    def grade_all(self, tasks: Iterable[Task], jobs: int = 1) -> Iterator[dict[str, Any]]:
+    def grade_all(self, tasks: Iterable[Task], jobs: int = 1) -> Generator[dict[str, Any]]:
         """Grade the runs of a folder again, for example after a change of a grader."""
         chosen = {task.name: task for task in tasks}
         found = [record for record in records(self.results) if record["task"] in chosen]
-        return _each(lambda record: self.grade(chosen[record["task"]], record), found, jobs)
+
+        def grade(record: dict[str, Any]) -> dict[str, Any]:
+            return self.grade(chosen[record["task"]], record)
+
+        return _each(grade, found, jobs, self.sandbox.running)
 
     def run(self, run: Run) -> dict[str, Any]:
         return self.grade(run.task, self._played(run) or self._record(run))
@@ -289,15 +303,35 @@ class Harness:
 
 
 def _each[Item](
-    do: Callable[[Item], dict[str, Any]], items: Sequence[Item], jobs: int
-) -> Iterator[dict[str, Any]]:
-    """The records in the order they are ready. One that fails is told and does not end the rest."""
-    with ThreadPoolExecutor(jobs) as pool:
-        for future in as_completed([pool.submit(do, item) for item in items]):
+    do: Callable[[Item], dict[str, Any]], items: Sequence[Item], jobs: int, running: Running
+) -> Generator[dict[str, Any]]:
+    """The records in the order they are ready. One that fails is told and does not end the rest,
+    but in the end it is an error."""
+
+    def unless_stopped(item: Item) -> dict[str, Any]:
+        if running.stopped:
+            raise StoppedError
+        return do(item)
+
+    failed = stopped = 0
+    pool = ThreadPoolExecutor(jobs)
+    try:
+        for future in as_completed([pool.submit(unless_stopped, item) for item in items]):
             try:
                 yield future.result()
+            except StoppedError:
+                stopped += 1
             except Exception:
                 traceback.print_exc()
+                failed += 1
+    except BaseException:
+        # Nobody takes the records any more, and each run may cost money.
+        running.stop()
+        raise
+    finally:
+        pool.shutdown(cancel_futures=True)
+    if failed or stopped:
+        raise UnfinishedError(failed, stopped)
 
 
 def _keep_change(before: Path, after: Path, folder: Path) -> list[str]:
