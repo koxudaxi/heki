@@ -42,6 +42,12 @@ pub(super) const OF_FILES: [&str; 3] = [
     "import-boundaries.independent",
 ];
 
+/// Whether the pattern `entry` of imported modules names one that the run leaves out, the import of
+/// which a contract judges, or all modules below one.
+pub(super) fn names_left_out(cx: &CheckContext<'_>, entry: &str) -> bool {
+    (cx.decls).leaves_out(entry.strip_suffix(".*").unwrap_or(entry))
+}
+
 impl ProjectNames<'_> {
     /// What an entry naming nothing names none of when it names a package that has no code of its
     /// own: its `__init__.py` holds none ([`Self::empty_packages`]), or it has none, as a
@@ -404,9 +410,9 @@ pub(super) fn judge_module<'a>(
                     })
                 }))
     };
-    // The import of a module that the run leaves out is judged.
-    let left_out = |package: &str| !with_file && cx.decls.leaves_out(package);
-    if names_some(names, entry)? || left_out(entry.strip_suffix(".*").unwrap_or(entry)) {
+    // `exclude` holds importers, and pairs whose imported side is judged apart.
+    let imported = context.starts_with("import-boundaries.") && context.ends_with("-imports");
+    if names_some(names, entry)? || imported && names_left_out(cx, entry) {
         return Ok(None);
     }
     let nearest = nearest_modules(names, entry, |names, like| names_some(names, like));

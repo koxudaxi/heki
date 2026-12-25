@@ -281,14 +281,15 @@ impl ImportContracts<'_> {
         pairs.iter().for_each(|&p| marks.excluded.set(p));
         // The taken name is recorded only for a caller that judges named cuts; matching
         // `allow-imports` entry positions are deferred until a cut actually leads to a breach.
-        if let Some((named, t)) = named {
+        let left_out = module.project && !module.analyzed;
+        if let Some((named, t)) = named.filter(|_| !left_out) {
             let taken =
                 named.matches_name(t, module.taken, || self.naming(c, module).next().is_some());
             (!pairs.is_empty() || taken.is_some()).then_some(taken)
         } else {
             // What a module no analyzed file defines loads is not known, so nothing says that an
             // entry naming a name of it is unused.
-            if module.project && !module.analyzed {
+            if left_out {
                 (self.naming(c, module)).for_each(|position| marks.allowed.set(position));
             }
             (!pairs.is_empty() || self.naming(c, module).next().is_some()).then_some(None)

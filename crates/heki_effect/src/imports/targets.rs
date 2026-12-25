@@ -2,6 +2,7 @@
 //! checks of one state of the index and the declarations share it.
 
 use super::{ImportSite, ModuleRef, Target};
+use heki_ast::Span;
 use rustc_hash::FxHashMap;
 
 /// What the import sites of a project resolved to ([`super::ImportGraph::into_targets`]).
@@ -12,6 +13,8 @@ pub struct ImportTargets {
     /// The modules the run leaves out, sorted ([`super::ImportGraph::left_out_targets`]): their ids come
     /// after those of the others.
     pub(super) left_out: Vec<String>,
+    /// By module and span, the sites whose target they change ([`super::ImportGraph::shown_target`]).
+    pub(super) shown: FxHashMap<(u32, Span), Target>,
     /// The modules outside the project, in the order the graph named them.
     externals: Vec<String>,
     external_ids: FxHashMap<String, u32>,

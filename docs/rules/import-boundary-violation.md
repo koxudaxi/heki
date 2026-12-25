@@ -115,12 +115,12 @@ Its premises:
       `__import__`) and a value read with `module-reads` leave the premise open.
     - One file of the project has the module's name, at the path the name spells, below the same
       directory as the packages above it, and Python finds no other one first. Open for a module
-      outside the project, a name that two files have (a stub beside its module included), a
-      private name (`__impl`), which Python spells differently in a class, and any import of a
-      file whose code may change the import system: it stores in `sys.path` or `sys.modules` or
-      hands them to a call, calls `exec`, `eval`, or `importlib.util`, or sets an attribute whose
-      name heki does not know. It is open for a whole project when one file names
-      `sys.set_lazy_imports`.
+      outside the project, one that the run leaves out or that is below a package left out, a name
+      that two files have (a stub beside its module included), a private name (`__impl`), which
+      Python spells differently in a class, and any import of a file whose code may change the
+      import system: it stores in `sys.path` or `sys.modules` or hands them to a call, calls `exec`,
+      `eval`, or `importlib.util`, or sets an attribute whose name heki does not know. It is open for
+      a whole project when one file names `sys.set_lazy_imports`.
       A full name is open too when it is `__main__` or in the standard library, when a directory
       above the importer has a file or directory of its first name (`tests/utils.py` for
       `import utils` in `tests/test_a.py`), and in a project whose root is a package.

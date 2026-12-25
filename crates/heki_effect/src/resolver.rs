@@ -125,7 +125,8 @@ pub(crate) mod tables {
         pub(crate) HeldValues = "index ProjectDecls::held_values";
         pub(crate) ChangedPaths = "index ProjectDecls::changed_paths";
         pub(crate) DataDirectories = "index ProjectDecls::data_directories";
-        pub(crate) DirectoryEntries = "entries listed for LeftOutModules";
+        pub(crate) ListedPackages = "package names and directories listed for LeftOutModules";
+        pub(crate) RootsCompared = "source roots compared for LeftOutModules";
         pub(crate) CopyRegistered = "index ProjectDecls::copy_registered";
         pub(crate) Families = "index ProjectDecls::families";
         pub(crate) Lines = "index ProjectDecls::lines";

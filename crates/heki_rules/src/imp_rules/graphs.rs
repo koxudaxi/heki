@@ -65,10 +65,20 @@ pub(crate) fn project_graph<'a>(cx: &CheckContext<'a>) -> ImportGraph<'a> {
     ImportGraph::with_targets(cx.index, modules(cx), &targets(cx).0.analyzed)
 }
 
-/// The import graph the contracts walk: [`project_graph`] with the modules left out.
-pub(super) fn judged_graph<'a>(cx: &CheckContext<'a>) -> ImportGraph<'a> {
+/// The import graph the contracts walk: [`project_graph`] with the modules left out. Heki knows
+/// neither a file nor an import of these, so only a rule that has contracts can ask for them.
+pub(super) fn judged_graph<'a>(cx: &CheckContext<'a>, _: &ImportContracts<'_>) -> ImportGraph<'a> {
     let Targets { analyzed, judged } = &targets(cx).0;
     ImportGraph::with_targets(cx.index, modules(cx), judged.as_ref().unwrap_or(analyzed))
+}
+
+/// `graph` as [`judged_graph`] has its imports.
+pub(super) fn with_left_out<'a>(
+    graph: ImportGraph<'a>,
+    cx: &CheckContext<'_>,
+    _: &ImportContracts<'_>,
+) -> ImportGraph<'a> {
+    graph.with_left_out(cx.decls)
 }
 
 /// What resolving the targets of [`judged_graph`] read of the declarations.
@@ -76,12 +86,11 @@ pub(super) fn judged_graph_reads(cx: &CheckContext<'_>) -> Arc<DeclKeys> {
     Arc::clone(&targets(cx).1)
 }
 
-/// The import graph the contracts judge with the statements of the checked modules only: a check
-/// reads the declarations their imports name, and no others.
+/// The import graph with the statements of the checked modules only: a check reads the declarations
+/// their imports name, and no others.
 pub(super) fn checked_graph<'a>(cx: &CheckContext<'a>) -> ImportGraph<'a> {
     let checked = cx.units.iter().map(|u| u.input.module_name.as_str());
     ImportGraph::resolving(cx.index, Cow::Borrowed(modules(cx)), cx.decls, checked)
-        .with_left_out(cx.decls)
 }
 
 /// Resolve the targets of the whole project's imports, and walk them for the `reach` contracts,
@@ -121,7 +130,7 @@ fn walked(cx: &CheckContext<'_>) -> Option<ContractWalks> {
     let mut run = Run {
         cx,
         contracts: &contracts,
-        graph: &judged_graph(cx),
+        graph: &judged_graph(cx, &contracts),
         out: &mut Vec::new(),
     };
     Some(ContractWalks::of(&mut run, true))

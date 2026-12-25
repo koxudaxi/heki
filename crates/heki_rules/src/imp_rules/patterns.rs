@@ -150,11 +150,10 @@ pub(super) struct Imported<'n> {
 
 impl<'n> Imported<'n> {
     pub(super) fn of(graph: &'n ImportGraph<'_>, m: ModuleRef) -> Self {
-        Self {
-            analyzed: graph.analyzes(m),
-            unread: graph.leaves_out_below_package(m),
-            ..Self::named(graph.name(m), m.project().is_some())
-        }
+        let mut module = Self::named(graph.name(m), m.project().is_some());
+        module.analyzed = graph.analyzes(m);
+        module.unread = module.project && !module.analyzed && graph.is_below_package(module.name);
+        module
     }
 
     /// The module `name`, of which no more is known.

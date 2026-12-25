@@ -1711,7 +1711,7 @@ impl<'i> ImportGraph<'i> {
         }
     }
 
-    /// The file defining the project module `m`.
+    /// The file defining the project module `m`; an empty path for one the run leaves out.
     pub fn path(&self, m: u32) -> &Path {
         self.modules.path(m)
     }
@@ -1826,9 +1826,7 @@ impl<'i> ImportGraph<'i> {
 
     /// The id of the project module named `name`.
     pub fn module(&self, name: &str) -> Option<u32> {
-        self.modules
-            .id(name)
-            .or_else(|| self.targets.left_out_id(name))
+        (self.modules.id(name)).or_else(|| self.targets.left_out_id(name))
     }
 
     /// The sites of the project module `m` and what each loads (`None`: heki has no import

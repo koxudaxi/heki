@@ -51,25 +51,27 @@ impl LeftOutModules {
         }
         let (package, last) = name.rsplit_once('.').unwrap_or(("", name));
         self.list_package(&mut seen, package);
-        let entries = &seen.entries[package];
+        let entries = seen.entries.get(package);
+        let held = |entry: &str| entries.and_then(|entries| entries.get(entry));
         let files = ["/__init__.py", ".py", "/__init__.pyi", ".pyi"].map(|end| {
             let entry = format!("{last}{end}");
-            let held = entries.get(entry.split('/').next().unwrap_or(last));
-            let directories = held.into_iter().flatten();
-            directories.map(move |directory| format!("{directory}{entry}"))
+            let directories = held(entry.split('/').next().unwrap_or(last));
+            (directories.into_iter().flatten()).map(move |directory| format!("{directory}{entry}"))
         });
-        let file = files.into_iter().flatten().find(|rel| {
+        let on_disk = |rel: &String| self.tree.is_file(&self.root.join(rel));
+        let file = (files.into_iter().flatten().filter(on_disk)).find(|rel| {
+            tables::RootsCompared::count(self.layout.source_roots.len());
             let module = self.layout.module_name(Path::new(rel));
             module.is_some_and(|(module, _)| module == name)
-                && self.tree.is_file(&self.root.join(rel))
         });
-        let directory = || Some(format!("{}{last}/", entries.get(last)?.first()?));
+        let directory = || Some(format!("{}{last}/", held(last)?.first()?));
         let place = file.or_else(directory);
         seen.places.insert(name.to_owned(), place.clone());
         place
     }
 
-    /// List the directories of `package` and of the packages above it, each once.
+    /// List the directories of `package` and of the packages above it, each once, up to the first
+    /// package without any: nothing is below it.
     fn list_package(&self, seen: &mut Seen, package: &str) {
         for package in std::iter::once("").chain(dotted_prefixes(package)) {
             if seen.entries.contains_key(package) {
@@ -87,10 +89,13 @@ impl LeftOutModules {
                 let held = seen.entries[above].get(last).into_iter().flatten();
                 held.map(|above| format!("{above}{last}/")).collect()
             };
+            tables::ListedPackages::count(package.len() + directories.len());
+            if directories.is_empty() {
+                return;
+            }
             let mut entries: FxHashMap<String, Vec<String>> = FxHashMap::default();
             for directory in directories {
                 for path in self.tree.entries(&self.root.join(&directory)) {
-                    tables::DirectoryEntries::count(1);
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
                     let held = entries.entry(name.into_owned()).or_default();
                     held.push(directory.clone());
@@ -98,6 +103,13 @@ impl LeftOutModules {
             }
             seen.entries.insert(package.to_owned(), entries);
         }
+    }
+
+    /// These modules as `tree` has them now, with those asked for so far that are at another place.
+    pub fn again(&self, tree: &ProjectTree) -> (Self, DeclKeys) {
+        let now = Self::new(&self.root, &self.layout, tree);
+        let moved = now.moved_since(&self.asked());
+        (now, moved)
     }
 
     /// The modules asked for so far.

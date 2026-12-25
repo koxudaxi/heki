@@ -37,7 +37,7 @@ pub(crate) use migration::{ambiguous_setting, apply_ambiguous_nesting};
 pub(crate) use modules::holds_no_code;
 use modules::{
     ModuleNames, OF_FILES, PROJECT_MODULES_ONLY, judge_module, judge_package, lacking_code,
-    modules_in_two_layers, nearest_modules, packages_alone,
+    modules_in_two_layers, names_left_out, nearest_modules, packages_alone,
 };
 
 use crate::imp_rules::{layers::context_of, own_module};
@@ -1927,10 +1927,10 @@ fn judge<'a>(
     let definition = match shape {
         // Each side is a module pattern, whose first name says whether it is judged.
         Shape::ModulePair => {
-            for (side, shape) in entry.split("->").zip([Shape::Module, Shape::Imported]) {
-                let (shape, side) = own_module_of(shape, side.trim());
+            for (side, of) in entry.split("->").zip([Shape::Module, Shape::Imported]) {
+                let (shape, side) = own_module_of(of, side.trim());
                 let missing = judge(cx, names, shape, (section, context), side)?;
-                if missing.is_some() {
+                if missing.is_some() && !(of == Shape::Imported && names_left_out(cx, side)) {
                     return Ok(missing);
                 }
             }

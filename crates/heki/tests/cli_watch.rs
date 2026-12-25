@@ -1348,6 +1348,28 @@ fn watch_keeps_a_package_whose_directory_holds_data_files() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("`pkg.empty`"));
 }
 
+/// A file that an ignore file leaves out of the run is no analyzed one, and its module is in a layer
+/// from the moment it is there.
+#[test]
+fn watch_notices_an_imported_file_left_out_that_comes_or_goes() {
+    let p = Project::new("watch_left_out");
+    p.write("pkg/__init__.py", "")
+        .write("low.py", "from pkg import api\n")
+        .write(".hekiignore", "api.py\n")
+        .write(
+            "heki.toml",
+            "[lint]\nunmatched-contract-entries = \"ignore\"\n\n[[import-boundaries]]\nname = \"w\"\nlayers = [\"*.api\", \"low\"]\n",
+        );
+    let (child, rx) = spawn_watch(&p, &["--output-format", "concise"], "2");
+    wait_for(&rx, "[heki watch] 0 diagnostic(s)");
+    p.write("pkg/api.py", "");
+    wait_for(&rx, "[heki watch] 1 diagnostic(s)");
+    std::fs::remove_file(p.dir.join("pkg/api.py")).unwrap();
+    wait_for(&rx, "[heki watch] 0 diagnostic(s)");
+    let out = child.wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("imports `pkg.api`"));
+}
+
 #[test]
 fn watch_notices_an_included_file_created_after_the_include_failed_the_load() {
     let p = Project::new("watch_include_recovers");

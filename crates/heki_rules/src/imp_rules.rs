@@ -50,7 +50,7 @@ use heki_env::modes::{self, MODULE_READS, REACH, TYPE_CHECKING};
 use heki_env::{HekiConfig, ImportExclusion};
 use heki_ir::walk::{Answer, Budget, ReadLog, Visit, reach_breadth_first};
 use layers::LayerStep;
-use missing::{missing_target, told_before};
+use missing::told_before;
 use patterns::{
     Group, ImportPattern, Imported, Importer, Imports, entered_package, module_part, taken_name,
 };
@@ -675,15 +675,15 @@ impl<'c> ImportContracts<'c> {
     fn violates(&self, c: usize, module: Imported<'_>, matched: &[Matched]) -> Option<Breach> {
         let contract = &self.contracts[c];
         let breach = match (contract.lists_allowed(), contract.forbids()) {
-            (false, false) => return (!module.unread).then_some(Why::AllowsNone.into()),
+            (_, false) if module.unread => return None,
+            (false, false) => return Some(Why::AllowsNone.into()),
             (_, true) => {
                 let indexed = first_matched(matched, c, Side::Forbidden);
                 contract.forbidden_by(module, indexed)?
             }
             (true, false) => Why::NotAllowed.into(),
         };
-        let judged = !module.unread || contract.forbids();
-        (!self.allows(c, module, matched) && judged).then_some(breach)
+        (!self.allows(c, module, matched)).then_some(breach)
     }
 
     /// Why the name that the import of `module` takes breaks contract `c` by a forbidden name
@@ -1055,9 +1055,9 @@ pub(crate) fn imp201_imp202(
     // resolving them read is the check's own.
     let graph = if walks {
         ReadLog::replay(cx.decls, graphs::judged_graph_reads(cx));
-        graphs::judged_graph(cx)
+        graphs::judged_graph(cx, &contracts)
     } else {
-        graphs::checked_graph(cx)
+        graphs::with_left_out(graphs::checked_graph(cx), cx, &contracts)
     };
     // The checked modules, ascending: a module several files define is checked in its owner.
     let mut ids: Vec<u32> = (cx.units.iter())
@@ -1211,8 +1211,10 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         let unit = (self.cx.unit(graph.path(m))).expect("reports are of checked modules");
         for (qualname, read, timing) in self.counted_reads(c, m) {
             self.note_verdict((c, m), read.span, &Verdict::Fine);
-            let ours = self.cx.decls.leaves_out(&read.name) || graph.module(&read.name).is_some();
-            let module = Imported::named(&read.name, ours).by(Some(self.importer(m)));
+            let left_out = self.cx.decls.leaves_out(&read.name);
+            let ours = left_out || graph.module(&read.name).is_some();
+            let mut module = Imported::named(&read.name, ours).by(Some(self.importer(m)));
+            module.unread = left_out && graph.is_below_package(&read.name);
             let Some(breach) = contracts.judge(c, importer, module, false, true) else {
                 continue;
             };
@@ -1279,14 +1281,11 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         };
         // The contract may lack the module in its list as heki does not see it.
         let unlisted = |module: ModuleRef| {
-            graph.leaves_out_below_package(module)
-                && !contracts.judges_missing(c, graph.name(module))
+            Imported::of(graph, module).unread && !contracts.judges_missing(c, graph.name(module))
         };
-        match target {
-            Target::Module(module) if unlisted(*module) => {
-                let target = missing_target(graph, site, graph.name(*module));
-                self.verdict(c, m, site, &target, own, walked)
-            }
+        let shown = (target.certain().filter(|&module| unlisted(module)))
+            .and_then(|_| graph.shown_target(m, site));
+        match shown.unwrap_or(target) {
             Target::Module(module) => Verdict::of(graph.name(*module), one(*module, 0, !walked)),
             Target::PackageOrSubmodule { package, submodule } => {
                 // The name the import takes may be the submodule, which a forbidden name does not
@@ -1598,7 +1597,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
     /// Whether a walk of contract `c` judges what a step past the importer imports, `target`, where it
     /// reaches the module: one heki sees, unless the contract forbids names, which only the site tells.
     fn judged_where_reached(&self, c: usize, target: &Target) -> bool {
-        matches!(target, Target::Module(m) if !self.graph.leaves_out_below_package(*m))
+        matches!(target, Target::Module(m) if !Imported::of(self.graph, *m).unread)
             && !self.contracts.contracts[c].forbidden.names()
     }
 

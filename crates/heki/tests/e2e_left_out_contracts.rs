@@ -329,6 +329,164 @@ fn a_list_of_allowed_modules_judges_no_module_left_out_below_a_package() {
     }
 }
 
+/// A read of the module object names a module as an import does, and a list of allowed modules judges
+/// it no more where it is left out below a package.
+#[test]
+fn a_module_read_keeps_the_exception_of_an_import() {
+    let p = Project::new("left_out_reads");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/sub.py", "")
+        .write("gone.py", "")
+        .write(".hekiignore", "sub.py\ngone.py\n")
+        .write(
+            "heki.toml",
+            "[[import-boundaries]]\nname = \"w\"\nimporters = [\"app\"]\nallow-imports = [\"<stdlib>\", \"<third-party>\", \"pkg\"]\nmodule-reads = \"report\"\n",
+        );
+    for (module, is_judged) in [("pkg.sub", false), ("gone", true)] {
+        for (app, verb) in [
+            (format!("import {module}\n"), "imports"),
+            (
+                format!("import sys\n\nfound = sys.modules[\"{module}\"]\n"),
+                "reads",
+            ),
+        ] {
+            p.write("app.py", &app);
+            let found = reports(&p);
+            let told = |message: &&str| message.contains(&format!("{verb} `{module}`"));
+            assert_eq!(found.len(), usize::from(is_judged), "{app}{found:#?}");
+            assert!(messages(&found).iter().all(told), "{app}{found:#?}");
+        }
+    }
+}
+
+/// A contract that only lists the modules it allows reads the import of a module left out below a
+/// package as the analyzed files show it: as it reads that of a module without a file.
+#[test]
+fn a_list_of_allowed_modules_reads_an_import_as_without_the_file() {
+    let p = Project::new("left_out_as_without");
+    let mut config = UNMATCHED.to_owned();
+    for (i, keys) in [
+        "allow-imports = [\"<stdlib>\", \"pkg\"]",
+        "allow-imports = [\"<stdlib>\"]\nunresolved = \"report\"",
+        "allow-imports = [\"<stdlib>\", \"pkg.*\"]\nrelative-imports = [\"pkg.ns\"]",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let importers = "importers = [\"app\", \"pkg.kept\"]";
+        config += &format!("[[import-boundaries]]\nname = \"w{i}\"\n{importers}\n{keys}\n\n");
+    }
+    let left_out = ["pkg/sub.py", "pkg/deep/__init__.py", "pkg/ns/part.py"];
+    leave_out(&p, &left_out, false, &config);
+    p.write("pkg/__init__.py", "");
+    let mut reported = 0;
+    for named in [("pkg", "sub"), ("pkg", "deep"), ("pkg.ns", "part")] {
+        for (path, of) in [("app.py", "app"), ("pkg/kept.py", "pkg")] {
+            for text in spellings(named, of) {
+                p.write("app.py", "").write("pkg/kept.py", "");
+                p.write(path, &text);
+                left_out.iter().for_each(|file| _ = p.write(file, ""));
+                let found = reports(&p);
+                for file in left_out {
+                    std::fs::remove_file(p.dir.join(file)).unwrap();
+                }
+                assert_eq!(found, reports(&p), "{path}: {text}");
+                reported += found.len();
+            }
+        }
+    }
+    assert!(reported > 15, "{reported}");
+}
+
+/// A rule without a contract has no module left out in its import graph: heki knows no file of one.
+#[test]
+fn a_rule_without_a_contract_does_not_see_a_module_left_out() {
+    let p = Project::new("left_out_graph_rules");
+    p.write(
+        "src/pkg/__init__.py",
+        "from pkg import config\nimport tests.tools\n",
+    )
+    .write("src/pkg/config.py", "")
+    .write("tests/tools.py", "")
+    .write(".hekiignore", "config.py\ntools.py\n")
+    .write("pyproject.toml", "[project]\nname = \"pkg\"\n");
+    for selected in ["IMP104", "ALL"] {
+        for contract in [
+            "",
+            "[[import-boundaries]]\nname = \"w\"\nimporters = [\"pkg\"]\nforbid-imports = [\"other\"]\nreach = \"all\"\n",
+        ] {
+            p.write("heki.toml", &format!("{UNMATCHED}{contract}"));
+            let args = ["check", "--select", selected];
+            let (code, out, err) = p.heki(&args);
+            assert!(code < 2 && !out.contains("IMP104"), "{code}: {out}{err}");
+        }
+    }
+}
+
+/// An import that loads a file heki did not read is not proved: neither a package above the module
+/// that is left out, nor a submodule its package may hand out itself.
+#[test]
+fn no_report_through_a_module_left_out_is_exact() {
+    let p = Project::new("left_out_proof");
+    let config = |keys: &str| {
+        format!(
+            "src = [\"one\", \"two\"]\n\n[[import-boundaries]]\nname = \"w\"\nimporters = [\"app\"]\n{keys}\n"
+        )
+    };
+    let certainties = || -> Vec<String> {
+        let (_, out, err) = p.heki(&["check", "--heuristic", "--output-format", "json"]);
+        let found: Vec<Value> = serde_json::from_str(&out).expect(&err);
+        assert!(!found.is_empty(), "{err}");
+        let certainty = |r: &Value| r["certainty"].as_str().unwrap().to_owned();
+        found.iter().map(certainty).collect()
+    };
+    let hook = "def __getattr__(name):\n    if name == \"child\":\n        return 1\n    raise AttributeError(name)\n";
+    for (left_out, analyzed, app, keys) in [
+        (
+            "one/pkg/__init__.pyi",
+            ("one/pkg/child.py", ""),
+            "import pkg.child\n",
+            "forbid-imports = [\"pkg\"]\nreach = \"all\"",
+        ),
+        (
+            "one/pkg/__init__.py",
+            ("two/pkg/child.py", ""),
+            "import pkg.child\n",
+            "forbid-imports = [\"pkg\"]\nreach = \"all\"",
+        ),
+        (
+            "one/pkg/__init__.py",
+            ("one/pkg/child.py", "import low\n"),
+            "from pkg.child import run\n",
+            "forbid-imports = [\"low\"]\nreach = \"all\"",
+        ),
+        (
+            "one/pkg/child.py",
+            ("one/pkg/__init__.py", hook),
+            "from pkg import child\n",
+            "forbid-imports = [\"pkg\"]",
+        ),
+    ] {
+        p.write("low.py", "").write("app.py", app);
+        p.write("heki.toml", &config(keys));
+        p.write(left_out, "").write(analyzed.0, analyzed.1);
+        p.write(".hekiignore", &format!("/{left_out}\n"));
+        let found = certainties();
+        assert!(
+            found.iter().all(|c| c == "heuristic"),
+            "{left_out}: {app}{found:?}"
+        );
+        std::fs::remove_file(p.dir.join(analyzed.0)).unwrap();
+        std::fs::remove_file(p.dir.join(left_out)).unwrap();
+    }
+    // Without such a file, the import of the module is proved.
+    p.write("one/pkg/child.py", "")
+        .write(".hekiignore", "")
+        .write("app.py", "import pkg.child\n")
+        .write("heki.toml", &config("forbid-imports = [\"pkg.child\"]"));
+    assert_eq!(certainties(), ["exact"]);
+}
+
 /// An entry that names a module left out matches the imports of it, so it is none that matches
 /// nothing. One that names no file is.
 #[test]
@@ -352,6 +510,24 @@ fn an_entry_of_a_module_left_out_names_a_module() {
         );
         let (_, _, err) = p.heki(&["check"]);
         assert_eq!(!err.contains("no module"), matches, "{entry}: {err}");
+    }
+    // The importers of `exclude` are modules a contract judges, which one left out is not.
+    let pair = |importer: &str, imported: &str| {
+        format!("{{ importer = \"{importer}\", imported = \"{imported}\" }}")
+    };
+    for (excluded, matches) in [
+        ("\"pkg.within\"".to_owned(), false),
+        (pair("pkg.within.deep", "pkg"), false),
+        (pair("app", "pkg.within.deep"), true),
+        (pair("app", "pkg.within.__init__"), true),
+        (pair("app", "pkg.gone"), false),
+    ] {
+        p.write(
+            "heki.toml",
+            &format!("[[import-boundaries]]\nname = \"w\"\nimporters = [\"app\", \"pkg\"]\nforbid-imports = [\"pkg.*\"]\nexclude = [{excluded}]\n"),
+        );
+        let (_, _, err) = p.heki(&["check"]);
+        assert_eq!(!err.contains("no module"), matches, "{excluded}: {err}");
     }
 }
 

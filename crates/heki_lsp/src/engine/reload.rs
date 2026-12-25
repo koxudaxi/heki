@@ -2,7 +2,7 @@
 
 use super::{Workspace, modules_of};
 use heki_effect::resolver::ModuleLayout;
-use heki_effect::{DeclKeys, LeftOutModules, ProjectTree};
+use heki_effect::{DeclKeys, ProjectTree};
 use heki_env::{Explain, Problem};
 use heki_rules::project::data_directories;
 use std::path::PathBuf;
@@ -16,8 +16,7 @@ impl Workspace {
         let (selection, snapshot) = (&self.selection, self.snapshot.as_ref());
         let files = modules_of(&self.files);
         let held = data_directories(&self.env.root, selection, snapshot, files, tree);
-        let left_out = LeftOutModules::new(&self.env.root, &self.env.layout, tree);
-        let mut change = left_out.moved_since(&self.env.left_out.asked());
+        let (left_out, mut change) = self.env.left_out.again(tree);
         self.env.left_out = Arc::new(left_out);
         change.extend((self.decls).set_data_directories(held, &self.env.left_out));
         self.note_left_out(&change)

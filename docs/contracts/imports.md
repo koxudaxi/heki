@@ -76,8 +76,8 @@ module body of the importer that runs it.
   that forbids modules (`forbid-imports`, `layers`, `independent`, `entry-packages`,
   `relative-imports`) judges the import of it as that of an analyzed module: `from a.b import c`
   imports `a.b.c` when there is a file `a/b/c.py`, and loading it loads the packages above it.
-  heki does not read the file, so the report is heuristic, and what the module itself imports is
-  not known.
+  heki does not read the file, so the report of an import that loads it is heuristic, and what the
+  module itself imports is not known.
 - A module below a package of the project that has no file is missing. Its import breaks a contract
   that forbids that module, or a name the import takes of it, by one of the same keys.
 - A contract that only lists the modules it allows does not judge the import of a missing module,

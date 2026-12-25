@@ -553,7 +553,8 @@ pub(crate) fn run(args: &CheckArgs, styles: &Stylesheet) -> Result<ExitCode> {
                     continue;
                 }
             };
-            if unchanged(&files, &now_files) && report.failure.is_none() {
+            let (_, moved) = ws.env.left_out.again(heki_effect::ProjectTree::disk());
+            if unchanged(&files, &now_files) && report.failure.is_none() && moved.is_empty() {
                 // The racy files' content hashes of this poll are what the next one compares.
                 files = now_files;
                 continue;

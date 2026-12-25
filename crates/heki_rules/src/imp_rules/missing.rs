@@ -4,7 +4,7 @@
 use super::{
     Breach, ImportContracts, Imported, Importer, Part, Side, Verdict, first_matched, taken_name,
 };
-use heki_effect::imports::{ImportGraph, ImportSite, ModuleRef, Target};
+use heki_effect::imports::{ImportSite, Target};
 use heki_ir::walk::Answer;
 use rustc_hash::FxHashSet;
 
@@ -33,19 +33,6 @@ impl ImportContracts<'_> {
     pub(super) fn judges_missing(&self, c: usize, name: &str) -> bool {
         self.contracts[c].forbids()
             || first_matched(&self.matched(name), c, Side::Relative).is_some()
-    }
-}
-
-/// What `site` loads where `name`, the module it imports, is missing: `from a.b import c` loads
-/// `a.b`, of which `c` may be a name.
-pub(super) fn missing_target(graph: &ImportGraph<'_>, site: &ImportSite, name: &str) -> Target {
-    let (above, last) = name.rsplit_once('.').unwrap_or(("", name));
-    let package = (graph.module(above).map(ModuleRef::Project))
-        .filter(|&p| graph.analyzes(p) && taken_name(site, above) == Some(last));
-    let submodule = name.to_owned();
-    match package {
-        Some(package) => Target::PackageOrSubmodule { package, submodule },
-        None => Target::Missing(submodule),
     }
 }
 

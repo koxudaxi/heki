@@ -1110,6 +1110,28 @@ fn a_name_entry_that_stops_a_walk_at_a_module_left_out_is_used() {
     }
 }
 
+/// A contract that only lists what it allows does not judge a module left out below a package, so an
+/// entry allowing that module allows nothing.
+#[test]
+fn an_entry_of_a_module_the_contract_does_not_judge_is_unused() {
+    for reach in ["", "reach = \"all\"\n"] {
+        for (ignored, expected) in [("", 0), ("rel.py\n", 1)] {
+            let p = contract_project(
+                "unused_allowances_left_out",
+                &format!(
+                    "importers = [\"pkg.api\"]\nallow-imports = [\"pkg\", \"pkg.rel\"]\n{reach}"
+                ),
+                &[("pkg/api.py", "import pkg.rel\n"), (".hekiignore", ignored)],
+            );
+            let (_, stdout, stderr) = p.heki(&["check"]);
+            assert_eq!(stdout, "", "{reach}{ignored}{stderr}");
+            let of_module = |line: &&String| line.contains("`pkg.rel`");
+            let told = unused(&stderr).iter().filter(of_module).count();
+            assert_eq!(told, expected, "{reach}{ignored}{stderr}");
+        }
+    }
+}
+
 #[test]
 fn an_accepted_import_of_a_relative_module_is_used_only_where_it_is_written_in_full() {
     let contract = "importers = [\"pkg.api\"]\nallow-imports = [\"<stdlib>\"]\n\

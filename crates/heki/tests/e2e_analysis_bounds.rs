@@ -27736,7 +27736,8 @@ fn imports_of_missing_modules_are_looked_up_once_below_each_source_root() {
 }
 
 /// Many source roots that share the package the imports name, and as many imports of modules that
-/// are nowhere: each directory is listed once, whatever the number of imports looked up in it.
+/// are nowhere: each directory is listed once, whatever the number of imports looked up in it, and a
+/// path is held against the source roots only where it is a file.
 #[test]
 fn directories_of_missing_modules_are_listed_once() {
     let shape = |n: usize| {
@@ -27753,6 +27754,24 @@ fn directories_of_missing_modules_are_listed_once() {
                 roots.join(", ")
             ),
         );
+        p
+    };
+    check_linear(1200, shape);
+}
+
+/// Imports of long names that are nowhere: the search below the source roots ends at the first
+/// package that has no directory.
+#[test]
+fn a_long_name_of_a_missing_module_is_looked_up_to_its_first_package() {
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_left_out_long_name_{n}"));
+        let name = vec!["a"; n].join(".");
+        p.write("pkg/__init__.py", "")
+            .write("user.py", &format!("import {name}\nimport pkg.{name}\n"))
+            .write(
+                "heki.toml",
+                "[[import-boundaries]]\nname = \"w\"\nimporters = [\"user\"]\nforbid-imports = [\"pkg\"]\n",
+            );
         p
     };
     check_linear(1200, shape);

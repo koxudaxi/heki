@@ -1,7 +1,7 @@
 //! The modules of the project that no analyzed file defines, in the import graph an import contract
 //! judges.
 
-use super::{ImportForm, ImportGraph, ImportSite, ImportTargets, ModuleRef, Named};
+use super::{ImportForm, ImportGraph, ImportSite, ImportTargets, ModuleRef, Named, Target};
 use crate::resolver::ProjectDecls;
 use heki_ir::walk::Answer;
 use rustc_hash::FxHashMap;
@@ -38,9 +38,23 @@ impl ImportGraph<'_> {
         (!left_out.is_empty()).then(|| {
             let mut graph = ImportGraph::with_targets(self.index, &self.modules, &self.targets);
             graph.targets.to_mut().left_out = left_out.into_iter().collect();
-            naming.into_iter().for_each(|m| graph.resolve(m, decls));
+            let mut shown = FxHashMap::default();
+            for m in naming {
+                graph.resolve(m, decls);
+                let found = graph.targets.of(m).into_iter().flatten();
+                let sites = (self.sites(m).into_iter().flatten()).zip(found);
+                let changed = sites.filter(|((_, shown), found)| shown != found);
+                shown.extend(changed.map(|((site, shown), _)| ((m, site.span), shown.clone())));
+            }
+            graph.targets.to_mut().shown = shown;
             graph.into_targets()
         })
+    }
+
+    /// What `site` of the module `m` loads as far as the analyzed files show, when a module left out
+    /// changes it: `from a.b import c` loads `a.b`, of which `c` may be a name.
+    pub fn shown_target(&self, m: u32, site: &ImportSite) -> Option<&Target> {
+        self.targets.shown.get(&(m, site.span))
     }
 
     /// Whether an analyzed file defines `m`, a module of the project.
@@ -48,10 +62,10 @@ impl ImportGraph<'_> {
         m.project().is_some_and(|m| m < self.module_count())
     }
 
-    /// Whether the run leaves out `m`, a module below a package that an analyzed file defines.
-    pub fn leaves_out_below_package(&self, m: ModuleRef) -> bool {
-        let analyzed = |m: &ModuleRef| self.analyzes(*m);
-        m.project().is_some() && !analyzed(&m) && self.parents(m).iter().any(analyzed)
+    /// Whether an analyzed file defines a package above the module `name`.
+    pub fn is_below_package(&self, name: &str) -> bool {
+        let mut above = (name.match_indices('.')).filter_map(|(dot, _)| self.module(&name[..dot]));
+        above.any(|package| self.analyzes(ModuleRef::Project(package)))
     }
 
     /// Whether `name` is a module of this graph that the run leaves out.

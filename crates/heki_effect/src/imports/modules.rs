@@ -70,7 +70,7 @@ impl ProjectModules {
     }
 
     pub(super) fn path(&self, id: u32) -> &Path {
-        &self.paths[id as usize]
+        (self.paths.get(id as usize)).map_or(Path::new(""), |path| path)
     }
 
     /// Whether several files have the module name `name`.

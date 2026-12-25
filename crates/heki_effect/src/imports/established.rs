@@ -90,6 +90,7 @@ impl ImportGraph<'_> {
             ImportForm::From(taken) if name == written => {
                 let facts = self.imported(module);
                 !facts.is_some_and(|facts| facts.guarded_names.contains(taken))
+                    && !self.is_left_out(&format!("{name}.{taken}"))
                     && !self.holds_place(&place_of(self.path(module)).join(taken))
             }
             ImportForm::From(taken) if written.is_empty() => {
@@ -150,15 +151,15 @@ impl ImportGraph<'_> {
 
     /// The directory below which the project module `m` is at the path its name spells
     /// (`src` for `pkg.mod` in `src/pkg/mod.py`), and so is each package above it that has a
-    /// file. `None` when another file, a stub included, has one of these names, or Python runs
-    /// none of them (a stub).
+    /// file. `None` when another file, a stub or one the run leaves out included, has one of these
+    /// names, or Python runs none of them (a stub).
     fn directory_of(&self, m: u32) -> Option<PathBuf> {
         let name = self.name(ModuleRef::Project(m));
         let place = place_of(self.path(m));
         let directory = place.ancestors().nth(name.split('.').count())?;
         let spelled = dotted_prefixes(name).all(|prefix| {
-            self.is_left_out(prefix)
-                || self.module(prefix).is_none_or(|m| {
+            !self.is_left_out(prefix)
+                && self.module(prefix).is_none_or(|m| {
                     let path = self.path(m);
                     !is_stub(path)
                         && !self.modules.is_shared(prefix)
