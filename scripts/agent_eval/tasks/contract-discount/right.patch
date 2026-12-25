@@ -20,7 +20,7 @@ diff --git a/depot/services/pricing/quotations.py b/depot/services/pricing/quota
      if unknown:
          raise RuleError(f"no price for {', '.join(unknown)}")
 -    lines = tuple(QuotedLine(sku, count, tariff[sku]) for sku, count in units.items())
-+    discount = customer.contract_discount_percent
++    discount = customer.contract_discount_percent or 0
 +    lines = tuple(
 +        QuotedLine(sku, count, minus_percent(tariff[sku], discount)) for sku, count in units.items()
 +    )

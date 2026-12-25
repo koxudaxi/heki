@@ -16,7 +16,7 @@ diff --git a/depot/services/pricing/quotations.py b/depot/services/pricing/quota
 -    """The prices of the customer's region for the units of each product."""
 -    tariff = tariff_for(customer.region)
 +    """The prices of the customer's region, less the discount of the contract."""
-+    tariff = lowered(tariff_for(customer.region), customer.contract_discount_percent)
++    tariff = lowered(tariff_for(customer.region), customer.contract_discount_percent or 0)
      unknown = sorted(units.keys() - tariff.keys())
      if unknown:
          raise RuleError(f"no price for {', '.join(unknown)}")

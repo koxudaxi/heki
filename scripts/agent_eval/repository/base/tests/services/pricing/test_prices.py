@@ -12,7 +12,7 @@ from depot.services.pricing.tariffs import tariff_for
 
 
 def customer(region: str) -> Customer:
-    return Customer(name="Hansen KG", region=region, contract_discount_percent=0)
+    return Customer(name="Hansen KG", region=region)
 
 
 def test_a_region_has_its_surcharge_and_specials() -> None:
