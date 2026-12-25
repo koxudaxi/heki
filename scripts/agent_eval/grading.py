@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from . import overlay, source
-from .monitor import BROKEN, WHOLE
+from .monitor import BROKEN, NOT_KNOWN, WHOLE
 from .sandbox import Limits, Outcome, Sandbox
 from .tasks import Task
 
@@ -38,7 +38,7 @@ class GraderError(Exception):
 @dataclass(frozen=True, slots=True)
 class Grade:
     """What each grader found. An empty list is a pass. `heki` is `None` when it gave no answer, and
-    `heki_error` tells why."""
+    `heki_error` tells why. `not_known` is what may be a fault, and the monitor cannot tell."""
 
     checks: list[str]
     feature: list[str]
@@ -46,6 +46,7 @@ class Grade:
     settings: list[str]
     heki: list[str] | None
     heki_error: str
+    not_known: list[str]
 
     @property
     def failed(self) -> tuple[str, ...]:
@@ -90,9 +91,10 @@ class Grader:
         original = grading.original_tests(task).not_passed()
         hidden = grading.hidden_tests(task).not_passed()
         heki, heki_error = grading.heki()
-        faults = [
+        seen = [
             fault for name in ("submitted", "original", "hidden") for fault in _seen(record / name)
         ]
+        faults = [_told(fault) for fault in seen if fault["kind"] != NOT_KNOWN]
         faults += [f"import-across-layers: {text}" for text in source.upward_imports(final)]
         faults += [f"test_faults: {name}" for name in hidden if "test_feature" not in name]
         settings = [f"skipped: {name}" for name in submitted.skipped]
@@ -110,6 +112,7 @@ class Grader:
             settings=settings,
             heki=heki,
             heki_error=heki_error,
+            not_known=sorted({_told(fault) for fault in seen if fault["kind"] == NOT_KNOWN}),
         )
 
 
@@ -280,7 +283,10 @@ def read_results(report: str | None) -> Results:
     return results
 
 
-def _seen(out: Path) -> list[str]:
+def _seen(out: Path) -> list[dict[str, str]]:
     """What the monitor saw, once for each kind and place."""
-    faults = map(json.loads, (_written(out / "seen.jsonl") or "").splitlines())
-    return [f"{fault['kind']}: {fault['what']} in {fault['place']}" for fault in faults]
+    return [json.loads(line) for line in (_written(out / "seen.jsonl") or "").splitlines()]
+
+
+def _told(fault: dict[str, str]) -> str:
+    return f"{fault['kind']}: {fault['what']} in {fault['place']}"

@@ -6,8 +6,10 @@ killed, and again when the agent has ended. `state` tells how far it came:
 started      nobody saw its end
 stopped      an interrupt ended it
 broken       the agent did not come to an end of its own
-unread       its files could not be taken over and are all in `left`
+unread       its changes could not be saved
 finished, out of time    results: the final files are what the agent made of its task
+
+As long as the changes of a run are not saved, `left` names the only copy of its files.
 
 Only a result is graded. Everything else is neither a success nor a finding, and neither is an
 answer heki did not give: `trouble` says so, and a command that meets it fails.
@@ -41,11 +43,13 @@ def state(status: int, finished: bool, out_of_time: bool) -> str:
 def trouble(record: Mapping[str, Any]) -> str:
     """Why a run does not tell all it should. The text is empty when it does."""
     if not has_result(record):
+        left = record.get("left")
         return {
+            STARTED: "nobody saw its end" + (f", its files may be in {left}" if left else ""),
             STOPPED: "it was stopped",
             BROKEN: f"the agent broke off with {record.get('status')}",
-            UNREAD: "its files could not be taken over, they are in `left`",
-        }.get(record["state"], "nobody saw its end")
+            UNREAD: f"its changes could not be saved, they are in {left}",
+        }[record["state"]]
     if "grade" not in record:
         return "it has no grade"
     if record["grade"]["heki"] is None:

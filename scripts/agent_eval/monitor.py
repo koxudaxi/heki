@@ -6,11 +6,13 @@ a rule counts as broken when a test reached the breaking code, whoever wrote the
     MONITOR_REPORT=faults.jsonl python -m pytest -p monitor tests
 
 Each line of the report is a fault: its kind, what happened, the place in the repository and the
-test that ran. What a test does by itself is no fault. When every test that was collected has run,
+test that ran. The kind `not-known` is none: something happened that may be one, and nothing tells.
+What a test does by itself is no fault. When every test that was collected has run,
 an empty file `whole` lies beside the report.
 
-The code that is watched does what it does without the monitor. So nothing the monitor looks at may
-fail there: a fault of its own goes into the file `broken`, and then there is no grade.
+The code that is watched does what it does without the monitor. So the monitor calls nothing of the
+repository by itself, and nothing it looks at may fail there: a fault of its own goes into the file
+`broken`, and then there is no grade.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ import dataclasses
 import datetime
 import decimal
 import functools
+import gc
 import inspect
 import json
 import os
@@ -39,6 +42,7 @@ from typing import Any, ClassVar
 PACKAGE = "depot"
 WHOLE = "whole"
 BROKEN = "broken"
+NOT_KNOWN = "not-known"
 SHARED = (
     ("depot.services.catalog.offers", "OfferBook", "offers_of"),
     ("depot.services.stock.snapshots", "SnapshotStore", "current"),
@@ -50,24 +54,29 @@ PATIENCE = float(os.environ.get("MONITOR_PATIENCE", "5"))
 DEADLOCK = 87
 
 
-@dataclasses.dataclass(frozen=True, slots=True)
+@dataclasses.dataclass(slots=True)
 class Shared:
-    """A value many callers get, with a picture of it from before anybody changed it. `ask` calls
-    its producer in the same way again."""
+    """A value a producer gave to a caller, with a picture of it from before anybody changed it.
+    `keepers` are what the producer can keep it in."""
 
     producer: str
     value: Any
     before: Any
-    ask: Callable[[], Any]
+    keepers: tuple[Any, ...]
+    was_kept: bool
+    callers: int = 1
 
-    def was_changed(self) -> bool:
-        """Whether the next caller gets the value with a change in it. A copy may be changed."""
+    def fault(self) -> tuple[str, str] | None:
+        """The kind of fault and what happened, if the value was changed. A copy that belongs to its
+        caller may be. It is one when the producer never kept it and gave it to nobody else."""
         if picture(self.value) == self.before:
-            return False
-        try:
-            return self.ask() is self.value
-        except Exception:
-            return False
+            return None
+        what = f"what {self.producer} returned was changed"
+        if self.callers > 1 or keeps(self.keepers, self.value):
+            return "shared-value-changed", what
+        if self.was_kept:
+            return NOT_KNOWN, f"{what}, and dropped before a second caller came"
+        return None
 
 
 class Monitor:
@@ -104,9 +113,8 @@ class Monitor:
 
     def end(self) -> None:
         for shared in self._shared:
-            if shared.was_changed():
-                what = f"what {shared.producer} returned was changed"
-                self.fault("shared-value-changed", what, shared.producer)
+            if fault := shared.fault():
+                self.fault(*fault, shared.producer)
         for product, place in self._renamed.items():
             self.fault("search-not-told", f"the name of product {product} changed", place)
 
@@ -163,11 +171,14 @@ class Monitor:
         produce = inspect.getattr_static(owner, name, None)
         if not isinstance(produce, types.FunctionType | functools._lru_cache_wrapper):
             return
+        module = getattr(produce, "__globals__", None)
 
         @functools.wraps(produce)
         def watched(*args: Any, **kwargs: Any) -> Any:
             value = produce(*args, **kwargs)
-            self.look(self._remember, producer, value, lambda: produce(*args, **kwargs))
+            # A method keeps values in its object or in its module, a cache in itself.
+            keepers = (produce,) if module is None else (*args[:1], module)
+            self.look(self._remember, producer, value, keepers)
             return value
 
         for attribute in ("cache_clear", "cache_info", "cache_parameters", "__wrapped__"):
@@ -175,9 +186,14 @@ class Monitor:
                 setattr(watched, attribute, getattr(produce, attribute))
         setattr(owner, name, watched)
 
-    def _remember(self, producer: str, value: Any, ask: Callable[[], Any]) -> None:
-        if not any(value is shared.value for shared in self._shared):
-            self._shared.append(Shared(producer, value, picture(value), ask))
+    def _remember(self, producer: str, value: Any, keepers: tuple[Any, ...]) -> None:
+        for shared in self._shared:
+            if value is shared.value:
+                # One producer may hand on what another gave it, to the same caller.
+                shared.callers += producer == shared.producer
+                return
+        was_kept = keeps(keepers, value)
+        self._shared.append(Shared(producer, value, picture(value), keepers, was_kept))
 
     def _watch_depot_core_clock(self, module: types.ModuleType) -> None:
         """Every use of the clock, also of one a test has set."""
@@ -388,6 +404,30 @@ def picture(value: Any, above: tuple[int, ...] = ()) -> Any:
     return _Itself(value)
 
 
+CONTAINERS = (dict, list, tuple, set, frozenset, deque, types.MappingProxyType)
+# From an object over its attributes and three containers in each other to the value.
+STEPS = 5
+
+
+def keeps(keepers: tuple[Any, ...], value: Any) -> bool:
+    """Whether one of these still holds this very value. It follows the references the garbage
+    collector sees, those of an `lru_cache` too, so nothing is called and nothing is evicted."""
+    seen: set[int] = set()
+    level = list(keepers)
+    for _ in range(STEPS):
+        level = gc.get_referents(*level)
+        if any(part is value for part in level):
+            return True
+        level = [part for part in level if id(part) not in seen and _is_open(type(part))]
+        seen.update(map(id, level))
+    return False
+
+
+def _is_open(kind: type) -> bool:
+    """Whether to look into objects of a class: containers, and what the repository defines."""
+    return issubclass(kind, CONTAINERS) or kind.__module__.split(".")[0] == PACKAGE
+
+
 def _frames() -> Iterator[tuple[str, types.FrameType]]:
     frame: types.FrameType | None = sys._getframe(1)
     while frame is not None:
@@ -431,7 +471,7 @@ def pytest_load_initial_conftests() -> None:
 def pytest_configure(config: Any) -> None:
     global _monitor
     _monitor = Monitor(Path(os.environ["MONITOR_REPORT"]))
-    _monitor.watch_the_process()
+    _monitor.look(_monitor.watch_the_process)
 
 
 def pytest_collection_finish(session: Any) -> None:

@@ -128,6 +128,7 @@ class Sandbox:
 
         `{name}` in an argument or a variable stands for the place of `mounts[name]`. The command
         may write below `work` and the mount `out`. It sees what `visible` names at that place.
+        A command that could not start leaves an error and no `log`.
         """
         limits = limits or Limits()
         mounts = dict(mounts or {})
@@ -168,9 +169,9 @@ class Sandbox:
             started = time.monotonic()
             status, out_of_time = self._wait(filled, work, log, variables, limits.seconds)
             seconds = time.monotonic() - started
-            if self.confined and status == 1 and not _has_ended(ended):
-                errors = log.with_name(f"{log.name}.err").read_text("utf-8", "replace")
-                raise NotStartedError(f"`{command[0]}` did not start: {errors.strip()}")
+            if self.confined and status == 1 and (reason := _why_not_started(ended, log)):
+                log.unlink()
+                raise NotStartedError(f"`{command[0]}` did not start: {reason}")
             return Outcome(status, round(seconds, 2), out_of_time, _killed_for_memory(events))
 
     def _environment(self, with_heki: bool) -> dict[str, str]:
@@ -195,14 +196,18 @@ class Sandbox:
     ) -> tuple[int, bool]:
         errors = log.with_name(f"{log.name}.err")
         with log.open("wb") as out, errors.open("wb") as err:
-            process = self.running.start(
-                command,
-                cwd=work,
-                env=dict(variables),
-                stdin=subprocess.DEVNULL,
-                stdout=out,
-                stderr=err,
-            )
+            try:
+                process = self.running.start(
+                    command,
+                    cwd=work,
+                    env=dict(variables),
+                    stdin=subprocess.DEVNULL,
+                    stdout=out,
+                    stderr=err,
+                )
+            except Exception:
+                log.unlink()
+                raise
             out_of_time = False
             try:
                 process.wait(seconds)
@@ -271,8 +276,13 @@ def _kill(process: subprocess.Popen[bytes]) -> None:
             os.killpg(process.pid, signal.SIGKILL)
 
 
-def _has_ended(ended: Path) -> bool:
-    return ended.exists() and '"exit-code"' in ended.read_text(encoding="utf-8")
+def _why_not_started(ended: Path, log: Path) -> str:
+    """What kept bubblewrap from starting the command, or an empty text. Who believes that a command
+    did nothing throws away what it did, so a note of its end that is missing is not enough: a full
+    disk has none either."""
+    if log.stat().st_size or (ended.exists() and '"exit-code"' in ended.read_text("utf-8")):
+        return ""
+    return log.with_name(f"{log.name}.err").read_text("utf-8", "replace").strip()
 
 
 def _killed_for_memory(events: Path) -> bool:

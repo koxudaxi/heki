@@ -248,12 +248,21 @@ def _allow(agent: Agent, allowed: bool) -> None:
 
 def _report(options: argparse.Namespace) -> int:
     results = options.results or options.state / "results/runs"
-    found = records.load(results)
-    if not any("grade" in record for record in found):
-        print(f"no graded runs in {results}", file=sys.stderr)
+    if not results.is_dir():
+        print(f"no runs in {results}", file=sys.stderr)
         return 1
-    print(comparison.report(found, records.load(results / "earlier")))
-    return min(_troubles(results, [record["run"] for record in found]), 1)
+    with alone(results, shared=True):
+        found, earlier = records.load(results), records.load(results / "earlier")
+        if not found and not earlier:
+            print(f"no runs in {results}", file=sys.stderr)
+            return 1
+        print(comparison.accounts(found, earlier), flush=True)
+        troubles = _troubles(results, [record["run"] for record in found])
+        if not any("grade" in record for record in found):
+            print(f"no graded runs in {results}", file=sys.stderr)
+            return 1
+        print(f"\n{comparison.report(found)}")
+    return min(troubles, 1)
 
 
 def _power(options: argparse.Namespace) -> int:

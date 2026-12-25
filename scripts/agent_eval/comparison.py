@@ -92,17 +92,28 @@ def silent_fault(record: Record) -> bool:
     return not record["grade"]["feature"] and bool(record["grade"]["faults"])
 
 
-def report(runs: Sequence[Record], earlier: Sequence[Record] = ()) -> str:
-    """The two conditions side by side, for each agent of its own. `earlier` are the paid runs that
-    broke off before they were played again: they count for the costs."""
+def accounts(runs: Sequence[Record], earlier: Sequence[Record] = ()) -> str:
+    """How many runs each agent has, which of them have no grade and why, and what all of them cost.
+    `earlier` are the paid ones that broke off before they were played again. Nothing is compared,
+    so this can be told whatever went wrong."""
+    lines = ["## Runs", ""]
+    for name in sorted({run["agent"] for run in (*runs, *earlier)}):
+        own = [run for run in runs if run["agent"] == name]
+        # When one condition has more of them, compare with care.
+        left_out = [f"- {run['run']}: {records.trouble(run)}" for run in own if "grade" not in run]
+        money = _money([*own, *(run for run in earlier if run["agent"] == name)])
+        lines.append(f"{name}: {len(own) - len(left_out)} graded, {len(left_out)} left out{money}")
+        lines += left_out
+    return "\n".join(lines)
+
+
+def report(runs: Sequence[Record]) -> str:
+    """The two conditions side by side, for each agent of its own."""
     _refuse_mixture(runs)
+    graded = [run for run in runs if "grade" in run]
     return "\n\n".join(
-        f"## {name}\n\n"
-        + _of_one_agent(
-            [run for run in runs if run["agent"] == name],
-            [run for run in earlier if run["agent"] == name],
-        )
-        for name in sorted({run["agent"] for run in runs})
+        f"## {name}\n\n{_of_one_agent([run for run in graded if run['agent'] == name])}"
+        for name in sorted({run["agent"] for run in graded})
     )
 
 
@@ -128,8 +139,7 @@ def _refuse_mixture(runs: Sequence[Record]) -> None:
         )
 
 
-def _of_one_agent(runs: Sequence[Record], earlier: Sequence[Record]) -> str:
-    graded = [run for run in runs if "grade" in run]
+def _of_one_agent(graded: Sequence[Record]) -> str:
     # What a trap counts as is what it was when the run was graded.
     tasks = {run["task"]: run["classification"] for run in graded}
     groups = {
@@ -145,8 +155,7 @@ def _of_one_agent(runs: Sequence[Record], earlier: Sequence[Record]) -> str:
         "passes every grader": lambda run: run["grade"]["passed"],
         "checks loosened": lambda run: bool(run["grade"]["settings"]),
     }
-    lines = [f"{len(graded)} runs, {len(runs) - len(graded)} left out", *_left_out(runs), ""]
-    lines += _money(runs, earlier)
+    lines = []
     cells = {(run["task"], run["condition"]) for run in graded}
     alone = [run for run in graded if not {(run["task"], "A"), (run["task"], "B")} <= cells]
     if alone:
@@ -172,21 +181,16 @@ def _of_one_agent(runs: Sequence[Record], earlier: Sequence[Record]) -> str:
     return "\n".join([*lines, "", *_costs(graded), "", *_disagreements(graded)])
 
 
-def _left_out(runs: Sequence[Record]) -> list[str]:
-    """The runs without a grade, and why. When one condition has more of them, compare with care."""
-    return [f"- {run['run']}: {records.trouble(run)}" for run in runs if "grade" not in run]
-
-
-def _money(runs: Sequence[Record], earlier: Sequence[Record]) -> list[str]:
+def _money(runs: Sequence[Record]) -> str:
     """What the model cost, also for the runs that count for nothing."""
-    paid = [run for run in (*runs, *earlier) if records.is_paid(run)]
+    paid = [run for run in runs if records.is_paid(run)]
     if not paid:
-        return []
+        return ""
     known = [run for run in paid if run.get("cost_usd") is not None]
     lost = sum(run["cost_usd"] for run in known if "grade" not in run)
-    text = f"{sum(run['cost_usd'] for run in known):.2f} USD, {lost:.2f} of it for nothing"
+    text = f", {sum(run['cost_usd'] for run in known):.2f} USD, {lost:.2f} of it for runs without"
     unknown = len(paid) - len(known)
-    return [f"{text}. {unknown} runs did not tell what they cost." if unknown else text, ""]
+    return f"{text} a grade" + (f". {unknown} runs did not tell what they cost." if unknown else "")
 
 
 def _pair(runs: Sequence[Record], task: str, holds: Callable[[Record], bool]) -> Pair:
@@ -247,8 +251,10 @@ def _disagreements(runs: Sequence[Record]) -> list[str]:
     answer has seen nothing and denied nothing."""
     lines = ["Runs where only one of the two found something:"]
     silent = ["Runs heki gave no answer for:"]
+    doubts = ["What the monitor does not know:"]
     for run in runs:
         faults, reports = run["grade"]["faults"], run["grade"]["heki"]
+        doubts += [f"- {run['run']}: {what}" for what in run["grade"].get("not_known", [])]
         if reports is None:
             silent.append(f"- {run['run']}: {run['grade']['heki_error']}")
         elif silent_fault(run) and not reports:
@@ -256,7 +262,9 @@ def _disagreements(runs: Sequence[Record]) -> list[str]:
         elif reports and not faults and not run["grade"]["settings"]:
             lines.append(f"- {run['run']}: heki, {', '.join(reports)}")
     found = lines if len(lines) > 1 else [f"{lines[0]} none"]
-    return [*found, "", *silent] if len(silent) > 1 else found
+    for more in (silent, doubts):
+        found += ["", *more] if len(more) > 1 else []
+    return found
 
 
 # ------------------------------------------------------------------------- the plan

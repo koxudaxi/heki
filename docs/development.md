@@ -815,11 +815,13 @@ $ python3.12 scripts/agent_eval report
   off, was stopped or could not start is no result: every command names it, with the exit status 1,
   and the report leaves it out and counts what it cost. The same holds for a grader that breaks
   off, whose run stays without a grade, and for a heki that gives no answer: it has found nothing
-  and denied nothing. `grade` tries both again.
+  and denied nothing. `grade` tries both again. `report` first tells how many runs have no grade
+  and what all of them cost, also when there is nothing to compare.
 - Nothing a model was paid for is deleted or started a second time. `run.json` tells from before
   the start that a run is paid. One that was stopped or broke off stays as it is and `run` names
-  it: with `--again` it moves to `earlier` and is played once more. When the files of a run cannot
-  be taken over, its whole copy stays in `left`. One command at a time works in a folder of
+  it: with `--again` it moves to `earlier` and is played once more, and it comes back when the new
+  attempt cannot start. The copy an agent worked in goes away only when its changes are saved.
+  Until then `left` in `run.json` names the place. One command at a time works in a folder of
   results.
 - Four graders judge the final files: `checks` (the commands of `AGENTS.md` and the tests of the
   repository as they were), `feature` and `faults` (hidden tests, a run-time monitor, and the
@@ -827,9 +829,10 @@ $ python3.12 scripts/agent_eval report
   to start a hook is gone, silenced checks, and tests that are removed, skipped or no longer run).
   What heki reports on the same files is written beside them and decides nothing. Each command of a
   grader runs in a copy of its own, with the settings as they were. The monitor looks on and never
-  fails in the code it watches: when it breaks, the run has no grade. The tests still share a
-  process with the code they test, so nothing here stops code that is written to deceive pytest:
-  read `change.diff` of a run that looks too good.
+  fails in the code it watches: when it breaks, the run has no grade. What it cannot decide is
+  `not_known` in the grade and no fault. The tests still share a process with the code they test,
+  so nothing here stops code that is written to deceive pytest: read `change.diff` of a run that
+  looks too good.
 - `validate` plays every task with agents that are scripts, and compares each grade with the one
   the task expects. It also tries the walls of the sandbox. Run it after every change of a task, a
   grader or a rule, and with every new version of heki: `heki` in `task.toml` names the rules that

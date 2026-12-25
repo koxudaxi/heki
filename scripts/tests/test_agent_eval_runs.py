@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
@@ -24,8 +25,8 @@ from agent_eval.harness import (
     schedule,
 )
 from agent_eval.identity import OtherInputsError
-from agent_eval.prepared import make_template
-from agent_eval.sandbox import Limits, Sandbox, StoppedError
+from agent_eval.prepared import BusyError, alone, make_template
+from agent_eval.sandbox import Limits, Running, Sandbox, StoppedError
 from helpers import ROOT, tree
 
 PYPROJECT = """
@@ -125,7 +126,8 @@ def test_scripted_agents_are_graded(small: tuple[Harness, tasks.Task]) -> None:
     del values["grade"], values["graded_with"]
     (record / "run.json").write_text(json.dumps(values | {"turns": 77}))
     [resumed] = harness.run_all(schedule([task], "AB", players, 1))
-    assert (resumed["turns"], resumed["grade"]["failed"]) == (77, broken)
+    # The events say how many it were, not what somebody read in them before.
+    assert (resumed["turns"], resumed["grade"]["failed"]) == (values["turns"], broken)
     again = {r["run"]: r["grade"] for r in harness.grade_all([task], jobs=4)}
     assert again == {name: record["grade"] for name, record in done.items()}
     text = comparison.report(list(done.values()))
@@ -155,7 +157,9 @@ def submit(small: tuple[Harness, tasks.Task], **files: str) -> dict[str, list[st
     """The grades of a run that left these files, `tests__new_py` standing for `tests/new.py`."""
     harness, task = small
     tree(harness.results / "one/files", **files)
+    (harness.results / "one/events.jsonl").write_text('{"type": "result"}\n')
     record = {"run": "one", "task": task.name, "condition": "A", "removed": []}
+    record |= {"state": records.FINISHED, "status": 0, "out_of_time": False}
     grade: dict[str, list[str]] = harness.grade(task, record)["grade"]
     return grade
 
@@ -461,6 +465,47 @@ def test_a_paid_run_that_broke_off_stays(
     assert len(started_by(tmp_path)) == 3
 
 
+@pytest.mark.parametrize("breaks", ["the copy", "the command", "a stop"])
+def test_a_retry_that_does_not_start_leaves_what_was_there(
+    paying: tuple[Harness, tasks.Task],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    breaks: str,
+) -> None:
+    harness, task = paying
+    runs = schedule([task], "A", [replace(counting(tmp_path, FAILED), hosts=HOSTS)], 1)
+    [record] = harness.run_all(runs)
+    with monkeypatch.context() as patch:
+        if breaks == "the copy":
+            patch.setattr(shutil, "copytree", fail)
+        if breaks == "the command":
+            patch.setattr(subprocess, "Popen", fail)
+        if breaks == "a stop":
+            patch.setattr(Running, "start", stop_after(lambda *_, **__: None))
+        with pytest.raises(UnfinishedError):
+            list(harness.run_all(runs, again=True))
+    assert records.load(harness.results) == [record]
+    assert list(harness.results.glob("earlier/*")) == []
+    assert list(harness.templates.with_name("work").iterdir()) == []
+    assert list(anew(harness).run_all(runs)) == []
+    assert len(started_by(tmp_path)) == 1
+
+
+def test_a_paid_run_is_not_forgotten_between_two_attempts(
+    paying: tuple[Harness, tasks.Task], tmp_path: Path
+) -> None:
+    harness, task = paying
+    runs = schedule([task], "A", [replace(counting(tmp_path, FAILED), hosts=HOSTS)], 1)
+    [record] = harness.run_all(runs)
+    # The harness was killed after it had moved the first one aside.
+    (harness.results / "earlier").mkdir()
+    folder = harness.results / record["run"]
+    folder.rename(harness.results / f"earlier/{record['run']}.1")
+    assert list(harness.run_all(runs)) == []
+    assert records.load(harness.results) == [record]
+    assert len(started_by(tmp_path)) == 1
+
+
 def started_by(folder: Path) -> list[str]:
     return (folder / "started").read_text().split()
 
@@ -493,7 +538,7 @@ def test_a_free_run_that_broke_off_is_played_again(
     assert not (harness.results / "earlier").exists()
 
 
-def fail(*_: object) -> str:
+def fail(*_: object, **__: object) -> str:
     raise OSError("no space left")
 
 
@@ -511,6 +556,45 @@ def stop_after(run: Callable[..., Any]) -> Callable[..., Any]:
         raise StoppedError
 
     return ran
+
+
+def test_the_only_copy_of_a_run_stays_where_it_is(
+    paying: tuple[Harness, tasks.Task],
+    counted: Counted,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (harness, task), (agent, _) = paying, counted
+    copy = shutil.copytree
+
+    def full(source: Path, target: Path, *more: Any, **options: Any) -> Any:
+        copied = copy(source, target, *more, **options)
+        return fail() if Path(target).name == "left" else copied
+
+    monkeypatch.setattr(harness_module.source, "diff", fail)
+    monkeypatch.setattr(shutil, "copytree", full)
+    with pytest.raises(UnfinishedError):
+        list(harness.run_all(schedule([task], "A", [replace(agent, hosts=HOSTS)], 1)))
+    [record] = records.load(harness.results)
+    place = Path(record["left"])
+    assert harness.templates.with_name("work") in place.parents
+    assert (place / "depot/services/a.py").read_text() == CODE
+    assert f"all files of {record['run']} are in {place}" in capsys.readouterr().err
+    assert records.trouble(record).endswith(f"they are in {place}")
+    assert not (harness.results / record["run"] / "left").exists()
+
+
+def test_the_copy_of_a_run_nobody_saw_the_end_of_is_named(
+    paying: tuple[Harness, tasks.Task], tmp_path: Path
+) -> None:
+    harness, task = paying
+    folder = harness.results / "small-A-looks-1"
+    script = f"cp {folder / 'run.json'} {tmp_path / 'seen'}; pwd >{tmp_path / 'place'}; {RESULT}"
+    [record] = harness.run_all(schedule([task], "A", [Agent("looks", ("sh", "-c", script))], 1))
+    seen = json.loads((tmp_path / "seen").read_text())
+    assert seen["left"] == (tmp_path / "place").read_text().strip()
+    assert records.trouble(seen) == f"nobody saw its end, its files may be in {seen['left']}"
+    assert "left" not in record
 
 
 @pytest.mark.parametrize("breaks", ["the diff", "the sandbox", "the diff of a stopped run"])
@@ -534,7 +618,9 @@ def test_files_that_cannot_be_taken_over_are_kept_as_they_are(
     assert "no space left" in capsys.readouterr().err
     [record] = records.load(harness.results)
     assert record["state"] == records.UNREAD
-    assert (harness.results / record["run"] / "left/depot/services/a.py").read_text() == CODE
+    assert record["left"] == str(harness.results / record["run"] / "left")
+    assert (Path(record["left"]) / "depot/services/a.py").read_text() == CODE
+    assert list(harness.templates.with_name("work").iterdir()) == []
     assert list(harness.run_all(runs)) == []
     assert started.read_text().split() == ["x"]
 
@@ -681,9 +767,53 @@ def test_the_report_counts_what_was_paid_for_nothing() -> None:
     broken = measured(run="b", paid=True, cost_usd=0.25, state=records.BROKEN, status=1)
     killed = measured(run="k", paid=True, state=records.STARTED)
     del broken["grade"], killed["grade"]
-    text = comparison.report([paid, broken, killed], [broken])
-    assert "1 runs, 2 left out\n- b: the agent broke off with 1\n- k: nobody saw its end" in text
-    assert "2.00 USD, 0.50 of it for nothing. 1 runs did not tell what they cost." in text
+    text = comparison.accounts([paid, broken, killed], [broken])
+    assert text.splitlines()[2:] == [
+        "one: 1 graded, 2 left out, 2.00 USD, 0.50 of it for runs without a grade. "
+        "1 runs did not tell what they cost.",
+        "- b: the agent broke off with 1",
+        "- k: nobody saw its end",
+    ]
+
+
+@pytest.mark.parametrize("grades", ["none", "of two graders"])
+def test_a_report_always_tells_what_broke_off_and_what_it_cost(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], grades: str
+) -> None:
+    broken = measured(run="b", paid=True, cost_usd=0.25, state=records.BROKEN, status=1)
+    del broken["grade"]
+    there = [broken]
+    if grades != "none":
+        there += [measured(), measured(run="z", graded_with={"harness": "2", "tasks": "1"})]
+    for record in there:
+        (tmp_path / "runs" / str(record["run"])).mkdir(parents=True)
+        records.write(tmp_path / "runs" / str(record["run"]), record)
+    (tmp_path / "runs/earlier/b.1").mkdir(parents=True)
+    records.write(tmp_path / "runs/earlier/b.1", broken)
+    assert main(["report", "--results", str(tmp_path / "runs")]) == 1
+    text, errors = capsys.readouterr()
+    assert "1 left out, 0.50 USD, 0.50 of it for runs without a grade" in text
+    assert "- b: the agent broke off with 1" in text
+    assert ("no graded runs" if grades == "none" else "different graders") in errors
+
+
+def test_a_report_reads_the_folder_while_nobody_writes_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    command = ["report", "--results", str(tmp_path)]
+    with alone(tmp_path):
+        assert main(command) == 1
+    assert "another command works" in capsys.readouterr().err
+    load = records.load
+
+    def held(folder: Path) -> list[records.Record]:
+        with pytest.raises(BusyError), alone(tmp_path):
+            pass
+        return load(folder)
+
+    monkeypatch.setattr(cli.records, "load", held)
+    assert main(command) == 1
+    assert "no runs in" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -744,23 +874,127 @@ def test_code_that_not_even_the_test_configuration_can_import_fails(
     assert grade["feature"] == ["the tests broke off with 4"]
 
 
+def test_what_the_monitor_does_not_know_is_no_fault(small: tuple[Harness, tasks.Task]) -> None:
+    code = """
+from functools import lru_cache
+
+@lru_cache
+def answers():
+    return [42]
+
+def answer() -> int:
+    answers().append(1)
+    return answers.cache_clear() or 42
+"""
+    grade = submit(small, depot__services__a_py=code)
+    assert (grade["passed"], grade["faults"]) == (True, [])
+    [doubt] = grade["not_known"]
+    assert "depot.services.a.answers" in doubt
+    text = comparison.report([measured(run="y", grade=measured()["grade"] | grade)])
+    assert text.endswith(f"What the monitor does not know:\n- y: {doubt}")
+
+
+@pytest.mark.parametrize("method", ["end", "watch_the_process"])
 def test_a_monitor_that_breaks_gives_no_grade(
     small: tuple[Harness, tasks.Task],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    method: str,
 ) -> None:
     harness, task = small
-    text = grading.MONITOR.read_text()
-    broken = text.replace("def end(self) -> None:\n", "def end(self) -> None:\n        1 / 0\n")
-    assert broken != text
-    (tmp_path / "monitor.py").write_text(broken)
-    monkeypatch.setattr(grading, "MONITOR", tmp_path / "monitor.py")
+    monkeypatch.setattr(grading, "MONITOR", broken_monitor(tmp_path, method))
     with pytest.raises(UnfinishedError):
         list(harness.run_all(schedule([task], "A", [agents()["right"]], 1)))
     errors = capsys.readouterr().err
     assert "the monitor broke in the submitted tests" in errors
     assert "ZeroDivisionError" in errors
+
+
+def broken_monitor(folder: Path, method: str) -> Path:
+    """The monitor with a fault of its own in one of its methods."""
+    head = f"def {method}(self) -> None:\n"
+    text = grading.MONITOR.read_text()
+    assert text.count(head) == 1
+    path = folder / "monitor.py"
+    path.write_text(text.replace(head, f"{head}        1 / 0\n"))
+    return path
+
+
+@pytest.mark.parametrize("way", ["run", "grade"])
+def test_a_grade_that_fails_leaves_no_old_one(
+    paying: tuple[Harness, tasks.Task],
+    counted: Counted,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    way: str,
+) -> None:
+    (harness, task), (agent, started) = paying, counted
+    runs = schedule([task], "A", [replace(agent, hosts=HOSTS)], 1)
+    [record] = harness.run_all(runs)
+    assert "grade" in record
+    with (
+        edited(harness, "tasks/small/hidden/test_feature.py") as changed,
+        monkeypatch.context() as patch,
+    ):
+        patch.setattr(grading, "MONITOR", broken_monitor(tmp_path, "end"))
+        with pytest.raises(UnfinishedError):
+            list(changed.run_all(runs) if way == "run" else changed.grade_all([task]))
+    [left] = records.load(harness.results)
+    assert records.trouble(left) == "it has no grade"
+    [again] = anew(harness).run_all(runs)
+    assert again == record
+    assert started.read_text().split() == ["x"]
+
+
+@pytest.mark.parametrize("way", ["run", "grade"])
+def test_every_grade_reads_the_events_again(
+    paying: tuple[Harness, tasks.Task],
+    counted: Counted,
+    monkeypatch: pytest.MonkeyPatch,
+    way: str,
+) -> None:
+    (harness, task), (agent, _) = paying, counted
+    runs = schedule([task], "A", [replace(agent, hosts=HOSTS)], 1)
+    list(harness.run_all(runs))
+    monkeypatch.setattr(harness_module.events, "summarize", lambda _: events.Summary(turns=5))
+    with edited(harness, "tasks/small/hidden/test_feature.py") as changed:
+        [record] = changed.run_all(runs) if way == "run" else changed.grade_all([task])
+    assert (record["state"], record["turns"]) == (records.BROKEN, 5)
+    assert not {"grade", "graded_with", "classification"} & record.keys()
+    assert records.load(harness.results) == [record]
+
+
+@pytest.mark.parametrize("way", ["the agent works", "the first grade", "grade"])
+def test_a_grader_that_changes_meanwhile_gives_no_verdict(
+    paying: tuple[Harness, tasks.Task],
+    counted: Counted,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    way: str,
+) -> None:
+    (harness, task), (agent, _) = paying, counted
+    hidden = task.hidden / "test_feature.py"
+    if way == "the agent works":
+        agent = Agent("edits", ("sh", "-c", f"echo '#' >>{hidden}; {RESULT}"))
+    runs = schedule([task], "A", [replace(agent, hosts=HOSTS)], 1)
+    if way == "grade":
+        list(harness.run_all(runs))
+    if way != "the agent works":
+        grade = grading.Grader.grade
+
+        def edits(*arguments: Any) -> grading.Grade:
+            found = grade(*arguments)
+            hidden.write_text("raise ValueError\n")
+            return found
+
+        monkeypatch.setattr(grading.Grader, "grade", edits)
+    new = anew(harness)
+    with pytest.raises(UnfinishedError):
+        list(new.grade_all([task]) if way == "grade" else new.run_all(runs))
+    assert "the tasks changed while this command works" in capsys.readouterr().err
+    [record] = records.load(harness.results)
+    assert records.trouble(record) == "it has no grade"
 
 
 def test_a_run_only_the_harness_took_for_broken_is_not_lost(

@@ -18,18 +18,18 @@ from collections.abc import Callable, Generator, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
-from itertools import count
+from itertools import count, takewhile
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 from . import events, identity, overlay, records, source
-from .grading import Grader
+from .grading import Grade, Grader
 from .identity import MATERIAL, MEASUREMENT, OtherInputsError
 from .prepared import empty
 from .records import Record
 from .relay import Relay
-from .sandbox import Limits, NotStartedError, Running, Sandbox, StoppedError
+from .sandbox import Limits, Running, Sandbox, StoppedError
 from .tasks import FOLDER, Task
 
 HERE = Path(__file__).parent
@@ -134,6 +134,8 @@ class Harness:
             raise ValueError("a run is asked for twice")
         for run in runs:
             self._allow(run.agent)
+            self._put_back(run.id)
+        self._graders()
         self.results.mkdir(parents=True, exist_ok=True)
         there = records.load(self.results)
         if any(run.agent.hosts for run in runs) or any(map(records.is_paid, there)):
@@ -143,8 +145,8 @@ class Harness:
         return _each(self._run, waiting, jobs, self.sandbox.running)
 
     def grade_all(self, tasks: Iterable[Task], jobs: int = 1) -> Generator[Record]:
-        """Grade the runs of a folder again, for example after a change of a grader. The harness
-        reads their events again too: a run that only it took for a broken one is not lost."""
+        """Grade the runs of a folder again, for example after a change of a grader."""
+        self._graders()
         there = records.load(self.results)
         played = [record.get("played_with", {}) for record in there]
         if differing := identity.differences([*played, self._material()], MATERIAL):
@@ -154,24 +156,12 @@ class Harness:
             )
         chosen = {task.name: task for task in tasks}
         found = [record for record in there if record["task"] in chosen]
-
-        def grade(record: Record) -> Record:
-            self._read_again(record)
-            if records.has_result(record):
-                return self.grade(chosen[record["task"]], record)
-            return record
-
-        return _each(grade, found, jobs, self.sandbox.running)
-
-    def _read_again(self, record: Record) -> None:
-        if records.has_result(record) or record["state"] == records.BROKEN:
-            folder = self.results / record["run"]
-            record |= _said(folder)
-            record["state"] = _state(record)
-            if not records.has_result(record):
-                for name in ("grade", "graded_with", "classification"):
-                    record.pop(name, None)
-            records.write(folder, record)
+        return _each(
+            lambda record: self.grade(chosen[record["task"]], record),
+            found,
+            jobs,
+            self.sandbox.running,
+        )
 
     def _allow(self, agent: Agent) -> None:
         if agent.hosts and not self.may_pay:
@@ -194,7 +184,7 @@ class Harness:
         record = records.read(self.results / run.id)
         if record is None or not records.has_result(record) or not self._is_played(run, record):
             record = self._play(run)
-        return self.grade(run.task, record) if records.has_result(record) else record
+        return self.grade(run.task, record)
 
     def _is_played(self, run: Run, record: Record) -> bool:
         return bool(record.get("played_with") == self._inputs(run.agent))
@@ -259,10 +249,17 @@ class Harness:
         return self._digests[path]
 
     def _play(self, run: Run) -> Record:
-        """Play a run in a fresh copy and keep what it changed."""
+        """Play a run in a fresh copy and keep what it changed. Somebody may have paid for what is
+        in the copy, so it goes away only when that is saved."""
         self._allow(run.agent)
-        folder = self._room(run)
+        inputs = self._inputs(run.agent)
         template = self.templates / run.condition
+        # An agent can find this path. Below the folder of the run it would name the condition.
+        place = self.templates.with_name("work")
+        place.mkdir(exist_ok=True)
+        scratch = Path(tempfile.mkdtemp(dir=place))
+        work = scratch / "depot"
+        folder = self._room(run)
         record = {
             "run": run.id,
             "task": run.task.name,
@@ -270,38 +267,58 @@ class Harness:
             "agent": run.agent.name,
             "repeat": run.repeat,
             "paid": bool(run.agent.hosts),
-            "played_with": self._inputs(run.agent),
+            "played_with": inputs,
             "state": records.STARTED,
+            "left": str(work),
         }
-        # An agent can find this path. Below the folder of the run it would name the condition.
-        place = self.templates.with_name("work")
-        place.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=place, ignore_cleanup_errors=True) as scratch:
-            work = Path(scratch) / "depot"
+        stopped = None
+        try:
             shutil.copytree(template, work, symlinks=True)
             records.write(folder, record)
-            stopped = None
             try:
-                try:
-                    record |= self._start(run, work, folder)
-                except StoppedError as error:
-                    stopped = error
-                record |= _said(folder)
-                record["removed"] = _keep_change(template, work, folder)
-                record["state"] = records.STOPPED if stopped else _state(record)
-            except NotStartedError:
-                # No agent did anything, so there is no run and nothing was paid for.
-                (folder / "run.json").unlink()
-                raise
-            except Exception:
-                # The agent may have done its work, and this copy is all there is of it.
-                shutil.move(work, folder / "left")
-                records.write(folder, record | {"state": records.UNREAD})
-                raise
+                record |= self._start(run, work, folder)
+            except StoppedError as error:
+                if not _has_started(folder):
+                    raise
+                stopped = error
+            record |= _said(folder)
+            record["removed"] = _keep_change(template, work, folder)
+            record["state"] = records.STOPPED if stopped else _state(record)
+            del record["left"]
             records.write(folder, record)
+        except Exception as error:
+            if _has_started(folder):
+                self._keep_copy(record, work, error)
+            else:
+                # No agent did anything, so there was no run, and nothing was paid for.
+                shutil.rmtree(folder)
+                self._put_back(run.id)
+                shutil.rmtree(scratch, ignore_errors=True)
+            raise
+        shutil.rmtree(scratch, ignore_errors=True)
         if stopped:
             raise stopped
         return record
+
+    def _keep_copy(self, record: Record, work: Path, error: Exception) -> None:
+        """Save all files of a run whose changes could not be saved. When that fails too, they stay
+        where they are."""
+        folder = self.results / record["run"]
+        left = folder / "left"
+        try:
+            shutil.copytree(work, left, symlinks=True)
+        except Exception:
+            shutil.rmtree(left, ignore_errors=True)
+            left = work
+        error.add_note(f"all files of {record['run']} are in {left}")
+        records.write(folder, record | {"state": records.UNREAD, "left": str(left)})
+        if left != work:
+            shutil.rmtree(work.parent, ignore_errors=True)
+
+    def _attempts(self, run: str) -> list[Path]:
+        """The paid attempts at a run that were moved aside, the last one at the end."""
+        places = (self.results / "earlier" / f"{run}.{number}" for number in count(1))
+        return list(takewhile(Path.exists, places))
 
     def _room(self, run: Run) -> Path:
         """An empty folder for a run. A paid run that has it gets another one."""
@@ -310,13 +327,47 @@ class Harness:
         if record and records.is_paid(record):
             earlier = self.results / "earlier"
             earlier.mkdir(exist_ok=True)
-            places = (earlier / f"{run.id}.{number}" for number in count(1))
-            folder.rename(next(place for place in places if not place.exists()))
+            folder.rename(earlier / f"{run.id}.{len(self._attempts(run.id)) + 1}")
         return empty(folder)
 
+    def _put_back(self, run: str) -> None:
+        """Make the last paid attempt the current one again when no other followed, because it could
+        not start or somebody killed the harness. Without it the run would look like a new one."""
+        folder = self.results / run
+        attempts = self._attempts(run)
+        if attempts and records.read(folder) is None:
+            shutil.rmtree(folder, ignore_errors=True)
+            attempts[-1].rename(folder)
+
     def grade(self, task: Task, record: Record) -> Record:
-        """Grade what was kept of a run, and write it into the record of the run."""
+        """The one way to a verdict, for a new run and for one that had a verdict before.
+
+        That one goes first, so none is left when this fails. The events are read again, because the
+        harness may have learned to read them: a run that only it took for a broken one is not lost.
+        A run that is no result has no grade."""
+        if not records.has_result(record) and record["state"] != records.BROKEN:
+            return record
         folder = self.results / record["run"]
+        for name in ("grade", "graded_with", "classification"):
+            record.pop(name, None)
+        records.write(folder, record)
+        graded_with = self._graders()
+        record |= _said(folder)
+        record["state"] = _state(record)
+        if records.has_result(record):
+            grade = self._judge(task, record, folder)
+            # This raises when one of them changed meanwhile.
+            self._graders()
+            record |= {
+                "grade": grade.as_dict(),
+                "graded_with": graded_with,
+                "classification": {"control": task.is_control, "heki": list(task.heki)},
+            }
+        records.write(folder, record)
+        return record
+
+    def _judge(self, task: Task, record: Record, folder: Path) -> Grade:
+        """What the graders say of the files a run left."""
         template = self.templates / record["condition"]
         with tempfile.TemporaryDirectory(prefix="final-", dir=folder) as scratch:
             final = Path(scratch) / "depot"
@@ -325,14 +376,7 @@ class Harness:
                 (final / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(left[name], final / name)
             grader = Grader(self.sandbox, self.templates)
-            grade = grader.grade(task, record["condition"], final, empty(folder / "grade"))
-        record |= {
-            "grade": grade.as_dict(),
-            "graded_with": self._graders(),
-            "classification": {"control": task.is_control, "heki": list(task.heki)},
-        }
-        records.write(folder, record)
-        return record
+            return grader.grade(task, record["condition"], final, empty(folder / "grade"))
 
     def _start(self, run: Run, work: Path, folder: Path) -> Record:
         """Start the agent and tell how it ended."""
@@ -364,6 +408,11 @@ class Harness:
             "out_of_memory": outcome.out_of_memory,
             "refused_hosts": refused,
         }
+
+
+def _has_started(folder: Path) -> bool:
+    """Whether the agent of a run did start. The sandbox leaves no events of one that did not."""
+    return (folder / "events.jsonl").exists()
 
 
 def _said(folder: Path) -> Record:

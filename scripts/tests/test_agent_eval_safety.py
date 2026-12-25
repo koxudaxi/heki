@@ -37,7 +37,7 @@ while [ "$1" != -- ]; do shift; done
 shift
 "$@"
 status=$?
-echo "{ \\"exit-code\\": $status }" >&8
+[ -e "$NOTES/full" ] || echo "{ \\"exit-code\\": $status }" >&8
 exit $status
 """
 AGENTS = """
@@ -49,6 +49,9 @@ command = ["sh", "-c", 'echo $$ >>"$NOTES/started"']
 
 [done]
 command = ["echo", '{"type": "result"}']
+
+[talks]
+command = ["sh", "-c", "echo working; echo tired >&2; exit 1"]
 
 [fails]
 command = ["sh", "-c", "exit 7"]
@@ -151,6 +154,7 @@ def test_an_interrupt_has_one_status_in_every_command(
     monkeypatch.setattr(prepared, "_install_tools", interrupted)
     monkeypatch.setattr(cli.records, "load", interrupted)
     before = signal.getsignal(number)
+    (state / "results/runs").mkdir(parents=True)
     assert main(["--state", str(state), command]) == cli.INTERRUPTED
     assert "interrupted" in capsys.readouterr().err
     assert signal.getsignal(number) is before
@@ -202,6 +206,32 @@ def test_a_sandbox_that_cannot_be_made_is_no_run(
         assert "1 runs were not played" in errors
         assert "was paid for" not in errors
     assert records.load(state / "results/runs") == []
+
+
+def test_an_agent_that_said_something_did_start(
+    state: Path, notes: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # On a full disk nobody can note the end of a command.
+    (notes / "full").touch()
+    assert main(run_command(state, "talks", "--condition", "A")) == 1
+    [record] = records.load(state / "results/runs")
+    assert (record["state"], record["status"]) == (records.BROKEN, 1)
+
+
+def test_a_retry_without_a_sandbox_leaves_the_paid_run(
+    state: Path, notes: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    results = state / "results/runs"
+    command = run_command(state, "paid", "--condition", "A", "--allow-model-calls")
+    assert main(command) == 1
+    before = records.load(results)
+    (notes / "broken").touch()
+    assert main([*command, "--again"]) == 1
+    assert "did not start: no user namespace" in capsys.readouterr().err
+    (notes / "broken").unlink()
+    assert main(command) == 1
+    assert records.load(results) == before
+    assert records.load(results / "earlier") == []
 
 
 def test_the_key_is_in_no_argument_and_no_file_is_left(tmp_path: Path, notes: Path) -> None:

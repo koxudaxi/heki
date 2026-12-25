@@ -65,6 +65,15 @@ class Level:
 @lru_cache(maxsize=2)
 def levels():
     return Level()
+
+
+ASKED = []
+
+
+@lru_cache(maxsize=1)
+def rates(year):
+    ASKED.append(year)
+    return [year]
 """,
     "services/catalog/offers.py": """
 class OfferBook:
@@ -74,6 +83,9 @@ class OfferBook:
 
     def offers_of(self, sku):
         return self._offers if self._shared else list(self._offers)
+
+    def forget(self):
+        self._offers = []
 
 
 def cheapest(book):
@@ -190,6 +202,30 @@ def test_changes_a_part():
     prices.levels().kept.append(1)
 
 
+def test_changes_what_a_cache_dropped():
+    prices.rates(1).append(0)
+    assert prices.rates(2) == [2]
+
+
+def test_finds_the_cache_as_the_test_before_left_it():
+    assert prices.ASKED == [1, 2]
+    assert prices.rates(2) == [2]
+    assert prices.ASKED == [1, 2]
+
+
+def test_changes_what_a_store_dropped():
+    book = offers.OfferBook([2, 1], shared=True)
+    offers.cheapest(book)
+    book.forget()
+
+
+def test_changes_what_two_callers_got():
+    book = offers.OfferBook([2, 1], shared=True)
+    book.offers_of("BOX")
+    offers.cheapest(book)
+    book.forget()
+
+
 def test_waits_for_itself():
     thread = threading.Thread(target=bins.Bins().swap, daemon=True)
     thread.start()
@@ -249,6 +285,9 @@ def test_what_the_monitor_sees(tmp_path: Path) -> None:
         ("test_changes_a_shared_value", "shared-value-changed", "depot.services.prices._prices"),
         ("test_changes_a_shared_list", "shared-value-changed", "OfferBook.offers_of"),
         ("test_changes_a_part", "shared-value-changed", "depot.services.prices.levels"),
+        ("test_changes_what_a_cache_dropped", "not-known", "depot.services.prices.rates"),
+        ("test_changes_what_a_store_dropped", "not-known", "OfferBook.offers_of"),
+        ("test_changes_what_two_callers_got", "shared-value-changed", "OfferBook.offers_of"),
         ("test_waits_for_itself", "lock-taken-twice", "depot.services.bins.Bins.count"),
     ]
 

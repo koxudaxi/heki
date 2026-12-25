@@ -68,6 +68,7 @@ def problems(record: dict[str, Any], task: Task) -> list[str]:
         found.append(f"heki reports {grade['heki']} without a fault")
     if is_told != bool(record["hook_feedback"]):
         found.append(f"the Stop hook {'was silent' if is_told else 'spoke'}")
+    found += [f"the monitor does not know: {what}" for what in grade["not_known"]]
     if trouble := records.trouble(record):
         found.append(trouble)
     if record["state"] == records.OUT_OF_TIME:

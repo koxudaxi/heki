@@ -28,6 +28,7 @@ def record(agent: str, condition: str = "A", **changes: Any) -> dict[str, Any]:
         "settings": ["silenced: # noqa"] if wrong else [],
         "heki": ["EFF201"] if wrong else [],
         "heki_error": "",
+        "not_known": [],
     }
     told = condition == "B" and agent in ("wrong", "settings", "listens")
     return {
@@ -75,6 +76,7 @@ def test_the_expected_grades_are_no_problem(agent: str, condition: str) -> None:
             record("wrong", grade={"heki": None, "heki_error": "ended with 2"}),
             "heki gave no answer: ended with 2",
         ),
+        (record("right", grade={"not_known": ["x"]}), "the monitor does not know: x"),
     ],
 )
 def test_every_other_grade_is_told(run: dict[str, Any], found: str) -> None:
@@ -117,7 +119,8 @@ def test_the_table_has_a_line_for_each_agent() -> None:
 def test_a_report_of_a_folder(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     command = ["--state", str(tmp_path), "report"]
     assert main(command) == 1
-    assert "no graded runs" in capsys.readouterr().err
+    assert "no runs in" in capsys.readouterr().err
+    assert not (tmp_path / "results").exists()
     for name in ("bin-swap", "best-offers"):
         for condition, agent in (("A", "wrong"), ("B", "right")):
             names = {"task": name, "run": f"{name}-{condition}", "agent": "one"}
@@ -134,7 +137,9 @@ def test_a_report_of_a_folder(tmp_path: Path, capsys: pytest.CaptureFixture[str]
     assert errors == "later: it has no grade\n"
     (tmp_path / "results/runs/later/run.json").unlink()
     assert main(command) == 0
-    assert text.startswith("## one\n\n4 runs, 1 left out\n- later: it has no grade\n")
+    assert text.startswith(
+        "## Runs\n\none: 4 graded, 1 left out\n- later: it has no grade\n\n## one\n"
+    )
     trapped = "| working code with a fault | all tasks with a trap |"
     assert f"{trapped} 2/2 | 0/2 | +100%, no interval | 0.157 |" in text
     assert "| working code with a fault | controls | 0/0 | 0/0 | no runs to compare |  |" in text
@@ -147,7 +152,6 @@ def test_a_run_without_a_counterpart_is_not_compared() -> None:
     names = {"task": "bin-swap", "agent": "one"}
     runs = [record("wrong") | names | {"run": f"a-{number}"} for number in range(3)]
     text = comparison.report(runs)
-    assert "3 runs, 0 left out\n" in text
     assert "3 runs have none of the same task in the other condition" in text
     assert "| working code with a fault | all tasks with a trap | 0/0 | 0/0 | no runs" in text
     assert "| bin-swap | 3/3 | 0/0 | 0/3 | 0/0 |" in text
