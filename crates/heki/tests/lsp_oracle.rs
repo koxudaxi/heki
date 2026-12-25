@@ -26286,6 +26286,57 @@ fn lsp_diagnostics_equal_a_full_check_through_writes_a_helper_of_another_file_ha
     run_steps(s, &steps);
 }
 
+// ------------------------------------------------------------- tests calling production code
+
+// A write owner that allows the tests, and two functions that write outside the owners. The call
+// of a test says nothing about them, of a production module it does: the reports of `pkg.orders`
+// follow whether the module of its callers is test code, which the pytest settings change too.
+const TESTED_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\nheuristic = true\n\n[[tool.heki.write-owners]]\nname = \"status\"\ntargets = [\"pkg.orders.Order.status\"]\nallowed-writers = [\"<tests>\"]\n";
+const TESTED_ORDERS: &str = "class Order:\n    def __init__(self) -> None:\n        self.status = \"open\"\n\n\ndef reopen(order: Order) -> None:\n    order.status = \"open\"\n\n\ndef _archive(order: Order) -> None:\n    order.status = \"old\"\n";
+const TESTED_CALLS: &str = "from pkg.orders import Order, _archive, reopen\n\n\ndef check(order: Order) -> None:\n    reopen(order)\n    _archive(order)\n";
+
+#[test]
+fn lsp_diagnostics_equal_a_full_check_as_test_code_calls_production_code() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/orders.py", TESTED_ORDERS.to_owned()),
+    ];
+    let s = Session::start_with("lsp_oracle_tested_code", TESTED_CONFIG, files, false);
+    let both: Reported = &[(7, "MUT201"), (11, "MUT201")];
+    let steps = [
+        Step::new("initial index", Vec::new()).reported("pkg/orders.py", both),
+        Step::new(
+            "a new test calls both functions",
+            vec![Action::Create(
+                "tests/test_orders.py",
+                TESTED_CALLS.to_owned(),
+            )],
+        )
+        .reported("pkg/orders.py", both),
+        Step::new(
+            "a production module calls them too",
+            vec![Action::Create(
+                "pkg/check_orders.py",
+                TESTED_CALLS.to_owned(),
+            )],
+        )
+        .reported("pkg/orders.py", &[(7, "MUT201")])
+        .present(&[("pkg/check_orders.py", "MUT201")]),
+        Step::new(
+            "the pytest settings make that module test code",
+            vec![Action::Write(
+                "pytest.ini",
+                "[pytest]\npython_files = check_*.py\n".to_owned(),
+            )],
+        )
+        .reported("pkg/orders.py", both)
+        .absent(&[("pkg/check_orders.py", "MUT201")]),
+        Step::new("it is deleted", vec![Action::Delete("pkg/check_orders.py")])
+            .reported("pkg/orders.py", both),
+    ];
+    run_steps(s, &steps);
+}
+
 // ------------------------------------------------ builders of a library base class (session)
 
 // A class call target, met by `model_construct` / `model_validate` calls on a model of another

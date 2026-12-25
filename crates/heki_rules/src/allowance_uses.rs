@@ -7,9 +7,10 @@
 
 use crate::CheckContext;
 use crate::contract_view::sites::SiteNotes;
+use crate::mut_rules::{Matchers, Overrides, places};
 use crate::selection::RuleSelection;
 use crate::unchecked::{checks_nothing, passes_over};
-use heki_effect::FuncKey;
+use heki_effect::{Asker, FuncKey};
 use heki_env::{
     AttributeEntry, EntryPlace, FunctionEntry, HekiConfig, ImportExclusion, UnmatchedEntries,
     UnusedAllowances,
@@ -656,6 +657,44 @@ impl AllowanceUses {
             allowed: marks(keys.keys[0]),
             protocols: marks(keys.keys[1]),
             accesses: marks(ACCESSES),
+        }
+    }
+
+    /// Mark the entries naming test code in each list that has `<tests>`: such a contract looks at
+    /// no call of a test (`mut_rules::call_views`), so whether an entry allowed one is not judged.
+    pub(crate) fn mark_the_tests(cx: &CheckContext<'_>) {
+        let Some(uses) = cx.allowance_uses else {
+            return;
+        };
+        let mut lists = Vec::new();
+        for c in contracts(cx.config)
+            .iter()
+            .filter(|c| c.kind.rule != "EFF201")
+        {
+            if let Some(&Allowing::Code(entries, _)) = c.lists.first()
+                && entries.iter().any(FunctionEntry::names_the_tests)
+            {
+                lists.push((entries, uses.key(c.kind.kind, c.index, c.kind.keys[0])));
+            }
+        }
+        // Many contracts repeat an entry: each text is matched once.
+        let texts: BTreeMap<&str, &FunctionEntry> = (lists.iter())
+            .flat_map(|(entries, _)| entries.iter().map(|e| (e.text(), e)))
+            .collect();
+        let entries: Vec<FunctionEntry> = texts.into_values().cloned().collect();
+        // An entry that does not parse fails the run where its contract is parsed.
+        let matchers = places(&entries, "allowed-writers", Overrides::Project(cx));
+        let matchers = Matchers::new(matchers.unwrap_or_default());
+        let of_tests = |key: &&FuncKey| cx.decls.asker_of(key) == Asker::Tests;
+        let tests = cx.code_keys().into_iter().filter(of_tests);
+        let naming: BTreeSet<usize> = tests.flat_map(|key| matchers.naming(key)).collect();
+        let naming: FxHashSet<&str> = naming.into_iter().map(|at| entries[at].text()).collect();
+        for (entries, marks) in lists {
+            for (position, entry) in entries.iter().enumerate() {
+                if entry.names_the_tests() || naming.contains(entry.text()) {
+                    marks.set(position);
+                }
+            }
         }
     }
 

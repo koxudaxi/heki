@@ -1,7 +1,8 @@
 //! Write-ownership contracts (`MUT201`, `MUT205`) over own and propagated write sites.
 
 use super::allowed_examples::{AllowedExamples, ExampleTable, placed_functions};
-use super::guarded_by::{HeldLocks, LockSpec, guards_writes};
+use super::call_views::CallViews;
+use super::guarded_by::{LockSpec, guards_writes};
 use super::{
     AccessGroups, Accessed, AccessorWrites, Allowance, AllowanceKeys, AllowanceUses,
     ContractTarget, DelegatedReport, Delegations, Entering, FunctionMatcher, FunctionMatchers,
@@ -23,7 +24,6 @@ use heki_effect::{
 use heki_ir::small::SmallSet;
 use heki_ir::walk::ReadLog;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -122,11 +122,10 @@ fn written_member_view(
 /// namespace names), judged where they are made and at outermost non-private callers.
 fn named_writes<'c>(
     cx: &CheckContext<'c>,
-    (sites, delegations): (&SitesByCaller<'_>, &Delegations),
+    views: &CallViews<'c>,
     (rules, inside): (&[OwnerRule], &mut [Vec<InsideAllowed<'c>>]),
     key: &'c FuncKey,
     reports: &mut MergedReports<'c, usize>,
-    held_locks: &std::cell::OnceCell<HeldLocks<'c>>,
 ) {
     let mut groups = AccessGroups::new();
     for (_, a) in cx.external_accesses(key).filter(|(_, a)| a.kind.writes()) {
@@ -139,12 +138,13 @@ fn named_writes<'c>(
                 let owner = cx.index.owner_at(key, a.span);
                 let walk = || {
                     let family = (&rule.allowance, &t.classes);
-                    delegated_reports(cx, (sites, delegations), family, (owner, 0, 0), inside)
+                    let calls = views.calls(cx, rule.allowance.made);
+                    delegated_reports(cx, calls, family, (owner, 0, 0), inside)
                 };
                 let lock = rule.allowance.guarded_by();
                 let add = |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
                     if lock.is_some_and(|lock| {
-                        let locks = held_locks.get_or_init(|| HeldLocks::new(cx));
+                        let locks = views.locks(cx, rule.allowance.made);
                         locks.holds_named(cx, lock, (key, a.span), (&r.func, &r.chain))
                     }) {
                         return;
@@ -254,9 +254,10 @@ fn judges_write_owners(cx: &CheckContext<'_>, code: &str) -> bool {
     cx.selection.is_enabled(code) && !cx.config.write_owners.is_empty()
 }
 
-/// Parse the `write-owners` contracts before the rules run when `MUT201` or `MUT205` will take
-/// them (`crate::ProjectShared`).
+/// Mark the entries naming the tests, and parse the `write-owners` contracts when `MUT201` or
+/// `MUT205` will take them, before the rules run (`crate::ProjectShared`).
 pub(crate) fn prepare_owner_rules(cx: &CheckContext<'_>) {
+    AllowanceUses::mark_the_tests(cx);
     if judges_write_owners(cx, "MUT201") || judges_write_owners(cx, "MUT205") {
         let _ = owner_rules(cx);
     }
@@ -492,12 +493,10 @@ struct UnguardedKey<'c> {
 
 struct JudgeState<'c> {
     keys_by_fqn: &'c FxHashMap<String, FuncKey>,
-    sites: Option<Cow<'c, SitesByCaller<'c>>>,
+    views: CallViews<'c>,
     inside: Vec<Vec<InsideAllowed<'c>>>,
     inside_shared: Vec<Vec<InsideAllowed<'c>>>,
     no_family: FxHashSet<String>,
-    held_locks: std::cell::OnceCell<HeldLocks<'c>>,
-    delegations: Delegations,
     reports: MergedReports<'c, usize>,
     /// Cached `SiteGroup` per `(Arc::as_ptr(origins), access, member)` so 650 callers sharing
     /// one `Arc<Vec<OriginSite>>` reuse one group in O(1).
@@ -668,23 +667,22 @@ impl<'c> JudgeState<'c> {
                 {
                     continue;
                 }
-                let sites: &SitesByCaller<'_> =
-                    self.sites.get_or_insert_with(|| cx.sites_by_caller());
+                let made = rule.allowance.made;
+                let (sites, delegations) = self.views.calls(cx, made);
                 let keeps = |k: &FuncKey| {
-                    rule.allowance.escapes(k)
-                        || keeps_accesses(cx.index, sites, k, &self.delegations)
+                    rule.allowance.escapes(k) || keeps_accesses(cx.index, sites, k, delegations)
                 };
                 let writer = writer_of_chain(self.keys_by_fqn, key, view.via_chain);
                 let held = match source {
                     SiteSource::Own { site, .. } => rule.allowance.allows_holding(
                         cx,
-                        || self.held_locks.get_or_init(|| HeldLocks::new(cx)),
+                        || self.views.locks(cx, made),
                         (key, writer),
                         site,
                     ),
                     SiteSource::Delegated { site, .. } => rule.allowance.allows_holding_propagated(
                         cx,
-                        || self.held_locks.get_or_init(|| HeldLocks::new(cx)),
+                        || self.views.locks(cx, made),
                         (key, writer),
                         site,
                     ),
@@ -828,12 +826,10 @@ pub(crate) fn mut201(
     let has_guarded = rules.iter().any(|r| r.allowance.guarded_by().is_some());
     let mut state = JudgeState {
         keys_by_fqn,
-        sites: None,
+        views: CallViews::default(),
         inside_shared: inside.clone(),
         inside,
         no_family: FxHashSet::default(),
-        held_locks: std::cell::OnceCell::new(),
-        delegations: Delegations::default(),
         reports: MergedReports::default(),
         origin_groups: FxHashMap::default(),
         seen_unguarded: FxHashSet::default(),
@@ -909,15 +905,12 @@ pub(crate) fn mut201(
                 }
             }
             if cx.external_accesses(key).any(|(_, a)| a.kind.writes()) {
-                let sites: &SitesByCaller<'_> =
-                    state.sites.get_or_insert_with(|| cx.sites_by_caller());
                 named_writes(
                     cx,
-                    (sites, &state.delegations),
+                    &state.views,
                     (rules, &mut state.inside),
                     key,
                     &mut state.reports,
-                    &state.held_locks,
                 );
             }
         }
