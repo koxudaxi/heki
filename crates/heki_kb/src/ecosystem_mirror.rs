@@ -1077,6 +1077,29 @@ fn category_rows() -> Vec<(Vec<String>, EcosystemEntry)> {
 /// How a pydantic model stores and deletes its attributes, and what a field left out at
 /// construction holds.
 pub(super) fn pydantic_models() -> Vec<(Vec<String>, EcosystemEntry)> {
+    let through = |methods| FieldValues {
+        through: s(methods).into(),
+        ..FieldValues::default()
+    };
+    let either = through(&["parse_obj", "model_validate"]);
+    let old = through(&["parse_obj"]);
+    let parses = |method: &str, fields: FieldValues| {
+        let entry = EcosystemEntry {
+            builds_receiver: Some(Box::new(fields)),
+            ..returning(SELF_RETURN_TYPE, entry(&[]))
+        };
+        (s(&[method]), entry)
+    };
+    let of_obj = FieldValues {
+        arg: Some(0),
+        param: Some("obj".into()),
+        ..FieldValues::default()
+    };
+    let of_dict = FieldValues {
+        only_from_dict: true,
+        through: s(&["model_validate"]).into(),
+        ..of_obj.clone()
+    };
     vec![
         (
             with_prefix_all(&["pydantic.BaseModel"], &["__setattr__", "__delattr__"]),
@@ -1105,32 +1128,32 @@ pub(super) fn pydantic_models() -> Vec<(Vec<String>, EcosystemEntry)> {
             s(&["pydantic.BaseModel.model_copy"]),
             EcosystemEntry {
                 copy_sanitizer: Some(CopyDepth::Shallow),
-                builds_receiver: Some(FieldValues {
+                builds_receiver: Some(Box::new(FieldValues {
                     param: Some("update".into()),
                     ..FieldValues::default()
-                }),
+                })),
                 ..entry(&[])
             },
         ),
         (
             s(&["pydantic.BaseModel.model_construct"]),
             EcosystemEntry {
-                builds_receiver: Some(FieldValues {
+                builds_receiver: Some(Box::new(FieldValues {
                     keywords: true,
                     ..FieldValues::default()
-                }),
+                })),
                 ..returning(SELF_RETURN_TYPE, entry(&[]))
             },
         ),
         (
             s(&["pydantic.BaseModel.model_validate"]),
             EcosystemEntry {
-                builds_receiver: Some(FieldValues {
+                builds_receiver: Some(Box::new(FieldValues {
                     arg: Some(0),
                     param: Some("obj".into()),
                     only_from_dict: true,
                     ..FieldValues::default()
-                }),
+                })),
                 ..returning(SELF_RETURN_TYPE, entry(&[]))
             },
         ),
@@ -1140,21 +1163,16 @@ pub(super) fn pydantic_models() -> Vec<(Vec<String>, EcosystemEntry)> {
                 "pydantic.BaseModel.model_validate_strings",
             ]),
             EcosystemEntry {
-                builds_receiver: Some(FieldValues::default()),
+                builds_receiver: Some(Box::default()),
                 ..returning(SELF_RETURN_TYPE, entry(&[]))
             },
         ),
-        (
-            s(&[
-                "pydantic.BaseModel.parse_obj",
-                "pydantic.BaseModel.parse_raw",
-                "pydantic.BaseModel.parse_file",
-                "pydantic.v1.BaseModel.parse_obj",
-                "pydantic.v1.BaseModel.parse_raw",
-                "pydantic.v1.BaseModel.parse_file",
-            ]),
-            returning(SELF_RETURN_TYPE, entry(&[])),
-        ),
+        parses("pydantic.BaseModel.parse_obj", of_dict),
+        parses("pydantic.BaseModel.parse_raw", either.clone()),
+        parses("pydantic.BaseModel.parse_file", either),
+        parses("pydantic.v1.BaseModel.parse_obj", of_obj),
+        parses("pydantic.v1.BaseModel.parse_raw", old.clone()),
+        parses("pydantic.v1.BaseModel.parse_file", old),
     ]
 }
 

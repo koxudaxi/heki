@@ -434,3 +434,139 @@ fn a_pydantic_builder_from_a_text_constructs_its_receivers_class() {
     };
     assert_eq!(reports(&p), vec![of(5, "of_json"), of(9, "of_strings")]);
 }
+
+/// The methods of pydantic 1, which pydantic 2 keeps, build an instance too: `parse_obj` from a
+/// dict, or of version 1 from any object, `parse_raw` and `parse_file` from a text.
+#[test]
+fn a_method_of_pydantic_1_constructs_its_receivers_class() {
+    let models = "from pydantic import BaseModel\nfrom pydantic.v1 import BaseModel as OldModel\n\n\nclass User(BaseModel):\n    email: str = \"\"\n\n\nclass Old(OldModel):\n    email: str = \"\"\n";
+    let uses = r#"from pkg.models import Old, User
+
+
+def of_a_dict(value):
+    return User.parse_obj({"email": value})  # built
+
+
+def of_a_text(text):
+    return User.parse_raw(text)  # built
+
+
+def of_a_file(path):
+    return User.parse_file(path)  # built
+
+
+def of_anything(value):
+    return User.parse_obj(value)
+
+
+def old_of_a_dict(value):
+    return Old.parse_obj({"email": value})  # built
+
+
+def old_of_anything(value):
+    return Old.parse_obj(value)  # built
+
+
+def old_of_a_text(text):
+    return Old.parse_raw(text)  # built
+
+
+def old_of_a_file(path):
+    return Old.parse_file(path)  # built
+"#;
+    check_built("library_constructions_pydantic_old", models, uses);
+}
+
+/// `parse_obj` and `parse_raw` call `cls.model_validate`, and `parse_file` and the `parse_raw` of
+/// pydantic 1 call `cls.parse_obj`: a class that defines that method, or takes it from a base of
+/// the project, may return an object it kept.
+#[test]
+fn a_class_with_a_method_of_its_own_below_a_builder_decides_what_it_returns() {
+    let models = r#"from pydantic import BaseModel
+from pydantic.v1 import BaseModel as OldModel
+
+KEPT = {}
+
+
+class ByValidate:
+    @classmethod
+    def model_validate(cls, obj):
+        return KEPT[cls]
+
+
+class ByParse:
+    @classmethod
+    def parse_obj(cls, obj):
+        return KEPT[cls]
+
+
+class User(ByValidate, BaseModel):
+    email: str = ""
+
+
+class Parsed(BaseModel):
+    email: str = ""
+
+    @classmethod
+    def parse_obj(cls, obj):
+        return KEPT[cls]
+
+
+class Old(ByParse, OldModel):
+    email: str = ""
+
+
+class OldUser(ByValidate, OldModel):
+    email: str = ""
+"#;
+    let uses = r#"from pkg.models import Old, OldUser, Parsed, User
+
+
+def of_a_dict(value):
+    return User.parse_obj({"email": value})
+
+
+def of_a_text(text):
+    return User.parse_raw(text), Parsed.parse_raw(text), Old.parse_raw(text)
+
+
+def of_a_file(path):
+    return User.parse_file(path), Parsed.parse_file(path), Old.parse_file(path)
+
+
+def of_json(text):
+    return User.model_validate_json(text)  # built
+
+
+def old_of_a_dict(value):
+    return OldUser.parse_obj({"email": value})  # built
+
+
+def old_of_a_text(text):
+    return OldUser.parse_raw(text)  # built
+"#;
+    check_built("library_constructions_pydantic_own", models, uses);
+}
+
+/// The call contract on every class of `models` reports the lines of `uses` marked `# built` alone.
+fn check_built(name: &str, models: &str, uses: &str) {
+    let targets: Vec<String> = (models.lines())
+        .filter_map(|line| line.strip_prefix("class ")?.split(['(', ':']).next())
+        .map(|class| format!("\"pkg.models.{class}\""))
+        .collect();
+    let contract = format!(
+        "[lint]\nselect = [\"MUT204\"]\n\n[[call-owners]]\nname = \"models\"\ntargets = [{}]\nallowed-callers = [\"pkg.models\"]\n",
+        targets.join(", ")
+    );
+    let p = Project::new(name);
+    p.write("pkg/__init__.py", "")
+        .write("pkg/models.py", models)
+        .write("pkg/use.py", uses)
+        .write("heki.toml", &contract);
+    let at: Vec<u64> = (reports(&p).iter()).map(|(_, line, ..)| *line).collect();
+    let built: Vec<u64> = (uses.lines().zip(1..))
+        .filter(|(line, _)| line.ends_with("# built"))
+        .map(|(_, at)| at)
+        .collect();
+    assert_eq!(at, built, "{name}");
+}

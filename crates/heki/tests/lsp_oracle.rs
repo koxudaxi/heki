@@ -26184,7 +26184,7 @@ fn lsp_diagnostics_equal_a_full_check_through_writes_a_helper_of_another_file_ha
 // A class call target, met by `model_construct` / `model_validate` calls on a model of another
 // module: whether the call builds the class comes from the class's bases there (the catalog's
 // `builds_receiver` of `pydantic.BaseModel`'s methods) and from a method a project base may
-// define over them.
+// define over them, or over the one they call (`parse_raw`, by `model_validate`).
 const BUILDERS_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"maps\"\ntargets = [\"pkg.models.DataType\"]\n";
 const BUILDERS_MODEL: &str =
     "from pydantic import BaseModel\n\n\nclass DataType(BaseModel):\n    is_dict: bool = False\n";
@@ -26195,6 +26195,8 @@ const BUILDERS_OWN: &str = "from pydantic import BaseModel\n\n\nclass Base(BaseM
 const BUILDERS_ON_BASE: &str =
     "from pkg.base import Base\n\n\nclass DataType(Base):\n    is_dict: bool = False\n";
 const BUILDERS_USE: &str = "from pkg.models import DataType\n\n\ndef construct():\n    return DataType.model_construct(is_dict=True)\n\n\ndef validate():\n    return DataType.model_validate({\"is_dict\": True})\n";
+const PARSES_USE: &str =
+    "from pkg.models import DataType\n\n\ndef parse(text):\n    return DataType.parse_raw(text)\n";
 
 #[test]
 fn lsp_diagnostics_equal_a_full_check_through_builders_of_a_library_base() {
@@ -26203,9 +26205,10 @@ fn lsp_diagnostics_equal_a_full_check_through_builders_of_a_library_base() {
         ("pkg/models.py", BUILDERS_MODEL.to_owned()),
         ("pkg/base.py", BUILDERS_BASE.to_owned()),
         ("pkg/use.py", BUILDERS_USE.to_owned()),
+        ("pkg/parse.py", PARSES_USE.to_owned()),
     ];
     let mut s = Session::start_with("lsp_oracle_builders", BUILDERS_CONFIG, files, false);
-    let reported: &[(&str, &str)] = &[("pkg/use.py", "MUT204")];
+    let reported: &[(&str, &str)] = &[("pkg/use.py", "MUT204"), ("pkg/parse.py", "MUT204")];
     let steps = [
         Step::new("initial index", Vec::new()).present(reported),
         Step::new(

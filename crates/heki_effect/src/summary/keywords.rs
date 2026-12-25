@@ -177,14 +177,15 @@ impl<'a> Extractor<'a> {
     /// copies ([`Self::copied_class`]), or the class a replace calls ([`Self::replaced_class`]).
     /// A call building one only from a dict builds none from a value not established to be one.
     pub(super) fn built_receiver(&self, symbol: &str, call: &Call<'_>) -> Option<String> {
-        let entry = self.cx.catalog(symbol)?;
-        let Some(fields) = entry.builds_receiver.as_ref() else {
+        if self.cx.catalog(symbol)?.builds_receiver.is_none() {
             if let Some(how) = resolver::replace_protocol(symbol) {
                 return self.replaced_class(how, call);
             }
             return self.copied_class(symbol, call);
-        };
-        let class = match self.val(call.recv_var?)?.closed() {
+        }
+        let recv = call.recv_var?;
+        let fields = self.builder(symbol, recv)?;
+        let class = match self.val(recv)?.closed() {
             Val::Ref(class) | Val::Class(class) | Val::Inst(class, _) => class,
             Val::Super(_) | Val::Union(_) | Val::OneOf(_) | Val::Open(_) => return None,
         };
@@ -200,6 +201,15 @@ impl<'a> Extractor<'a> {
             }
         }
         Some(class.clone())
+    }
+
+    /// Where the library method `symbol` of the class or instance `recv` holds takes the values
+    /// of the instance it builds from, unless the class defines itself a method it builds the
+    /// instance by ([`FieldValues::through`]).
+    fn builder(&self, symbol: &str, recv: VarId) -> Option<&FieldValues> {
+        let fields = self.cx.catalog(symbol)?.builds_receiver.as_deref()?;
+        let library = |m: &String| matches!(self.method_callee(recv, m), Callee::External(_));
+        fields.through.iter().all(library).then_some(fields)
     }
 
     /// The project class of the object a call of the copy protocol `symbol`
@@ -665,7 +675,8 @@ impl<'a> Extractor<'a> {
 
     /// The argument a call reads as a mapping without keeping it: the one of `dict(m)`, and the
     /// field values of a library API building its receiver's class from a mapping
-    /// (`model_validate(m)`, `model_copy(update=m)`).
+    /// (`model_validate(m)`, `model_copy(update=m)`), unless a validator of the class may get the
+    /// mapping itself and change it.
     fn read_mapping(&self, kind: &InstKind) -> Option<VarId> {
         if let Some((args, _)) = self.dict_call(kind) {
             return args.first().copied();
@@ -684,7 +695,10 @@ impl<'a> Extractor<'a> {
         let Callee::External(symbol) = self.method_callee(*recv, method) else {
             return None;
         };
-        let fields = self.cx.catalog(&symbol)?.builds_receiver.as_ref()?;
+        let fields = self.builder(&symbol, *recv)?;
+        if fields.only_from_dict && !self.runs_no_validator(*recv) {
+            return None;
+        }
         let at = (fields.arg, fields.param.as_deref());
         (!fields.keywords)
             .then(|| resolver::passed_var(args, kwargs, *star_from, at))

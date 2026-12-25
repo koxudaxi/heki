@@ -248,6 +248,7 @@ async def validated(text, value):
     OfField.model_validate(**value)  # heuristic EFF101
     OfField.parse_obj({"email": text})  # heuristic EFF101
     OfField.parse_raw(text)  # heuristic EFF101
+    OfField.parse_file(text)  # heuristic EFF101
 
 
 async def of_a_class_the_code_does_not_name(kind: type[OfOldField], value):
@@ -737,7 +738,11 @@ def load_made(value):
 
 
 def read(text):
-    return Model.model_validate_json(text), Model.parse_raw(text)
+    return Model.model_validate_json(text), Model.parse_raw(text), Model.parse_file(text)
+
+
+def load_typed(data: dict):
+    return Model.model_validate(data)
 
 
 def again(model):
@@ -781,6 +786,69 @@ def reused_later(value):
         .map(|(_, at)| at)
         .collect();
     assert_eq!(at, written, "{stdout}{stderr}");
+}
+
+/// A `before` validator gets the dict itself and may change it: what the function passes from it
+/// afterwards is not known. A method that changes no input leaves it as written.
+#[test]
+fn a_validator_may_change_the_dict_a_model_is_built_from() {
+    const MODELS: &str = r#"from pydantic import BaseModel, model_validator
+from pydantic.v1 import BaseModel as OldModel, root_validator
+
+
+class Changing(BaseModel):
+    wait: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def fill(cls, data):
+        data["wait"] = True
+        return data
+
+
+class Plain(BaseModel):
+    wait: bool = False
+
+
+class Old(OldModel):
+    wait: bool = False
+
+    @root_validator(pre=True)
+    def fill(cls, values):
+        values["wait"] = True
+        return values
+"#;
+    const VIEWS: &str = r#"import requests
+
+from app.models import Changing, Old, Plain
+
+
+def fetch(wait):
+    if wait:
+        requests.get("https://example.com", timeout=5)
+
+
+async def validated():
+    options = {"wait": False}
+    Changing.model_validate(options)
+    fetch(**options)  # heuristic EFF101
+
+
+async def parsed():
+    options = {"wait": False}
+    Changing.parse_obj(options)
+    fetch(**options)  # heuristic EFF101
+
+
+async def left_alone():
+    options = {"wait": False}
+    Plain.model_validate(options)
+    Plain.parse_obj(options)
+    Old.parse_obj(options)
+    fetch(**options)
+"#;
+    let files = [("app/models.py", MODELS), ("app/views.py", VIEWS)];
+    check("validators_change_the_input", "EFF101", &files);
 }
 
 const FOLLOWED: &str = "  # heuristic EFF101";

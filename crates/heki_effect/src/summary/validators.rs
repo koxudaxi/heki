@@ -7,7 +7,17 @@ use super::{Call, Callee, Extractor, HeldKeywords, Passed, Targets};
 use crate::resolver::{FirstParam, MODEL_BASES, Val, Validator};
 use crate::{ArgOrigin, BoundCallee, CallSite, CallTarget, NewArg, NewCond, NewKind, Runner};
 use heki_ast::Span;
-use heki_ir::{InstKind, VarId};
+use heki_ir::VarId;
+
+/// The class methods of a model that validate an input.
+const VALIDATING: &[&str] = &[
+    "model_validate",
+    "model_validate_json",
+    "model_validate_strings",
+    "parse_obj",
+    "parse_raw",
+    "parse_file",
+];
 
 /// The calls the construction of an instance makes, and the validators it runs.
 pub(super) type Construction<'c> = (Vec<(Callee, Call<'c>)>, Vec<(CallTarget, Targets)>);
@@ -121,7 +131,7 @@ impl Extractor<'_> {
         callee: &Callee,
         call: &Call<'_>,
     ) -> Vec<(CallTarget, Targets)> {
-        let Some((class, new)) = self.validated(callee, call) else {
+        let Some(class) = self.validated(callee, call) else {
             return Vec::new();
         };
         let runs = (self.cx).validators_run(&class, call.constructs.is_some());
@@ -129,7 +139,9 @@ impl Extractor<'_> {
         if runs.is_empty() {
             return Vec::new();
         }
-        let new = new
+        // Pydantic hands an instance it is passed on.
+        let builds = |s: &String| self.built_receiver(s, call).is_some();
+        let new = (call.constructs.is_some() || matches!(callee, Callee::External(s) if builds(s)))
             && !runs.iter().any(|(_, v)| v.wraps)
             && !project.may_reuse_instances(&class, asker);
         // Of what pydantic hands a validator, heki follows the new instance alone.
@@ -170,44 +182,32 @@ impl Extractor<'_> {
         }
     }
 
-    /// The project class the call validates an input for, and whether that input is no instance
-    /// of the class, which pydantic would hand on.
-    fn validated(&self, callee: &Callee, call: &Call<'_>) -> Option<(String, bool)> {
+    /// The project class the call validates an input for.
+    fn validated(&self, callee: &Callee, call: &Call<'_>) -> Option<String> {
         let symbol = match callee {
             Callee::External(symbol) => symbol.as_str(),
             _ => "",
         };
         if let Some(class) = &call.constructs {
             // `object.__new__(User)` validates nothing.
-            return (!symbol.ends_with(".__new__")).then(|| (class.clone(), true));
+            return (!symbol.ends_with(".__new__")).then(|| class.clone());
         }
         let method =
             (MODEL_BASES.iter()).find_map(|base| symbol.strip_prefix(base)?.strip_prefix('.'))?;
-        let new = match method {
-            "model_validate_json" | "model_validate_strings" | "parse_raw" => true,
-            "model_validate" | "parse_obj" => self.passes_a_dict(call),
-            _ => return None,
-        };
-        let (Val::Ref(class) | Val::Class(class) | Val::Inst(class, _)) =
-            self.val(call.recv_var?)?
-        else {
-            return None;
-        };
-        Some((class.clone(), new))
+        VALIDATING.contains(&method).then_some(())?;
+        self.model(call.recv_var?).map(str::to_owned)
     }
 
-    /// Whether the input the call passes first is a dict for certain, so no instance of the model:
-    /// a display, or what `dict(...)` gives.
-    fn passes_a_dict(&self, call: &Call<'_>) -> bool {
-        let input = (call.passed().var((Some(0), Some("obj"))))
-            .and_then(|input| self.shape.inst(self.shape.copy_root(input)));
-        match input.map(|i| &i.kind) {
-            Some(InstKind::DictLiteral { .. }) => true,
-            Some(InstKind::Call {
-                callee_var: Some(callee),
-                ..
-            }) => matches!(self.val(*callee), Some(Val::Ref(name)) if name == "builtins.dict"),
-            _ => false,
+    /// The class `recv` holds, or holds an instance of.
+    fn model(&self, recv: VarId) -> Option<&str> {
+        match self.val(recv)? {
+            Val::Ref(class) | Val::Class(class) | Val::Inst(class, _) => Some(class),
+            _ => None,
         }
+    }
+
+    /// Whether validating an input for the class `recv` holds runs no validator of the project.
+    pub(super) fn runs_no_validator(&self, recv: VarId) -> bool {
+        (self.model(recv)).is_some_and(|class| self.cx.validators_run(class, false).is_empty())
     }
 }
