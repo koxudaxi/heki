@@ -1,6 +1,7 @@
 //! What the import graph takes from the project's files alone, whatever their imports load: the
 //! same for every graph over one state of the index, so the checks of the state share it.
 
+use super::{ANY_NAME, ReadTime};
 use crate::{ProjectIndex, module_precedence};
 use heki_semantic::RootPackage;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -23,6 +24,33 @@ pub struct ProjectModules {
     /// Where an import may find something of the project: the place of each file ([`place_of`])
     /// and each directory above one, up to the directory that holds them all.
     places: OnceLock<FxHashSet<PathBuf>>,
+    /// What the modules read of each other, made at the first question.
+    read_by_others: OnceLock<NamesRead>,
+}
+
+/// What the modules of a project read of each other ([`super::ImportGraph::read_elsewhere`]).
+#[derive(Debug, Clone, Default)]
+pub(super) struct NamesRead {
+    /// Per module and name of it (`*`: every public name, [`ANY_NAME`]: any name), the earliest
+    /// time another module reads it.
+    names: FxHashMap<u32, FxHashMap<String, ReadTime>>,
+    /// The modules that may read any name of any module ([`ANY_NAME`]), each with the earliest
+    /// time.
+    anything: Vec<(u32, ReadTime)>,
+}
+
+impl NamesRead {
+    /// The earliest time a module other than `m` reads the name `name` of `m`.
+    pub(super) fn of(&self, m: u32, name: &str) -> Option<ReadTime> {
+        let of = |name: &str| self.names.get(&m)?.get(name).copied();
+        let public = !name.starts_with('_');
+        let anything = (self.anything.iter()).filter(|&&(reader, _)| reader != m);
+        (of(name).into_iter())
+            .chain(of("*").filter(|_| public))
+            .chain(of(ANY_NAME))
+            .chain(anything.map(|&(_, time)| time))
+            .min()
+    }
 }
 
 impl ProjectModules {
@@ -58,7 +86,31 @@ impl ProjectModules {
             shared,
             lazy_imports,
             places: OnceLock::new(),
+            read_by_others: OnceLock::new(),
         }
+    }
+
+    /// What the modules read of each other, `index` being the one these modules are of.
+    pub(super) fn read_by_others(&self, index: &ProjectIndex) -> &NamesRead {
+        self.read_by_others.get_or_init(|| {
+            let mut read = NamesRead::default();
+            for (reader, path) in (0..).zip(&self.paths) {
+                let facts = index.files.get(path.as_path()).and_then(|f| f.imports());
+                for (dotted, &time) in facts.into_iter().flat_map(|f| &f.names_read) {
+                    let Some((module, name)) = dotted.rsplit_once('.') else {
+                        debug_assert_eq!(dotted, ANY_NAME);
+                        read.anything.push((reader, time));
+                        continue;
+                    };
+                    if let Some(of) = self.id(module).filter(|of| *of != reader) {
+                        let names = read.names.entry(of).or_default();
+                        let earliest = names.entry(name.to_owned()).or_insert(time);
+                        *earliest = (*earliest).min(time);
+                    }
+                }
+            }
+            read
+        })
     }
 
     pub(super) fn names(&self) -> &[String] {

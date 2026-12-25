@@ -14,8 +14,8 @@ use heki_effect::{
 };
 use heki_env::{CACHE_DIR_NAME, HekiConfig};
 use heki_kb::{EnvironmentReads, EnvironmentRows};
-use heki_lsp::engine::KeptReads;
 use heki_rules::allowance_uses::{Unchecked, UnusedAllowance};
+use heki_rules::project::check_reads::{CheckReads, KeptReads};
 use heki_rules::project::{
     CatalogInputs, FileError, FileErrorKind, Indexed, ProjectEnv, ProjectFile, ProjectOptions,
     ProjectSources,
@@ -984,7 +984,7 @@ impl<'a> Captured<'a> {
             files: Vec::new(),
             decls: String::new(),
             shared,
-            reads: KeptReads::default(),
+            reads: (kept.reads.get()).map_or_else(KeptReads::default, CheckReads::kept),
             shared_marks: marked.shared,
             unmatched: found.unmatched_entries.as_deref().map(Cow::Borrowed),
             unjudged: Cow::Borrowed(&found.unjudged_importers),

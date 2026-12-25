@@ -13,7 +13,7 @@
 //! switches its imports to lazy ones (premise "No dynamic loading").
 
 use super::when_text;
-use crate::{CheckContext, ProjectLayout, RuleSelection, premises};
+use crate::{CheckContext, ProjectLayout, RuleConfigError, RuleSelection, premises};
 use heki_diagnostics::{Certainty, Diagnostic, OpenRecord};
 use heki_effect::ProjectIndex;
 use heki_effect::code_kind::{CodeKind, is_test_module};
@@ -22,7 +22,6 @@ use heki_effect::resolver::{Distribution, ProjectDecls};
 use heki_env::HekiConfig;
 use heki_ir::walk::Answer;
 use rustc_hash::FxHashSet;
-use std::cell::OnceCell;
 use std::path::PathBuf;
 
 const CODE: &str = "IMP104";
@@ -77,9 +76,12 @@ pub fn development_import_files(
 }
 
 /// `IMP104`: the imports of development code that the checked package modules make.
-pub(crate) fn imp104(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
+pub(crate) fn imp104(
+    cx: &CheckContext<'_>,
+    out: &mut Vec<Diagnostic>,
+) -> Result<(), RuleConfigError> {
     if !cx.selection.is_enabled(CODE) || cx.units.is_empty() {
-        return;
+        return Ok(());
     }
     let graph = super::graphs::checked_graph(cx);
     let layout = cx.layout.expect("the rules run with the project's layout");
@@ -90,11 +92,10 @@ pub(crate) fn imp104(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
         Distribution::Undeclared => Some((&premises::NO_DISTRIBUTION, None)),
         Distribution::Unread(what) => Some((&premises::UNREAD_BUILD, Some(what.clone()))),
     };
-    // Whether code the package may run loads modules dynamically, the same for every report:
-    // asked over the whole project's graph, once, by the first report whose tier needs it.
-    let dynamic = OnceCell::new();
+    // Whether code the package may run loads modules dynamically, the same for every report of
+    // the state: asked over the whole project's graph, once, by the first whose tier needs it.
     let loads_dynamically = || {
-        *dynamic.get_or_init(|| {
+        *(cx.shared_tables().imports.dynamic).get(cx.decls, || {
             let project = super::project_graph(cx);
             super::package_loads_dynamically(&project, &super::package_modules(cx, &project))
         })
@@ -168,4 +169,5 @@ pub(crate) fn imp104(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
             }
         }
     }
+    Ok(())
 }

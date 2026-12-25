@@ -1,14 +1,14 @@
 //! The call sites of a module as its rules look them up: by the function they are in and by the
 //! instruction they are at, and those of the project by their caller.
 
-use crate::{CheckContext, ModuleUnit, RuleSelection, eff_rules};
+use crate::{CheckContext, ModuleUnit};
 use heki_ast::Span;
 use heki_effect::resolver::is_overload;
 use heki_effect::{CallSite, FileSummary, FuncKey, ProjectIndex, func_qualname};
-use heki_env::HekiConfig;
 use heki_ir::IrFunction;
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::path::Path;
 
 /// The call sites of one module by caller qualname and span ([`CheckContext::sites_by_span`]):
@@ -103,10 +103,9 @@ fn reference_sites_by_caller(index: &ProjectIndex) -> SitesByCaller<'_> {
     by_caller(index, |file| &file.reference_sites)
 }
 
-/// The tables of the call sites and of the reference sites by caller that the checks of one
-/// state of the index read ([`CheckExtras::sites`]): built once for them, not once per check.
+/// The tables of the call sites and of the reference sites by caller.
 #[derive(Clone)]
-pub struct SharedSites<'a> {
+pub(crate) struct SharedSites<'a> {
     pub(crate) calls: SitesByCaller<'a>,
     /// The call sites of the callers with [`FileSummary::callbacks`], those between the others.
     with_callbacks: SitesByCaller<'a>,
@@ -114,17 +113,7 @@ pub struct SharedSites<'a> {
 }
 
 impl<'a> SharedSites<'a> {
-    /// The tables of `index`, when its checks under `config` and `selection` read them (`EFF201`
-    /// searches the effect boundaries over them).
-    pub fn of(
-        index: &'a ProjectIndex,
-        config: &HekiConfig,
-        selection: &RuleSelection,
-    ) -> Option<Self> {
-        eff_rules::judges_effect_boundaries(config, selection).then(|| Self::new(index))
-    }
-
-    fn new(index: &'a ProjectIndex) -> Self {
+    pub(crate) fn new(index: &'a ProjectIndex) -> Self {
         let calls = sites_by_caller(index);
         let mut with_callbacks = by_caller(index, FileSummary::callbacks);
         for (func, sites) in &mut with_callbacks {
@@ -174,10 +163,14 @@ fn by_caller<'a>(
 }
 
 impl<'a> CheckContext<'a> {
+    fn shared_sites(&self) -> Option<&'a SharedSites<'a>> {
+        self.tables.and_then(|tables| tables.sites.as_ref())
+    }
+
     /// The call sites of the index by caller ([`sites_by_caller`]): the table the checks of this
-    /// state share ([`CheckExtras::sites`]), else one built for this check.
+    /// state share ([`CheckExtras::tables`]), else one built for this check.
     pub fn sites_by_caller(&self) -> Cow<'a, SitesByCaller<'a>> {
-        match self.sites {
+        match self.shared_sites() {
             Some(shared) => Cow::Borrowed(&shared.calls),
             None => Cow::Owned(sites_by_caller(self.index)),
         }
@@ -185,7 +178,7 @@ impl<'a> CheckContext<'a> {
 
     /// The tables the searches of the effect boundaries read, as [`Self::sites_by_caller`].
     pub(crate) fn searched_sites(&self) -> Cow<'a, SharedSites<'a>> {
-        match self.sites {
+        match self.shared_sites() {
             Some(shared) => Cow::Borrowed(shared),
             None => Cow::Owned(SharedSites::new(self.index)),
         }
@@ -194,5 +187,34 @@ impl<'a> CheckContext<'a> {
     /// The reference sites of every summarized function ([`reference_sites_by_caller`]).
     pub fn reference_sites_by_caller(&self) -> SitesByCaller<'a> {
         reference_sites_by_caller(self.index)
+    }
+}
+
+/// The call sites of an index by caller, for an analysis that reads them for some functions
+/// only: made at the first read, unless the checks of its state share them.
+pub(crate) struct CallerSites<'a> {
+    index: &'a ProjectIndex,
+    shared: Option<&'a SitesByCaller<'a>>,
+    own: OnceCell<SitesByCaller<'a>>,
+}
+
+impl<'a> CallerSites<'a> {
+    pub(crate) fn of(cx: &CheckContext<'a>) -> Self {
+        Self {
+            shared: cx.shared_sites().map(|shared| &shared.calls),
+            ..Self::of_index(cx.index)
+        }
+    }
+
+    pub(crate) fn of_index(index: &'a ProjectIndex) -> Self {
+        Self {
+            index,
+            shared: None,
+            own: OnceCell::new(),
+        }
+    }
+
+    pub(crate) fn get(&self) -> &SitesByCaller<'a> {
+        (self.shared).unwrap_or_else(|| self.own.get_or_init(|| sites_by_caller(self.index)))
     }
 }

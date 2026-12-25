@@ -533,10 +533,10 @@ fn lsp_debounce_close_and_pending_refresh_of_unopened_files() {
     assert!(!p.check(&[]).1.contains("EFF101"));
     // The debounced edit and the close; the save of the text the edit analyzed only checks it.
     assert_eq!(stats["edited_reanalyses"], 2, "{stats}");
-    // At the save `api.py`, then `util.py`: the callers `gone.py` (deleted), `bad.py`, and
+    // `api.py` at the save, and at the close again. The callers `gone.py` (deleted), `bad.py`, and
     // `latin.py` (now modules heki cannot parse or read, still indexed) took their calls of
-    // `helper` with them. At the close `api.py` again.
-    assert_eq!(stats["dependent_reanalyses"], 3, "{stats}");
+    // `helper` with them at the save: `util.py` is only checked again for that.
+    assert_eq!(stats["dependent_reanalyses"], 2, "{stats}");
     assert_eq!(stats["indexed_files"], 5, "{stats}");
     lsp.stop(true);
 }

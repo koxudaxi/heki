@@ -10,6 +10,7 @@ use std::path::Path;
 /// One analyzed module: its summarization input and its text. A rule reads the text only
 /// through an analysis ([`Self::analyzed_source`]): text a report shows names places
 /// ([`heki_ast::text::Piece`]), which the run renders from the text it reads ([`CheckSources`]).
+#[derive(Clone)]
 pub struct ModuleUnit<'a> {
     pub input: ModuleInput<'a>,
     source: &'a str,

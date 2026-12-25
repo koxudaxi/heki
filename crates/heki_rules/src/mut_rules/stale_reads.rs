@@ -11,7 +11,7 @@
 //! the function reported; the functions calling it are not.
 
 use super::{CacheEvents, OpenCall, StaleWrite};
-use crate::{CheckContext, ModuleUnit, SitesByCaller};
+use crate::{CallerSites, CheckContext, ModuleUnit};
 use heki_ast::{Place, Span};
 use heki_diagnostics::{Diagnostic, FoldKey};
 use heki_effect::Asker;
@@ -62,7 +62,7 @@ type HoldingAtReads = FxHashMap<Span, Holds>;
 /// the read.
 fn holding_at_reads<'a>(
     index: &'a ProjectIndex,
-    sites: &std::cell::OnceCell<SitesByCaller<'a>>,
+    sites: &CallerSites<'a>,
     path: &Path,
     reader: &FuncKey,
     attr: &str,
@@ -307,7 +307,7 @@ pub(super) fn classes_running(
 /// some `self` call or property read names decide what a walk finds, so one walk serves every
 /// class whose such classes agree (the leaf subclasses of one base, each defining other methods).
 struct ReadsOn<'r, 's> {
-    sites: &'r std::cell::OnceCell<SitesByCaller<'s>>,
+    sites: &'r CallerSites<'s>,
     /// The names of the project definitions `self` calls and property reads may run.
     called: Option<FxHashSet<String>>,
     by_class: FxHashMap<(&'r FuncKey, &'r str), usize>,
@@ -316,7 +316,7 @@ struct ReadsOn<'r, 's> {
 }
 
 impl<'r, 's> ReadsOn<'r, 's> {
-    fn new(sites: &'r std::cell::OnceCell<SitesByCaller<'s>>) -> Self {
+    fn new(sites: &'r CallerSites<'s>) -> Self {
         Self {
             sites,
             called: None,
@@ -335,7 +335,7 @@ impl<'r, 's> ReadsOn<'r, 's> {
         let at = match self.by_class.get(&(getter, class)) {
             Some(&at) => at,
             None => {
-                let sites = self.sites.get_or_init(|| crate::sites_by_caller(cx.index));
+                let sites = self.sites.get();
                 let called = self.called.get_or_insert_with(|| {
                     let self_sites = sites.values().flatten().filter(|(_, s)| s.recv_is_self);
                     (self_sites.flat_map(|(_, s)| s.project_callees()))
@@ -370,10 +370,7 @@ pub(super) struct CachedReads<'a> {
 }
 
 impl<'a> CachedReads<'a> {
-    pub(super) fn of(
-        cx: &CheckContext<'a>,
-        by_caller: &std::cell::OnceCell<SitesByCaller<'a>>,
-    ) -> Self {
+    pub(super) fn of(cx: &CheckContext<'a>, by_caller: &CallerSites<'a>) -> Self {
         let mut out = Self::default();
         let sites = cx
             .units
@@ -491,26 +488,28 @@ impl<'a> CachedReads<'a> {
     /// the getter reads the written attribute on an instance of that class, each `self` call
     /// running the definition its MRO finds ([`ReadsOn`]). A definition of a class outside that
     /// MRO (a sibling subclass, or a subclass replacing the reader) reads nothing for it.
-    fn reaching<'r, 'w, 's>(
+    fn reaching<'r, 's>(
         &'r self,
         cx: &CheckContext<'s>,
         read: &'r CachedRead<'_>,
-        stale: &'r FxHashMap<&FuncKey, Vec<StaleWrite<'w, 'w>>>,
+        stale: &'r FxHashMap<&FuncKey, Vec<&'r StaleWrite>>,
         reads_on: &mut ReadsOn<'r, 's>,
-    ) -> Vec<(&'r str, &'r StaleWrite<'w, 'w>, bool)> {
+    ) -> Vec<(&'r str, &'r StaleWrite, bool)> {
         let mut out = Vec::new();
         for (class, getter) in &read.props {
             let lineage = &self.lineages[class];
-            let running: Vec<&StaleWrite<'_, '_>> = (stale.get(getter).into_iter().flatten())
-                .filter(|w| lineage.runs_stale(cx.index, &w.writer.key, &read.site.attr))
+            let running: Vec<&StaleWrite> = (stale.get(getter).into_iter().flatten().copied())
+                .filter(|w| lineage.runs_stale(cx.index, &w.writer, &read.site.attr))
                 .collect();
             if running.is_empty() {
                 continue;
             }
             let reads = reads_on.of(cx, getter, class);
-            let read_on_reader = running.into_iter().filter(|w| reads.contains(w.attr));
+            let read_on_reader = running
+                .into_iter()
+                .filter(|w| reads.contains(w.attr.as_str()));
             out.extend(read_on_reader.map(|w| {
-                let exact = w.read_exact_for(read.asker) && lineage.unshadowed(&w.writer.key);
+                let exact = w.read_exact_for(read.asker) && lineage.unshadowed(&w.writer);
                 (class.as_str(), w, exact)
             }));
         }
@@ -528,7 +527,7 @@ impl<'a> CachedReads<'a> {
     fn exact_read(
         cx: &CheckContext<'_>,
         read: &CachedRead<'_>,
-        reaching: &[(&str, &StaleWrite<'_, '_>, bool)],
+        reaching: &[(&str, &StaleWrite, bool)],
     ) -> bool {
         let class = &read.site.class_qualname;
         let classes =
@@ -559,14 +558,14 @@ impl<'a> CachedReads<'a> {
     pub(super) fn report<'s>(
         &self,
         cx: &CheckContext<'s>,
-        stale: &FxHashMap<&FuncKey, Vec<StaleWrite<'_, '_>>>,
-        sites: &std::cell::OnceCell<SitesByCaller<'s>>,
+        stale: &FxHashMap<&FuncKey, Vec<&StaleWrite>>,
+        sites: &CallerSites<'s>,
         out: &mut Vec<Diagnostic>,
     ) {
         /// A write can reach several reads. Keep its rank and property for the first
         /// read it reaches, even if a later read has a stronger guarantee.
         type Writes<'w> =
-            BTreeMap<(&'w Path, Span, &'w FuncKey), ((Span, bool, bool), &'w StaleWrite<'w, 'w>)>;
+            BTreeMap<(&'w Path, Span, &'w FuncKey), ((Span, bool, bool), &'w StaleWrite)>;
         let mut found: BTreeMap<(&FuncKey, &str), (&ModuleUnit<'_>, Writes<'_>)> = BTreeMap::new();
         // Per reading function and property name, the reads whose every class runs an exact
         // stale write.
@@ -586,7 +585,7 @@ impl<'a> CachedReads<'a> {
             for (class, w, exact) in reaching {
                 let rank = (read.site.span, class != read.site.class_qualname, !exact);
                 let slot = writes
-                    .entry((w.writer.path, w.span, &w.writer.key))
+                    .entry((w.path.as_path(), w.span, &w.writer))
                     .or_insert((rank, w));
                 *slot = std::cmp::min_by_key(*slot, (rank, w), |(rank, _)| *rank);
             }
@@ -599,10 +598,10 @@ impl<'a> CachedReads<'a> {
                 .min_by_key(|(rank, _)| *rank)
                 .expect("a read is recorded only with a stale write");
             let exact = !uncertain && exact_reads.contains(&(reader, attr, span));
-            let writer = &named.writer.key.qualname;
+            let writer = &named.writer.qualname;
             let class_qualname = cx
                 .index
-                .summary(&named.prop.key)
+                .summary(&named.prop)
                 .and_then(|ps| ps.owner_class_qualname.as_deref())
                 .unwrap_or_default();
             // Readers of the same property after the same writes share a fix at those writes.
@@ -616,11 +615,11 @@ impl<'a> CachedReads<'a> {
                 .values()
                 .map(|(_, w)| {
                     cx.related_at(
-                        w.writer.path,
+                        w.path.as_path(),
                         w.span,
                         format!(
                             "`{}` changes `self.{}` without invalidating `{attr}`",
-                            w.writer.key.qualname, w.attr
+                            w.writer.qualname, w.attr
                         ),
                     )
                 })

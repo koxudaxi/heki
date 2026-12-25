@@ -106,14 +106,25 @@ name in turn.
   the reports of the rules over the whole index (`ProjectShared::relocate`), take the new places
   instead of being propagated and judged again. The files whose diagnostics show a moved place
   are checked again.
-- The files an edit affects are re-analyzed in rounds (`Workspace::refresh_all`). In waves, the
-  next files of the queue are summarized side by side against the state before them, then taken
-  one at a time in the queue's order, each keeping its summary while the re-analyses before it
-  leave the declarations and the modules as they were. The index is that of one file at a time.
-  The rules over the whole index (the owner contracts, `MUT205`, `EFF112`) are judged once at the
-  end of a round. The engine reads the other files whose reports may change. A missing or
-  unreadable file starts another round to remove its old facts and update the files that read
-  them. The engine checks all affected files side by side against the final state.
+- Files that changed together are taken together (`ProjectIndex::redeclare`): the pass 1
+  declarations of all of them, then the completed ones, then a summary of each file against
+  those. The indexes over all declarations are made once per pass, whatever the number of files,
+  and what the declarations answer differently is told by comparing the state before with the one
+  after. A single edit is the case of one file.
+- The files an edit affects are re-analyzed in rounds (`Workspace::refresh_all`), all files of
+  the queue at a time. The rules over the whole index (the owner contracts, `MUT205`, `EFF112`)
+  are judged once at the end of a round. The engine reads the other files whose reports may
+  change. A missing or unreadable file starts another round to remove its old facts and update
+  the files that read them. The engine checks all affected files side by side against the final
+  state.
+- A check takes the files of one module, and what it finds follows from those files, the index, and
+  the declarations. A run that keeps its analysis checks every module by itself, as the engine
+  does, so what a rule judges with the whole project is judged once per state of the index,
+  outside the checks: a walk over the import graph, the family of a class (`ProjectRun::Shared`,
+  the tables of `ProjectShared` and `SharedTables`). The tables keep what finding an answer read
+  of the declarations, and each check taking it counts those reads as its own. The marks of
+  allowances whose searches share a budget over the files are made once after the checks of such
+  a run (`SharedTables::left`); a later check makes those of its own files.
 - `crates/heki/tests/lsp_oracle.rs` compares the server with `heki check` after every step of
   an editing session, so the incremental index always equals a full build.
 

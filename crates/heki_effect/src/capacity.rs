@@ -1097,14 +1097,14 @@ pub(crate) fn asking<'f>(
     waiting.map(|(k, _)| k).chain(calling).collect()
 }
 
-/// Recompute project queue capacities after replacing `path` (from `old_file`) and return the
-/// functions elsewhere whose queue capacities changed.
+/// Recompute project queue capacities after replacing the files at some paths (each with the
+/// summary it had) and return the functions elsewhere whose queue capacities changed.
 pub(crate) fn recapacitate(
     index: &mut ProjectIndex,
-    old_file: Option<&crate::FileSummary>,
-    path: &Path,
+    replaced: &[(&Path, Option<&crate::FileSummary>)],
 ) -> FxHashSet<FuncKey> {
-    let touched = old_file.into_iter().chain(index.files.get(path));
+    let touched =
+        (replaced.iter()).flat_map(|(path, old)| old.iter().copied().chain(index.files.get(*path)));
     if !index.param_capacities.touched_by(touched) {
         return FxHashSet::default();
     }

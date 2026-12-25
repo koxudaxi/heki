@@ -9,15 +9,17 @@
 //! "Spelled names"), and no code of those modules, nor of a module it may import, loads
 //! modules in ways the graph does not follow (premise "No dynamic loading").
 
+use super::graphs::{FoundByFile, by_file};
 use super::{chosen_cut, cut_help, hop_text};
-use crate::{CheckContext, premises};
+use crate::premises::{self, OpenCause};
+use crate::{CheckContext, ModuleUnit, RuleConfigError};
 use heki_diagnostics::{Certainty, Diagnostic, OpenRecord};
 use heki_effect::ProjectIndex;
 use heki_effect::code_kind::is_test_module;
 use heki_effect::imports::{CircularFailure, ImportGraph, ModuleRef, Timing};
 use heki_effect::resolver::{Distribution, ProjectDecls};
-use rustc_hash::FxHashSet;
-use std::cell::OnceCell;
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::LazyCell;
 use std::path::PathBuf;
 
 /// The most entry modules a message names; past it, it counts the others.
@@ -28,82 +30,50 @@ fn failures(graph: &ImportGraph<'_>, decls: &ProjectDecls) -> Vec<CircularFailur
     graph.circular_failures(decls, &graph.budget("import_failures"))
 }
 
-/// `IMP102`: each `from` import that fails when a module of its import cycle is imported first,
-/// when its module is checked.
-pub(crate) fn imp102(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
-    if !cx.selection.is_enabled("IMP102") || cx.units.is_empty() {
-        return;
-    }
-    let graph = super::project_graph(cx);
-    let failures = failures(&graph, cx.decls);
-    if failures.is_empty() {
-        return;
-    }
-    let groups = graph.loading_groups();
-    let cuts: Vec<OnceCell<FxHashSet<(u32, usize)>>> =
-        groups.iter().map(|_| OnceCell::new()).collect();
-    let group_cuts = |g: u32| -> &FxHashSet<(u32, usize)> {
-        cuts[g as usize].get_or_init(|| {
-            let budget = graph.budget("import_cuts");
-            let found = graph.loading_group_cuts(&groups[g as usize], &budget);
-            found.open_means(Vec::new()).into_iter().collect()
-        })
-    };
-    let tier = Tier::new(cx, &graph);
-    for failure in failures {
-        report(cx, &graph, &group_cuts, &tier, &failure, out);
-    }
+/// What `IMP102` finds in the import graph of the whole project, whichever files are checked: the
+/// checks of one state share it ([`super::ImportTables`]).
+pub(super) struct Circular {
+    /// The failing imports, by the file of their statements.
+    failures: FoundByFile<CircularFailure>,
+    /// By import cycle group of the failures, the sites one search over the group finds on every
+    /// cycle of it ([`ImportGraph::loading_group_cuts`]).
+    cuts: FxHashMap<u32, FxHashSet<(u32, usize)>>,
+    /// By module id, the cause that leaves heki's name of the module open ([`open_names`]).
+    names: Vec<Option<&'static OpenCause>>,
+    /// Whether code of the modules whose names are fixed may load modules dynamically.
+    dynamic: bool,
 }
 
-/// What decides the tier of a report beyond the premises every report establishes: whether
-/// heki's name of each module is the one a run gives it, and whether the code of the modules
-/// whose names are fixed may load modules dynamically, each found once per check.
-struct Tier<'t, 'c, 'i> {
-    cx: &'t CheckContext<'c>,
-    graph: &'t ImportGraph<'i>,
-    names: OnceCell<Vec<Option<&'static premises::OpenCause>>>,
-    dynamic: OnceCell<bool>,
-}
-
-impl<'t, 'c, 'i> Tier<'t, 'c, 'i> {
-    fn new(cx: &'t CheckContext<'c>, graph: &'t ImportGraph<'i>) -> Self {
-        Self {
-            cx,
-            graph,
-            names: OnceCell::new(),
-            dynamic: OnceCell::new(),
+impl Circular {
+    fn of(cx: &CheckContext<'_>) -> Self {
+        let graph = super::project_graph(cx);
+        let failures = failures(&graph, cx.decls);
+        if failures.is_empty() {
+            return Self {
+                failures: FoundByFile::default(),
+                cuts: FxHashMap::default(),
+                names: Vec::new(),
+                dynamic: false,
+            };
         }
-    }
-
-    /// By module id, the cause that leaves heki's name of the module open, `None` when the name
-    /// is the one a run gives it. In a project whose packaging metadata says it is a
-    /// distribution, that is package code of a build heki reads ("Installed names"). In an application, a module that
-    /// is no test module and that the project's own absolute imports name ("Spelled names").
-    fn names(&self) -> &[Option<&'static premises::OpenCause>] {
-        self.names.get_or_init(|| {
-            let graph = self.graph;
-            let layout = self
-                .cx
-                .layout
-                .expect("the rules run with the project's layout");
-            if layout.modules.distribution != Distribution::Undeclared {
-                let unread = matches!(layout.modules.distribution, Distribution::Unread(_));
-                return (super::package_modules(self.cx, graph).into_iter())
-                    .map(|packaged| (unread || !packaged).then_some(&premises::NOT_INSTALLED_NAMES))
-                    .collect();
-            }
-            let rel = |m: u32| self.cx.rel_path(graph.path(m));
-            let spelled = graph.spelled_names(rel);
-            (0..graph.module_count())
-                .map(|m| {
-                    if is_test_module(&rel(m), &self.cx.config.test_files) {
-                        Some(&premises::TEST_MODULE)
-                    } else {
-                        (!spelled[m as usize]).then_some(&premises::NOT_SPELLED)
-                    }
-                })
-                .collect()
-        })
+        let groups = graph.loading_groups();
+        let mut cuts = FxHashMap::default();
+        for failure in &failures {
+            cuts.entry(failure.group).or_insert_with(|| {
+                let budget = graph.budget("import_cuts");
+                let found = graph.loading_group_cuts(&groups[failure.group as usize], &budget);
+                found.open_means(Vec::new()).into_iter().collect()
+            });
+        }
+        let names = open_names(cx, &graph);
+        let fixed: Vec<bool> = names.iter().map(Option::is_none).collect();
+        let dynamic = super::package_loads_dynamically(&graph, &fixed);
+        Self {
+            failures: by_file(&graph, failures, |failure| failure.module),
+            cuts,
+            names,
+            dynamic,
+        }
     }
 
     /// The premises `failure` leaves open: "Nothing else loads the cycle" when it rests on a
@@ -111,8 +81,7 @@ impl<'t, 'c, 'i> Tier<'t, 'c, 'i> {
     /// unless heki's name of every module it involves (its statement's, the one paused, its
     /// entries, and those of its chain) is fixed; "No dynamic loading" when code of the modules
     /// whose names are fixed may load modules dynamically.
-    fn open(&self, failure: &CircularFailure) -> Vec<&'static premises::OpenCause> {
-        let names = self.names();
+    fn open(&self, failure: &CircularFailure) -> Vec<&'static OpenCause> {
         let involved: FxHashSet<u32> = [failure.module, failure.from]
             .into_iter()
             .chain(failure.entries.iter().copied())
@@ -127,19 +96,60 @@ impl<'t, 'c, 'i> Tier<'t, 'c, 'i> {
             &premises::NOT_SPELLED,
             &premises::TEST_MODULE,
         ] {
-            if involved.iter().any(|&m| names[m as usize] == Some(cause)) {
+            if (involved.iter()).any(|&m| self.names[m as usize] == Some(cause)) {
                 open.push(cause);
             }
         }
-        let dynamic = *(self.dynamic).get_or_init(|| {
-            let fixed: Vec<bool> = names.iter().map(Option::is_none).collect();
-            super::package_loads_dynamically(self.graph, &fixed)
-        });
-        if dynamic {
+        if self.dynamic {
             open.push(&premises::MAY_LOAD_DYNAMICALLY);
         }
         open
     }
+}
+
+/// By module id of `graph`, the cause that leaves heki's name of the module open, `None` when the
+/// name is the one a run gives it. In a project whose packaging metadata says it is a
+/// distribution, that is package code of a build heki reads ("Installed names"). In an
+/// application, a module that is no test module and that the project's own absolute imports
+/// name ("Spelled names").
+fn open_names(cx: &CheckContext<'_>, graph: &ImportGraph<'_>) -> Vec<Option<&'static OpenCause>> {
+    let layout = cx.layout.expect("the rules run with the project's layout");
+    if layout.modules.distribution != Distribution::Undeclared {
+        let unread = matches!(layout.modules.distribution, Distribution::Unread(_));
+        return (super::package_modules(cx, graph).into_iter())
+            .map(|packaged| (unread || !packaged).then_some(&premises::NOT_INSTALLED_NAMES))
+            .collect();
+    }
+    let rel = |m: u32| cx.rel_path(graph.path(m));
+    let spelled = graph.spelled_names(rel);
+    (0..graph.module_count())
+        .map(|m| {
+            if is_test_module(&rel(m), &cx.config.test_files) {
+                Some(&premises::TEST_MODULE)
+            } else {
+                (!spelled[m as usize]).then_some(&premises::NOT_SPELLED)
+            }
+        })
+        .collect()
+}
+
+/// `IMP102`: each `from` import that fails when a module of its import cycle is imported first,
+/// when its module is checked.
+pub(crate) fn imp102(
+    cx: &CheckContext<'_>,
+    out: &mut Vec<Diagnostic>,
+) -> Result<(), RuleConfigError> {
+    if !cx.selection.is_enabled("IMP102") || cx.units.is_empty() {
+        return Ok(());
+    }
+    let circular = (cx.shared_tables().imports.circular).get(cx.decls, || Circular::of(cx));
+    let graph = LazyCell::new(|| super::project_graph(cx));
+    for unit in cx.units {
+        for failure in circular.failures.list(&unit.input.path).unwrap_or_default() {
+            report(cx, (&graph, unit), circular, failure, out);
+        }
+    }
+    Ok(())
 }
 
 /// The modules `entries` names, as a message lists them: `a`, `a` or `b`, `a`, `b`, or `c`, or
@@ -166,17 +176,13 @@ fn entries_text(names: &[&str]) -> String {
 
 /// The report of `failure` at its import, with the hops of its first entry's load as related
 /// locations.
-fn report<'c>(
+fn report(
     cx: &CheckContext<'_>,
-    graph: &ImportGraph<'_>,
-    group_cuts: &impl Fn(u32) -> &'c FxHashSet<(u32, usize)>,
-    tier: &Tier<'_, '_, '_>,
+    (graph, unit): (&ImportGraph<'_>, &ModuleUnit<'_>),
+    circular: &Circular,
     failure: &CircularFailure,
     out: &mut Vec<Diagnostic>,
 ) {
-    let Some(unit) = cx.unit(graph.path(failure.module)) else {
-        return;
-    };
     let sites = graph.sites(failure.module).expect("a failure is at a site");
     let (site, _) = sites.at(failure.site);
     let name = &failure.name;
@@ -200,7 +206,7 @@ fn report<'c>(
         site.qualname,
         entries_text(&entries),
     );
-    let help = cut(cx, graph, group_cuts(failure.group), failure).unwrap_or_else(|| {
+    let help = cut(cx, graph, &circular.cuts[&failure.group], failure).unwrap_or_else(|| {
         format!(
             "import `{name}` inside the function that uses it, import the module `{from}` and \
              read `{from}.{name}` where it is used, or bind `{name}` in `{from}` before it \
@@ -231,7 +237,7 @@ fn report<'c>(
         &[],
     ) {
         d.related = related;
-        let open = tier.open(failure);
+        let open = circular.open(failure);
         let tier = premises::tier("IMP102", open.is_empty());
         d.certainty = tier.at_most(d.certainty);
         if cx.open_premises && tier == Certainty::Heuristic {

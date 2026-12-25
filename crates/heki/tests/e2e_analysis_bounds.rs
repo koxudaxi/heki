@@ -20837,20 +20837,25 @@ fn modules_behind_import_boundaries(n: usize) -> Project {
     p
 }
 
-/// The reports of `heki check` after `edit`, and the steps of its walks: the run takes the
-/// analysis the run before the edit kept, and checks `files` by themselves. Those are all of the
-/// project when a fact changed, since the run before recorded no reads of its checks.
-fn after_an_edit_counted(
-    p: &Project,
-    files: usize,
-    edit: impl Fn(&Project),
-) -> (Vec<Value>, StepsByOwner) {
+/// What `heki check` does after an edit of a project ([`checked_after`]).
+struct AfterEdit {
+    reports: Vec<Value>,
+    /// How many files it checks.
+    checked: usize,
+    /// The steps of its walks.
+    steps: StepsByOwner,
+    /// The steps of the walks of the run before the edit.
+    steps_before: StepsByOwner,
+}
+
+/// `heki check` after `edit`. The run before the edit checks every file by itself and keeps its
+/// analysis with what each check read; the run after it takes that, and checks by themselves the
+/// files the edit reaches.
+fn checked_after(p: &Project, edit: impl Fn(&Project)) -> AfterEdit {
     let cache = p.dir.join("cache");
-    let (steps, no_steps) = (
-        p.dir.join(".walk-steps.json"),
-        p.dir.join(".steps-before.json"),
-    );
-    let checked = |steps: &Path| {
+    let path = p.dir.join(".walk-steps.json");
+    let steps = path.as_path();
+    let run = || {
         let args = ["check", "--output-format", "json", "--walk-steps"];
         let (code, out, err) = common::output(
             common::heki_command()
@@ -20862,29 +20867,47 @@ fn after_an_edit_counted(
                 .env("HEKI_CACHE_TRACE", "1"),
         );
         assert!(code == 0 || code == 1, "exit {code}: {out}{err}");
-        (serde_json::from_str(&out).unwrap(), err)
+        (serde_json::from_str(&out).unwrap(), err, walk_steps(steps))
     };
-    let (_, way) = checked(&no_steps);
+    let (_, way, steps_before) = run();
     assert!(way.starts_with("heki cache: cold ("), "{way}");
     edit(p);
-    let (reports, way) = checked(&steps);
-    let again = format!("heki cache: warm ({files} files ");
-    assert!(way.replace(',', "").starts_with(&again), "{way}");
-    (reports, walk_steps(&steps))
+    let (reports, way, steps) = run();
+    let files = (way.strip_prefix("heki cache: warm (")).and_then(|way| way.split_once(" file"));
+    let (files, _) = files.unwrap_or_else(|| panic!("{way}"));
+    AfterEdit {
+        reports,
+        checked: files.replace(',', "").parse().unwrap(),
+        steps,
+        steps_before,
+    }
 }
 
-/// [`after_an_edit_counted`] of an edit that gives `app.m1` an import the contracts forbid.
+/// The reports of [`checked_after`], and the steps of both runs together.
+fn both_runs_counted(p: &Project, edit: impl Fn(&Project)) -> (Vec<Value>, StepsByOwner) {
+    let after = checked_after(p, edit);
+    let mut taken = after.steps_before;
+    for (key, steps) in after.steps {
+        let both = taken.entry(key).or_default();
+        both.taken += steps.taken;
+        both.budgets += steps.budgets;
+        both.limits += steps.limits;
+        both.spent |= steps.spent;
+    }
+    (after.reports, taken)
+}
+
+/// [`both_runs_counted`] of an edit that gives `app.m1` an import the contracts forbid.
 fn after_a_forbidden_import_counted(p: &Project) -> (Vec<Value>, StepsByOwner) {
-    let files = std::fs::read_dir(p.dir.join("app")).unwrap().count();
-    after_an_edit_counted(p, files, |p| {
+    both_runs_counted(p, |p| {
         let dumps = "import json\n\n\ndef dumped() -> str:\n    return json.dumps(1)\n";
         p.write("app/m1.py", dumps);
     })
 }
 
 /// What the import graph and the walks of the contracts take from the whole project is made once
-/// per state of it: the run after an edit, which checks every file by itself, reads each file and
-/// walks from each importer a number of times, not once per file checked.
+/// per state of it: a run that checks every file by itself reads each file and walks from each
+/// importer a number of times, not once per file checked.
 #[test]
 fn checks_of_single_files_share_the_import_graph_and_its_walks() {
     let diags = past_budgets(
@@ -20919,21 +20942,371 @@ fn checks_of_single_files_walk_no_contract_that_holds_again() {
     assert_eq!(import_reports_by_file(&diags).len(), 1);
 }
 
+/// The walks that mark the allowances a contract uses judge all its importers at once: a run that
+/// checks every file by itself makes them once for all of them.
+#[test]
+fn checks_of_single_files_share_the_walks_that_mark_allowances() {
+    let p = modules_behind_import_boundaries(256);
+    let config = std::fs::read_to_string(p.dir.join("pyproject.toml")).unwrap();
+    let marked = "\n[[tool.heki.import-boundaries]]\nname = \"marked\"\nforbid-imports = [\"json\"]\nallow-imports = [\"app.hub\"]\nexclude = [\"app.m0\"]\nreach = \"all\"\nunused-allowances = \"error\"\n";
+    p.write("pyproject.toml", &(config + marked));
+    let after = checked_after(&p, |p| {
+        p.write("app/m1.py", "import json\n\nTEXT = json.dumps(1)\n");
+    });
+    assert_eq!(
+        import_reports_by_file(&after.reports),
+        [("app/m1.py", 1)].into()
+    );
+    let unused: Vec<&Value> = (after.reports.iter())
+        .filter(|d| d["rule_code"] == "unused-allowances")
+        .collect();
+    assert_eq!(unused.len(), 2, "{unused:?}");
+    let walks = ("import_allowance_walks".to_owned(), None);
+    assert_eq!(after.steps_before[&walks].budgets, 1);
+}
+
 /// Files whose facts only moved in their text leave the import graph and the walks of the
 /// contracts as they are, however many of them one run takes.
 #[test]
 fn files_that_only_moved_leave_the_walks_of_the_contracts_standing() {
     let (p, moved) = (modules_behind_import_boundaries(256), 16);
-    let (diags, steps) = after_an_edit_counted(&p, moved, |p| {
+    let after = checked_after(&p, |p| {
         for i in 0..moved {
             let path = format!("app/m{i}.py");
             let text = std::fs::read_to_string(p.dir.join(&path)).unwrap();
             p.write(&path, &format!("# Moved.\n{text}"));
         }
     });
-    assert_eq!(diags, [] as [Value; 0]);
-    assert_eq!(steps[&("import_kept_walks".to_owned(), None)].budgets, 1);
+    assert_eq!(after.reports, [] as [Value; 0]);
+    assert_eq!(after.checked, moved);
+    let walks = ("import_kept_walks".to_owned(), None);
+    assert_eq!(after.steps[&walks].budgets, 1);
 }
+
+/// The modules of the class and of the subclass `i`, which calls the method `pulled` the class
+/// defines.
+fn class_and_subclass(i: usize, pulled: &str) -> [(String, String); 2] {
+    let base = format!(
+        "class Base{i}:\n    def __init__(self) -> None:\n        self.rows = {{}}\n\n    def {pulled}(self) -> int:\n        return len(self.rows)\n"
+    );
+    let derived = format!(
+        "from app.base{i} import Base{i}\n\n\nclass Derived{i}(Base{i}):\n    def push(self) -> int:\n        return self.{pulled}()\n"
+    );
+    [
+        (format!("app/base{i}.py"), base),
+        (format!("app/derived{i}.py"), derived),
+    ]
+}
+
+/// `n` modules, half with a class and half with a subclass of one of them.
+fn classes_and_subclasses(n: usize) -> Project {
+    let p = Project::new(&format!("bounds_changed_together_{n}"));
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"MUT204\"]\n",
+    );
+    p.write("app/__init__.py", "");
+    for (path, text) in (0..n / 2).flat_map(|i| class_and_subclass(i, "pull")) {
+        p.write(&path, &text);
+    }
+    p
+}
+
+/// Files that changed together are put in the declarations together: what is derived from all
+/// modules is made as often for a hundred changed files as for one. Here a method and the call of
+/// it in a subclass get another name, in an eighth of the modules.
+#[test]
+fn files_changed_together_share_what_is_derived_from_all_modules() {
+    let diags = past_budgets(1_024, &[], classes_and_subclasses, |p| {
+        let files = std::fs::read_dir(p.dir.join("app")).unwrap().count();
+        both_runs_counted(p, |p| {
+            for (path, text) in (0..files / 16).flat_map(|i| class_and_subclass(i, "fetch")) {
+                p.write(&path, &text);
+            }
+        })
+    });
+    assert!(diags.is_empty(), "{diags:?}");
+}
+
+/// The project `name` of `n` files with the rules `select`: the file at each path has the text.
+fn files_under_rules(name: &str, select: &str, n: usize, files: Vec<(String, String)>) -> Project {
+    let p = Project::new(&format!("bounds_{name}_{n}"));
+    p.write(
+        "pyproject.toml",
+        &format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = {select}\n"),
+    )
+    .write("app/__init__.py", "");
+    for (path, text) in files {
+        p.write(&path, &text);
+    }
+    p
+}
+
+/// `n` modules in pairs that import a name from each other: each import fails when the module it
+/// imports from is imported first.
+fn circular_pairs(n: usize) -> Project {
+    let pair = |i: usize| {
+        let module = |here: &str, there: &str| {
+            let text = format!(
+                "from app.{there}{i} import {there}\n\n\ndef {here}() -> int:\n    return {there}()\n"
+            );
+            (format!("app/{here}{i}.py"), text)
+        };
+        [module("left", "right"), module("right", "left")]
+    };
+    files_under_rules(
+        "circular_pairs",
+        "[\"IMP102\"]",
+        n,
+        (0..n / 2).flat_map(pair).collect(),
+    )
+}
+
+/// The imports that fail around the cycles of a project are found once per state of it, by one walk
+/// over its import graph, not once per file checked by itself.
+#[test]
+fn checks_of_single_files_share_the_imports_that_fail() {
+    let one_pair = "from app.right0 import right\n\n\ndef left() -> int:\n    return right() + 1\n";
+    let diags = past_budgets(1_024, &[], circular_pairs, |p| {
+        both_runs_counted(p, |p| _ = p.write("app/left0.py", one_pair))
+    });
+    assert_eq!(diags.len(), 1_024, "{:#?}", diags.first());
+}
+
+/// `n` top-level packages of a distribution, each importing one that only an extra declares.
+fn imports_of_an_extra(n: usize) -> Project {
+    let package = |i: usize| {
+        let path = format!("src/part{i}/__init__.py");
+        (path, "import redis\n".to_owned())
+    };
+    let p = files_under_rules("extra", "[]", n, (0..n).map(package).collect());
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\nversion = \"1\"\n\n[project.optional-dependencies]\nredis = [\"redis\"]\n\n[build-system]\nrequires = [\"setuptools\"]\nbuild-backend = \"setuptools.build_meta\"\n\n[tool.heki.lint]\nselect = [\"IMP302\"]\n",
+    );
+    p
+}
+
+/// What a rule finds in the import graph of a project is by file: the check of one file reads the
+/// findings in that file, and passes none of the others.
+#[test]
+fn checks_of_single_files_read_the_imports_of_an_extra_of_their_own() {
+    let diags = past_budgets(1_024, &[], imports_of_an_extra, |p| {
+        both_runs_counted(p, |p| {
+            _ = p.write("src/part0/__init__.py", "import redis\n\nONE = 1\n")
+        })
+    });
+    assert_eq!(diags.len(), 1_024, "{:#?}", diags.first());
+}
+
+/// `n` modules, each copying an instance of one class deeply: the class holds a sentinel that a
+/// method tests.
+fn deep_copies(n: usize) -> Project {
+    let token = "MISSING = object()\n\n\nclass Token:\n    def __init__(self) -> None:\n        self.value: object = MISSING\n\n    def is_set(self) -> bool:\n        return self.value is not MISSING\n";
+    let copy = |i: usize| {
+        let text = "from copy import deepcopy\n\nfrom app.token import Token\n\n\ndef copied(token: Token) -> Token:\n    return deepcopy(token)\n";
+        (format!("app/copy{i}.py"), text.to_owned())
+    };
+    let files = (0..n).map(copy);
+    let files = files.chain([("app/token.py".to_owned(), token.to_owned())]);
+    files_under_rules("deep_copies", "[\"MUT118\"]", n, files.collect())
+}
+
+/// The sentinel tests of a project are read from every file once per state of it, not once per
+/// file with a deep copy.
+#[test]
+fn checks_of_single_files_share_the_sentinel_tests() {
+    let edited = "from copy import deepcopy\n\nfrom app.token import Token\n\n\ndef copied(it: Token) -> Token:\n    return deepcopy(it)\n";
+    let diags = past_budgets(1_024, &[], deep_copies, |p| {
+        both_runs_counted(p, |p| _ = p.write("app/copy0.py", edited))
+    });
+    assert_eq!(diags.len(), 1_024, "{:#?}", diags.first());
+}
+
+/// `n` modules, each changing, reading, and settling an order, and a test of each, under a contract
+/// of each kind that allows the tests and judges its allowances.
+fn orders_beside_their_tests(n: usize) -> Project {
+    let order = "class Order:\n    def __init__(self) -> None:\n        self._status = \"open\"\n\n    def settle(self) -> None:\n        pass\n\n    def refresh(self) -> None:\n        pass\n";
+    let handle = |i: usize| {
+        let text = format!(
+            "from app.order import Order\n\n\ndef handle_{i}(order: Order) -> None:\n    order._status = str(order._status)\n    order.settle()\n"
+        );
+        (format!("app/desk{i}.py"), text)
+    };
+    let test = |i: usize| {
+        let text = format!(
+            "from app.desk{i} import handle_{i}\nfrom app.order import Order\n\n\ndef test_handle(order: Order) -> None:\n    handle_{i}(order)\n"
+        );
+        (format!("tests/test_desk{i}.py"), text)
+    };
+    let files = (0..n).flat_map(|i| [handle(i), test(i)]);
+    let files = files.chain([("app/order.py".to_owned(), order.to_owned())]);
+    let p = files_under_rules("beside_tests", "[]", n, files.collect());
+    let status = "targets = [\"app.order.Order._*\"]\nunresolved = \"report\"";
+    let allowed = "[\"<tests>\", \"tests.test_desk0.test_handle\", \"app.desk0\"]";
+    let contracts = [
+        ("write-owners", "writers", status),
+        ("read-owners", "readers", status),
+        ("call-owners", "callers", "targets = [\"app.order.Order.settle\"]\nunresolved = \"report\""),
+        ("invalidation", "writers", "targets = [\"app.order.Order._status\"]\ninvalidators = [\"app.order.Order.refresh\"]"),
+    ]
+    .map(|(kind, code, targets)| {
+        format!("\n[[tool.heki.{kind}]]\nname = \"orders\"\n{targets}\nallowed-{code} = {allowed}\nunused-allowances = \"error\"\n")
+    });
+    p.write(
+        "pyproject.toml",
+        &format!("[project]\nname = \"t\"\n{}", contracts.concat()),
+    );
+    p
+}
+
+/// Which entries name a test, and what the code outside the tests calls and stores, is found once
+/// for the contracts of a project, not once per file checked.
+#[test]
+fn checks_of_single_files_share_what_the_tests_are_to_the_contracts() {
+    let diags = past_budgets(512, &[], orders_beside_their_tests, |p| {
+        both_runs_counted(p, |p| {
+            _ = p.write(
+                "app/desk0.py",
+                "from app.order import Order\n\n\ndef handle_0(order: Order) -> None:\n    order.settle()\n",
+            )
+        })
+    });
+    // The edited module only settles its order: its entry allows no write and no read now.
+    let (unused, broken): (Vec<&Value>, Vec<&Value>) =
+        (diags.iter()).partition(|d| d["rule_code"] == "unused-allowances");
+    assert_eq!(broken.len(), 4 * 511, "{:#?}", broken.first());
+    assert_eq!(unused.len(), 3, "{unused:#?}");
+}
+
+/// `n` unrelated classes of one module, each changing what its `__hash__` reads.
+fn classes_with_a_hash(n: usize) -> Project {
+    let class = |i: usize| {
+        format!(
+            "class Key{i}:\n    def __init__(self) -> None:\n        self.rows: list[int] = []\n\n    def __hash__(self) -> int:\n        return len(self.rows)\n\n    def push(self) -> None:\n        self.rows.append({i})\n"
+        )
+    };
+    let text = (0..n).map(class).collect::<Vec<_>>().join("\n\n");
+    let files = vec![("app/keys.py".to_owned(), text)];
+    files_under_rules("hashes", "[\"MUT107\"]", n, files)
+}
+
+/// The members of the family of a class are found among its own subclasses, not by going through
+/// the classes of the checked files.
+#[test]
+fn unrelated_classes_are_not_looked_through_for_the_family_of_one() {
+    let diags = check_past_budgets(1_024, &[], classes_with_a_hash);
+    let reports = (diags.iter()).filter(|d| d["rule_code"] == "MUT107");
+    assert_eq!(reports.count(), 1_024, "{:#?}", diags.first());
+}
+
+/// A class with a cached property, or none, and `n` subclasses, each in a module of its own, that
+/// change what the property reads.
+fn wide_family(n: usize, cached: bool) -> Project {
+    let property = if cached {
+        "cached_property"
+    } else {
+        "property"
+    };
+    let base = format!(
+        "from functools import cached_property\n\n\nclass Base:\n    def __init__(self) -> None:\n        self.rows: list[int] = []\n        self._fill()\n\n    def _fill(self) -> None:\n        self.rows.append(1)\n\n    @{property}\n    def total(self) -> int:\n        return sum(self.rows)\n\n    def __hash__(self) -> int:\n        return len(self.rows)\n"
+    );
+    let subclass = |i: usize| {
+        let text = format!(
+            "from app.base import Base\n\n\nclass Derived{i}(Base):\n    def push(self) -> None:\n        self.rows.append({i})\n"
+        );
+        (format!("app/derived{i}.py"), text)
+    };
+    let files = (0..n).map(subclass);
+    let files = files.chain([("app/base.py".to_owned(), base)]).collect();
+    let name = format!("wide_family_{cached}");
+    let rules = "[\"MUT101\", \"MUT107\", \"MUT111\", \"MUT113\"]";
+    files_under_rules(&name, rules, n, files)
+}
+
+/// The family of a class with a subclass in each of a thousand modules is walked a number of times
+/// per state of the project, with a cached property and without one: the check of the file of one
+/// subclass looks at none of the others.
+#[test]
+fn checks_of_single_files_share_a_wide_class_family() {
+    for (cached, rules) in [(true, &["MUT101", "MUT107"][..]), (false, &["MUT107"])] {
+        let n = 1_024;
+        let diags = past_budgets(
+            n,
+            &[],
+            |n| wide_family(n, cached),
+            |p| {
+                both_runs_counted(p, |p| {
+                    let text = std::fs::read_to_string(p.dir.join("app/derived1.py")).unwrap();
+                    p.write("app/derived1.py", &text.replace("append(1)", "append(-1)"));
+                })
+            },
+        );
+        for rule in rules {
+            let reports = diags.iter().filter(|d| d["rule_code"] == *rule).count();
+            assert_eq!(reports, n, "{rule}");
+        }
+    }
+}
+
+/// What a rule takes from every file (the methods of the classes, the calls by caller, the
+/// references handing functions on, the `__main__` blocks) is read once per state of the project:
+/// a run that checks every file by itself, with every rule and a contract of each kind, reads each
+/// file a number of times.
+#[test]
+fn checks_of_single_files_share_what_the_rules_take_from_every_file() {
+    let classes = |n: usize| {
+        let p = classes_and_subclasses(n);
+        p.write("pyproject.toml", EVERY_RULE_AND_CONTRACTS)
+            .write("app/m1.py", "");
+        p
+    };
+    let diags = past_budgets(1_024, &[], classes, after_a_forbidden_import_counted);
+    assert!(diags.is_empty(), "{diags:?}");
+}
+
+/// Every rule, and a contract of each kind over the classes `Base0` and `Derived0`
+/// ([`class_and_subclass`]) and the imports.
+const EVERY_RULE_AND_CONTRACTS: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["ALL"]
+
+[[tool.heki.write-owners]]
+name = "rows"
+targets = ["app.base0.Base0.rows"]
+allowed-writers = ["app.base0.Base0.__init__"]
+
+[[tool.heki.read-owners]]
+name = "rows-read"
+targets = ["app.base0.Base0.rows"]
+allowed-readers = ["app.base0.Base0.*"]
+
+[[tool.heki.call-owners]]
+name = "pulls"
+targets = ["app.base0.Base0.pull"]
+allowed-callers = ["app.derived0.Derived0.push"]
+
+[[tool.heki.effect-boundaries]]
+name = "pure"
+scopes = ["app.derived0.Derived0.push"]
+forbid = ["blocking-net"]
+allow-calls = ["app.base0.Base0.pull"]
+
+[[tool.heki.invalidation]]
+name = "rows-changed"
+targets = ["app.base0.Base0.rows"]
+invalidators = ["app.base0.Base0.pull"]
+allowed-writers = ["app.base0.Base0.__init__"]
+unused-allowances = "warning"
+
+[[tool.heki.import-boundaries]]
+name = "no-json"
+forbid-imports = ["json"]
+exclude = ["app.m1"]
+unused-allowances = "warning"
+"#;
 
 /// The inline suppression comments of a file are judged in one sweep over its functions, and
 /// the definitions a range reaches once per allow table: in a module of 5,000 functions, each

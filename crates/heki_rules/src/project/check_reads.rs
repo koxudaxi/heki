@@ -1,20 +1,21 @@
-//! What the latest check of each file read of the declarations, and how a run keeps it.
+//! What the check of each file read of the declarations, and how a run keeps it.
 
+use crate::allowance_uses::par;
 use heki_effect::DeclKeys;
-use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-/// What the latest check of each file read of the declarations ([`DeclKeys`]). A check reads
+/// What the check of each file read of the declarations ([`DeclKeys`]). A check reads
 /// about every module and class of the project, so the keys would grow with the number of files
 /// times the number of declarations: every key is numbered once, and a file keeps the numbers of
 /// the keys its check read.
 #[derive(Debug, Default)]
-pub(super) struct CheckReads {
+pub struct CheckReads {
     /// Key ids by the hash of the key, and the hashes by id. Checks running side by side
     /// number their keys into it.
     ids: Mutex<(FxHashMap<u64, u32>, Vec<u64>)>,
@@ -23,7 +24,7 @@ pub(super) struct CheckReads {
 
 impl CheckReads {
     /// The ids of `keys`, giving each key read for the first time the next id.
-    pub(super) fn intern(&self, keys: &DeclKeys) -> KeySet {
+    pub fn intern(&self, keys: &DeclKeys) -> KeySet {
         let read = {
             let mut table = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
             let (ids, hashes) = &mut *table;
@@ -39,25 +40,33 @@ impl CheckReads {
         KeySet::new(read)
     }
 
-    pub(super) fn insert(&mut self, path: PathBuf, read: KeySet) {
+    pub fn insert(&mut self, path: PathBuf, read: KeySet) {
         self.files.insert(path, read);
     }
 
-    pub(super) fn remove(&mut self, path: &Path) {
+    /// Count `read` as read by the check of `path` too.
+    pub fn extend(&mut self, path: &Path, read: &KeySet) {
+        if let Some(kept) = self
+            .files
+            .get_mut(path)
+            .filter(|kept| **kept != KeySet::All)
+        {
+            *kept = KeySet::new([kept.ids(), read.ids()].concat());
+        }
+    }
+
+    pub fn remove(&mut self, path: &Path) {
         self.files.remove(path);
     }
 
     /// Every file with a recorded check.
-    pub(super) fn paths(&self) -> impl Iterator<Item = &PathBuf> {
+    pub fn paths(&self) -> impl Iterator<Item = &PathBuf> {
         self.files.keys()
     }
 
     /// The files whose latest check read a key of `change` (a key no check read has no id),
     /// and those whose reads were not recorded, when `change` is not empty.
-    pub(super) fn reading<'a>(
-        &'a self,
-        change: &DeclKeys,
-    ) -> impl Iterator<Item = &'a PathBuf> + 'a {
+    pub fn reading<'a>(&'a self, change: &DeclKeys) -> impl Iterator<Item = &'a PathBuf> + 'a {
         let table = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
         let changed: Vec<u32> = (change.hashes().iter())
             .filter_map(|hash| table.0.get(hash).copied())
@@ -73,9 +82,8 @@ impl CheckReads {
     }
 
     /// What the latest check of the file at `path` read; `None` when its reads were not
-    /// recorded or it has no check.
-    #[cfg(test)]
-    pub(super) fn keys_of(&self, path: &Path) -> Option<DeclKeys> {
+    /// recorded or it has no check. The tests of the checks ask it.
+    pub fn keys_of(&self, path: &Path) -> Option<DeclKeys> {
         let read = self.files.get(path)?;
         if *read == KeySet::All {
             return None;
@@ -86,22 +94,19 @@ impl CheckReads {
     }
 
     /// The reads that were recorded, as a run keeps them.
-    pub(super) fn kept(&self) -> KeptReads {
+    pub fn kept(&self) -> KeptReads {
         let table = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
         let hashes = &table.1;
         let recorded: Vec<(&PathBuf, &KeySet)> = (self.files.iter())
             .filter(|(_, read)| **read != KeySet::All)
             .collect();
-        let counted = |mut readers: Vec<u32>, read: &KeySet| {
+        let readers: Vec<AtomicU32> = hashes.iter().map(|_| AtomicU32::new(0)).collect();
+        par::each(&recorded, |(_, read)| {
             for id in read.ids() {
-                readers[id as usize] += 1;
+                readers[id as usize].fetch_add(1, Ordering::Relaxed);
             }
-            readers
-        };
-        let none = || vec![0; hashes.len()];
-        let readers = (recorded.par_iter())
-            .fold(none, |readers, (_, read)| counted(readers, read))
-            .reduce(none, |a, b| a.iter().zip(b).map(|(a, b)| a + b).collect());
+        });
+        let readers: Vec<u32> = readers.into_iter().map(AtomicU32::into_inner).collect();
         let mut order: Vec<u32> = (0..hashes.len() as u32)
             .filter(|&id| readers[id as usize] > 0)
             .collect();
@@ -122,26 +127,24 @@ impl CheckReads {
         };
         KeptReads {
             keys: order.iter().map(|&id| hashes[id as usize]).collect(),
-            files: (recorded.par_iter())
-                .map(|(path, read)| ((*path).clone(), kept(read)))
+            files: par::each(&recorded, |(path, read)| ((*path).clone(), kept(read)))
+                .into_iter()
                 .collect(),
         }
     }
 
     /// The numbers of the keys a run kept, with no file, and what each file's check read.
-    pub(super) fn restored(kept: KeptReads) -> (Self, FxHashMap<PathBuf, KeySet>) {
+    pub fn restored(kept: KeptReads) -> (Self, FxHashMap<PathBuf, KeySet>) {
         let ids = kept.keys.iter().zip(0..).map(|(&hash, id)| (hash, id));
         let reads = Self {
             ids: Mutex::new((ids.collect(), kept.keys)),
             files: FxHashMap::default(),
         };
-        let files = (kept.files.into_par_iter())
-            .map(|(path, read)| {
-                let ids = (0..read.all_before).chain(read.others).collect();
-                (path, KeySet::new(ids))
-            })
-            .collect();
-        (reads, files)
+        let files = par::each(kept.files, |(path, read)| {
+            let ids = (0..read.all_before).chain(read.others).collect();
+            (path, KeySet::new(ids))
+        });
+        (reads, files.into_iter().collect())
     }
 }
 
@@ -169,14 +172,14 @@ struct KeptKeys {
 /// sorted ids. `All` is every key, for a check whose reads were not recorded (a restored one a
 /// run without recording made): any change of the declarations may change it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum KeySet {
+pub enum KeySet {
     Sparse(Box<[u32]>),
     Dense(Box<[u64]>),
     All,
 }
 
 impl KeySet {
-    pub(super) fn new(mut ids: Vec<u32>) -> Self {
+    pub fn new(mut ids: Vec<u32>) -> Self {
         let words = ids.iter().max().map_or(0, |&max| max as usize / 64 + 1);
         if words * 2 < ids.len() {
             let mut bits = vec![0u64; words];
@@ -186,6 +189,7 @@ impl KeySet {
             Self::Dense(bits.into_boxed_slice())
         } else {
             ids.sort_unstable();
+            ids.dedup();
             Self::Sparse(ids.into_boxed_slice())
         }
     }
@@ -204,13 +208,18 @@ impl KeySet {
     fn ids(&self) -> Vec<u32> {
         match self {
             Self::Sparse(ids) => ids.to_vec(),
-            Self::Dense(bits) => (bits.iter().enumerate())
-                .flat_map(|(i, w)| {
-                    (0..64)
-                        .filter(move |b| w & (1 << b) != 0)
-                        .map(move |b| (i * 64 + b) as u32)
-                })
-                .collect(),
+            Self::Dense(bits) => {
+                let mut ids =
+                    Vec::with_capacity(bits.iter().map(|w| w.count_ones() as usize).sum());
+                for (i, &word) in bits.iter().enumerate() {
+                    let mut left = word;
+                    while left != 0 {
+                        ids.push((i * 64) as u32 + left.trailing_zeros());
+                        left &= left - 1;
+                    }
+                }
+                ids
+            }
             Self::All => Vec::new(),
         }
     }

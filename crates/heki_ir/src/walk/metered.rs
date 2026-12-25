@@ -124,7 +124,7 @@ macro_rules! tally {
 
 /// A table of a project-wide index, whose reads and writes count into the tally `T`: a lookup,
 /// an insert, or a removal one entry, an iteration one per entry it yields, a whole-table
-/// operation (a clone, a comparison, serializing, `clear`) one per entry it holds. `len` counts
+/// operation (a clone, a comparison, serializing) one per entry it holds. `len` counts
 /// nothing.
 #[derive(Debug)]
 pub struct Metered<C, T> {
@@ -177,15 +177,6 @@ impl<C: Entries, T: Tallied> Metered<C, T> {
     #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {
         self.table.entries()
-    }
-
-    /// Drop every entry: a table of the default collection.
-    pub fn clear(&mut self)
-    where
-        C: Default,
-    {
-        self.touch_all();
-        self.table = C::default();
     }
 
     fn touch_all(&self) {

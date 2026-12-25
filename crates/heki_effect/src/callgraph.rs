@@ -18,12 +18,12 @@ use crate::witness;
 pub(crate) mod write_sites;
 use crate::{
     ArgOrigin, AttrKeyPath, BoundCallee, CallCycle, CallDrop, CallHop, CallSite, CallTarget,
-    CallTests, CellChange, ClassLine, Delivery, EffectSummary, Facts, FuncKey, GuardTest,
-    InputGuard, Keep, KeptBy, LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom, NewKind,
-    Origins, PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ParamCall, ParamChange, Prior, ProjectIndex,
-    ProtectedReturn, ReturnsHolding, ReturnsNew, Runner, SharedChain, SharedState, SiteRole, Slot,
-    ThroughDecorators, TypedFieldWriteSite, UnresolvedWriteSite, WayFact, WriteKind, cache_flow,
-    readonly,
+    CallTests, CellChange, ClassLine, Delivery, EffectSummary, Facts, FileSummary, FuncKey,
+    GuardTest, InputGuard, Keep, KeptBy, LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom,
+    NewKind, Origins, PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ParamCall, ParamChange, Prior,
+    ProjectIndex, ProtectedReturn, ReturnsHolding, ReturnsNew, Runner, SharedChain, SharedState,
+    SiteRole, Slot, ThroughDecorators, TypedFieldWriteSite, UnresolvedWriteSite, WayFact,
+    WriteKind, cache_flow, readonly,
 };
 use heki_ast::Span;
 use heki_ir::small::{SmallMap, SmallSet};
@@ -85,7 +85,7 @@ fn out_sites_of(index: &ProjectIndex, files: &FxHashSet<&Path>) -> OutSites {
 
 /// Reset the final summaries of `region` to their local facts. `sync_driven_only` is kept: it
 /// is decided by the function's callers, not propagated from its callees, and recomputed only
-/// for the functions whose callers may have changed ([`recompute_sync_driven_for`]).
+/// for the functions whose callers may have changed ([`recompute_sync_driven`]).
 pub(crate) fn reset_to_local(index: &mut ProjectIndex, region: &FxHashSet<FuncKey>) {
     for func in region {
         let Some(path) = index.func_files.get(func).cloned() else {
@@ -4375,94 +4375,68 @@ fn has_route_decorator(decorators: &[String]) -> bool {
     })
 }
 
-/// Section 2.7 `sync_driven_only`: a private `async def` without route decorators whose every
-/// project caller is a sync function driving the coroutine by hand. Returns changed functions.
-/// [`recompute_sync_driven`] for `candidates` only: the functions whose incoming call sites,
-/// `async`-ness, or decorators may have changed (an edited file's functions and the callees of
-/// its old and new call sites).
-pub(crate) fn recompute_sync_driven_for(
+/// Whether `func`, of the summary `s`, is a private `async def` without route decorators that some
+/// call reaches, and every one driving it by hand (`incoming`, [`hand_driven`]).
+fn is_sync_driven(
+    (func, s): (&FuncKey, &EffectSummary),
+    incoming: &FxHashMap<&FuncKey, bool>,
+) -> bool {
+    s.is_async
+        && is_private_name(&func.qualname)
+        && !has_route_decorator(&s.decorators)
+        && incoming.get(func).copied().unwrap_or(false)
+}
+
+/// Per function of `wanted` that a call in `files` reaches: whether every such call is one a sync
+/// function makes driving the coroutine by hand. Only calls drive a coroutine: the other sites of
+/// a call's result are no calls. Of two files defining one module, the calls of both count,
+/// whichever of them defines the caller.
+fn hand_driven<'i>(
+    index: &'i ProjectIndex,
+    files: impl Iterator<Item = &'i FileSummary>,
+    wanted: impl Fn(&FuncKey) -> bool,
+) -> FxHashMap<&'i FuncKey, bool> {
+    let mut incoming: FxHashMap<&FuncKey, bool> = FxHashMap::default();
+    let calls = files.flat_map(|file| &file.call_sites);
+    for site in calls.filter(|site| site.role == SiteRole::Call) {
+        let caller_async = index.summary(&site.caller).is_some_and(|c| c.is_async);
+        let ok = !caller_async && !site.is_awaited && site.drives_coroutine_manually;
+        let called = site.project_callees().iter().map(|bc| &bc.callee);
+        for callee in called.filter(|callee| wanted(callee)) {
+            *incoming.entry(callee).or_insert(true) &= ok;
+        }
+    }
+    incoming
+}
+
+/// Decide `sync_driven_only` (section 2.7: every project caller of a private `async def` is a sync
+/// function driving the coroutine by hand) for `candidates`: every function of a full build, and
+/// after an edit those whose incoming call sites, `async`-ness, or decorators may have changed (an
+/// edited file's functions and the callees of its old and new call sites). Returns the changed
+/// functions.
+pub(crate) fn recompute_sync_driven(
     index: &mut ProjectIndex,
     candidates: &FxHashSet<FuncKey>,
 ) -> Vec<FuncKey> {
-    // The files defining a caller of a candidate, each read once: a function called from
-    // thousands of functions of one module would otherwise have that module's sites read once
-    // per caller.
-    let files: FxHashSet<&PathBuf> = (candidates.iter())
-        .filter_map(|func| index.reverse_call_graph.get(func))
-        .flatten()
-        .filter_map(|caller| index.func_files.get(caller))
+    let callers = |func| index.reverse_call_graph.get(func).into_iter().flatten();
+    let modules: FxHashSet<&str> = (candidates.iter().flat_map(callers))
+        .map(|caller| caller.module.as_str())
         .collect();
-    // Per candidate a call reaches: whether every such call is one a sync function makes
-    // driving the coroutine by hand. The calls a caller makes are those of the file defining it.
-    let mut incoming: FxHashMap<&FuncKey, bool> = FxHashMap::default();
-    for path in files {
-        // Only calls drive a coroutine: the other sites of a call's result are no calls.
-        let calls = (index.files.get(path).into_iter())
-            .flat_map(|file| &file.call_sites)
-            .filter(|site| site.role == SiteRole::Call)
-            .filter(|site| index.func_files.get(&site.caller) == Some(path));
-        for site in calls {
-            let caller_async = index.summary(&site.caller).is_some_and(|c| c.is_async);
-            let ok = !caller_async && !site.is_awaited && site.drives_coroutine_manually;
-            let called = site.project_callees().iter().map(|bc| &bc.callee);
-            for callee in called.filter(|callee| candidates.contains(*callee)) {
-                *incoming.entry(callee).or_insert(true) &= ok;
-            }
-        }
-    }
-    let mut wanted: Vec<(FuncKey, bool)> = Vec::new();
-    for func in candidates {
-        let Some(s) = index.summary(func) else {
-            continue;
-        };
-        let want = s.is_async
-            && is_private_name(&func.qualname)
-            && !has_route_decorator(&s.decorators)
-            && incoming.get(func).copied().unwrap_or(false);
-        wanted.push((func.clone(), want));
-    }
-    let mut changed = Vec::new();
-    for (func, want) in wanted {
-        if let Some(path) = index.func_files.get(&func).cloned()
-            && let Some(s) = index
-                .files
-                .get_mut(&path)
-                .and_then(|f| f.functions.get_mut(&func))
-            && s.sync_driven_only != want
-        {
-            Arc::make_mut(s).sync_driven_only = want;
-            changed.push(func);
-        }
-    }
+    // Each file of the callers' modules is read once, whatever number of callers it defines.
+    let files = (index.files.values()).filter(|f| modules.contains(f.module_name.as_str()));
+    let incoming = hand_driven(index, files, |callee| candidates.contains(callee));
+    let mut changed: Vec<FuncKey> = (candidates.iter())
+        .filter_map(|func| Some((func, index.summary(func)?)))
+        .filter(|&(func, s)| s.sync_driven_only != is_sync_driven((func, s), &incoming))
+        .map(|(func, _)| func.clone())
+        .collect();
     changed.sort();
-    changed
-}
-
-pub(crate) fn recompute_sync_driven(index: &mut ProjectIndex) -> Vec<FuncKey> {
-    let mut incoming: FxHashMap<FuncKey, bool> = FxHashMap::default();
-    for file in index.files.values() {
-        for site in file.call_sites.iter().filter(|s| s.role == SiteRole::Call) {
-            let caller_async = index.summary(&site.caller).is_some_and(|s| s.is_async);
-            let ok = !caller_async && !site.is_awaited && site.drives_coroutine_manually;
-            for bc in site.project_callees() {
-                let all = incoming.entry(bc.callee.clone()).or_insert(true);
-                *all &= ok;
-            }
+    for func in &changed {
+        let file = (index.func_files.get(func)).and_then(|path| index.files.get_mut(path));
+        if let Some(s) = file.and_then(|file| file.functions.get_mut(func)) {
+            let s = Arc::make_mut(s);
+            s.sync_driven_only = !s.sync_driven_only;
         }
     }
-    let mut changed = Vec::new();
-    for file in index.files.values_mut() {
-        for (func, s) in &mut file.functions {
-            let want = s.is_async
-                && is_private_name(&func.qualname)
-                && !has_route_decorator(&s.decorators)
-                && incoming.get(func).copied().unwrap_or(false);
-            if s.sync_driven_only != want {
-                Arc::make_mut(s).sync_driven_only = want;
-                changed.push(func.clone());
-            }
-        }
-    }
-    changed.sort();
     changed
 }

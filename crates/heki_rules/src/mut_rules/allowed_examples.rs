@@ -196,16 +196,27 @@ fn public_function(func: &FuncKey) -> bool {
         .all(|name| !name.starts_with(['_', '<']))
 }
 
-/// The functions of the project that `names` accepts as places to access a contract's targets
-/// from ([`public_function`], and declared by their module, so no class body), with their
-/// defining files and final summaries. The module's own declarations are part of its summary:
-/// reading them reads nothing of the project's declarations a later edit could change.
+/// The functions of the project that can be places to access a contract's targets from
+/// ([`public_function`], and declared by their module, so no class body), with their defining
+/// files and final summaries. The module's own declarations are part of its summary: reading them
+/// reads nothing of the project's declarations a later edit could change. One file after another:
+/// checks wait for the table made of them ([`crate::shared_tables::OncePerState`]).
 pub(super) fn place_functions<'a>(
     cx: &CheckContext<'a>,
-    names: impl Fn(&FuncKey) -> bool + Sync,
-) -> Vec<(&'a FuncKey, &'a Path, &'a EffectSummary)> {
-    let found = place_functions_with(cx, |key| names(key).then_some(()));
-    found.into_iter().map(|(k, p, s, ())| (k, p, s)).collect()
+) -> impl Iterator<Item = (&'a FuncKey, &'a Path, &'a EffectSummary)> {
+    let index = cx.index;
+    (index.files.iter()).flat_map(|(path, file)| places_in(index, path, file))
+}
+
+fn places_in<'a>(
+    index: &'a ProjectIndex,
+    path: &'a Path,
+    file: &'a FileSummary,
+) -> impl Iterator<Item = (&'a FuncKey, &'a Path, &'a EffectSummary)> {
+    (file.functions.iter())
+        .filter(|(key, _)| file.decls.functions.contains_key(&key.qualname))
+        .filter(move |(key, _)| index.file_of(key) == Some(path) && public_function(key))
+        .map(move |(key, s)| (key, path, &**s))
 }
 
 /// [`place_functions`] for the contracts whose allowances are `allowances`, each function with
@@ -218,32 +229,18 @@ pub(super) fn placed_functions<'a, 'r, K: Copy + Send + Sync + 'r>(
     wanted: impl Fn(&K) -> bool,
 ) -> Vec<(&'a FuncKey, &'a Path, &'a EffectSummary, Vec<K>)> {
     let allowances: Vec<(K, &Allowance)> = allowances.filter(|(k, _)| wanted(k)).collect();
-    place_functions_with(cx, |key| {
+    let placed = |(key, path, s)| {
         let placed: Vec<K> = (allowances.iter())
             .filter(|(_, a)| a.names_place(key))
             .map(|&(k, _)| k)
             .collect();
-        (!placed.is_empty()).then_some(placed)
-    })
-}
-
-/// The functions of [`place_functions`], each with what `names` finds for it (`None`: not a
-/// place).
-fn place_functions_with<'a, T: Send>(
-    cx: &CheckContext<'a>,
-    names: impl Fn(&FuncKey) -> Option<T> + Sync,
-) -> Vec<(&'a FuncKey, &'a Path, &'a EffectSummary, T)> {
+        (!placed.is_empty()).then_some((key, path, s, placed))
+    };
     // One task per file, in the judgment that asked; the files' order is kept, as the serial
     // walk had it.
     let files: Vec<_> = cx.index.files.iter().collect();
-    let per_file = crate::allowance_uses::par::each(files, |(path, file)| {
-        let declared = |key: &FuncKey| file.decls.functions.contains_key(&key.qualname);
-        (file.functions.iter())
-            .filter(move |(key, _)| declared(key))
-            .map(move |(key, s)| (key, path.as_path(), &**s))
-            .filter(|(key, path, _)| cx.index.file_of(key) == Some(path) && public_function(key))
-            .filter_map(|(key, path, s)| Some((key, path, s, names(key)?)))
-            .collect::<Vec<_>>()
+    let per_file = par::each(files, |(path, file)| -> Vec<_> {
+        places_in(cx.index, path, file).filter_map(placed).collect()
     });
     per_file.into_iter().flatten().collect()
 }

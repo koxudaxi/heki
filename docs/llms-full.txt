@@ -1795,12 +1795,12 @@ the files Git ignores are those of the run. It does so only when
 the project has a finding to compare. When it has only comments for other tools to compare, heki
 analyzes just the changed files of the base, which takes little time.
 
-The first run against a base takes two to three times as long as a check without `--since`. Its result for
-the base is kept in [the cache](https://heki.koxudaxi.dev/configuration/#the-cache), so the next runs against the same base,
-as after each edit on a branch, cost about what a check without `--since` does. With `--no-cache`,
-`--fix` or `--diff`, heki analyzes the base in every run. In a project without contracts, heki
-analyzes nothing when no file was deleted or moved and no Python file, ignore file or settings file
-changed.
+The first run against a base takes about one and a half times as long as a check without `--since`,
+and twice as long when the changes reach more than a quarter of the files. Its result for the base is
+kept in [the cache](https://heki.koxudaxi.dev/configuration/#the-cache), so the next runs against the same base, as after each
+edit on a branch, cost about what a check without `--since` does. With `--no-cache`, `--fix` or
+`--diff`, heki analyzes the base in every run. In a project without contracts, heki analyzes nothing
+when no file was deleted or moved and no Python file, ignore file or settings file changed.
 
 The two sides are matched as a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) matches its entries: by rule,
 path, function, target, the number of sites, and exact against heuristic. So a
@@ -2487,9 +2487,9 @@ summaries in memory. It runs the analyses one at a time, in the order of the edi
 change, or dirty close arrives first and flushes the open documents whose edits were waiting for
 their debounce), so the diagnostics do not depend on
 which analysis happens to start first: of documents opened together, each is analyzed with the
-ones opened before it already indexed. The other files an edit affects are analyzed side by side
-where none of them changes what the others read, and their results are taken in a fixed order,
-so they are the results of analyzing them one at a time. The server judges the rules over the
+ones opened before it already indexed. The other files an edit affects are analyzed side by side,
+each against what all of them declare after the edit, so their results do not depend on an order
+either. The server judges the rules over the
 whole project (the owner contracts, for example) once per round of analyses. If it finds a file
 missing or unreadable when checking it again, it drops the file's old definitions and updates
 its callers in the same refresh. A decoding error has a report of its own.

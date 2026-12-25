@@ -24,7 +24,7 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-use crate::{FuncKey, ProjectIndex};
+use crate::{FuncKey, OptInTables, ProjectIndex};
 
 /// How a `with` manager holds a task scope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -338,19 +338,29 @@ pub struct HandOn<'a> {
 }
 
 /// The references handing each project function on ([`ProjectIndex::hand_ons`]).
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct HandedOn<'a> {
     by_function: FxHashMap<&'a FuncKey, Vec<HandOn<'a>>>,
     /// A module's references passed their budget: any function may be handed on there.
     open: bool,
 }
 
+impl ProjectIndex {
+    /// Whether the references of some module passed their budget: any function may be handed on
+    /// there ([`HandedOn::of`]).
+    pub fn references_open(&self) -> bool {
+        let open = |tables: &OptInTables| tables.references_open;
+        (self.files.values()).any(|file| file.opt_in_tables.as_deref().is_some_and(open))
+    }
+}
+
 impl<'a> HandedOn<'a> {
     pub(crate) fn of_index(index: &'a ProjectIndex) -> Self {
-        let mut out = Self::default();
+        let mut out = Self {
+            open: index.references_open(),
+            ..Self::default()
+        };
         for (path, file) in &index.files {
-            let tables = file.opt_in_tables.as_deref();
-            out.open |= tables.is_some_and(|t| t.references_open);
             for site in file.reference_sites.iter().filter(|s| !s.is_read) {
                 for bc in site.project_callees() {
                     out.by_function.entry(&bc.callee).or_default().push(HandOn {

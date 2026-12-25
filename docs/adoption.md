@@ -963,12 +963,12 @@ the files Git ignores are those of the run. It does so only when
 the project has a finding to compare. When it has only comments for other tools to compare, heki
 analyzes just the changed files of the base, which takes little time.
 
-The first run against a base takes two to three times as long as a check without `--since`. Its result for
-the base is kept in [the cache](configuration.md#the-cache), so the next runs against the same base,
-as after each edit on a branch, cost about what a check without `--since` does. With `--no-cache`,
-`--fix` or `--diff`, heki analyzes the base in every run. In a project without contracts, heki
-analyzes nothing when no file was deleted or moved and no Python file, ignore file or settings file
-changed.
+The first run against a base takes about one and a half times as long as a check without `--since`,
+and twice as long when the changes reach more than a quarter of the files. Its result for the base is
+kept in [the cache](configuration.md#the-cache), so the next runs against the same base, as after each
+edit on a branch, cost about what a check without `--since` does. With `--no-cache`, `--fix` or
+`--diff`, heki analyzes the base in every run. In a project without contracts, heki analyzes nothing
+when no file was deleted or moved and no Python file, ignore file or settings file changed.
 
 The two sides are matched as a [Ratchet baseline](#ratchet-baselines) matches its entries: by rule,
 path, function, target, the number of sites, and exact against heuristic. So a

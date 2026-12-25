@@ -9,8 +9,9 @@
 //! runs the import, the build may leave a module on the way out, or code of the package changes what
 //! an import finds.
 
+use super::graphs::{FoundByFile, by_file};
 use super::{chosen_cut, cut_help, hop_text, when_text};
-use crate::{CheckContext, ProjectLayout, RuleSelection, premises};
+use crate::{CheckContext, ModuleUnit, ProjectLayout, RuleConfigError, RuleSelection, premises};
 use heki_diagnostics::{Diagnostic, OpenRecord};
 use heki_effect::ProjectIndex;
 use heki_effect::code_kind::{CodeKind, names_import_package};
@@ -21,7 +22,7 @@ use heki_effect::resolver::{Distribution, ProjectDecls};
 use heki_env::HekiConfig;
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::FxHashMap;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{LazyCell, OnceCell, RefCell};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -187,51 +188,47 @@ fn starts(graph: &ImportGraph<'_>, config: &HekiConfig, kinds: &[CodeKind]) -> [
     [own, commands.into_iter().collect()]
 }
 
-/// `IMP302`: the imports of distributions declared only in extras that a base module's load
-/// runs, in the checked modules.
-pub(crate) fn imp302(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
-    if !cx.selection.is_enabled(CODE) || cx.units.is_empty() {
-        return;
-    }
-    let graph = super::project_graph(cx);
-    let Some(declared) = Distributions::of(cx.config, cx.kb, graph.loose_names()) else {
-        return;
-    };
-    let kind = |m: u32| cx.code_kind(graph.path(m), graph.name(ModuleRef::Project(m)));
-    let kinds = Kinds::new(&graph, &kind);
-    let found = findings(&graph, cx.config, &declared, &kinds);
-    if found.is_empty() {
-        return;
-    }
-    let judged = Judged {
-        starts: starts(&graph, cx.config, kinds.all()).concat(),
-        follows_the_lock: declared.follow_the_lock(),
-        kinds: kinds.all(),
-        unread_build: (cx.layout)
-            .is_some_and(|l| matches!(l.modules.distribution, Distribution::Unread(_))),
-        cuts: RefCell::default(),
-        change_finds: graph.may_change_finds(enters(kinds.all())),
-    };
-    for finding in found {
-        report(cx, &graph, &judged, &finding, out);
-    }
-}
-
-/// The base modules ([`starts`]), the kind of code of each module, and what several findings share.
-struct Judged<'k> {
+/// What `IMP302` finds in the import graph of the whole project, whichever files are checked, and
+/// what several findings share: the checks of one state share it ([`super::ImportTables`]).
+#[derive(Default)]
+pub(super) struct Extras {
+    /// The findings, by the file of their imports.
+    findings: FoundByFile<Finding>,
+    /// The base modules ([`starts`]).
     starts: Vec<u32>,
+    /// The kind of code of each module, by module id.
+    kinds: Vec<CodeKind>,
     /// The project's `uv.lock` says what an installation has.
     follows_the_lock: bool,
-    kinds: &'k [CodeKind],
     /// The build may ship other modules than heki takes for package code.
     unread_build: bool,
-    /// The help naming a cut ([`cut`]) of each module with findings, which share its chain.
-    cuts: RefCell<FxHashMap<u32, Option<String>>>,
     /// Code an installation has may change what the import finds.
     change_finds: bool,
 }
 
-impl Judged<'_> {
+impl Extras {
+    fn of(cx: &CheckContext<'_>) -> Self {
+        let graph = super::project_graph(cx);
+        let Some(declared) = Distributions::of(cx.config, cx.kb, graph.loose_names()) else {
+            return Self::default();
+        };
+        let kind = |m: u32| cx.code_kind(graph.path(m), graph.name(ModuleRef::Project(m)));
+        let kinds = Kinds::new(&graph, &kind);
+        let found = findings(&graph, cx.config, &declared, &kinds);
+        if found.is_empty() {
+            return Self::default();
+        }
+        Self {
+            findings: by_file(&graph, found, |finding| finding.module),
+            starts: starts(&graph, cx.config, kinds.all()).concat(),
+            follows_the_lock: declared.follow_the_lock(),
+            unread_build: (cx.layout)
+                .is_some_and(|l| matches!(l.modules.distribution, Distribution::Unread(_))),
+            change_finds: graph.may_change_finds(enters(kinds.all())),
+            kinds: kinds.all().to_vec(),
+        }
+    }
+
     /// Whether the build ships the base module of `finding` and each module its chain enters.
     fn is_shipped(&self, finding: &Finding) -> bool {
         let entered = finding.chain.iter().map(|hop| hop.to);
@@ -259,6 +256,36 @@ impl Judged<'_> {
     }
 }
 
+/// `IMP302`: the imports of distributions declared only in extras that a base module's load
+/// runs, in the checked modules.
+pub(crate) fn imp302(
+    cx: &CheckContext<'_>,
+    out: &mut Vec<Diagnostic>,
+) -> Result<(), RuleConfigError> {
+    if !cx.selection.is_enabled(CODE) || cx.units.is_empty() {
+        return Ok(());
+    }
+    let extras = (cx.shared_tables().imports.extras).get(cx.decls, || Extras::of(cx));
+    let graph = LazyCell::new(|| super::project_graph(cx));
+    let judged = Judged {
+        extras,
+        cuts: RefCell::default(),
+    };
+    for unit in cx.units {
+        for finding in extras.findings.list(&unit.input.path).unwrap_or_default() {
+            report(cx, (&graph, unit), &judged, finding, out);
+        }
+    }
+    Ok(())
+}
+
+/// The findings, and the help naming a cut ([`cut`]) of each checked module with some, which share
+/// its chain.
+struct Judged<'k> {
+    extras: &'k Extras,
+    cuts: RefCell<FxHashMap<u32, Option<String>>>,
+}
+
 /// The help naming the import on every chain from the base modules to the module of
 /// `finding`, when one search finds it ([`ImportGraph::loaded_from_cuts`]): the last such
 /// import of the chain, the one nearest the reported import. None for a finding in a base
@@ -273,9 +300,9 @@ fn cut(
         return None;
     }
     let budget = graph.budget("import_cuts");
-    let starts = judged.starts.iter().copied();
+    let (starts, kinds) = (judged.extras.starts.iter().copied(), &judged.extras.kinds);
     let cuts = graph
-        .loaded_from_cuts(&budget, starts, enters(judged.kinds), &finding.chain)
+        .loaded_from_cuts(&budget, starts, enters(kinds), &finding.chain)
         .open_means(Vec::new());
     let sites: Vec<(u32, usize)> = (cuts.iter().rev())
         .map(|&i| (finding.chain[i].from, finding.chain[i].site))
@@ -332,14 +359,11 @@ fn declared_text(declared: &DeclaredOnly) -> String {
 /// as related locations.
 fn report(
     cx: &CheckContext<'_>,
-    graph: &ImportGraph<'_>,
+    (graph, unit): (&ImportGraph<'_>, &ModuleUnit<'_>),
     judged: &Judged<'_>,
     finding: &Finding,
     out: &mut Vec<Diagnostic>,
 ) {
-    let Some(unit) = cx.unit(graph.path(finding.module)) else {
-        return;
-    };
     let sites = graph.sites(finding.module).expect("a finding is at a site");
     let (site, _) = sites.at(finding.site);
     let name = |m: u32| graph.name(ModuleRef::Project(m));
@@ -365,7 +389,7 @@ fn report(
     message.push_str(&format!(
         ", and the project declares {declared}: `import {start}` needs {needs}"
     ));
-    if judged.follows_the_lock {
+    if judged.extras.follows_the_lock {
         message.push_str(
             ", and an installation without extras has no such distribution, as `uv.lock` resolves",
         );
@@ -403,7 +427,7 @@ fn report(
         &[],
     ) {
         d.related = related;
-        let open = judged.open(finding);
+        let open = judged.extras.open(finding);
         d.certainty = premises::tier(CODE, open.is_empty()).at_most(d.certainty);
         if cx.open_premises {
             let records = open.iter().map(|cause| cause.open_at(None, None));

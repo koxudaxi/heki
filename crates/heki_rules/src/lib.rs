@@ -36,9 +36,10 @@ mod run_texts;
 pub mod selection;
 mod selector;
 mod severity;
+mod shared_tables;
+pub use shared_tables::SharedTables;
 mod sites;
-pub use sites::SharedSites;
-pub(crate) use sites::{SitesByCaller, sites_by_caller};
+pub(crate) use sites::{CallerSites, SharedSites, SitesByCaller, sites_by_caller};
 pub mod snapshot;
 mod unchecked;
 mod unit;
@@ -51,7 +52,8 @@ pub use contracts::{
 };
 pub use eff_rules::{
     FoldedCount, GuardedView, ROOT_CAUSE_GROUP_THRESHOLD, boundary_reads_outside,
-    boundary_reports_unresolved, fold_root_causes, modules_checked_against_options,
+    boundary_reports_unresolved, fold_root_causes, main_blocks_raise,
+    modules_checked_against_options,
 };
 pub use gates::{contract_names, contracts_of, entry_contracts, renamed_entry_targets};
 pub use heki_diagnostics::{Certainty, Consequence};
@@ -1659,8 +1661,8 @@ pub struct CheckExtras<'a> {
     pub allowance_uses: Option<&'a AllowanceUses>,
     /// Shared whole-index judgments across per-file checks against one index.
     pub project_shared: Option<&'a ProjectShared>,
-    /// Call sites of the index by caller, built once for parallel file checks.
-    pub sites: Option<&'a SharedSites<'a>>,
+    /// Tables over the whole index, built once for the file checks against one index.
+    pub tables: Option<&'a SharedTables<'a>>,
     /// Shared lazy must-fact explainer across files checked against one index.
     pub must_explainer: Option<&'a heki_effect::MustExplainer<'a>>,
 }
@@ -1716,8 +1718,8 @@ pub(crate) struct CheckContext<'a> {
     /// [`CheckExtras::project_shared`], or this check's own; `None` in a context over the
     /// declarations alone, which runs no rule.
     shared: Option<&'a ProjectShared>,
-    /// [`CheckExtras::sites`].
-    sites: Option<&'a SharedSites<'a>>,
+    /// [`CheckExtras::tables`].
+    tables: Option<&'a SharedTables<'a>>,
     pub(crate) table_selections: selector::TableSelections,
     /// [`CheckExtras::covered`].
     covered: Option<&'a (dyn Fn(&str) -> bool + Sync)>,
@@ -1794,11 +1796,15 @@ pub struct ProjectShared {
     pub(crate) function_keys: OnceLock<FxHashMap<String, FuncKey>>,
     /// The functions `MUT201`'s reports can name as allowed writers.
     pub(crate) write_examples: OnceLock<mut_rules::KeptWriteExamples>,
+    /// The functions `MUT208`'s reports can name as announcing writers.
+    pub(crate) announcing_writers: shared_tables::OncePerState<mut_rules::AnnouncingWriters>,
     /// The attributes that may hold one container at once, which the contracts' targets of
     /// writes are matched through (read while judging the whole index).
     pub(crate) shared_holders: OnceLock<mut_rules::SharedHolders>,
     /// `IMP101`'s groups of modules importing each other.
     pub(crate) cycle_groups: OnceLock<imp_rules::ClosedCycles>,
+    /// The entry points `EFF121` follows exceptions to.
+    pub(crate) entries: shared_tables::OncePerState<eff_rules::Entries>,
 }
 
 impl ProjectShared {
@@ -1925,33 +1931,33 @@ impl ProjectShared {
         self.of_given(cx, extras, kept, None)
     }
 
-    /// This state moved to the new places of the file at `path`, whose facts are the ones of
-    /// the index of this state but for where they are in its text (`relocation`): its reports
-    /// with their places in the file moved, its import graph and walks, which hold no place, and
-    /// the other tables made again over `index` ([`Self::restored`]). None when it was not
-    /// judged, a rule's configuration is invalid, another file defines the module too
-    /// ([`ProjectIndex::shares_module`]), or `relocation` lacks an offset a report holds.
-    #[allow(clippy::too_many_arguments)] // `Self::restored`'s, and what moves.
+    /// This state moved to the new places of the files `moved`, whose facts are the ones of
+    /// the index of this state but for where they are in their texts (the [`Relocation`] of
+    /// each): its reports with their places in the files moved, its import graph and walks, which
+    /// hold no place, and the other tables made again over `index` ([`Self::restored`]). None when
+    /// it was not judged, a rule's configuration is invalid, two files define the module of one
+    /// ([`ProjectIndex::shares_module`]), or a relocation lacks an offset a report holds.
     pub fn relocate(
         &self,
-        path: &Path,
-        relocation: &Relocation,
+        moved: &[(&Path, &Relocation)],
         config: &HekiConfig,
         kb: &EffectiveEcosystemKb,
         index: &ProjectIndex,
         selection: &RuleSelection,
         extras: &CheckExtras<'_>,
     ) -> Option<Self> {
-        (!index.shares_module(path)).then_some(())?;
-        let moved = |reports: &Result<FxHashMap<PathBuf, Vec<Diagnostic>>, RuleConfigError>| {
+        (!index.shares_module(moved.iter().map(|(path, _)| *path))).then_some(())?;
+        let relocated = |reports: &Result<FxHashMap<PathBuf, Vec<Diagnostic>>, RuleConfigError>| {
             let mut by_file = reports.as_ref().ok()?.clone();
             for d in by_file.values_mut().flatten() {
-                d.relocate(path, &|span| relocation.span(span))?;
+                for (path, relocation) in moved {
+                    d.relocate(path, &|span| relocation.span(span))?;
+                }
             }
             Some(by_file)
         };
         let reports = (self.kept.get()?.reports.iter())
-            .map(moved)
+            .map(relocated)
             .collect::<Option<_>>()?;
         let imports = Arc::clone(&self.imports);
         let state = Self {
@@ -2093,6 +2099,7 @@ const PROJECT_RULES: &[ProjectRun] = &[
         Ok(())
     }),
     ProjectRun::PerCheck(mut_rules::mut208),
+    ProjectRun::Shared(mut_rules::mark_exempt_writers),
     ProjectRun::Shared(mut_rules::mut205),
     ProjectRun::Shared(mut_rules::mut209),
     ProjectRun::Shared(eff_rules::eff112),
@@ -2100,18 +2107,9 @@ const PROJECT_RULES: &[ProjectRun] = &[
     ProjectRun::Shared(mut_rules::mut203),
     ProjectRun::Shared(mut_rules::mut204),
     ProjectRun::PerCheck(imp_rules::imp101),
-    ProjectRun::PerCheck(|cx, out| {
-        imp_rules::imp102(cx, out);
-        Ok(())
-    }),
-    ProjectRun::PerCheck(|cx, out| {
-        imp_rules::imp104(cx, out);
-        Ok(())
-    }),
-    ProjectRun::PerCheck(|cx, out| {
-        imp_rules::imp302(cx, out);
-        Ok(())
-    }),
+    ProjectRun::PerCheck(imp_rules::imp102),
+    ProjectRun::PerCheck(imp_rules::imp104),
+    ProjectRun::PerCheck(imp_rules::imp302),
     ProjectRun::PerCheck(imp_rules::imp201_imp202),
     ProjectRun::PerCheck(|cx, out| {
         eff_rules::eff101_105(cx, out);
@@ -2152,7 +2150,7 @@ fn check_context<'a>(
         runtime: extras.runtime,
         allowance_uses: extras.allowance_uses,
         shared: Some(shared),
-        sites: extras.sites,
+        tables: extras.tables,
         table_selections: Default::default(),
         covered: extras.covered,
     }
@@ -2249,11 +2247,7 @@ pub fn check_project(
         ReadLog::replay(cx.decls, Arc::clone(reads));
         view
     });
-    // The references handing project functions on, by function: one pass over the index per
-    // check, read by `EFF119` per generator function.
-    let hand_ons = (cx.selection.is_enabled("EFF119")).then(|| cx.index.hand_ons());
-    // The entry points `EFF121` follows exceptions to: one pass over the index per check.
-    let entries = (cx.selection.is_enabled("EFF121")).then(|| eff_rules::Entries::of(&cx));
+    let hand_ons = (cx.selection.is_enabled("EFF119")).then(|| cx.hand_ons());
     let check_unit = |u: &ModuleUnit<'_>| {
         let u = &UnitRun::new(u);
         let mut d = Vec::new();
@@ -2266,9 +2260,7 @@ pub fn check_project(
             eff_rules::eff119(&cx, hand_ons, u, &mut d);
         }
         imp_rules::imp105_imp106(&cx, u, &mut d);
-        if let Some(entries) = &entries {
-            eff_rules::eff121(&cx, entries, u, &mut d);
-        }
+        eff_rules::eff121(&cx, u, &mut d);
         mut_rules::mut106(&cx, u, &mut d);
         mut_rules::mut202(&cx, u, readonly, &mut d);
         mut_rules::mut119(&cx, u, &mut d);
@@ -2470,7 +2462,7 @@ impl<'a> CheckContext<'a> {
             runtime: config.runtime_profile(),
             allowance_uses: None,
             shared: None,
-            sites: None,
+            tables: None,
             table_selections: Default::default(),
             covered: None,
         }

@@ -7,7 +7,7 @@
 use crate::contract_reach::ContractReach;
 use heki_diagnostics::{Diagnostic, RatchetBaseline};
 use heki_effect::positions::Relocation;
-use heki_effect::resolver::{DerivedPasses, changed_accessors};
+use heki_effect::resolver::{AccessorWrites, DerivedPasses};
 use heki_effect::{
     CallSite, DeclKeys, DeclPasses, FileSummary, FuncKey, ProjectIndex, ProjectTree, SiteRole,
     UnreadModule, summarize_project_with_reads,
@@ -21,7 +21,7 @@ use heki_rules::project::{
 use heki_rules::{
     CHAIN_RULES, ChainFacts, CheckExtras, EXAMPLE_RULES, ExampleOwners, FoldedCount, ModuleUnit,
     ProjectLayout, ProjectShared, RuleSelection, RunTexts, SNAPSHOT_FILE, SNAPSHOT_RULES,
-    SelectionError, SentinelTestKey, SharedSites, SnapshotError, StaleWriteKey, SummarySnapshot,
+    SelectionError, SentinelTestKey, SharedTables, SnapshotError, StaleWriteKey, SummarySnapshot,
     chain_facts, check_project, circular_failure_files, deep_copy_files, dependency_report_files,
     development_import_files, directories_asked, example_digest, example_digests, family_readers,
     import_cycle_files, kept_removals_in, lazy_setup_files, placed_report_files, sentinel_tests_in,
@@ -149,6 +149,21 @@ pub fn shown_places_digest(file: &heki_effect::FileSummary, source: &str) -> u64
 /// The digest of a file with no places (a module heki could not read or parse).
 fn no_places() -> u64 {
     places_digest(&[])
+}
+
+/// Record what is known of the file at `path` now in `table`, which lists the files with
+/// something to know; returns what the file gained and lost.
+fn renote<T: Ord + Clone>(
+    table: &mut FxHashMap<PathBuf, BTreeSet<T>>,
+    path: &Path,
+    now: BTreeSet<T>,
+) -> BTreeSet<T> {
+    let before = table.remove(path).unwrap_or_default();
+    let changed = before.symmetric_difference(&now).cloned().collect();
+    if !now.is_empty() {
+        table.insert(path.to_path_buf(), now);
+    }
+    changed
 }
 
 fn text_digest(text: &str) -> u64 {
@@ -354,47 +369,6 @@ struct Checked {
     failure: Option<heki_rules::RuleConfigError>,
 }
 
-/// What [`Workspace::speculate`] computed for one file against the state before its wave.
-struct Speculated {
-    parsed: ParsedFile,
-    /// The file's summary when the passes hold its declarations, which holds while the
-    /// refreshes before it leave the passes and the modules of the index as they were.
-    held: Option<FileSummary>,
-}
-
-/// What [`Workspace::summarize`] changed.
-struct Summarized {
-    update: heki_effect::IncrementalUpdate,
-    /// What changed in the declarations.
-    change: DeclKeys,
-    /// The module's pass-1 declarations changed.
-    restructured: bool,
-    /// Neither the passes nor the modules of the index changed: a summary computed against
-    /// the state before still holds.
-    decls_kept: bool,
-    places_moved: bool,
-    examples_moved: bool,
-    /// Files whose reports from the rules over the whole index changed.
-    shared_changed: Vec<PathBuf>,
-}
-
-/// What a re-analysis of one file changed ([`Workspace::analyze`]).
-/// The other files a re-analysis affects ([`EditOutcome::affected`]).
-struct Affected {
-    /// The files whose summaries read what changed.
-    reanalyzed: Vec<PathBuf>,
-    /// The others, whose checks only may change ([`EditOutcome::rechecked`]).
-    rechecked: Vec<PathBuf>,
-}
-
-struct Reanalyzed {
-    summary_changed: bool,
-    decls_changed: bool,
-    structure_changed: bool,
-    /// As [`Summarized::decls_kept`].
-    decls_kept: bool,
-}
-
 /// A project file as a re-analysis finds it.
 #[derive(Debug)]
 pub enum Source {
@@ -594,6 +568,17 @@ impl SideTables {
     }
 }
 
+fn parse_in(env: &ProjectEnv, path: &Path, text: &str) -> Result<ParsedFile, FileError> {
+    parse_source(
+        path,
+        &env.root,
+        text.to_owned(),
+        &env.layout,
+        env.runtime,
+        &env.cfg.test_files,
+    )
+}
+
 /// The module name and the path of each of `files`.
 fn modules_of(files: &BTreeMap<PathBuf, FileMeta>) -> impl Iterator<Item = (&str, &Path)> {
     (files.iter()).map(|(path, meta)| (meta.module_name.as_str(), path.as_path()))
@@ -647,26 +632,6 @@ pub struct Restored {
 /// Whether `selection` runs a rule reading the kept-value facts (`MUT101`, `MUT111`).
 fn kept_values(selection: &RuleSelection) -> bool {
     selection.is_enabled("MUT101") || selection.is_enabled("MUT111")
-}
-
-/// Per function of one file: its project call sites without positions, and the cached
-/// properties it invalidates (see `Workspace::callee_files`).
-type CallerView = BTreeMap<FuncKey, (Vec<CallSite>, BTreeSet<String>)>;
-
-/// Per function of one file: what it calls and accesses outside the project code, without
-/// positions (see `Workspace::affected_by`).
-type EcosystemView = BTreeMap<FuncKey, EcosystemFacts>;
-
-/// What one function calls and accesses outside the project code, without positions.
-#[derive(Debug, Default, PartialEq, Eq)]
-struct EcosystemFacts {
-    /// Its ecosystem (Layer 2) call sites, and the calls an effect boundary follows where no
-    /// summary holds what they run ([`ProjectIndex::run_at`]).
-    calls: Vec<CallSite>,
-    /// Its accesses outside the project that a contract names.
-    accesses: Vec<heki_effect::ExternalAccess>,
-    /// What it changes and calls that a boundary reading it reports ([`ContractReach::outside`]).
-    outside: Option<heki_effect::OutsideFacts>,
 }
 
 impl Workspace {
@@ -807,7 +772,7 @@ impl Workspace {
             runtime: env.runtime,
             allowance_uses: None,
             project_shared: Some(&project_shared),
-            sites: None,
+            tables: None,
             must_explainer: None,
         };
         check_project(&[], &env.cfg, &env.kb, &index, &selection, &extras)
@@ -1247,118 +1212,7 @@ impl Workspace {
     }
 
     fn parse(&self, path: &Path, text: &str) -> Result<ParsedFile, FileError> {
-        parse_source(
-            path,
-            &self.env.root,
-            text.to_owned(),
-            &self.env.layout,
-            self.env.runtime,
-            &self.env.cfg.test_files,
-        )
-    }
-
-    /// Diagnostics of one parsed file against the current index and baseline.
-    fn check(&mut self, parsed: &ParsedFile, texts: &RunTexts<'_>) -> Vec<Diagnostic> {
-        let checked = self.checked(parsed, texts, (None, None));
-        self.take_check(&parsed.path, checked).0
-    }
-
-    /// Parallel-safe check of `parsed` against the current state, sharing `sites` / `explainer`.
-    fn checked(
-        &self,
-        parsed: &ParsedFile,
-        texts: &RunTexts<'_>,
-        (sites, must_explainer): (
-            Option<&SharedSites<'_>>,
-            Option<&heki_effect::MustExplainer<'_>>,
-        ),
-    ) -> Checked {
-        let unit = parsed.unit();
-        self.judge_shared(std::slice::from_ref(&unit), texts);
-        let extras = CheckExtras {
-            sites,
-            must_explainer,
-            ..self.check_extras(texts)
-        };
-        let (checked, reads) = self.decls.completed().record(|| {
-            let mut diags = check_project(
-                std::slice::from_ref(&unit),
-                &self.env.cfg,
-                &self.env.kb,
-                &self.index,
-                &self.selection,
-                &extras,
-            )?;
-            retain_unsuppressed(&mut diags, [parsed], &self.rules_run());
-            Ok(diags)
-        });
-        let (mut diags, failure) = match checked {
-            Ok(diags) => (diags, None),
-            Err(e) => (Vec::new(), Some(e)),
-        };
-        // A withheld report counts: an edit to its call chain can make it exact.
-        let chains = diags
-            .iter()
-            .any(|d| CHAIN_RULES.contains(&d.rule_code.as_str()));
-        let examples = diags
-            .iter()
-            .any(|d| EXAMPLE_RULES.contains(&d.rule_code.as_str()));
-        let withheld = self.selection.take_heuristic(&mut diags);
-        let shown = diags
-            .iter()
-            .flat_map(|d| &d.related)
-            .filter(|r| r.path != parsed.path)
-            .map(|r| r.path.clone())
-            .collect();
-        // Baseline keys name the file, so the counts of one file are the counts of its keys.
-        if let Some(baseline) = self.file_baseline() {
-            baseline.keep_file_regressions(&mut diags, &|_| parsed.rel.clone());
-        }
-        Checked {
-            diags,
-            reads: self.check_reads.intern(&reads),
-            chains,
-            examples,
-            withheld,
-            shown,
-            failure,
-        }
-    }
-
-    /// Keep what a check of `path` found and return its shown and withheld diagnostics.
-    fn take_check(&mut self, path: &Path, checked: Checked) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
-        for (set, flag) in [
-            (&mut self.chain_reports, checked.chains),
-            (&mut self.example_reports, checked.examples),
-        ] {
-            if flag {
-                set.insert(path.to_path_buf());
-            } else {
-                set.remove(path);
-            }
-        }
-        // Most files withhold nothing: they keep no entry.
-        if checked.withheld.is_empty() {
-            self.withheld.remove(path);
-        } else {
-            self.withheld
-                .insert(path.to_path_buf(), FoldedCount::of(&checked.withheld));
-        }
-        if let Some(kept) = &mut self.baseline_withheld {
-            if checked.withheld.is_empty() {
-                kept.remove(path);
-            } else {
-                kept.insert(path.to_path_buf(), checked.withheld.clone());
-            }
-        }
-        self.shown.insert(path.to_path_buf(), checked.shown);
-        self.check_reads.insert(path.to_path_buf(), checked.reads);
-        if let Some(e) = checked.failure {
-            self.check_failures.insert(path.to_path_buf(), e);
-        } else {
-            self.check_failures.remove(path);
-        }
-        (checked.diags, checked.withheld)
+        parse_in(&self.env, path, text)
     }
 
     /// What the checks of files against the current index are given besides it.
@@ -1378,15 +1232,15 @@ impl Workspace {
             runtime: self.env.runtime,
             allowance_uses: self.allowance_uses.as_ref(),
             project_shared: Some(&self.project_shared),
-            sites: None,
+            tables: None,
             must_explainer: None,
         }
     }
 
-    /// The site tables the checks of many files against the current index share, built once
-    /// for them ([`SharedSites::of`]).
-    fn shared_sites(&self) -> Option<SharedSites<'_>> {
-        SharedSites::of(&self.index, &self.env.cfg, &self.selection)
+    /// What the checks of many files against the current index share, built once for them.
+    fn shared_tables(&self) -> SharedTables<'_> {
+        let decls = self.decls.completed();
+        SharedTables::of(&self.index, decls, &self.env.cfg, &self.selection)
     }
 
     /// Judge the rules over the whole index for its current state, once, before the checks take
@@ -1400,16 +1254,6 @@ impl Workspace {
         (self.project_shared).judge(units, &env.cfg, &env.kb, index, &self.selection, &extras)
     }
 
-    /// Replace the judgments over the whole index after a change of the index, the declarations,
-    /// or the places the reports show (in the files of `units`, as [`Self::judge_shared`]): the
-    /// files whose reports from them changed, or every file when the contracts every check takes
-    /// parse differently or read an entry two ways differently, and the files `EFF117` may report
-    /// in differently ([`Self::note_guarded`]).
-    fn rejudge_shared(&mut self, units: &[ModuleUnit<'_>], texts: &RunTexts<'_>) -> Vec<PathBuf> {
-        self.unjudge_shared();
-        self.judge_changes(units, texts)
-    }
-
     /// Drop the judgments over the whole index after a change of the index, the declarations, or
     /// the places the reports show, keeping the ones the latest checks of the files took until
     /// [`Self::judge_changes`] judges the state: the re-analyses of one round judge it once.
@@ -1417,22 +1261,24 @@ impl Workspace {
         self.replace_shared(ProjectShared::default());
     }
 
-    /// Move the judgments over the whole index to the new places of `path`, whose facts are the
-    /// ones the index held but for where they are in its text (`relocation`), instead of
+    /// Move the judgments over the whole index to the new places of the files `moved`, whose
+    /// facts are the ones the index held but for where they are in their texts, instead of
     /// judging them again: as [`Self::unjudge_shared`], the ones the latest checks took are kept
     /// until [`Self::judge_changes`] tells the files whose reports moved. False when they cannot
-    /// move ([`ProjectShared::relocate`]).
+    /// move ([`ProjectShared::relocate`]), or a file's facts changed otherwise (no relocation).
     fn relocate_shared(
         &mut self,
-        path: &Path,
-        relocation: &Relocation,
+        moved: &[(PathBuf, Option<Relocation>)],
         texts: &RunTexts<'_>,
     ) -> bool {
+        let moved = (moved.iter()).map(|(path, to)| Some((path.as_path(), to.as_ref()?)));
+        let Some(moved) = moved.collect::<Option<Vec<_>>>() else {
+            return false;
+        };
         let extras = self.check_extras(texts);
         let (env, index) = (&self.env, &self.index);
         let moved = (self.project_shared).relocate(
-            path,
-            relocation,
+            &moved,
             &env.cfg,
             &env.kb,
             index,
@@ -1451,7 +1297,9 @@ impl Workspace {
 
     /// Judge the state [`Self::unjudge_shared`] left unjudged (in the files of `units`, as
     /// [`Self::judge_shared`]) and give the files whose reports from it differ from the ones
-    /// their latest checks took, as [`Self::rejudge_shared`]; none when nothing changed since.
+    /// their latest checks took; none when nothing changed since. They are every file when the
+    /// contracts every check takes parse differently or read an entry two ways differently, and
+    /// the files `EFF117` may report in differently ([`Self::note_guarded`]) are among them.
     fn judge_changes(&mut self, units: &[ModuleUnit<'_>], texts: &RunTexts<'_>) -> Vec<PathBuf> {
         let Some(before) = self.shared_before.take() else {
             return Vec::new();
@@ -1520,11 +1368,13 @@ impl Workspace {
         diags
     }
 
-    /// Files other than `path` whose latest diagnostics point into `path`.
-    fn showing(&self, path: &Path) -> Vec<PathBuf> {
-        self.shown
-            .iter()
-            .filter(|(file, shown)| file.as_path() != path && shown.contains(path))
+    /// Files whose latest diagnostics point into one of the files `moved`.
+    fn showing(&self, moved: &FxHashSet<&Path>) -> Vec<PathBuf> {
+        if moved.is_empty() {
+            return Vec::new();
+        }
+        (self.shown.iter())
+            .filter(|(_, shown)| shown.iter().any(|path| moved.contains(path.as_path())))
             .map(|(file, _)| file.clone())
             .collect()
     }
@@ -1547,133 +1397,16 @@ impl Workspace {
         out
     }
 
-    /// What the callees of `path`'s functions see of them: per function, its project call
-    /// sites and constructions of project classes, and its references handing one on (without
-    /// positions), and the cached properties it invalidates.
-    fn caller_view(&self, path: &Path) -> CallerView {
-        let mut out = CallerView::new();
-        let Some(file) = self.index.files.get(path) else {
-            return out;
-        };
-        for site in file
-            .call_sites
-            .iter()
-            .filter(|s| !s.project_callees().is_empty() || s.constructs.is_some())
-            .chain(&file.reference_sites)
-        {
-            out.entry(site.caller.clone())
-                .or_default()
-                .0
-                .push(site.unplaced());
-        }
-        for (key, (_, invalidated)) in &mut out {
-            *invalidated = self
-                .index
-                .summary(key)
-                .map(|s| s.invalidates_cached.iter().cloned().collect())
-                .unwrap_or_default();
-        }
-        out
-    }
-
-    /// What the functions of `path` call and access outside the project code
-    /// (`EcosystemView`).
-    fn ecosystem_view(&self, path: &Path) -> EcosystemView {
-        let mut out = EcosystemView::new();
-        let file = self.index.files.get(path);
-        let unplaced = heki_ast::Span { start: 0, end: 0 };
-        // What the call only makes, and something runs later, is in no summary either.
-        let runs_later = |site: &CallSite, bc: &heki_effect::BoundCallee| {
-            (self.index.summary(&bc.callee)).is_some_and(|callee| {
-                self.index.delivery(site, callee).is_none()
-                    && self.index.run_at(site, callee).is_some()
-            })
-        };
-        let apart = |s: &&CallSite| match &s.target {
-            heki_effect::CallTarget::Layer2 { .. } => true,
-            heki_effect::CallTarget::Project(callees) => callees.iter().any(|bc| runs_later(s, bc)),
-        };
-        let sites =
-            (file.into_iter()).flat_map(|f| f.call_sites.iter().filter(apart).chain(f.callbacks()));
-        for site in sites {
-            out.entry(site.caller.clone())
-                .or_default()
-                .calls
-                .push(site.unplaced());
-        }
-        for (func, accesses) in file.into_iter().flat_map(|f| &f.external_accesses) {
-            let accesses = accesses.iter().map(|a| heki_effect::ExternalAccess {
-                span: unplaced,
-                ..a.clone()
-            });
-            out.entry(func.clone())
-                .or_default()
-                .accesses
-                .extend(accesses);
-        }
-        if self.reach.outside {
-            for (func, facts) in file.into_iter().flat_map(FileSummary::outside_facts) {
-                out.entry(func.clone()).or_default().outside = Some(facts);
-            }
-        }
-        out
-    }
-
-    /// Files of the functions whose callers changed what they see of them: calls gained, lost,
-    /// or bound differently (a function's `MUT201` / `MUT203` reports depend on the contexts
-    /// it runs in), or the cached properties a caller invalidates (`MUT101`).
-    fn callee_files(&self, before: &CallerView, after: &CallerView) -> Vec<PathBuf> {
-        let mut out = FxHashSet::default();
-        for caller in before.keys().chain(after.keys()) {
-            let (old, new) = (before.get(caller), after.get(caller));
-            if old == new {
-                continue;
-            }
-            for (sites, ..) in old.into_iter().chain(new) {
-                out.extend(
-                    sites
-                        .iter()
-                        .flat_map(CallSite::project_callees)
-                        .filter_map(|bc| self.index.file_of(&bc.callee).map(Path::to_path_buf)),
-                );
-            }
-        }
-        out.into_iter().collect()
-    }
-
-    /// Files defining classes whose `MUT101` / `MUT107` / `MUT112` / `MUT113` reports read the
-    /// summaries of the `changed` methods (class families span modules), or the calls of
-    /// `callees` (`MUT113` follows a generator's object through its callers): those of the
-    /// functions whose call sites changed, before and after the change.
-    fn family_files(&self, changed: &[FuncKey], callees: &[&FuncKey]) -> Vec<PathBuf> {
-        let classes = family_readers(
-            &self.index,
-            self.decls.completed(),
-            changed,
-            callees,
-            self.selection.is_enabled("MUT112"),
-        );
-        self.index
-            .files
-            .values()
-            .filter(|f| {
-                f.decls
-                    .classes
-                    .keys()
-                    .any(|q| classes.contains(&format!("{}.{q}", f.module_name)))
-            })
-            .map(|f| f.path.clone())
-            .collect()
-    }
-
-    /// Record whether `path` patches `builtins`; when that changes whether the project does,
-    /// every checked file's `OPT` diagnostics may change: returns those files.
-    fn note_builtins(&mut self, path: &Path, patches: bool) -> Vec<PathBuf> {
+    /// Record whether each of `files` patches `builtins`; when that changes whether the project
+    /// does, every checked file's `OPT` diagnostics may change: returns those files.
+    fn note_builtins<'p>(&mut self, files: impl Iterator<Item = (&'p Path, bool)>) -> Vec<PathBuf> {
         let before = self.patching_builtins.is_empty();
-        if patches {
-            self.patching_builtins.insert(path.to_path_buf());
-        } else {
-            self.patching_builtins.remove(path);
+        for (path, patches) in files {
+            if patches {
+                self.patching_builtins.insert(path.to_path_buf());
+            } else {
+                self.patching_builtins.remove(path);
+            }
         }
         if before == self.patching_builtins.is_empty() {
             return Vec::new();
@@ -1681,32 +1414,26 @@ impl Workspace {
         self.check_reads.paths().cloned().collect()
     }
 
-    /// Record the stale writes (`MUT101`'s) in the methods of `path` against the current index;
-    /// when they changed, the files reading the cached properties they leave stale (`MUT111`)
-    /// may report differently: returns those files.
-    fn note_stale_writes(&mut self, path: &Path) -> Vec<PathBuf> {
+    /// Record the stale writes (`MUT101`'s) in the methods of the files `paths` against the
+    /// current index; when they changed, the files reading the cached properties they leave stale
+    /// (`MUT111`) may report differently: returns those files.
+    fn note_stale_writes(&mut self, paths: &[&Path]) -> Vec<PathBuf> {
         if !self.selection.is_enabled("MUT111") {
             return Vec::new();
         }
-        let now = stale_writes_by_file(&self.index, self.decls.completed(), &self.env.kb, |p| {
-            p == path
-        })
-        .remove(path)
-        .unwrap_or_default();
-        let before = if now.is_empty() {
-            self.stale_writes.remove(path)
-        } else {
-            self.stale_writes.insert(path.to_path_buf(), now.clone())
-        }
-        .unwrap_or_default();
-        let props: BTreeSet<&str> = before
-            .symmetric_difference(&now)
+        let wanted: FxHashSet<&Path> = paths.iter().copied().collect();
+        let mut found =
+            stale_writes_by_file(&self.index, self.decls.completed(), &self.env.kb, |p| {
+                wanted.contains(p)
+            });
+        let changed = (paths.iter()).flat_map(|path| {
+            let now = found.remove(*path).unwrap_or_default();
+            renote(&mut self.stale_writes, path, now)
+        });
+        let props: BTreeSet<String> = changed
             .map(|w| {
-                w.prop
-                    .qualname
-                    .rsplit('.')
-                    .next()
-                    .unwrap_or(&w.prop.qualname)
+                let name = &w.prop.qualname;
+                name.rsplit('.').next().unwrap_or(name).to_owned()
             })
             .collect();
         if props.is_empty() {
@@ -1746,21 +1473,19 @@ impl Workspace {
         }
     }
 
-    /// Record the sentinel comparisons in the functions of `path` against the current index; when
-    /// they changed, the deep copies `MUT118` reports may report differently: returns the files
-    /// with deep copies.
-    fn note_sentinel_tests(&mut self, path: &Path) -> Vec<PathBuf> {
+    /// Record the sentinel comparisons in the functions of the files `paths` against the current
+    /// index; when they changed, the deep copies `MUT118` reports may report differently: returns
+    /// the files with deep copies.
+    fn note_sentinel_tests(&mut self, paths: &[&Path]) -> Vec<PathBuf> {
         if !self.selection.is_enabled("MUT118") {
             return Vec::new();
         }
-        let now = sentinel_tests_in(&self.index, path);
-        let before = if now.is_empty() {
-            self.sentinel_tests.remove(path)
-        } else {
-            self.sentinel_tests.insert(path.to_path_buf(), now.clone())
+        let mut changed = false;
+        for path in paths {
+            let now = sentinel_tests_in(&self.index, path);
+            changed |= !renote(&mut self.sentinel_tests, path, now).is_empty();
         }
-        .unwrap_or_default();
-        if before == now {
+        if !changed {
             return Vec::new();
         }
         deep_copy_files(&self.index)
@@ -1790,759 +1515,24 @@ impl Workspace {
             .collect()
     }
 
-    /// Record the names under which the functions of `path` remove a kept value by name; when
-    /// they changed, the lazy setup steps of the cached properties of those names may change
-    /// tier: returns their files.
-    fn note_kept_removals(&mut self, path: &Path) -> Vec<PathBuf> {
+    /// Record the names under which the functions of the files `paths` remove a kept value by
+    /// name; when they changed, the lazy setup steps of the cached properties of those names may
+    /// change tier: returns their files.
+    fn note_kept_removals(&mut self, paths: &[&Path]) -> Vec<PathBuf> {
         if !kept_values(&self.selection) {
             return Vec::new();
         }
-        let now = kept_removals_in(&self.index, path);
-        let before = if now.is_empty() {
-            self.kept_removals.remove(path)
-        } else {
-            self.kept_removals.insert(path.to_path_buf(), now.clone())
-        }
-        .unwrap_or_default();
-        let changed: BTreeSet<&str> = before
-            .symmetric_difference(&now)
-            .map(String::as_str)
+        let changed: BTreeSet<String> = (paths.iter())
+            .flat_map(|path| {
+                let now = kept_removals_in(&self.index, path);
+                renote(&mut self.kept_removals, path, now)
+            })
             .collect();
         if changed.is_empty() {
             return Vec::new();
         }
-        lazy_setup_files(&self.index, &changed)
-    }
-
-    /// Re-summarize one parsed file: the update, what changed in the declarations, whether the
-    /// places other files' diagnostics can show changed ([`shown_places`]), and whether what the
-    /// help of contract reports can name of it changed since its latest analysis
-    /// (`heki_rules::example_digest`). `held` is the file's summary computed while the passes
-    /// held its declarations ([`ProjectIndex::summarize_held`]): the passes stay as they are.
-    /// In a round of re-analyses (`in_round`) the judgments over the whole index are left to
-    /// its end ([`Self::unjudge_shared`]).
-    fn summarize(
-        &mut self,
-        parsed: &ParsedFile,
-        held: Option<FileSummary>,
-        in_round: bool,
-        texts: &RunTexts<'_>,
-    ) -> Summarized {
-        let summary_before = self.index.files.get(&parsed.path).cloned();
-        let decls_kept = held.is_some() && summary_before.is_some();
-        let mut out = match held {
-            Some(file) => (self.index.update_file(file), DeclKeys::default(), false),
-            None => self.index.reanalyze_module_cached(
-                &parsed.input(),
-                &self.env.kb,
-                Some(&self.env.soundness_kb),
-                &mut self.decls,
-            ),
-        };
-        if summary_before.is_none() || out.0.imports_changed {
-            out.1.files_changed();
-        }
-        // The new summary records what it read of the declarations.
-        self.unknown_reads.remove(&parsed.path);
-        let summary = self.index.files.get(&parsed.path);
-        (out.1).extend(changed_accessors([summary_before.as_ref(), summary]));
-        let places = summary.map_or_else(no_places, |f| shown_places_digest(f, &parsed.source));
-        let example_digest = (self.example_owners.as_ref()).map_or(0, |owners| {
-            example_digest(owners, &self.index, &parsed.path)
-        });
-        let before = self.files.insert(
-            parsed.path.clone(),
-            FileMeta {
-                module_name: parsed.module_name.clone(),
-                shown_places: Some(places),
-                example_digest,
-                text_digest: Some(text_digest(&parsed.source)),
-            },
-        );
-        let shown = &self.files[&parsed.path].shown_places;
-        let moved = (before.as_ref()).is_none_or(|b| b.shown_places != *shown);
-        let examples_moved = before.map_or(0, |b| b.example_digest) != example_digest;
-        self.stats.indexed_files = self.index.files.len();
-        let update = &out.0;
-        let index_changed = update.summary_changed
-            || update.imports_changed
-            || !update.changed.is_empty()
-            || !update.affected_callers.is_empty()
-            || !out.1.is_empty()
-            || self.index.files.get(&parsed.path) != summary_before.as_ref();
-        // The reports over the whole index hold places, which each check renders from the texts:
-        // they change with the index, not with lines that moved. When the file's facts only
-        // moved with its text, so do those reports.
-        let relocation = (update.relocated.as_ref()).filter(|_| out.1.is_empty() && !out.2);
-        let shared_changed = if !index_changed {
-            Vec::new()
-        } else if let Some(relocation) = relocation
-            && self.relocate_shared(&parsed.path, relocation, texts)
-        {
-            if in_round {
-                Vec::new()
-            } else {
-                self.judge_changes(std::slice::from_ref(&parsed.unit()), texts)
-            }
-        } else if in_round {
-            self.unjudge_shared();
-            Vec::new()
-        } else {
-            self.rejudge_shared(std::slice::from_ref(&parsed.unit()), texts)
-        };
-        Summarized {
-            update: out.0,
-            change: out.1,
-            restructured: out.2,
-            decls_kept,
-            places_moved: moved,
-            examples_moved,
-            shared_changed,
-        }
-    }
-
-    /// Files of the generators handed to the `changed` functions (`SiteRole::Through`): whether
-    /// such a call runs a generator depends on the function iterating the parameter it is
-    /// handed, and so do the generator's `MUT201` / `MUT203` reports (it hands them only to
-    /// callers that run it).
-    fn handed_over_files(&self, changed: &[FuncKey]) -> Vec<PathBuf> {
-        let index = &self.index;
-        let callers = |p: &FuncKey| index.reverse_call_graph.get(p).into_iter().flatten();
-        // The files defining a caller of a changed function, each read once: a function called
-        // from thousands of functions of one module would otherwise have that module's sites
-        // read once per caller. The sites of a caller are those of the file defining it.
-        let files: FxHashSet<&Path> = (changed.iter())
-            .flat_map(callers)
-            .filter_map(|caller| index.file_of(caller))
-            .collect();
-        let changed: FxHashSet<&FuncKey> = changed.iter().collect();
-        let mut out = FxHashSet::default();
-        for path in files {
-            let sites = (index.files.get(path).into_iter())
-                .flat_map(|file| &file.call_sites)
-                .filter(|s| index.file_of(&s.caller) == Some(path));
-            for site in sites {
-                let SiteRole::Through { via, .. } = &site.role else {
-                    continue;
-                };
-                // A site handing its value through a changed function its caller calls.
-                let handed = via.iter().any(|(k, _)| {
-                    let calls = |callers: &FxHashSet<FuncKey>| callers.contains(&site.caller);
-                    changed.contains(k) && index.reverse_call_graph.get(k).is_some_and(calls)
-                });
-                if handed {
-                    out.extend(
-                        (site.project_callees().iter())
-                            .filter_map(|bc| index.file_of(&bc.callee).map(Path::to_path_buf)),
-                    );
-                }
-            }
-        }
-        out.into_iter().collect()
-    }
-
-    /// The files an update of the index affects besides the updated file: the files of changed
-    /// summaries and of their callers, readers of changed declarations, callees whose callers changed, generators
-    /// handed to changed functions, class families whose members changed, the files with
-    /// `MUT108` / `MUT110` reports above functions whose chain facts (`chains`, before and
-    /// after) changed, and with an effect boundary the files above functions whose ecosystem
-    /// calls (`ecosystem`, before and after) changed.
-    fn affected_by(
-        &self,
-        update: &heki_effect::IncrementalUpdate,
-        change: &DeclKeys,
-        callers: (&CallerView, &CallerView),
-        chains: (&ChainFacts, &ChainFacts),
-        ecosystem: (&EcosystemView, &EcosystemView),
-    ) -> FxHashSet<PathBuf> {
-        // The functions whose facts changed include the other members of a call cycle through
-        // the file: their own reports (`MUT103` against the snapshot, ...) read them.
-        let mut affected: FxHashSet<PathBuf> = (update.affected_callers.iter())
-            .chain(&update.changed)
-            .filter_map(|k: &FuncKey| self.index.file_of(k).map(Path::to_path_buf))
-            .collect();
-        affected.extend(self.check_reads.reading(change).cloned());
-        affected.extend(self.callee_files(callers.0, callers.1));
-        affected.extend(self.handed_over_files(&update.changed));
-        // `EFF121` reports at the origins of an entry point's exceptions, in the files below
-        // it: a function's changed fact changes the reports at the origins it lets through. One
-        // it stops letting through is re-checked by its report, whose related locations hold
-        // the calls on the way.
-        if self.selection.is_enabled("EFF121") {
-            let origins = (update.affected_callers.iter().chain(&update.changed))
-                .filter_map(|k| self.index.summary(k)?.raises.as_deref())
-                .flat_map(|may| may.classes.values())
-                .flat_map(|ways| &ways.ways)
-                .map(|way| way.origin.path.clone());
-            affected.extend(origins);
-        }
-        let changed: Vec<&FuncKey> = callers
-            .0
-            .keys()
-            .chain(callers.1.keys())
-            .filter(|k| callers.0.get(*k) != callers.1.get(*k))
-            .collect();
-        let callees: Vec<&FuncKey> = changed
-            .iter()
-            .flat_map(|k| callers.0.get(*k).into_iter().chain(callers.1.get(*k)))
-            .flat_map(|(sites, ..)| sites)
-            .flat_map(CallSite::project_callees)
-            .map(|bc| &bc.callee)
-            .collect();
-        affected.extend(self.family_files(&update.changed, &callees));
-        if self.reach.owners {
-            affected.extend(self.below_files(&changed, callers));
-        }
-        if self.reach.calls {
-            affected.extend(self.above_files(&changed));
-        } else if self.reach.ecosystem_calls && self.selection.is_enabled("EFF201") {
-            // A boundary that skips unknown calls still judges what a helper does to an
-            // object of the class a call hands it: the methods it calls on its parameter, the
-            // attributes it reads or writes there, the helpers it hands the object on to, and
-            // the items it stores there under a key a parameter holds, which count only beside
-            // an object that may be of the class the store is typed with (a member of a union
-            // annotation). Compare only calls to those helpers, so a change to an unrelated call
-            // in the same function leaves its callers alone.
-            let decls = self.decls.completed();
-            let index = &self.index;
-            let uses_class = |callee: &FuncKey| {
-                decls
-                    .function_decl(callee)
-                    .is_some_and(|d| d.calls_members.is_some() || d.passes_params != 0)
-                    || index.summary(callee).is_some_and(|s| {
-                        (s.unresolved_access_sites.iter()).any(|a| a.obj_params != 0)
-                            || (s.unresolved_write_sites.iter()).any(|w| w.obj_params != 0)
-                            || s.typed_field_write_sites.has_param_keyed_object_write()
-                    })
-            };
-            let hands_receiver = |site: &&CallSite| {
-                (site.project_callees().iter())
-                    .any(|bc| !bc.params.is_empty() && uses_class(&bc.callee))
-            };
-            let changed_receiver = |k: &&FuncKey| {
-                let [before, after] = [callers.0, callers.1].map(|view| {
-                    view.get(*k)
-                        .into_iter()
-                        .flat_map(|(sites, _)| sites)
-                        .filter(hands_receiver)
-                });
-                before.ne(after)
-            };
-            let handing: Vec<_> = changed.iter().copied().filter(changed_receiver).collect();
-            affected.extend(self.above_files(&handing));
-        }
-        if self.reach.import_walks && update.imports_changed {
-            affected.extend(self.walking_importers());
-        }
-        // An effect boundary reads these facts below a scope function, a contract on calls the
-        // calls they hold below a private helper too: the reports above a function calling
-        // differently change while no summary does.
-        if self.reach.ecosystem_calls || self.reach.calls {
-            let calling_differently: Vec<&FuncKey> = ecosystem
-                .0
-                .keys()
-                .chain(ecosystem.1.keys())
-                .filter(|k| ecosystem.0.get(*k) != ecosystem.1.get(*k))
-                .collect();
-            // So do those above an access of an attribute that runs a function changed.
-            let run = (update.changed.iter().chain(changed.iter().copied()))
-                .chain(calling_differently.iter().copied());
-            let accessing = self.index.accessing(&run.collect());
-            let files = accessing.iter().filter_map(|k| self.index.file_of(k));
-            affected.extend(files.map(Path::to_path_buf));
-            affected.extend(self.above_files(&[calling_differently, accessing].concat()));
-        }
-        // A `MUT108` / `MUT110` call chain ends at the first function whose own body makes the
-        // change and walks the calls of the functions before it: when a function moves the
-        // change to or from a function it calls, or changes those calls, the chains of the
-        // reports above it change while no summary does (and no report appears or disappears).
-        let walked: Vec<&FuncKey> = chains
-            .0
-            .keys()
-            .chain(chains.1.keys())
-            .filter(|k| chains.0.get(*k) != chains.1.get(*k))
-            .collect();
-        if !walked.is_empty() && !self.chain_reports.is_empty() {
-            let above = self.above_files(&walked);
-            affected.extend(above.into_iter().filter(|f| self.chain_reports.contains(f)));
-        }
-        affected
-    }
-
-    /// The files of the modules an `import-boundaries` contract walking imports judges.
-    fn walking_importers(&self) -> Vec<PathBuf> {
-        let modules = (self.files.iter()).map(|(path, meta)| (meta.module_name.as_str(), path));
-        heki_rules::walking_importers(&self.env.cfg, modules)
-            .expect("invalid contract options fail `Workspace::load`")
-            .into_iter()
-            .cloned()
-            .collect()
-    }
-
-    /// Files of every function below the `changed` callers (their callees before and after
-    /// the edit, and transitively the callees of those): the allowed-context walk of the owner
-    /// contracts and the announcement walk of `invalidation` contracts read the calls of every
-    /// caller above a function.
-    fn below_files(
-        &self,
-        changed: &[&FuncKey],
-        callers: (&CallerView, &CallerView),
-    ) -> FxHashSet<PathBuf> {
-        let mut out = FxHashSet::default();
-        if changed.is_empty() {
-            return out;
-        }
-        let mut below: FxHashMap<&FuncKey, Vec<&FuncKey>> = FxHashMap::default();
-        for site in self.index.files.values().flat_map(|f| &f.call_sites) {
-            below
-                .entry(&site.caller)
-                .or_default()
-                .extend(site.project_callees().iter().map(|bc| &bc.callee));
-        }
-        let mut queue: Vec<&FuncKey> = changed
-            .iter()
-            .flat_map(|k| [callers.0.get(*k), callers.1.get(*k)])
-            .flatten()
-            .flat_map(|(sites, ..)| sites.iter().flat_map(CallSite::project_callees))
-            .map(|bc| &bc.callee)
-            .collect();
-        let mut seen: FxHashSet<&FuncKey> = queue.iter().copied().collect();
-        while let Some(func) = queue.pop() {
-            out.extend(self.index.file_of(func).map(Path::to_path_buf));
-            for next in below.get(func).into_iter().flatten() {
-                if seen.insert(next) {
-                    queue.push(next);
-                }
-            }
-        }
-        out
-    }
-
-    /// Files of every function above the `changed` callers on the reverse call graph: their
-    /// calls of `call-owners` targets are reported there when they are private helpers, and
-    /// effect boundaries reach their calls and methods on their arguments from any scope above.
-    fn above_files(&self, changed: &[&FuncKey]) -> FxHashSet<PathBuf> {
-        let mut queue: Vec<&FuncKey> = changed.to_vec();
-        let mut seen: FxHashSet<&FuncKey> = queue.iter().copied().collect();
-        let mut out = FxHashSet::default();
-        while let Some(func) = queue.pop() {
-            for caller in self
-                .index
-                .reverse_call_graph
-                .get(func)
-                .into_iter()
-                .flatten()
-            {
-                if seen.insert(caller) {
-                    out.extend(self.index.file_of(caller).map(Path::to_path_buf));
-                    queue.push(caller);
-                }
-            }
-        }
-        out
-    }
-
-    /// Re-analyze an edited file: update its summary (Early Cutoff when no fact changed) and
-    /// return its diagnostics plus the other files that need re-analysis. The text the file's
-    /// facts already come from, when no change left them out of date, is only checked: a
-    /// re-analysis would change nothing.
-    pub fn edit(&mut self, path: &Path, text: &str, texts: &RunTexts<'_>) -> EditOutcome {
-        if self.holds(path, text) {
-            let parsed = (self.parse(path, text)).expect("the index took its facts from this text");
-            self.stats.last_summary_changed = false;
-            self.stats.last_decls_changed = false;
-            self.stats.last_structure_changed = false;
-            return EditOutcome {
-                diagnostics: self.check(&parsed, texts),
-                affected: Vec::new(),
-                ..EditOutcome::default()
-            };
-        }
-        let (outcome, update) = self.analyze(path, text, texts);
-        if let Some(update) = update {
-            self.stats.edited_reanalyses += 1;
-            self.stats.last_summary_changed = update.summary_changed;
-            self.stats.last_decls_changed = update.decls_changed;
-            self.stats.last_structure_changed = update.structure_changed;
-        }
-        outcome
-    }
-
-    /// Whether the facts of `path` in the index come from `text`, and no change since left them
-    /// out of date.
-    fn holds(&self, path: &Path, text: &str) -> bool {
-        !self.stale.contains(path) && self.took(path, text)
-    }
-
-    /// Whether the latest analysis of `path` read `text`, the text its facts in the index come
-    /// from.
-    pub fn took(&self, path: &Path, text: &str) -> bool {
-        self.files.get(path).and_then(|m| m.text_digest) == Some(text_digest(text))
-    }
-
-    /// Re-analyze a file an edit of another file affects (its callees, the declarations it
-    /// resolves names through, or the call sites its diagnostics show changed) in a round of
-    /// re-analyses ([`Self::refresh_all`]), with the summary [`Self::speculate`] computed for it
-    /// if any. Counted as a re-analysis of another file. What it affects in turn is in the
-    /// outcome, and what it changed is the second value (`None` when the file does not parse).
-    /// The outcome of a file that parses has no diagnostics yet: the round checks it at its end.
-    fn refresh(
-        &mut self,
-        path: &Path,
-        text: &str,
-        speculated: Option<Speculated>,
-        texts: &RunTexts<'_>,
-    ) -> (EditOutcome, Option<Reanalyzed>) {
-        let (parsed, summary) = match speculated {
-            Some(s) => (s.parsed, s.held),
-            None => match self.parse(path, text) {
-                Ok(parsed) => (parsed, None),
-                Err(e) => {
-                    let unread = unread_module(path, &self.env.root, &self.env.layout);
-                    let outcome = EditOutcome {
-                        diagnostics: self.file_report(&e),
-                        affected: self.replace_file(path, Some(unread), true, texts),
-                        ..EditOutcome::default()
-                    };
-                    return (outcome, None);
-                }
-            },
-        };
-        let (affected, update) = self.analyze_parsed(&parsed, summary, true, texts);
-        self.stats.dependent_reanalyses += 1;
-        let outcome = EditOutcome {
-            diagnostics: Vec::new(),
-            affected: affected.reanalyzed,
-            rechecked: affected.rechecked,
-            ..EditOutcome::default()
-        };
-        (outcome, Some(update))
-    }
-
-    /// Re-summarize one file and check it. The second value is what changed, or `None` when
-    /// the file does not parse: it then stays in the index as a module heki knows nothing about
-    /// ([`Self::unreadable`]).
-    fn analyze(
-        &mut self,
-        path: &Path,
-        text: &str,
-        texts: &RunTexts<'_>,
-    ) -> (EditOutcome, Option<Reanalyzed>) {
-        let parsed = match self.parse(path, text) {
-            Ok(parsed) => parsed,
-            Err(e) => {
-                let outcome = EditOutcome {
-                    diagnostics: self.file_report(&e),
-                    affected: self.unreadable(path, texts),
-                    ..EditOutcome::default()
-                };
-                return (outcome, None);
-            }
-        };
-        let (affected, update) = self.analyze_parsed(&parsed, None, false, texts);
-        let outcome = EditOutcome {
-            diagnostics: self.check(&parsed, texts),
-            affected: affected.reanalyzed,
-            rechecked: affected.rechecked,
-            ..EditOutcome::default()
-        };
-        (outcome, Some(update))
-    }
-
-    /// Re-summarize a parsed file, without checking it: the other files the re-analysis
-    /// affects, and what changed. `summary` is the file's summary computed against the state
-    /// before this re-analysis ([`Self::speculate`]). `in_round` as for [`Self::summarize`].
-    fn analyze_parsed(
-        &mut self,
-        parsed: &ParsedFile,
-        summary: Option<FileSummary>,
-        in_round: bool,
-        texts: &RunTexts<'_>,
-    ) -> (Affected, Reanalyzed) {
-        let callers_before = self.caller_view(&parsed.path);
-        let chains_before = chain_facts(&self.index, &parsed.path);
-        let ecosystem_before = self.ecosystem_view(&parsed.path);
-        let summarized = self.summarize(parsed, summary, in_round, texts);
-        let callers_after = self.caller_view(&parsed.path);
-        let chains_after = chain_facts(&self.index, &parsed.path);
-        let ecosystem_after = self.ecosystem_view(&parsed.path);
-        let mut affected = self.affected_by(
-            &summarized.update,
-            &summarized.change,
-            (&callers_before, &callers_after),
-            (&chains_before, &chains_after),
-            (&ecosystem_before, &ecosystem_after),
-        );
-        affected.extend(summarized.shared_changed.iter().cloned());
-        affected.extend(self.note_builtins(&parsed.path, parsed.patches_builtins()));
-        affected.extend(self.note_stale_writes(&parsed.path));
-        affected.extend(self.note_sentinel_tests(&parsed.path));
-        affected.extend(self.note_kept_removals(&parsed.path));
-        affected.extend(self.note_import_reports(summarized.update.imports_changed));
-        // The reports of other files show places of this file (call chains its call sites,
-        // `MUT113` the container changes of its methods, `EFF112` where its sets take their
-        // order): when they move, those diagnostics move with them.
-        if summarized.places_moved {
-            affected.extend(self.showing(&parsed.path));
-        }
-        // The help of a contract report names the allowed functions of every file.
-        if summarized.examples_moved {
-            affected.extend(self.example_reports.iter().cloned());
-        }
-        let mut reanalyzed = self.summaries_reading(&summarized.change);
-        reanalyzed.remove(&parsed.path);
-        affected.remove(&parsed.path);
-        let mut rechecked: Vec<PathBuf> = (affected.into_iter())
-            .filter(|p| !reanalyzed.contains(p))
-            .collect();
-        let mut reanalyzed: Vec<PathBuf> = reanalyzed.into_iter().collect();
-        rechecked.sort();
-        reanalyzed.sort();
-        self.stale.remove(&parsed.path);
-        self.stale
-            .extend(reanalyzed.iter().chain(&rechecked).cloned());
-        let update = Reanalyzed {
-            summary_changed: summarized.update.summary_changed,
-            decls_changed: !summarized.change.is_empty(),
-            structure_changed: summarized.restructured,
-            decls_kept: summarized.decls_kept,
-        };
-        (
-            Affected {
-                reanalyzed,
-                rechecked,
-            },
-            update,
-        )
-    }
-
-    /// Re-analyze the `queued` files and, in turn, every file those re-analyses affect, until
-    /// none is left. `source_of` reads a file (an open document's text, else the disk); a file
-    /// it cannot read stays a module heki knows nothing about, and a file it finds gone leaves
-    /// the project. Both give `None` in the result unless a decoding error has a report.
-    /// Returns the latest outcome of every file re-analyzed or checked again.
-    ///
-    /// The files in the queue and those whose summaries read what their re-analyses changed are
-    /// re-summarized, without judging the rules over the whole index or checking a file. The
-    /// state is then judged once. The other files whose results may change
-    /// ([`EditOutcome::rechecked`]) or whose reports from the judgment changed are read for
-    /// checking. A lost source among them starts another round with the files it affects.
-    /// Once all sources are accounted for, the files are checked side by side against the
-    /// final state.
-    ///
-    /// It ends: re-analyzing a file whose inputs did not change since its last re-analysis
-    /// changes nothing and affects no file, and each file's inputs change finitely often.
-    pub fn refresh_all(
-        &mut self,
-        queued: impl IntoIterator<Item = PathBuf>,
-        source_of: &dyn Fn(&Path) -> Source,
-        texts: &RunTexts<'_>,
-    ) -> BTreeMap<PathBuf, Option<EditOutcome>> {
-        self.refresh_edited(queued, Vec::new(), source_of, texts)
-    }
-
-    /// [`Self::refresh_all`] after edits ([`Self::edit`]): `queued` are the files whose
-    /// summaries read what the edits changed, `rechecked` the others whose checks only may
-    /// change ([`EditOutcome::rechecked`]), which are checked again without being summarized
-    /// again, as `heki check` does for a changed file.
-    pub fn refresh_edited(
-        &mut self,
-        queued: impl IntoIterator<Item = PathBuf>,
-        rechecked: impl IntoIterator<Item = PathBuf>,
-        source_of: &dyn Fn(&Path) -> Source,
-        texts: &RunTexts<'_>,
-    ) -> BTreeMap<PathBuf, Option<EditOutcome>> {
-        let mut queue: BTreeSet<PathBuf> = queued.into_iter().collect();
-        let mut out: BTreeMap<PathBuf, Option<EditOutcome>> = BTreeMap::new();
-        // The files to check again against the final state whose summaries stay.
-        let mut rechecked: BTreeSet<PathBuf> = rechecked.into_iter().collect();
-        // Every file re-analyzed or queued, which the limit bounds.
-        let mut reached: FxHashSet<PathBuf> = queue.iter().cloned().collect();
-        let files_limit = self.refresh_limit.map_or(usize::MAX, |l| l.files);
-        // The text of every file re-analyzed, checked once no file is left.
-        let mut unchecked: BTreeMap<PathBuf, String> = BTreeMap::new();
-        // The next files in the queue (a wave) are summarized side by side against the state
-        // before them, then re-analyzed one at a time in the queue's order, each taking its
-        // summary while the re-analyses before it leave the declarations and the modules of the
-        // index as they were. So each summary is the one-at-a-time summary. A re-analysis that
-        // changes the declarations drops the rest of the wave and the next wave is two files,
-        // so a file that keeps its declarations is seen again (a file taken alone has no
-        // summary computed ahead, so it never could). A wave used to its end doubles the next
-        // one, up to twice the threads: a wave holds its files parsed until they are taken, so
-        // what it holds stays a fixed number of files per thread whatever the queue's length.
-        let threads = rayon::current_num_threads();
-        // One thread speculates nothing: there is no other thread to run a wave on.
-        let most = threads * threads.min(2);
-        let mut speculated: FxHashMap<PathBuf, Option<Speculated>> = FxHashMap::default();
-        let mut wave = threads;
-        let restart = most.min(2);
-        // Keep the result of a failed read. Reading again can see another file.
-        let mut failed = BTreeMap::new();
-        let mut invalidated = BTreeSet::new();
-        loop {
-            if queue.is_empty() {
-                rechecked.extend(self.judge_changes(&[], texts));
-                rechecked.extend(self.note_import_reports(false));
-                self.judge_shared(&[], texts);
-                for path in std::mem::take(&mut rechecked) {
-                    if out.contains_key(&path) {
-                        continue;
-                    }
-                    match source_of(&path) {
-                        Source::Text(text) => {
-                            out.insert(path.clone(), Some(EditOutcome::default()));
-                            self.stale.remove(&path);
-                            unchecked.insert(path, text);
-                        }
-                        source => {
-                            // Removing the old summary can change other files' answers.
-                            reached.insert(path.clone());
-                            queue.insert(path.clone());
-                            failed.insert(path, source);
-                        }
-                    }
-                }
-            }
-            let Some(path) = queue.pop_first() else { break };
-            if reached.len() > files_limit {
-                self.refresh_exceeded = true;
-                return out;
-            }
-            // Losing a file can queue it again when it used to report an
-            // import cycle. Keep its read failure until the next refresh.
-            if invalidated.contains(&path) {
-                continue;
-            }
-            // What a wave holds counts the files left of the waves before it.
-            if failed.is_empty() && !speculated.contains_key(&path) {
-                let room = wave.saturating_sub(speculated.len() + 1);
-                let next: Vec<&PathBuf> = (queue.iter())
-                    .filter(|p| !speculated.contains_key(*p) && !invalidated.contains(*p))
-                    .take(room)
-                    .collect();
-                if !next.is_empty() {
-                    let files: Vec<PathBuf> = std::iter::once(&path).chain(next).cloned().collect();
-                    speculated.extend(self.speculate(&files, source_of));
-                }
-            }
-            // A file the wave tried and could not parse is not tried again in it.
-            let in_wave = speculated.remove(&path);
-            unchecked.remove(&path);
-            let source = if let Some(source) = failed.remove(&path) {
-                invalidated.insert(path.clone());
-                source
-            } else {
-                source_of(&path)
-            };
-            let outcome = match source {
-                Source::Text(text) => {
-                    let in_wave = in_wave.flatten().filter(|s| s.parsed.source == text);
-                    let (mut outcome, update) = self.refresh(&path, &text, in_wave, texts);
-                    if update.as_ref().is_some_and(|u| u.decls_kept) {
-                        if speculated.is_empty() {
-                            wave = (wave * 2).min(most);
-                        }
-                    } else {
-                        speculated.clear();
-                        wave = restart;
-                    }
-                    if update.is_some() {
-                        unchecked.insert(path.clone(), text);
-                    }
-                    reached.extend(outcome.affected.iter().cloned());
-                    queue.extend(outcome.affected.iter().cloned());
-                    rechecked.extend(std::mem::take(&mut outcome.rechecked));
-                    Some(outcome)
-                }
-                Source::Unreadable(cause) => {
-                    speculated.clear();
-                    wave = restart;
-                    let unread = unread_module(&path, &self.env.root, &self.env.layout);
-                    let affected = self.replace_file(&path, Some(unread), true, texts);
-                    reached.extend(affected.iter().cloned());
-                    queue.extend(affected);
-                    // A file that is not text in its encoding is a report of its own, as for
-                    // `heki check`; one that cannot be read has no diagnostics.
-                    let error = FileError::unreadable(&path, &cause);
-                    error.kind.is_report().then(|| EditOutcome {
-                        diagnostics: self.file_report(&error),
-                        affected: Vec::new(),
-                        ..EditOutcome::default()
-                    })
-                }
-                Source::Gone => {
-                    speculated.clear();
-                    wave = restart;
-                    let affected = self.replace_file(&path, None, true, texts);
-                    reached.extend(affected.iter().cloned());
-                    queue.extend(affected);
-                    None
-                }
-            };
-            out.insert(path, outcome);
-        }
-        // A file checked again that does not parse (it stays a module heki knows nothing
-        // about) has its syntax error for a report, as when a re-analysis finds it so.
-        let this = &*self;
-        let sites = this.shared_sites();
-        let explainer = heki_effect::MustExplainer::new(&this.index);
-        let check = |(path, text): (PathBuf, String)| {
-            let checked = this.parse(&path, &text).map(|parsed| {
-                (
-                    this.checked(&parsed, texts, (sites.as_ref(), Some(&explainer))),
-                    parsed.analysis.ir.functions.len(),
-                )
-            });
-            (path, checked)
-        };
-        let checked: Vec<_> = unchecked.into_par_iter().map(check).collect();
-        drop((explainer, sites));
-        for (path, checked) in checked {
-            let (diagnostics, withheld, functions) = match checked {
-                Ok((checked, functions)) => {
-                    let (diagnostics, withheld) = self.take_check(&path, checked);
-                    (diagnostics, withheld, Some(functions))
-                }
-                Err(e) => (self.file_report(&e), Vec::new(), None),
-            };
-            let outcome = out.get_mut(&path).and_then(Option::as_mut);
-            let outcome = outcome.expect("a file the round re-analyzed has an outcome");
-            outcome.diagnostics = diagnostics;
-            outcome.withheld = withheld;
-            outcome.functions = functions;
-        }
-        out
-    }
-
-    /// Each of `files` parsed, with its summary when the passes hold its declarations, computed
-    /// side by side against the current state; `None` for a file that does not read as text or
-    /// parse.
-    fn speculate(
-        &self,
-        files: &[PathBuf],
-        source_of: &dyn Fn(&Path) -> Source,
-    ) -> FxHashMap<PathBuf, Option<Speculated>> {
-        let mut sources = Vec::new();
-        for path in files {
-            if let Source::Text(text) = source_of(path) {
-                sources.push((path, text));
-            }
-        }
-        let mut speculated: FxHashMap<PathBuf, Option<Speculated>> = (sources.into_par_iter())
-            .map(|(path, text)| {
-                let speculated = self.parse(path, &text).ok().map(|parsed| {
-                    let (kb, soundness) = (&self.env.kb, Some(&self.env.soundness_kb));
-                    let held =
-                        (self.index).summarize_held(&parsed.input(), kb, soundness, &self.decls);
-                    Speculated { parsed, held }
-                });
-                (path.clone(), speculated)
-            })
-            .collect();
-        for path in files {
-            speculated.entry(path.clone()).or_insert(None);
-        }
-        speculated
+        let names = changed.iter().map(String::as_str).collect();
+        lazy_setup_files(&self.index, &names)
     }
 
     /// Look again for the directories that `IMP107` may read as namespace packages
@@ -2572,101 +1562,6 @@ impl Workspace {
         (asked.into_iter()).filter_map(move |(name, dir)| reported(&name).then_some(dir))
     }
 
-    /// Drop a deleted file; returns the files it affects.
-    pub fn remove(&mut self, path: &Path, texts: &RunTexts<'_>) -> Vec<PathBuf> {
-        self.replace_file(path, None, false, texts)
-    }
-
-    /// Keep a file of the project that heki cannot read or parse as a module it knows nothing
-    /// about, as `heki check` does: a name under it resolves to nothing, not to the catalog.
-    /// Returns the files it affects.
-    pub fn unreadable(&mut self, path: &Path, texts: &RunTexts<'_>) -> Vec<PathBuf> {
-        let module = unread_module(path, &self.env.root, &self.env.layout);
-        self.replace_file(path, Some(module), false, texts)
-    }
-
-    /// Take the facts of `path` out of the index, leaving the module heki could not read in
-    /// their place (`unread`) or nothing, and return the files that affects. `in_round` as
-    /// for [`Self::summarize`].
-    fn replace_file(
-        &mut self,
-        path: &Path,
-        unread: Option<UnreadModule>,
-        in_round: bool,
-        texts: &RunTexts<'_>,
-    ) -> Vec<PathBuf> {
-        self.shown.remove(path);
-        self.chain_reports.remove(path);
-        self.example_reports.remove(path);
-        self.withheld.remove(path);
-        if let Some(kept) = &mut self.baseline_withheld {
-            kept.remove(path);
-        }
-        self.check_reads.remove(path);
-        self.check_failures.remove(path);
-        self.unknown_reads.remove(path);
-        let named_examples = self.files.get(path).is_some_and(|m| m.example_digest != 0);
-        let module_name = match &unread {
-            Some(m) => {
-                let meta = FileMeta {
-                    module_name: m.module_name.clone(),
-                    shown_places: Some(no_places()),
-                    example_digest: 0,
-                    text_digest: None,
-                };
-                self.files.insert(path.to_path_buf(), meta);
-                m.module_name.clone()
-            }
-            None => match self.files.remove(path) {
-                Some(meta) => meta.module_name,
-                None => return Vec::new(),
-            },
-        };
-        let callers_before = self.caller_view(path);
-        let chains_before = chain_facts(&self.index, path);
-        let ecosystem_before = self.ecosystem_view(path);
-        let update = match &unread {
-            Some(m) => self.index.update_file(FileSummary::unread(m)),
-            None => self.index.remove_file(path),
-        };
-        let mut change = match self.index.module_decls(&module_name) {
-            Some(owner) => self.decls.replace(owner),
-            None => self.decls.remove(&module_name),
-        };
-        change.files_changed();
-        let shared_changed = if in_round {
-            self.unjudge_shared();
-            Vec::new()
-        } else {
-            self.rejudge_shared(&[], texts)
-        };
-        self.stats.indexed_files = self.index.files.len();
-        let mut affected = self.affected_by(
-            &update,
-            &change,
-            (&callers_before, &CallerView::new()),
-            (&chains_before, &ChainFacts::new()),
-            (&ecosystem_before, &EcosystemView::new()),
-        );
-        // The file's declarations are gone or unread: the summaries reading them are analyzed
-        // again, with the other files affected.
-        affected.extend(self.summaries_reading(&change));
-        affected.extend(shared_changed);
-        affected.extend(self.note_builtins(path, false));
-        affected.extend(self.note_stale_writes(path));
-        affected.extend(self.note_sentinel_tests(path));
-        affected.extend(self.note_kept_removals(path));
-        affected.extend(self.note_import_reports(update.imports_changed));
-        if named_examples {
-            affected.extend(self.example_reports.iter().cloned());
-        }
-        let mut v: Vec<PathBuf> = affected.into_iter().collect();
-        v.sort();
-        self.stale.remove(path);
-        self.stale.extend(v.iter().cloned());
-        v
-    }
-
     /// Diagnostics of every indexed file, read from the disk, and the errors of those that can
     /// no longer be read (a file that does not parse or decode has its report among the
     /// diagnostics).
@@ -2680,43 +1575,43 @@ impl Workspace {
         // First check judges whole-index rules; remaining files run in parallel batches.
         let batch = 2 * rayon::current_num_threads();
         let (first, rest) = paths.split_at(paths.len().min(1));
+        let tables = self.shared_tables();
+        let mut checked = Vec::with_capacity(paths.len());
         for files in std::iter::once(first).chain(rest.chunks(batch)) {
-            let sites = self.shared_sites();
             let explainer = heki_effect::MustExplainer::new(&self.index);
-            let checked: Vec<_> = (files.par_iter())
-                .map(|path| {
-                    let text =
-                        heki_ast::read_source(path).map_err(|e| FileError::unreadable(path, &e))?;
-                    let f = self.parse(path, &text)?;
-                    Ok::<_, FileError>((
-                        self.checked(&f, texts, (sites.as_ref(), Some(&explainer))),
-                        f.path,
-                    ))
-                })
-                .collect();
-            drop((explainer, sites));
-            for checked in checked {
-                match checked {
-                    Ok((checked, path)) => {
-                        let (d, _) = self.take_check(&path, checked);
-                        out.insert(path, d);
-                    }
-                    Err(e) if e.kind.is_report() => {
-                        out.insert(e.path.clone(), self.file_report(&e));
-                    }
-                    Err(e) => errors.push(e),
+            checked.par_extend(files.par_iter().map(|path| {
+                let text =
+                    heki_ast::read_source(path).map_err(|e| FileError::unreadable(path, &e))?;
+                let f = self.parse(path, &text)?;
+                Ok::<_, FileError>((
+                    self.checked(&f, texts, (Some(&tables), Some(&explainer))),
+                    f.path,
+                ))
+            }));
+        }
+        drop(tables);
+        for checked in checked {
+            match checked {
+                Ok((checked, path)) => {
+                    let (d, _) = self.take_check(&path, checked);
+                    out.insert(path, d);
                 }
+                Err(e) if e.kind.is_report() => {
+                    out.insert(e.path.clone(), self.file_report(&e));
+                }
+                Err(e) => errors.push(e),
             }
         }
         (out, errors)
     }
 }
 
-mod check_reads;
+mod affected;
+mod checks;
 mod reload;
+mod round;
 
-pub use check_reads::KeptReads;
-use check_reads::{CheckReads, KeySet};
+use heki_rules::project::check_reads::{CheckReads, KeptReads, KeySet};
 
 // The `panels` project of the end-to-end tests, which `lsp_oracle`'s `registrations` group
 // edits through the server.
