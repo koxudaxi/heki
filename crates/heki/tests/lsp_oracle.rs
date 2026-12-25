@@ -28818,3 +28818,70 @@ def run(m: Model, flag: bool) -> None:
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
     s.lsp.stop(true);
 }
+
+const EQUAL_FILES_CONFIG: &str = r#"[project]
+name = "t"
+
+[tool.heki]
+src = ["a", "b"]
+
+[tool.heki.lint]
+extend-select = ["MUT107", "MUT113"]
+
+[[tool.heki.write-owners]]
+name = "jobs"
+targets = ["main.JOBS", "main.Queue.size"]
+allowed-writers = ["main.Queue.*"]
+"#;
+
+const EQUAL_FILES_TEXT: &str = "JOBS: list[int] = []\n\n\nclass Queue:\n    def __init__(self) -> None:\n        self.items: dict[str, int] = {}\n        self.size = 0\n\n    def __hash__(self) -> int:\n        return hash(tuple(self.items))\n\n    def drop(self, item: str) -> None:\n        del self.items[item]\n\n    def close(self) -> None:\n        for item in self.items:\n            self.drop(item)\n\n\ndef main(queue: Queue) -> None:\n    print(queue)\n    JOBS.append(1)\n    queue.size = 1\n";
+
+/// Two source roots hold equal files, whose reports are at the same places of the same
+/// functions: one file moves away from the other and back, writes less, and goes.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_equal_files_of_one_module() {
+    let files = vec![
+        ("a/main.py", EQUAL_FILES_TEXT.to_owned()),
+        ("b/main.py", EQUAL_FILES_TEXT.to_owned()),
+    ];
+    let mut s = Session::start_with("lsp_oracle_equal_files", EQUAL_FILES_CONFIG, files, false);
+    let both: &[(&str, &str)] = &[
+        ("a/main.py", "MUT201"),
+        ("b/main.py", "MUT201"),
+        ("a/main.py", "MUT107"),
+        ("b/main.py", "MUT107"),
+        ("a/main.py", "MUT113"),
+        ("b/main.py", "MUT113"),
+    ];
+    let quiet = EQUAL_FILES_TEXT.replace("    JOBS.append(1)\n    queue.size = 1\n", "");
+    let steps = [
+        Step::new("initial index", Vec::new()).present(both),
+        Step::new(
+            "a comment above the code of one file",
+            vec![save("a/main.py", &format!("# Jobs.\n{EQUAL_FILES_TEXT}"))],
+        )
+        .present(both),
+        Step::new(
+            "the files are equal again",
+            vec![save("a/main.py", EQUAL_FILES_TEXT)],
+        )
+        .present(both),
+        Step::new("one file stops writing", vec![save("b/main.py", &quiet)])
+            .present(&[("a/main.py", "MUT201")])
+            .absent(&[("b/main.py", "MUT201")]),
+        Step::new("it writes again", vec![save("b/main.py", EQUAL_FILES_TEXT)]).present(both),
+        Step::new("one file is deleted", vec![Action::Delete("b/main.py")])
+            .present(&[("a/main.py", "MUT201")]),
+        Step::new(
+            "it is created again",
+            vec![Action::Create("b/main.py", EQUAL_FILES_TEXT.to_owned())],
+        )
+        .present(both),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
