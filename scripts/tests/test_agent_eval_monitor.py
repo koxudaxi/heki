@@ -153,7 +153,7 @@ def test_does_what_it_does_without_the_monitor():
     assert prices.levels.cache_parameters()["maxsize"] == 2
     assert prices.levels.__wrapped__() is not prices.levels.__wrapped__()
     assert isinstance(bins.Bins()._lock, threading.Lock)
-    assert isinstance(threading.Lock(), type(threading.Lock()))
+    assert isinstance(threading.Lock(), threading.Lock)
     bins.Bins().pause(0)
     bins.Bins().hand_over()
 
