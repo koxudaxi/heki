@@ -208,7 +208,9 @@ chain is a shortest one. The search does not enter:
 
 A function a worker runs (`pool.submit(step.execute, x)`, `executor.map(f, xs)`,
 `asyncio.to_thread(f)`, `loop.run_in_executor(None, f)`, a function `@sync_to_async` decorates) is
-checked for what it does on that worker. The worker waits for blocking calls. For example,
+checked for what it does on that worker. A class handed to it (`pool.submit(User, row)`), or to a
+function it runs (`pool.submit(build, User, row)`), is built there, with what its `__new__`, its
+metaclass and the validators of a pydantic model do. The worker waits for blocking calls. For example,
 when `pool.map(itemgetter(key), rows)` runs `row[key]` on a worker, the boundary checks
 the reads of the subscript method. A getter made with two constant keys runs the method
 once with each key. The method receives the key even if it declares a default for it. Only a lookup on the calling thread counts towards the
