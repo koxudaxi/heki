@@ -37,6 +37,7 @@ use heki_ir::walk::{Answer, Budget, Closure, Join, Visit, reach_breadth_first};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 /// A modifiable cut site (`(module_id, site_index)`) together with how it can change.
 type ChosenCut = ((u32, usize), CutChanges);
@@ -59,19 +60,47 @@ impl TargetCuts {
     }
 }
 
+/// The modules holding every importer of a contract ([`Holders`]), which its walks do not enter:
+/// packages around them all, or the one importer.
+#[derive(Clone)]
+struct AroundAll(Vec<u32>);
+
+impl AroundAll {
+    fn of(graph: &ImportGraph<'_>, importers: &[u32]) -> Self {
+        let holders = Holders::of(graph, importers);
+        let every = (holders.0.iter()).filter(|&(_, &held)| held == holders.1);
+        Self(every.map(|(&h, _)| h).collect())
+    }
+
+    fn holds(&self, k: ModuleRef) -> bool {
+        k.project().is_some_and(|k| self.0.contains(&k))
+    }
+}
+
+/// How far the walks from the importers of a contract go.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reaching {
+    /// To every module they load.
+    All,
+    /// To the modules of their own imports.
+    Own,
+}
+
 /// What the walks from the importers of one contract share, or of several that differ in their
 /// importers alone ([`ContractWalks`]).
 pub(super) struct SharedWalk {
-    /// The holders of the importers.
-    holders: Holders,
+    around: AroundAll,
     /// Whether the budgets sufficed for every target and its cuts.
     complete: bool,
-    /// The modules the walks from the importers reach, the importers first.
+    /// The modules the reports take ([`Self::trimmed`]), in the order the walks from the importers
+    /// reach them.
     nodes: Vec<ModuleRef>,
     node_of: FxHashMap<ModuleRef, u32>,
-    /// By node, the steps out of it ([`Run::steps`]), into no module holding every importer.
-    steps: Vec<Vec<(Hop, u32)>>,
-    /// The completed target nodes ([`Run::breaks_past`]), ascending by node id.
+    /// By node, the steps out of it into no module holding every importer: of an importer all of
+    /// them, of another module those into a module that leads to a target.
+    steps: Vec<Vec<Step>>,
+    /// The completed target nodes ([`Run::breaks_past`]), ascending by node id; [`UNREACHED`] one
+    /// that only importers walking on their own lead to.
     targets: Vec<u32>,
     /// By node, each completed target it leads to, ascending by target index.
     toward: Vec<Vec<Toward>>,
@@ -79,6 +108,16 @@ pub(super) struct SharedWalk {
     reaches_incomplete: Vec<bool>,
     /// For `reach = "import-time"`, per completed target, its precomputed post-dominator cuts.
     target_cuts: Vec<Option<TargetCuts>>,
+}
+
+/// The first of a module's steps ([`Run::steps`]) into another.
+#[derive(Clone, Copy)]
+struct Step {
+    /// Its place among them.
+    place: u32,
+    hop: Hop,
+    /// The module it enters.
+    node: u32,
 }
 
 /// A target a node leads to ([`SharedWalk::toward`]).
@@ -97,11 +136,22 @@ impl SharedWalk {
     /// modules a check reports on, so that `heki check` and the language server read the same
     /// answers.
     fn of(run: &Run<'_, '_, '_>, c: usize, importers: &[u32], need_cuts: bool) -> Self {
+        let around = AroundAll::of(run.graph, importers);
+        Self::reaching(Reaching::All, run, c, (around, importers), need_cuts)
+    }
+
+    /// [`Self::of`], as far as `reaching` says, entering none of `around`.
+    fn reaching(
+        reaching: Reaching,
+        run: &Run<'_, '_, '_>,
+        c: usize,
+        (around, importers): (AroundAll, &[u32]),
+        need_cuts: bool,
+    ) -> Self {
         let graph = run.graph;
         let budget = &graph.budget("import_reach_tables");
         let want_cuts = need_cuts && run.contracts.contracts[c].reach == Reach::ImportTime;
         let cut_budget = want_cuts.then(|| graph.budget("import_cut_tables"));
-        let holders = Holders::of(graph, importers);
         let mut nodes = Vec::new();
         let mut listed: Vec<Vec<(Hop, ModuleRef)>> = Vec::new();
         let _ = reach_breadth_first::<_, ()>(
@@ -109,15 +159,20 @@ impl SharedWalk {
             importers.iter().copied().map(ModuleRef::Project),
             |k, next| {
                 let mut steps = Vec::new();
-                run.steps(c, k, |w| !holders.of_every(w), &mut steps, None);
+                run.steps(c, k, |w| !around.holds(w), &mut steps, None);
                 next.extend(steps.iter().map(|&(_, w)| w));
                 listed.push(steps);
             },
             |k| {
                 nodes.push(k);
-                Visit::Expand
+                if reaching == Reaching::All || nodes.len() <= importers.len() {
+                    Visit::Expand
+                } else {
+                    Visit::Prune
+                }
             },
         );
+        listed.resize_with(nodes.len(), Vec::new);
         let node_of: FxHashMap<ModuleRef, u32> = (nodes.iter().enumerate())
             .map(|(i, &k)| (k, i as u32))
             .collect();
@@ -156,7 +211,7 @@ impl SharedWalk {
         let mut targets: Vec<u32> = (0..nodes.len() as u32)
             .filter(|&k| {
                 let k = nodes[k as usize];
-                !holders.of_every(k) && run.breaks_past(c, k)
+                !around.holds(k) && run.breaks_past(c, k)
             })
             .collect();
         let mut toward: Vec<Vec<Toward>> = vec![Vec::new(); nodes.len()];
@@ -250,17 +305,104 @@ impl SharedWalk {
         }
         let complete = !budget.spent() && target_cuts.iter().all(Option::is_some);
         targets.truncate(completed);
-        Self {
-            holders,
+        targets.shrink_to_fit();
+        let walk = Self {
+            around,
             complete,
             nodes,
             node_of,
-            steps,
+            steps: Vec::new(),
             targets,
             toward,
             reaches_incomplete,
             target_cuts,
+        };
+        walk.trimmed(importers, &steps)
+    }
+
+    /// The walks, whose modules have the steps `listed`, with the modules their reports take alone:
+    /// the `importers`, the modules these step into, and the modules that lead them to a target.
+    /// Where a contract holds, that leaves out the modules it shares with others. An importer that
+    /// walks on its own ([`Self::reaches_incomplete`]) takes none.
+    fn trimmed(mut self, importers: &[u32], listed: &[Vec<(Hop, u32)>]) -> Self {
+        let leads = |k: usize| !self.toward[k].is_empty();
+        let importers: Vec<u32> = (importers.iter())
+            .map(|&m| self.node_of[&ModuleRef::Project(m)])
+            .collect();
+        let mut kept = vec![false; self.nodes.len()];
+        let mut starts = vec![false; self.nodes.len()];
+        for &k in &importers {
+            kept[k as usize] = true;
+            starts[k as usize] = !self.reaches_incomplete[k as usize];
         }
+        let _ = reach_breadth_first::<_, ()>(
+            &Budget::unmetered("import_kept_modules"),
+            importers.into_iter().filter(|&k| starts[k as usize]),
+            |k, next| {
+                for &(_, w) in &listed[k as usize] {
+                    if leads(w as usize) {
+                        next.push(w);
+                    } else if !starts[k as usize] {
+                        continue;
+                    }
+                    kept[w as usize] = true;
+                }
+            },
+            |_| Visit::Expand,
+        );
+        // Numbered anew in the order they had, which the targets are in.
+        let kept: Vec<usize> = (0..kept.len()).filter(|&k| kept[k]).collect();
+        let mut number = vec![UNREACHED; self.nodes.len()];
+        for (new, &k) in (0..).zip(&kept) {
+            number[k] = new;
+        }
+        // By module, the last one whose steps into it were looked at.
+        let mut entered_from = vec![usize::MAX; self.nodes.len()];
+        let mut first_steps = |k: usize| -> Vec<Step> {
+            ((0..).zip(&listed[k]))
+                .filter(|&(_, &(_, w))| {
+                    let w = w as usize;
+                    let takes = (starts[k] || leads(w)) && number[w] != UNREACHED;
+                    takes && std::mem::replace(&mut entered_from[w], k) != k
+                })
+                .map(|(place, &(hop, w))| {
+                    let node = number[w as usize];
+                    Step { place, hop, node }
+                })
+                .collect()
+        };
+        self.steps = kept.iter().map(|&k| first_steps(k)).collect();
+        self.nodes = kept.iter().map(|&k| self.nodes[k]).collect();
+        self.node_of = self.nodes.iter().copied().zip(0..).collect();
+        self.toward = (kept.iter())
+            .map(|&k| std::mem::take(&mut self.toward[k]))
+            .collect();
+        self.reaches_incomplete = (kept.iter()).map(|&k| self.reaches_incomplete[k]).collect();
+        for target in &mut self.targets {
+            *target = number[*target as usize];
+        }
+        for cuts in self.target_cuts.iter_mut().flatten() {
+            let best = std::mem::take(&mut cuts.best).into_iter();
+            let best = best.map(|(k, cut)| (number[k as usize], cut));
+            cuts.best = best.filter(|&(k, _)| k != UNREACHED).collect();
+        }
+        self
+    }
+
+    /// Whether they lead to no module the contract does not allow: only the own imports of an
+    /// importer can break it, by the names these give.
+    fn lead_nowhere(&self) -> bool {
+        self.complete && self.targets.is_empty()
+    }
+
+    /// How many modules, steps, ways to a target and cuts the walks hold.
+    fn size(&self) -> usize {
+        let steps: usize = self.steps.iter().map(Vec::len).sum();
+        let toward: usize = self.toward.iter().map(Vec::len).sum();
+        let cuts: usize = (self.target_cuts.iter().flatten())
+            .map(|cuts| cuts.best.len())
+            .sum();
+        self.nodes.len() + steps + toward + cuts
     }
 
     /// Whether the walks answer for `importers`, some of those they start from, as walks from
@@ -275,7 +417,7 @@ impl SharedWalk {
         self.complete
             && packages.all(|&h| {
                 let h = ModuleRef::Project(h);
-                !held.of_every(h) || self.holders.of_every(h) || !leads_on(h)
+                !held.of_every(h) || self.around.holds(h) || !leads_on(h)
             })
     }
 
@@ -306,11 +448,14 @@ impl SharedWalk {
         if run.contracts.contracts[c].reach != Reach::ImportTime {
             return Some(None);
         }
-        let target_node = *self.node_of.get(&module)?;
-        let t = self.targets.binary_search(&target_node).ok()?;
-        let tc = self.target_cuts.get(t)?.as_ref()?;
         let graph = run.graph;
         let importer_ref = ModuleRef::Project(m);
+        let start = *self.node_of.get(&importer_ref)?;
+        let target_node = self.node_of.get(&module)?;
+        let led_to = &self.toward[start as usize];
+        let at = led_to.binary_search_by_key(target_node, |to| self.targets[to.target as usize]);
+        let t = led_to[at.ok()?].target as usize;
+        let tc = self.target_cuts.get(t)?.as_ref()?;
         // If any strict parent package of `m` can reach `target`, removing it for `m`'s own walk
         // could expose a cut that is not a cut in `R(t)`: fall back to `run.cut`.
         for h in graph.parents(importer_ref) {
@@ -318,7 +463,6 @@ impl SharedWalk {
                 return None;
             }
         }
-        let start = *self.node_of.get(&importer_ref)?;
         let Some(chosen) = tc.best_cut(start) else {
             return Some(None);
         };
@@ -350,18 +494,16 @@ impl SharedWalk {
         if self.reaches_incomplete[start as usize] {
             return run.walk(c, m, budget, findings);
         }
-        // The importer's first step into each module, with its place in the list: what its own
-        // walk takes first.
-        let mut listed: FxHashSet<u32> = FxHashSet::default();
-        let own: Vec<(usize, Hop, u32)> = (self.steps[start as usize].iter().enumerate())
-            .filter(|&(_, &(_, w))| !held(w) && listed.insert(w))
-            .map(|(i, &(hop, w))| (i, hop, w))
+        // The importer's first step into each module: what its own walk takes first.
+        let own: Vec<Step> = (self.steps[start as usize].iter().copied())
+            .filter(|step| !held(step.node))
             .collect();
+        let listed: FxHashSet<u32> = own.iter().map(|step| step.node).collect();
         // The fewest steps from the importer to each target it leads to, with the first of its
         // steps one nearer.
         let mut fewest: FxHashMap<u32, (u32, usize)> = FxHashMap::default();
-        for (o, &(_, _, w)) in own.iter().enumerate() {
-            for toward in &self.toward[w as usize] {
+        for (o, step) in own.iter().enumerate() {
+            for toward in &self.toward[step.node as usize] {
                 let found = (toward.distance + 1, o);
                 let fewest = fewest.entry(toward.target).or_insert(found);
                 *fewest = (*fewest).min(found);
@@ -369,13 +511,13 @@ impl SharedWalk {
         }
         // Each module the importer's walk reaches that it judges.
         let mut reached: Vec<Reached> = (own.iter())
-            .map(|&(i, hop, w)| {
-                let module = self.nodes[w as usize];
+            .map(|step| {
+                let module = self.nodes[step.node as usize];
                 Reached {
                     distance: 1,
-                    places: vec![i],
+                    places: vec![step.place],
                     module,
-                    hops: vec![(hop, module)],
+                    hops: vec![(step.hop, module)],
                 }
             })
             .collect();
@@ -424,34 +566,35 @@ impl SharedWalk {
         true
     }
 
-    /// Target `t`, `d` steps away from the importer whose first step one nearer to it is `first`
-    /// (its place in the importer's steps, its hop and the node it enters), with the chain of the
-    /// importer's walk to it: from each module on, the first step one nearer to it, each module
-    /// it passes added to `passed`. `None` when it enters a module `held` (the importer or a
-    /// package of it): no chain of the importer's walk.
+    /// Target `t`, `d` steps away from the importer whose first step one nearer to it is `first`,
+    /// with the chain of the importer's walk to it: from each module on, the first step one nearer
+    /// to it, each module it passes added to `passed`. `None` when it enters a module `held` (the
+    /// importer or a package of it): no chain of the importer's walk.
     fn chain(
         &self,
-        (i, hop, first): (usize, Hop, u32),
+        first: Step,
         (t, d): (u32, u32),
         held: &dyn Fn(u32) -> bool,
         passed: &mut FxHashSet<u32>,
     ) -> Option<Reached> {
-        let (mut places, mut hops) = (vec![i], vec![(hop, self.nodes[first as usize])]);
+        let mut places = vec![first.place];
+        let mut hops = vec![(first.hop, self.nodes[first.node as usize])];
         let target = self.targets[t as usize];
-        let mut at = first;
+        let mut at = first.node;
         while at != target {
             let toward = self
                 .toward(at, t)
                 .expect("a module of a chain leads to its target");
-            let step = toward.step as usize;
-            let (hop, w) = self.steps[at as usize][step];
-            if held(w) {
+            let steps = &self.steps[at as usize];
+            let step = steps.partition_point(|step| step.place < toward.step);
+            let Step { place, hop, node } = steps[step];
+            if held(node) {
                 return None;
             }
-            passed.insert(w);
-            places.push(step);
-            hops.push((hop, self.nodes[w as usize]));
-            at = w;
+            passed.insert(node);
+            places.push(place);
+            hops.push((hop, self.nodes[node as usize]));
+            at = node;
         }
         Some(Reached {
             distance: d,
@@ -496,17 +639,28 @@ impl Run<'_, '_, '_> {
 #[derive(Default)]
 pub(crate) struct ContractWalks {
     /// The walks of the contracts that differ in their importers alone, or of one of them.
-    shared: Vec<SharedWalk>,
+    shared: Vec<Kept>,
     /// By contract, what it takes of them.
     contracts: BTreeMap<usize, ImporterWalks>,
+}
+
+/// What a state keeps of the walks of a contract for its reports.
+enum Kept {
+    Walks(SharedWalk),
+    /// They lead nowhere ([`SharedWalk::lead_nowhere`]): the reports on an importer take its own
+    /// imports alone.
+    Nowhere(AroundAll),
+    /// The walks before took the room there is (`import_kept_walks`): contracts that many modules
+    /// break may each hold most of the project, and are walked again for their reports.
+    Nothing,
 }
 
 /// The walks from the importers of one contract.
 struct ImporterWalks {
     /// Their place in [`ContractWalks::shared`].
     shared: usize,
-    /// The importers, ascending.
-    importers: Vec<u32>,
+    /// The importers, ascending: one list for the contracts that judge the same modules.
+    importers: Arc<[u32]>,
     /// How many of them the walks judge before they reach the budget the contract has.
     judged: usize,
 }
@@ -519,30 +673,39 @@ impl ImporterWalks {
 }
 
 impl ContractWalks {
-    /// The walks of the contracts of `run`, with the cuts of their reports when `need_cuts`.
+    /// The walks of the contracts of `run`, with the cuts of their reports. Without `for_reports`,
+    /// only how many importers each judges: no walk is kept.
     /// Contracts that differ in their importers alone are walked once, from the importers of all.
-    pub(super) fn of(run: &mut Run<'_, '_, '_>, need_cuts: bool) -> Self {
+    pub(super) fn of(run: &mut Run<'_, '_, '_>, for_reports: bool) -> Self {
         let mut importers = run.contracts.importers_in(run.graph);
         let mut walks = Self::default();
+        let mut lists: FxHashSet<Arc<[u32]>> = FxHashSet::default();
+        let room = for_reports.then(|| run.graph.budget("import_kept_walks"));
+        let kept = |walk: SharedWalk| match &room {
+            _ if walk.lead_nowhere() => Kept::Nowhere(walk.around),
+            Some(room) if room.take(walk.size()) => Kept::Walks(walk),
+            _ => Kept::Nothing,
+        };
         for (alike, all) in run.alike(&run.contracts.walking(), &importers) {
-            let together = walks.shared.len();
-            (walks.shared).push(SharedWalk::of(run, alike[0], &all, need_cuts));
+            let together = SharedWalk::of(run, alike[0], &all, for_reports);
+            let place = walks.shared.len();
+            walks.shared.push(Kept::Nothing);
             for &c in &alike {
                 let importers = std::mem::take(&mut importers[c]);
-                let answers =
-                    alike.len() == 1 || walks.shared[together].answers_for(run.graph, &importers);
-                let shared = if answers {
-                    together
-                } else {
-                    walks.shared.len()
-                };
-                if !answers {
-                    (walks.shared).push(SharedWalk::of(run, c, &importers, need_cuts));
-                }
-                let (walk, budget) = (&walks.shared[shared], run.graph.budget("import_boundaries"));
+                let answers = alike.len() == 1 || together.answers_for(run.graph, &importers);
+                let alone = (!answers).then(|| SharedWalk::of(run, c, &importers, for_reports));
+                let walk = alone.as_ref().unwrap_or(&together);
+                let budget = run.graph.budget("import_boundaries");
                 let judged = (importers.iter())
                     .take_while(|&&m| walk.judge(run, c, m, &budget, Findings::Skipped));
                 let judged = judged.count();
+                let shared = alone.map_or(place, |alone| {
+                    walks.shared.push(kept(alone));
+                    walks.shared.len() - 1
+                });
+                let held = lists.get(importers.as_slice()).cloned();
+                let importers = held.unwrap_or_else(|| importers.into());
+                lists.insert(Arc::clone(&importers));
                 let of_contract = ImporterWalks {
                     shared,
                     importers,
@@ -550,15 +713,15 @@ impl ContractWalks {
                 };
                 walks.contracts.insert(c, of_contract);
             }
+            walks.shared[place] = kept(together);
         }
         walks
     }
 
     /// The contracts that judge one of the modules `checked`, each with every module it judges.
     pub(super) fn judging(&self, checked: &[u32]) -> Vec<(usize, &[u32])> {
-        let judge = |of: &ImporterWalks| checked.iter().any(|m| holds(&of.importers, *m));
         (self.contracts.iter())
-            .filter(|(_, of)| judge(of))
+            .filter(|(_, of)| in_both(&of.importers, checked).next().is_some())
             .map(|(&c, of)| (c, &of.importers[..]))
             .collect()
     }
@@ -568,23 +731,56 @@ impl ContractWalks {
     /// past the budget gets no report.
     pub(super) fn report(&self, run: &mut Run<'_, '_, '_>, checked: &[u32]) {
         let first = run.out.len();
+        let mut by_walk: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (&c, of) in &self.contracts {
-            let (judged, _) = of.sides();
-            let budget = run.graph.budget("import_boundaries");
-            for &m in checked.iter().filter(|m| holds(judged, **m)) {
-                // One budget for the searches of an importer's reports: past it, a report has the
-                // contract's help alone.
-                let cuts = run.graph.budget("import_cuts");
-                self.shared[of.shared].judge(run, c, m, &budget, Findings::Reported(&cuts));
+            if in_both(of.sides().0, checked).next().is_some() {
+                by_walk.entry(of.shared).or_default().push(c);
+            }
+        }
+        for (place, contracts) in by_walk {
+            let judged = |c: &usize| &self.contracts[c].importers[..];
+            let again;
+            let walk = match &self.shared[place] {
+                Kept::Walks(walks) => walks,
+                Kept::Nowhere(around) => {
+                    let own = contracts.iter().flat_map(|c| in_both(judged(c), checked));
+                    let from = (around.clone(), &ascending(own)[..]);
+                    again = SharedWalk::reaching(Reaching::Own, run, contracts[0], from, false);
+                    &again
+                }
+                Kept::Nothing => {
+                    let all = contracts.iter().flat_map(judged).copied();
+                    again = SharedWalk::of(run, contracts[0], &ascending(all), true);
+                    &again
+                }
+            };
+            for c in contracts {
+                let budget = run.graph.budget("import_boundaries");
+                for m in in_both(self.contracts[&c].sides().0, checked) {
+                    // One budget for the searches of an importer's reports: past it, a report has
+                    // the contract's help alone.
+                    let cuts = run.graph.budget("import_cuts");
+                    walk.judge(run, c, m, &budget, Findings::Reported(&cuts));
+                }
             }
         }
         run.out[first..].sort_by(|a, b| a.contracts.cmp(&b.contracts));
     }
 }
 
-/// Whether `m` is one of `modules`, ascending.
-fn holds(modules: &[u32], m: u32) -> bool {
-    modules.binary_search(&m).is_ok()
+/// `modules`, each once.
+fn ascending(modules: impl Iterator<Item = u32>) -> Vec<u32> {
+    let mut modules: Vec<u32> = modules.collect();
+    modules.sort_unstable();
+    modules.dedup();
+    modules
+}
+
+/// The modules in both `a` and `b`, each ascending, by a search in the longer one for each of the
+/// shorter: a check of the whole project asks for contracts of a module each.
+fn in_both<'a>(a: &'a [u32], b: &'a [u32]) -> impl Iterator<Item = u32> + 'a {
+    let (few, many) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    (few.iter().copied()).filter(|m| many.binary_search(m).is_ok())
 }
 
 /// Build the split-site reversed graph `R_rev(target)` over `touched` (`R(target)`) and compute
@@ -696,7 +892,7 @@ struct Reached {
     distance: u32,
     /// The place of each step of its chain in the list of the module it leaves: of the shortest
     /// chains, the walk takes the one whose places come first.
-    places: Vec<usize>,
+    places: Vec<u32>,
     module: ModuleRef,
     /// The hops of its chain, each with the module it enters.
     hops: Vec<(Hop, ModuleRef)>,

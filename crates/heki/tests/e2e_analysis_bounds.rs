@@ -14305,6 +14305,81 @@ fn thousands_of_layers_are_walked_without_a_table_for_each() {
     assert_eq!(reports, (1, 1));
 }
 
+/// `layers` layers of a module each below a top one, under a contract with `reach`, that all import
+/// a hub importing `helpers` modules: each contract's walk reaches all of these. The helpers import
+/// `imported`.
+fn layers_over_a_hub(layers: usize, helpers: usize, imported: &str) -> Project {
+    let p = Project::new(&format!("bounds_import_layers_hub_{layers}_{helpers}"));
+    let hub: String = (0..helpers)
+        .map(|h| format!("import free.h{h}\n"))
+        .collect();
+    p.write("free/hub.py", &hub).write("a/top.py", "");
+    for h in 0..helpers {
+        p.write(&format!("free/h{h}.py"), imported);
+    }
+    let mut listed = "\"a.top\"".to_owned();
+    for l in 0..layers {
+        p.write(&format!("a/l{l}.py"), "import free.hub\n");
+        listed += &format!(", \"a.l{l}\"");
+    }
+    p.write(
+        "heki.toml",
+        &format!("[[import-boundaries]]\nname = \"l\"\nlayers = [{listed}]\nreach = \"all\"\n"),
+    );
+    p
+}
+
+/// A project's state keeps nothing of the walks of the contracts that hold, neither of the modules
+/// that every walk reaches nor of their importers.
+#[test]
+fn the_walks_of_contracts_that_hold_keep_none_of_the_modules_they_share() {
+    let layers = 400;
+    let (diags, steps) = check_counted(&layers_over_a_hub(layers, 400, ""));
+    assert_eq!(import_reports_by_file(&diags), BTreeMap::new());
+    let kept = steps[&("import_kept_walks".to_owned(), None)];
+    assert_eq!((kept.taken, kept.budgets, kept.spent), (0, 1, false));
+}
+
+/// Where most modules of a project lead to one that many contracts do not allow, a state keeps the
+/// walks of the first of them alone. The reports of the others come from walks made again.
+#[test]
+fn the_walks_past_what_a_state_keeps_report_as_the_others() {
+    let layers = 160;
+    let (diags, steps) = check_counted(&layers_over_a_hub(layers, 400, "import a.top\n"));
+    let reported = import_reports_by_file(&diags);
+    assert_eq!(reported.len(), layers, "{reported:?}");
+    assert!(reported.values().all(|&n| n == 1), "{reported:?}");
+    assert!(steps[&("import_kept_walks".to_owned(), None)].spent);
+}
+
+/// Contracts that differ in their importers alone are walked together again too, where the walks of
+/// other contracts took the room a state has: more of them make no more walks.
+#[test]
+fn contracts_alike_in_all_but_their_importers_are_walked_together_again() {
+    let p = layers_over_a_hub(40, 400, "import a.top\nimport b.top\n");
+    p.write("b/top.py", "");
+    let walks = |alike: usize| {
+        let mut config = String::from("[lint]\nunmatched-contract-entries = \"ignore\"\n");
+        for i in 0..160 {
+            config += &format!(
+                "\n[[import-boundaries]]\nname = \"first{i}\"\nimporters = [\"a.l0\"]\nforbid-imports = [\"a.top\", \"none{i}\"]\nreach = \"all\"\n"
+            );
+        }
+        for i in 0..alike {
+            config += &format!(
+                "\n[[import-boundaries]]\nname = \"alike{i}\"\nimporters = [\"a.l{i}\"]\nforbid-imports = [\"b.top\"]\nreach = \"all\"\n"
+            );
+        }
+        p.write("heki.toml", &config);
+        let (diags, steps) = check_counted(&p);
+        let of_alike = diags.iter().filter(|d| d["target"] == "b.top").count();
+        assert_eq!(of_alike, alike, "{diags:?}");
+        assert!(steps[&("import_kept_walks".to_owned(), None)].spent);
+        steps[&("import_reach_tables".to_owned(), None)].budgets
+    };
+    assert_eq!(walks(5), walks(40));
+}
+
 /// The walks that judge which allowance entries of a contract its importers use share one
 /// bounded multi-source walk per blocked parent-package group, staying linear on thousands of
 /// importers in a shared lattice.
@@ -20632,10 +20707,14 @@ fn modules_behind_import_boundaries(n: usize) -> Project {
     p
 }
 
-/// The reports of `heki check` after an edit of the module `app.m1`, and the steps of its walks:
-/// the run takes the analysis the run before the edit kept, and checks every file by itself,
-/// since that run recorded no reads of its checks.
-fn after_an_edit_counted(p: &Project) -> (Vec<Value>, StepsByOwner) {
+/// The reports of `heki check` after `edit`, and the steps of its walks: the run takes the
+/// analysis the run before the edit kept, and checks `files` by themselves. Those are all of the
+/// project when a fact changed, since the run before recorded no reads of its checks.
+fn after_an_edit_counted(
+    p: &Project,
+    files: usize,
+    edit: impl Fn(&Project),
+) -> (Vec<Value>, StepsByOwner) {
     let cache = p.dir.join("cache");
     let (steps, no_steps) = (
         p.dir.join(".walk-steps.json"),
@@ -20657,15 +20736,20 @@ fn after_an_edit_counted(p: &Project) -> (Vec<Value>, StepsByOwner) {
     };
     let (_, way) = checked(&no_steps);
     assert!(way.starts_with("heki cache: cold ("), "{way}");
-    p.write(
-        "app/m1.py",
-        "import json\n\n\ndef dumped() -> str:\n    return json.dumps(1)\n",
-    );
+    edit(p);
     let (reports, way) = checked(&steps);
-    let files = std::fs::read_dir(p.dir.join("app")).unwrap().count();
-    let every_file = format!("heki cache: warm ({files} files ");
-    assert!(way.replace(',', "").starts_with(&every_file), "{way}");
+    let again = format!("heki cache: warm ({files} files ");
+    assert!(way.replace(',', "").starts_with(&again), "{way}");
     (reports, walk_steps(&steps))
+}
+
+/// [`after_an_edit_counted`] of an edit that gives `app.m1` an import the contracts forbid.
+fn after_a_forbidden_import_counted(p: &Project) -> (Vec<Value>, StepsByOwner) {
+    let files = std::fs::read_dir(p.dir.join("app")).unwrap().count();
+    after_an_edit_counted(p, files, |p| {
+        let dumps = "import json\n\n\ndef dumped() -> str:\n    return json.dumps(1)\n";
+        p.write("app/m1.py", dumps);
+    })
 }
 
 /// What the import graph and the walks of the contracts take from the whole project is made once
@@ -20677,12 +20761,48 @@ fn checks_of_single_files_share_the_import_graph_and_its_walks() {
         1_024,
         &[],
         modules_behind_import_boundaries,
-        after_an_edit_counted,
+        after_a_forbidden_import_counted,
     );
     let reported: Vec<(&Value, &Value)> = (diags.iter())
         .map(|d| (&d["rule_code"], &d["path"]))
         .collect();
     assert_eq!(reported, [(&json!("IMP201"), &json!("app/m1.py"))]);
+}
+
+/// The same under more contracts than a state keeps walks of, where each judges every module and
+/// most hold: those that hold are not walked again for each file.
+#[test]
+fn checks_of_single_files_walk_no_contract_that_holds_again() {
+    let shape = |n: usize| {
+        let p = modules_behind_import_boundaries(n);
+        let mut config = std::fs::read_to_string(p.dir.join("pyproject.toml")).unwrap();
+        for i in 0..200 {
+            config += &format!(
+                "\n[[tool.heki.import-boundaries]]\nname = \"holds{i}\"\nforbid-imports = [\"absent{i}\"]\nreach = \"import-time\"\n"
+            );
+        }
+        config += "\n[tool.heki.lint]\nunmatched-contract-entries = \"ignore\"\n";
+        p.write("pyproject.toml", &config);
+        p
+    };
+    let diags = past_budgets(256, &[], shape, after_a_forbidden_import_counted);
+    assert_eq!(import_reports_by_file(&diags).len(), 1);
+}
+
+/// Files whose facts only moved in their text leave the import graph and the walks of the
+/// contracts as they are, however many of them one run takes.
+#[test]
+fn files_that_only_moved_leave_the_walks_of_the_contracts_standing() {
+    let (p, moved) = (modules_behind_import_boundaries(256), 16);
+    let (diags, steps) = after_an_edit_counted(&p, moved, |p| {
+        for i in 0..moved {
+            let path = format!("app/m{i}.py");
+            let text = std::fs::read_to_string(p.dir.join(&path)).unwrap();
+            p.write(&path, &format!("# Moved.\n{text}"));
+        }
+    });
+    assert_eq!(diags, [] as [Value; 0]);
+    assert_eq!(steps[&("import_kept_walks".to_owned(), None)].budgets, 1);
 }
 
 /// The inline suppression comments of a file are judged in one sweep over its functions, and
