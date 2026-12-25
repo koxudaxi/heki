@@ -11510,8 +11510,9 @@ impl<'a> Extractor<'a> {
         if self.one_of.is_none() && !matches!(callee, Callee::Project(..)) {
             self.called_by_declaration(name, call);
         }
-        let beside = self.calls_beside(bb, &callee, call);
-        for (callee, call) in self.noted(bb, beside) {
+        let built = (call.constructs.as_deref()).map(|class| self.calls_of_new(class, call));
+        let closed = self.call_of_close(bb, &callee, call);
+        for (callee, call) in self.noted(bb, built.into_iter().flatten().chain(closed)) {
             self.apart(|s| s.call(bb, &callee, &call));
         }
         let sites_before = self.sites.len();
@@ -13006,7 +13007,7 @@ impl<'a> Extractor<'a> {
         let worker_entry = (runner == Runner::Worker && kept.is_none())
             .then(|| self.cx.kb.lookup(api))
             .flatten();
-        let lazy = party.is_some()
+        let lazy = kept.is_some_and(|k| k.unstarted)
             || worker_entry.is_some_and(EcosystemEntry::returns_coroutine)
             || crate::consumption::runs_lazily(api);
         let never_runs = lazy && self.never_runs(call.dst, call.is_awaited);
@@ -13024,23 +13025,21 @@ impl<'a> Extractor<'a> {
             .flatten();
         let target = partial.as_ref().map_or(callable, |p| p.callable);
         let worker = party.or_else(|| Some(self.offload_target(worker_entry?, &call.passed())));
-        // A class run per item, or handed to a project function that calls it, constructs objects
-        // there: what the call returns is not the new object, and only a contract follows that
-        // construction, of arguments heki does not see. The facts of a lambda that shares its
-        // name are those of every lambda of the name.
+        // A class run per item, kept by a library, or handed to a project function that calls it
+        // constructs objects there: what the call returns is not the new object, and only a
+        // contract follows that construction. The facts of a lambda that shares its name are
+        // those of every lambda of the name.
         if per_item.is_some() || kept.is_some() || runner == Runner::Helper {
             let class = self.class_called(target);
             let lambda = kept.is_none() && self.shares_its_name(target);
             if let Some(class) = class.as_ref().filter(|_| !never_runs && member.is_none()) {
+                let passed = kept.and_then(|k| k.passed_to(target, partial.clone()));
                 let first = self.callbacks.len();
-                let calls = self.unseen_construction((target, class), call, kept);
+                let calls = self.unseen_construction((target, class), (call, passed.as_ref()));
                 for (callee, call) in self.noted(bb, calls) {
                     self.apart(|s| s.call(bb, &callee, &call));
                 }
-                if let Some(target) = worker {
-                    let sites = self.callbacks[first..].chunks_mut(1);
-                    sites.for_each(|site| run_on_worker(site, target, false));
-                }
+                self.callbacks_run_on(worker, first);
             }
             if class.is_some() || lambda {
                 return None;

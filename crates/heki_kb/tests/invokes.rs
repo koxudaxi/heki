@@ -10,9 +10,8 @@ fn a_partial_row_says_one_thing_of_each_argument_as_typeshed_names_it() {
         assert_eq!(kb.stubs().canonical(&row.symbol), row.symbol);
         assert!(!row.values.is_empty() && !row.lazy, "{row:?}");
         for value in &row.values {
-            assert!(value.calls != !value.methods.is_empty(), "{row:?}");
+            assert!(value.calls && value.methods.is_empty(), "{row:?}");
             assert!(value.arg.is_some() || value.param.is_some(), "{row:?}");
-            assert!(value.calls || !(value.awaits || value.hands_on || value.own || value.text));
             assert_eq!(value.beside, None, "{row:?}");
             let others = value.rest || value.receiver || value.returns_read;
             assert!(!others && value.item_methods.is_empty(), "{row:?}");
@@ -38,7 +37,7 @@ fn a_call_has_the_rows_of_the_definition_it_reaches() {
     assert_eq!(rows("json.JSONDecoder"), [true]);
     assert_eq!(rows("asyncio.Task.add_done_callback"), [true]);
     assert_eq!(rows("asyncio.BaseEventLoop.add_reader"), [true]);
-    assert_eq!(rows("dataclasses.replace"), [false, true]);
+    assert_eq!(rows("dataclasses.replace"), [false]);
     assert_eq!(rows("collections.defaultdict"), [false]);
     assert!(rows("time.sleep").is_empty() && rows("time").is_empty());
     // No exact claim reads a row that is not complete.

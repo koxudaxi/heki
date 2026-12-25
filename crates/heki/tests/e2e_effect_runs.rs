@@ -5113,6 +5113,7 @@ def assigns(order: Order, run) -> None:
 #[test]
 fn a_function_a_library_calls_counts_where_the_library_is_called() {
     let core = r#"import asyncio
+import atexit
 import bisect
 import collections
 import contextlib
@@ -5186,8 +5187,24 @@ def loads(text: str):
     return json.loads(text, object_hook=quiet, parse_float=loud)
 
 
+def loads_pairs(text: str):
+    return json.loads(text, object_hook=loud, object_pairs_hook=quiet)
+
+
+def loads_with_no_pairs_hook(text: str):
+    return json.loads(text, object_hook=loud, object_pairs_hook=None)
+
+
 def makes_a_decoder():
     return json.JSONDecoder(object_hook=loud)
+
+
+def dumps_by_a_mapping(value: object):
+    return json.dumps(value, **{"default": loud})
+
+
+def dumps_by_an_unknown_mapping(value: object, options: dict):
+    return json.dumps(value, **options)
 
 
 def makes_a_default_dict():
@@ -5282,16 +5299,28 @@ def fills_what_the_code_leaves_out():
     fills()
 
 
-def runs_in_a_context(context: contextvars.Context, rows: list[str]):
-    context.run(fills, rows, 1)
+def cleans_up_after_a_module(rows: list[str]):
+    unittest.addModuleCleanup(fills, rows, 1)
 
 
-def runs_in_a_context_on_its_own(context: contextvars.Context):
-    context.run(fills, [])
+def cleans_up_on_its_own():
+    unittest.addModuleCleanup(fills, [])
 
 
-def runs_in_a_context_unpacked(context: contextvars.Context, rows: list[list[str]]):
-    context.run(fills, *rows)
+def cleans_up_unpacked(rows: list[list[str]]):
+    unittest.addModuleCleanup(fills, *rows)
+
+
+async def hands_a_reader_its_rows(loop: asyncio.BaseEventLoop, rows: list[str]):
+    loop.add_reader(0, fills, rows)
+
+
+def runs_in_a_context(context: contextvars.Context):
+    return context.run(loud)
+
+
+def adds_through_the_class(future: asyncio.Future):
+    asyncio.Future.add_done_callback(future, loud)
 
 
 def completes(found: dict):
@@ -5335,6 +5364,18 @@ class Filler:
         rows.append("x")
 
 
+def fills_at_exit(rows: list[str]):
+    atexit.register(functools.partial(Filler, rows))
+
+
+def parses_at_exit():
+    atexit.register(functools.partial(Parser, "a"), start="b")
+
+
+def makes_a_default_dict_of_parsers():
+    return collections.defaultdict(functools.partial(Parser, "a"))
+
+
 class Case(unittest.TestCase):
     def test_fails(self):
         self.assertRaises(ValueError, loud, 1)
@@ -5365,7 +5406,11 @@ class Case(unittest.TestCase):
             ("dumps_quietly", ""),
             ("dumps_with_no_default", ""),
             ("loads", "global-state"),
+            ("loads_pairs", ""),
+            ("loads_with_no_pairs_hook", "global-state"),
             ("makes_a_decoder", "global-state"),
+            ("dumps_by_a_mapping", "global-state"),
+            ("dumps_by_an_unknown_mapping", ""),
             ("makes_a_default_dict", "global-state"),
             ("makes_a_default_dict_of_objects", "global-state"),
             ("calls_until", "global-state"),
@@ -5388,13 +5433,19 @@ class Case(unittest.TestCase):
             ("replaces_by_a_callable", "unresolved-calls"),
             ("fills_by_keyword", "mutates-params"),
             ("fills_what_the_code_leaves_out", "global-state"),
-            ("runs_in_a_context", "mutates-params"),
-            ("runs_in_a_context_on_its_own", ""),
-            ("runs_in_a_context_unpacked", "global-state"),
+            ("cleans_up_after_a_module", "mutates-params"),
+            ("cleans_up_on_its_own", ""),
+            ("cleans_up_unpacked", "global-state"),
+            ("hands_a_reader_its_rows", "mutates-params unknown:asyncio"),
+            ("runs_in_a_context", ""),
+            ("adds_through_the_class", ""),
             ("reads_and_completes", ""),
             ("reads_and_logs", "global-state"),
             ("compares_completed", "global-state"),
             ("Tasks.forgets", "mutates-params"),
+            ("fills_at_exit", "mutates-params"),
+            ("parses_at_exit", ""),
+            ("makes_a_default_dict_of_parsers", ""),
             ("Case.test_fails", "global-state"),
             ("Case.test_fails_quietly", ""),
             ("Case.test_fails_on_its_own", ""),
@@ -5404,136 +5455,64 @@ class Case(unittest.TestCase):
     );
 }
 
-/// The special methods a library function looks up on the class of its argument run there. One
-/// that builds another instance changes that one, not its argument.
+/// A function that another thread calls blocks that thread, not the one that hands it over. A thread
+/// the call starts runs it, whether or not the code reads what the call returns.
 #[test]
-fn a_special_method_a_library_calls_counts_where_the_library_is_called() {
-    let core = r#"import copy
-import dataclasses
+fn a_function_a_library_calls_on_another_thread_does_not_block() {
+    let core = r#"import _thread
+import re
+import time
+from concurrent.futures import ThreadPoolExecutor
+from multiprocessing.pool import ThreadPool
 
 LOG = []
 
 
-class Loud:
-    def __copy__(self):
-        LOG.append(1)
-        return self
-
-    def __deepcopy__(self, memo):
-        LOG.append(1)
-        return self
-
-    def __replace__(self, **changes):
-        LOG.append(1)
-        return self
-
-    def __bytes__(self):
-        LOG.append(1)
-        return b""
-
-    def __divmod__(self, other):
-        LOG.append(1)
-        return self
-
-    def __rdivmod__(self, other):
-        LOG.append(1)
-        return self
-
-    def __dir__(self):
-        LOG.append(1)
-        return []
+def slow(*args):
+    time.sleep(1)
+    LOG.append(args)
+    return "x"
 
 
-class Quiet:
-    def __copy__(self):
-        return self
-
-    def __deepcopy__(self, memo):
-        copied = Quiet()
-        memo[id(self)] = copied
-        return copied
+def replaces(text: str):
+    return re.sub("a", slow, text)
 
 
-@dataclasses.dataclass
-class Counted:
-    n: int
-
-    def __post_init__(self):
-        LOG.append(1)
+def starts_a_thread():
+    _thread.start_new_thread(slow, ())
 
 
-@dataclasses.dataclass
-class Doubled:
-    n: int
-
-    def __post_init__(self):
-        self.n = self.n * 2
+def makes_an_executor():
+    return ThreadPoolExecutor(initializer=slow)
 
 
-def copies(value: Loud):
-    return copy.copy(value)
-
-
-def copies_deeply(value: Loud):
-    return copy.deepcopy(value)
-
-
-def copies_with_changes(value: Loud):
-    return copy.replace(value, n=1)
-
-
-def copies_quietly(value: Quiet):
-    return copy.copy(value), copy.deepcopy(value)
-
-
-def copies_a_class():
-    return copy.copy(Loud)
-
-
-def copies_anything(value):
-    return copy.copy(value)
-
-
-def replaces(value: Counted):
-    return dataclasses.replace(value, n=1)
-
-
-def replaces_with_a_double(value: Doubled):
-    return dataclasses.replace(value, n=1)
-
-
-def as_bytes(value: Loud):
-    return bytes(value)
-
-
-def divides(value: Loud):
-    return divmod(value, 2)
-
-
-def divides_a_number(value: Loud):
-    return divmod(2, value)
-
-
-def lists_names(value: Loud):
-    return dir(value)
+def makes_a_pool():
+    return ThreadPool(2, slow)
 "#;
-    assert_reasons(
-        "runs_library_methods",
-        "",
-        core,
-        &[
-            ("copies", "global-state"),
-            ("copies_deeply", "global-state"),
-            ("copies_with_changes", "global-state"),
-            ("copies_quietly", ""),
-            ("copies_a_class", ""),
-            ("copies_anything", ""),
-            ("replaces", "global-state"),
-            ("replaces_with_a_double", ""),
-            ("as_bytes", "global-state"),
-            ("divides", "global-state"),
-            ("divides_a_number", "global-state"),
-            ("lists_names", "global-state"),
-        ],
-    );
+    let functions = [
+        ("replaces", "blocking"),
+        ("starts_a_thread", ""),
+        ("makes_an_executor", ""),
+        ("makes_a_pool", ""),
+    ];
+    for (function, blocks) in functions {
+        for (forbid, expected) in [("blocking", blocks), ("global-state", "global-state")] {
+            let p = Project::new(&format!("runs_on_a_thread_{function}_{forbid}"));
+            p.write("app/__init__.py", "")
+                .write("app/core.py", core)
+                .write(
+                    "heki.toml",
+                    &format!(
+                        "[lint]\nselect = [\"EFF201\"]\n\n[[effect-boundaries]]\nname = \"b\"\n\
+                         scopes = [\"app.core.{function}\"]\nforbid = [\"{forbid}\"]\n"
+                    ),
+                );
+            let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
+            assert_eq!(
+                code,
+                i32::from(!expected.is_empty()),
+                "{function} {forbid}: {stdout}{stderr}"
+            );
+        }
+    }
 }

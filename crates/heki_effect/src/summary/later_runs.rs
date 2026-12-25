@@ -3,6 +3,7 @@
 
 use super::{Call, Extractor};
 use crate::CallSite;
+use crate::partial::{Partial, PartialCall};
 use crate::resolver::{Callee, FunctionDecl, Val};
 use heki_ir::walk::{Answer, Visit, reach};
 use heki_ir::{InstKind, VarId};
@@ -19,8 +20,10 @@ pub(super) struct Kept {
     pub known: bool,
     /// Whether the library awaits the coroutine the callable returns.
     pub awaited: bool,
-    /// Where the object the call returns runs the callable, once something starts it.
+    /// Where another thread or process runs the callable.
     pub party: Option<OffloadsTo>,
+    /// The object the call returns runs the callable, once something starts it.
+    pub unstarted: bool,
 }
 
 impl Kept {
@@ -46,7 +49,19 @@ impl Kept {
             known,
             awaited: false,
             party: None,
+            unstarted: false,
         }
+    }
+
+    /// What the library passes the callable `target`: these arguments, after those the partial
+    /// object `partial` holds.
+    pub(super) fn passed_to(&self, target: VarId, partial: Option<Partial>) -> Option<PartialCall> {
+        let star_from = (!self.known).then_some(0);
+        (partial.unwrap_or_else(|| Partial::holding_nothing(target))).called_with(
+            &self.args,
+            &self.kwargs,
+            star_from,
+        )
     }
 }
 
@@ -100,6 +115,7 @@ impl Extractor<'_> {
             }),
             awaited: false,
             party: Some(party),
+            unstarted: true,
         }
     }
 

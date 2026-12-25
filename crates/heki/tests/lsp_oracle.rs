@@ -10185,59 +10185,6 @@ fn steps_kept_callables() -> Vec<Step> {
     ]
 }
 
-/// The special method a library call runs on an instance of a class of another module, once the
-/// class or its base has one.
-fn steps_library_methods() -> Vec<Step> {
-    let config = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"no-files\"\nscopes = [\"pkg.lm_scope.*\"]\nforbid = [\"fs\"]\n"
-    );
-    let model = |base: &str, method: &str| {
-        format!(
-            "class Base:\n{base}\n\nclass Row(Base):\n    def {method}(self):\n        return open(\"b.txt\")\n"
-        )
-    };
-    let idle = "    size = 1\n";
-    let opens = "    def __copy__(self):\n        return open(\"c.txt\")\n";
-    let copies = "import copy\n\nfrom pkg.lm_model import Row\n\n\ndef run(row: Row):\n    return copy.copy(row)\n";
-    const COPIES: &[(&str, &str)] = &[("pkg/lm_scope/copies.py", "EFF201")];
-    vec![
-        Step::new(
-            "the class has no method that a copy runs",
-            vec![
-                Action::Configure(config),
-                Action::Create("pkg/lm_model.py", model(idle, "read")),
-                Action::Create("pkg/lm_scope/__init__.py", String::new()),
-                Action::Create("pkg/lm_scope/copies.py", copies.to_owned()),
-            ],
-        )
-        .absent(COPIES),
-        Step::new(
-            "the class has one that opens a file",
-            vec![save("pkg/lm_model.py", &model(idle, "__copy__"))],
-        )
-        .present(COPIES),
-        Step::new(
-            "it has none again",
-            vec![save("pkg/lm_model.py", &model(idle, "read"))],
-        )
-        .absent(COPIES),
-        Step::new(
-            "its base has one",
-            vec![save("pkg/lm_model.py", &model(opens, "read"))],
-        )
-        .present(COPIES),
-        Step::new(
-            "the files and the contracts are restored",
-            vec![
-                Action::Delete("pkg/lm_scope/copies.py"),
-                Action::Delete("pkg/lm_scope/__init__.py"),
-                Action::Delete("pkg/lm_model.py"),
-                Action::Configure(CONFIG.to_owned()),
-            ],
-        ),
-    ]
-}
-
 /// A call target with a module part naming a name the package binds to a class of another
 /// module: a read of it through the package object is reported while the package imports the
 /// class, not once the package stops binding it, and again when it binds it back.
@@ -22658,7 +22605,6 @@ sessions!(editing, Session::start, {
     bases_and_attribution: steps_bases_and_attribution,
     unstarted_workers: steps_unstarted_workers,
     kept_callables: steps_kept_callables,
-    library_methods: steps_library_methods,
     module_members: steps_module_members,
     listed_functions: steps_listed_functions,
     class_object_names: steps_class_object_names,

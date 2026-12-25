@@ -3223,7 +3223,7 @@ Loader.load  (pkg.users)
     sleep           pkg/users.py:15 users.fetch -> pkg/users.py:34 time.sleep
     net             pkg/users.py:15 users.fetch -> pkg/users.py:35 requests.get
     mutates-params  pkg/users.py:14 Loader._remember
-  assumes: standard-library functions without an entry in the ecosystem catalog have no effects, but in modules that do I/O; a change of a library's own state, of an object a library call returns, or made through a new object that keeps an older one, is not seen; an attribute of an object of unknown class, or one named at run time, runs no code; a value heki knows nothing of, handed over where a library takes text or a function (`re.sub`), is text; a special method that an operator, a conversion, a hash or an ordering runs, or a builtin but `bytes`, `dir` and `divmod` on its arguments, is not seen
+  assumes: standard-library functions without an entry in the ecosystem catalog have no effects, but in modules that do I/O; a change of a library's own state, of an object a library call returns, or made through a new object that keeps an older one, is not seen; an attribute of an object of unknown class, or one named at run time, runs no code; a value heki knows nothing of, handed over where a library takes text or a function (`re.sub`), is text; a special method that an operator, a conversion, a hash or an ordering runs, or a builtin on its arguments, is not seen
 
 effects
   net (blocking) (called), 2 calls down, whenever it runs

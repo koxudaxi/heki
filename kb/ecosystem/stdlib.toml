@@ -6392,65 +6392,21 @@ values = [{ arg = 0, param = "cm", methods = ["__enter__"] }]
 symbol = "unittest.IsolatedAsyncioTestCase.enterAsyncContext"
 values = [{ arg = 0, param = "cm", methods = ["__aenter__"] }]
 
-# --- What a call is known to run of the values it is handed (partial `[[invokes]]`) ---
-# Each entry names a callable the call calls, now or later, with arguments of its own, or a method
-# it calls on a value whose class has one. An effect boundary and `heki inspect` count what these
-# do where the call is written. An entry is no list of everything the call runs, so no exact claim
-# reads it. `hands_on`: the call passes the arguments after the callable on to it. `own`: it passes
-# only objects it made. `text`: the
-# argument is text as a rule, and a value heki knows nothing of is taken for it. The table holds the callable parameters typeshed declares for the standard library,
-# but for those of a function that only reads the callable (`inspect.signature`), of a decorator
-# or a wrapper that returns it (`functools.wraps`, `property`), of a class or a hash constructor
-# handed over to be named (`socketserver.TCPServer`, `hmac.new`), of a function that runs in
-# another process or interpreter, of a logging filter, whose effects never count, and of
-# `tkinter`. A symbol is spelled as typeshed defines it. The functions that call the callable once
-# per item of what they iterate (`map`, `sorted`) are not listed: every rule follows those.
-
-# Special methods.
-[[invokes]]
-symbol = "copy.copy"
-partial = true
-values = [{ arg = 0, param = "x", methods = ["__copy__"] }]
-
-[[invokes]]
-symbol = "copy.deepcopy"
-partial = true
-values = [{ arg = 0, param = "x", methods = ["__deepcopy__"] }]
-
-[[invokes]]
-symbol = "copy.replace"
-partial = true
-values = [{ arg = 0, methods = ["__replace__"] }]
-
-[[invokes]]
-symbol = "dataclasses.replace"
-partial = true
-values = [{ arg = 0, methods = ["__init__", "__post_init__"] }]
-
-[[invokes]]
-symbol = "builtins.bytes"
-partial = true
-values = [{ arg = 0, methods = ["__bytes__"] }]
-
-[[invokes]]
-symbol = "builtins.divmod"
-partial = true
-values = [{ arg = 0, methods = ["__divmod__"] }, { arg = 1, methods = ["__rdivmod__"] }]
-
-[[invokes]]
-symbol = "builtins.dir"
-partial = true
-values = [{ arg = 0, methods = ["__dir__"] }]
-
-[[invokes]]
-symbol = "contextlib.closing"
-partial = true
-values = [{ arg = 0, param = "thing", methods = ["close"] }]
-
-[[invokes]]
-symbol = "contextlib.aclosing"
-partial = true
-values = [{ arg = 0, param = "thing", methods = ["aclose"] }]
+# --- The callables a call is known to call (partial `[[invokes]]`) ---
+# Each entry names a callable argument that the call calls, now or later. An effect boundary and
+# `heki inspect` count what it does where the call is written. An entry is no list of everything
+# the call runs, so no exact claim reads it. `hands_on`: the call passes the arguments after the
+# callable on to it. `own`: it passes only objects it made. `on_thread`: another thread calls it.
+# `unless`: the call does not call it when it passes that keyword too. `text`: the argument is
+# text as a rule, and a value heki knows nothing of is taken for it.
+# The table holds the callable parameters typeshed declares for the standard library, but for
+# those of a function that only reads the callable (`inspect.signature`) or returns what it
+# returns (`Context.run`, `operator.call`), of a decorator or a wrapper that returns it
+# (`functools.wraps`, `property`), of a class or a hash constructor handed over to be named
+# (`socketserver.TCPServer`, `hmac.new`), of a function that runs in another process or
+# interpreter, of a logging filter, whose effects never count, and of `tkinter`. A symbol is
+# spelled as typeshed defines it. The functions that call the callable once per item of what they
+# iterate (`map`, `sorted`) are not listed: every rule follows those.
 
 # Names the stubs bind by an assignment (`bisect = bisect_right`).
 [[invokes]]
@@ -6503,7 +6459,7 @@ values = [{ param = "default", calls = true }]
 symbol = "json.load"
 partial = true
 values = [
-    { param = "object_hook", calls = true, own = true },
+    { param = "object_hook", calls = true, unless = "object_pairs_hook", own = true },
     { param = "parse_float", calls = true, own = true },
     { param = "parse_int", calls = true, own = true },
     { param = "parse_constant", calls = true, own = true },
@@ -6515,7 +6471,7 @@ values = [
 symbol = "json.loads"
 partial = true
 values = [
-    { param = "object_hook", calls = true, own = true },
+    { param = "object_hook", calls = true, unless = "object_pairs_hook", own = true },
     { param = "parse_float", calls = true, own = true },
     { param = "parse_int", calls = true, own = true },
     { param = "parse_constant", calls = true, own = true },
@@ -6527,7 +6483,7 @@ values = [
 symbol = "json.decoder.JSONDecoder"
 partial = true
 values = [
-    { param = "object_hook", calls = true, own = true },
+    { param = "object_hook", calls = true, unless = "object_pairs_hook", own = true },
     { param = "parse_float", calls = true, own = true },
     { param = "parse_int", calls = true, own = true },
     { param = "parse_constant", calls = true, own = true },
@@ -6870,16 +6826,6 @@ partial = true
 values = [{ param = "stop", calls = true }]
 
 [[invokes]]
-symbol = "contextvars.Context.run"
-partial = true
-values = [{ arg = 0, param = "callable", calls = true, hands_on = true }]
-
-[[invokes]]
-symbol = "_operator.call"
-partial = true
-values = [{ arg = 0, calls = true, hands_on = true }]
-
-[[invokes]]
 symbol = "weakref.ReferenceType"
 partial = true
 values = [{ arg = 1, param = "callback", calls = true }]
@@ -6906,7 +6852,7 @@ values = [
 [[invokes]]
 symbol = "_thread.start_new_thread"
 partial = true
-values = [{ arg = 0, calls = true }]
+values = [{ arg = 0, calls = true, on_thread = true }]
 
 [[invokes]]
 symbol = "threading.Barrier"
@@ -6926,7 +6872,7 @@ values = [{ arg = 0, param = "predicate", calls = true }]
 [[invokes]]
 symbol = "threading.setprofile"
 partial = true
-values = [{ arg = 0, param = "func", calls = true }]
+values = [{ arg = 0, param = "func", calls = true, on_thread = true }]
 
 [[invokes]]
 symbol = "threading.setprofile_all_threads"
@@ -6937,35 +6883,35 @@ values = [{ arg = 0, param = "func", calls = true }]
 symbol = "multiprocessing.pool.Pool.apply_async"
 partial = true
 values = [
-    { arg = 3, param = "callback", calls = true },
-    { arg = 4, param = "error_callback", calls = true },
+    { arg = 3, param = "callback", calls = true, on_thread = true },
+    { arg = 4, param = "error_callback", calls = true, on_thread = true },
 ]
 
 [[invokes]]
 symbol = "multiprocessing.pool.Pool.map_async"
 partial = true
 values = [
-    { arg = 3, param = "callback", calls = true },
-    { arg = 4, param = "error_callback", calls = true },
+    { arg = 3, param = "callback", calls = true, on_thread = true },
+    { arg = 4, param = "error_callback", calls = true, on_thread = true },
 ]
 
 [[invokes]]
 symbol = "multiprocessing.pool.Pool.starmap_async"
 partial = true
 values = [
-    { arg = 3, param = "callback", calls = true },
-    { arg = 4, param = "error_callback", calls = true },
+    { arg = 3, param = "callback", calls = true, on_thread = true },
+    { arg = 4, param = "error_callback", calls = true, on_thread = true },
 ]
 
 [[invokes]]
 symbol = "multiprocessing.pool.ThreadPool"
 partial = true
-values = [{ arg = 1, param = "initializer", calls = true }]
+values = [{ arg = 1, param = "initializer", calls = true, on_thread = true }]
 
 [[invokes]]
 symbol = "threading.settrace"
 partial = true
-values = [{ arg = 0, param = "func", calls = true }]
+values = [{ arg = 0, param = "func", calls = true, on_thread = true }]
 
 [[invokes]]
 symbol = "threading.settrace_all_threads"
@@ -6996,11 +6942,6 @@ values = [{ arg = 0, param = "filter", calls = true }]
 symbol = "sys.addaudithook"
 partial = true
 values = [{ arg = 0, param = "hook", calls = true }]
-
-[[invokes]]
-symbol = "sys.call_tracing"
-partial = true
-values = [{ arg = 0, calls = true }]
 
 [[invokes]]
 symbol = "sys.set_asyncgen_hooks"
@@ -7036,7 +6977,7 @@ values = [{ arg = 0, param = "fn", calls = true }]
 [[invokes]]
 symbol = "concurrent.futures.thread.ThreadPoolExecutor"
 partial = true
-values = [{ arg = 2, param = "initializer", calls = true }]
+values = [{ arg = 2, param = "initializer", calls = true, on_thread = true }]
 
 [[invokes]]
 symbol = "asyncio.Future.add_done_callback"
@@ -7061,17 +7002,17 @@ values = [{ param = "loop_factory", calls = true }]
 [[invokes]]
 symbol = "asyncio.events.AbstractEventLoop.add_reader"
 partial = true
-values = [{ arg = 1, param = "callback", calls = true }]
+values = [{ arg = 1, param = "callback", calls = true, hands_on = true }]
 
 [[invokes]]
 symbol = "asyncio.events.AbstractEventLoop.add_writer"
 partial = true
-values = [{ arg = 1, param = "callback", calls = true }]
+values = [{ arg = 1, param = "callback", calls = true, hands_on = true }]
 
 [[invokes]]
 symbol = "asyncio.events.AbstractEventLoop.add_signal_handler"
 partial = true
-values = [{ arg = 1, param = "callback", calls = true }]
+values = [{ arg = 1, param = "callback", calls = true, hands_on = true }]
 
 [[invokes]]
 symbol = "asyncio.events.AbstractEventLoop.set_exception_handler"
@@ -7181,11 +7122,6 @@ values = [{ arg = 0, calls = true }]
 
 [[invokes]]
 symbol = "readline.set_pre_input_hook"
-partial = true
-values = [{ arg = 0, calls = true }]
-
-[[invokes]]
-symbol = "curses.wrapper"
 partial = true
 values = [{ arg = 0, calls = true }]
 
@@ -7463,31 +7399,6 @@ partial = true
 values = [{ arg = 0, param = "callback", calls = true }]
 
 [[invokes]]
-symbol = "bdb.Bdb.runcall"
-partial = true
-values = [{ arg = 0, calls = true, hands_on = true }]
-
-[[invokes]]
-symbol = "pdb.runcall"
-partial = true
-values = [{ arg = 0, param = "func", calls = true, hands_on = true }]
-
-[[invokes]]
-symbol = "profile.Profile.runcall"
-partial = true
-values = [{ arg = 0, calls = true, hands_on = true }]
-
-[[invokes]]
-symbol = "cProfile.Profile.runcall"
-partial = true
-values = [{ arg = 0, calls = true, hands_on = true }]
-
-[[invokes]]
-symbol = "trace.Trace.runfunc"
-partial = true
-values = [{ arg = 0, calls = true, hands_on = true }]
-
-[[invokes]]
 symbol = "doctest.DocTestRunner.run"
 partial = true
 values = [{ arg = 2, param = "out", calls = true }]
@@ -7495,7 +7406,7 @@ values = [{ arg = 2, param = "out", calls = true }]
 [[invokes]]
 symbol = "unittest.case.addModuleCleanup"
 partial = true
-values = [{ arg = 0, calls = true }]
+values = [{ arg = 0, calls = true, hands_on = true }]
 
 [[invokes]]
 symbol = "unittest.case.TestCase.addTypeEqualityFunc"

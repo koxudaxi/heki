@@ -6830,13 +6830,13 @@ These are not seen under any key:
   items (`list(rows)`, `sorted(rows)`, `print(order)`). `heki inspect` does not see it either. What
   `for`, a comprehension, `yield from`, `await`, `with` and `async with` run of the class of their
   value is seen, and so is what [the other operations heki
-  follows](https://heki.koxudaxi.dev/contracts/ownership/#how-contracts-report) run, and the special method that `copy.copy`,
-  `copy.deepcopy`, `copy.replace`, `dataclasses.replace`, `bytes`, `divmod` and `dir` call.
+  follows](https://heki.koxudaxi.dev/contracts/ownership/#how-contracts-report) run.
 - a function of which heki knows nothing, handed over where the library takes text or a function:
   in `re.sub(pattern, new, text)` an untyped `new` counts as text. Annotated as a `Callable`, it is
   a call that cannot be resolved.
 - a function handed to the standard library in a container (the `converters` of `ConfigParser`),
-  to a logging filter, or to run in another interpreter, and the commands of `tkinter` widgets.
+  to a call that returns what the function returns (`Context.run(f)`, `operator.call(f)`), to a
+  logging filter, or to run in another interpreter, and the commands of `tkinter` widgets.
 
 ### A pure core
 

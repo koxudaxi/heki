@@ -3,11 +3,12 @@
 //! (`User(email=...)`) runs or one of a class method that validates an input
 //! (`User.model_validate(data)`).
 
-use super::later_runs::Kept;
-use super::{Call, Callee, Extractor, Targets};
+use super::{Call, Callee, Extractor, Targets, run_on_worker};
+use crate::partial::PartialCall;
 use crate::resolver::{FirstParam, MODEL_BASES, Val, Validator};
 use crate::{ArgOrigin, BoundCallee, CallSite, CallTarget, NewArg, NewCond, NewKind, Runner};
 use heki_ir::{InstKind, VarId};
+use heki_kb::OffloadsTo;
 
 /// The call `site` as one of a validator, which pydantic makes.
 pub(super) fn run(site: CallSite) -> CallSite {
@@ -46,25 +47,24 @@ impl Extractor<'_> {
     }
 
     /// The calls an API makes for `call` constructing instances of the class `class`, which the
-    /// variable `target` holds, of the arguments `kept` hands on, or of ones heki does not see.
+    /// variable `target` holds. `passed` is what it hands the class, `None` for arguments heki
+    /// does not see.
     pub(super) fn unseen_construction<'c>(
         &self,
         (target, class): (VarId, &str),
-        call: &Call<'c>,
-        kept: Option<&'c Kept>,
+        (call, passed): (&Call<'c>, Option<&'c PartialCall>),
     ) -> Vec<(Callee, Call<'c>)> {
         if !self.opt_in.callbacks {
             return Vec::new();
         }
-        let known = kept.filter(|kept| kept.known && kept.callable == target);
         let construction = Call {
             dst: None,
             value: Some(target),
             recv: None,
             recv_var: None,
-            args: known.map_or(&[], |kept| &kept.args),
-            kwargs: known.map_or(&[], |kept| &kept.kwargs),
-            star_from: known.is_none().then_some(0),
+            args: passed.map_or(&[], |p| &p.args),
+            kwargs: passed.map_or(&[], |p| &p.kwargs),
+            star_from: passed.map_or(Some(0), |p| p.star_from),
             args_at: None,
             constructs: Some(class.to_owned()),
             method: None,
@@ -73,6 +73,15 @@ impl Extractor<'_> {
         let mut calls = self.calls_of_new(class, &construction);
         calls.push((self.callable_callee(target).0, construction));
         calls
+    }
+
+    /// Puts the calls recorded beside the written ones from the place `first` on on the worker
+    /// `on`, when one runs them.
+    pub(super) fn callbacks_run_on(&mut self, on: Option<OffloadsTo>, first: usize) {
+        if let Some(on) = on {
+            let sites = self.callbacks[first..].chunks_mut(1);
+            sites.for_each(|site| run_on_worker(site, on, false));
+        }
     }
 
     /// The validators the call of `callee`, a library function or a project `__init__`, may run
