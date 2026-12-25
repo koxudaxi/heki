@@ -20688,7 +20688,7 @@ fn calls_sharing_a_class_chain_are_compared_one_at_a_time() {
 import os, pathlib, resource, subprocess, sys, threading
 file = pathlib.Path('m.py')
 env = {**os.environ, 'HEKI_NO_CACHE': 'true', 'HEKI_WATCH_MAX_RUNS': '1'}
-command = [HEKI, 'check', '--select', 'EFF101', '--watch']
+command = [HEKI, 'check', '--select', 'EFF101', '--watch', '--output-format', 'full']
 watch = subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 limit = threading.Timer(300, watch.kill)
 limit.start()
