@@ -80,6 +80,12 @@ pub(crate) fn place(destination: &Path) -> Place {
     }
 }
 
+/// Whether the skill at `destination` is the one of this heki, whatever its line endings.
+pub(crate) fn is_current(destination: &Path) -> bool {
+    let read = |rel: &str| std::fs::read_to_string(destination.join(rel)).unwrap_or_default();
+    (FILES.iter()).all(|(rel, text)| read(rel).replace("\r\n", "\n") == *text)
+}
+
 /// The skill's place `shown` holds a file or a link.
 pub(crate) fn taken(shown: &Path) -> Problem {
     Problem::new("a file or a link is where the skill goes")

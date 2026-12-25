@@ -8,10 +8,12 @@ what one function does, so an agent does not read its callees to find out. The
 [Agent Skill](#agent-skill-experimental) tells an agent what that check asks of a finished change.
 `uvx heki check` runs the default rules with no configuration, and `uvx heki init --contracts high`
 then writes the walls the code already keeps into `heki.toml`. In a coding agent's shell, which
-has no terminal for its questions, the command is
-`uvx heki init --yes --contracts high --agents-md --skill claude-code` (`--skill codex` for
-Codex): it also writes the heki section of `AGENTS.md` and installs the skill. To make the walls
-binding for agents, with CI, a Stop hook, and the skill, follow
+has no terminal for its questions, the command is `uvx heki init --agent claude-code`
+(`--agent codex` for Codex): it also writes the heki section of `AGENTS.md`, installs the skill,
+and adds the [workflow for pull requests](adoption.md#continuous-integration) and, for Claude Code,
+the [Stop hook](#a-stop-hook-for-claude-code). In a project that has a heki configuration, it leaves
+that as it is and adds the rest. To make the walls binding for agents, with owners and a
+comparison of what a pull request hides, follow
 [the whole setup, end to end](#the-whole-setup-end-to-end).
 
 ## Analyze the project, not one file
@@ -451,12 +453,25 @@ working: on findings that fail the run (exit code 1) and on a run that could not
 configuration error (exit code 2). It does so once per stop: `stop_hook_active` in the hook input is
 `true` while Claude Code continues because of a stop hook.
 
-Its second line has the arguments. Give the hook the check your CI job runs:
+```console
+$ heki init --hook claude-code
+```
 
-- `check --since origin/main --locked-config` for the
-  [workflow for pull requests](adoption.md#continuous-integration), which needs no baseline (`main`
-  stands for your default branch)
-- `check` for a job that checks the whole project with a [baseline](adoption.md#ratchet-baselines)
+writes the script to `.claude/hooks/heki-stop.sh` and registers it in `.claude/settings.json`, whose
+other keys and hooks stay as they are. A second run changes nothing. A project that has a heki
+configuration keeps it, and one that has none gets one
+([`heki init`](getting-started.md#set-up-a-repository-heki-init)). Commit both files, so that every
+clone has the hook. From Windows, add the script with `git add --chmod=+x .claude/hooks/heki-stop.sh`,
+so that it can be run in the other clones.
+
+The second line of the script has the arguments:
+
+- `check --since origin/main --locked-config` shows what the change adds, as the
+  [workflow for pull requests](adoption.md#continuous-integration) does, with the
+  [baseline](adoption.md#ratchet-baselines) when `origin/main` has one. `heki init` writes the default
+  branch of `origin` in place of `main`.
+- `check` checks the whole project. `heki init` writes it where `origin` has no default branch yet,
+  and says so. `heki init --force --hook claude-code` writes the other once it has.
 
 With [`--locked-config`](adoption.md#a-change-that-edits-its-own-check) the hook reads `heki.toml`, the
 baseline and the ignore files as `origin/main` has them, so an agent that loosens one gains nothing.
@@ -490,24 +505,38 @@ printf '%s\n' "$report" >&2
 exit 2   # sent to the agent
 ```
 
-Save it as `.claude/hooks/heki-stop.sh`, make it executable with `chmod +x .claude/hooks/heki-stop.sh`, and
-register it in `.claude/settings.json`.
+To set it up by hand, save it as `.claude/hooks/heki-stop.sh`, make it executable with
+`chmod +x .claude/hooks/heki-stop.sh`, and register it in `.claude/settings.json`.
 Claude Code runs a hook in the session's current directory, which is a subdirectory after the agent has run
-`cd`. The registration and the script therefore both go through `CLAUDE_PROJECT_DIR`, the project root, so that
-the hook is found and `heki check` runs on the whole project:
+`cd`. The registration and the script therefore both go through `CLAUDE_PROJECT_DIR`, the folder Claude Code
+was started in, so that the hook is found and `heki check` runs on the whole project:
 
 ```json
 {
   "hooks": {
-    "Stop": [{ "hooks": [{ "type": "command", "command": "\"${CLAUDE_PROJECT_DIR}\"/.claude/hooks/heki-stop.sh" }] }]
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PROJECT_DIR}\"/.claude/hooks/heki-stop.sh"
+          }
+        ]
+      }
+    ]
   }
 }
 ```
 
+Claude Code reads `.claude/settings.json` only from that folder. In a monorepo, `heki init` writes both files into
+the folder that has the `heki.toml` or `pyproject.toml`: start Claude Code there.
+
 ### The whole setup, end to end
 
 One pull request adds the walls, and every later pull request, from a person or an agent, runs
-against them. Replace `app` with your package.
+against them. Replace `app` with your package. `uvx heki init --agent` alone does steps 1, 3, 6 and 7
+with the walls the code keeps today, and writes a
+[smaller workflow](adoption.md#continuous-integration) than step 5.
 
 1. Run the default rules, then let `heki init` write `heki.toml` with the walls the code already
    keeps. The baseline waits for step 3, when every wall is in:
@@ -640,15 +669,18 @@ against them. Replace `app` with your package.
     The base checkout sits next to the project (`../base`), not inside it, so that heki does not
     analyze it too.
 
-6. For Claude Code, add the [Stop hook](#a-stop-hook-for-claude-code) with the arguments `check`, as
-   in the first step of the workflow, and register it in `.claude/settings.json`: the agent then sees
-   a failing report before it ends its turn.
+6. For Claude Code, add the [Stop hook](#a-stop-hook-for-claude-code), which runs the check of the
+   second step of the workflow. The agent then sees a failing report before it ends its turn:
+
+    ```console
+    $ uvx heki init --hook claude-code
+    ```
 
 7. Install the [skill](#install-the-skill) (experimental) and commit it, so that every clone has it, and put the
    three lines of [Architecture rules with agents](#architecture-rules-with-agents) in `AGENTS.md`
    or `CLAUDE.md`. `heki init` in step 1 does both when you answer `y` to its question on coding
-   agents, and so does `uvx heki init --yes --contracts high --agents-md --skill claude-code`
-   (`--skill codex` for Codex) in a shell without a terminal. Without it:
+   agents, and so does `uvx heki init --agent claude-code` (`--agent codex` for Codex) in a shell
+   without a terminal. Without it:
 
     ```console
     $ uvx heki skill install --agent claude-code

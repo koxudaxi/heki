@@ -102,14 +102,14 @@ It reports nothing on the code as it is, and a change that breaks it fails `heki
 table's `message` as the help. Each is a decision once you keep it, so delete a table you do not
 want, and move a kept one only in a reviewed change.
 
-`heki init` asks up to five questions, analyzes the project as `heki check` and
+`heki init` asks a few questions, analyzes the project as `heki check` and
 [`heki recommend`](#ask-what-fits-the-project) do (on a terminal, a spinner names what it analyzes
 when that takes more than a second), and writes:
 
 - `heki.toml`, or a `[tool.heki]` table at the end of `pyproject.toml`, with `target-version`
   from `requires-python` and `[lint]` setting `inline-suppressions`. When the run enables contracts
-  or sets up coding agents (`--contracts high` or `all`, `--agents-md`, `--skill`, or yes to one of
-  those questions), that is `{ deny = "all" }`: a new suppression comment of any tool fails
+  or sets up coding agents (`--contracts high` or `all`, `--agents-md`, `--skill`, `--hook`, or yes to
+  one of those questions), that is `{ deny = "all" }`: a new suppression comment of any tool fails
   `heki check`, a `# type: ignore` or a `# noqa: E501` as well as a `# heki: ignore[...]`
   ([Denying inline suppressions](configuration.md#denying-inline-suppressions)). Otherwise it is
   `"report"`, which looks only at the comments that suppress heki rules (`# heki: ignore[...]`, a
@@ -148,6 +148,12 @@ when that takes more than a second), and writes:
   `CLAUDE.md` (a new `AGENTS.md` when there is neither) between `<!-- heki:begin -->` and `<!-- heki:end -->`, so
   that a second run does not add it again. A `CLAUDE.md` with an `@AGENTS.md` line reads the
   section there.
+- With `--hook claude-code`, the [Stop hook](coding-agents.md#a-stop-hook-for-claude-code) that runs
+  `heki check` when Claude Code is about to end its turn, and its entry in `.claude/settings.json`,
+  which keeps everything else it holds. A settings file heki cannot add the entry to is left as it
+  is: the run writes the other files, prints the entry to add, and exits with 2.
+- With `--ci github`, the [workflow](adoption.md#continuous-integration) that checks pull requests,
+  `.github/workflows/heki.yml` at the top of the repository.
 
 Without `--contracts`, the last question asks whether to enable those contracts, and Enter keeps
 them commented out:
@@ -165,25 +171,35 @@ says what heki looked for.
 
 `heki init` runs and imports no project code and changes no Python file: when `heki recommend` finds
 exact type suggestions, the summary names `heki recommend --focus types --diff`, which prints
-them as a patch. A file it would replace (a heki configuration, `heki-baseline.toml`, an
-installed skill, a heki section) stops it with exit code 2, before it writes anything, unless
-`--force` is given. `--dry-run` prints the text files, the baseline included, as diffs and writes nothing, so `git apply` of its output gives a project where `heki check` passes.
+them as a patch. A file it would replace (a heki configuration, `heki-baseline.toml`, another
+version of the skill, the workflow or the hook script) stops it with exit code 2, before it writes anything, unless
+`--force` is given. `--dry-run` prints the text files, the baseline included, as diffs and writes nothing, so `git apply` of its output gives a project where `heki check` passes
+(a patch leaves out that the hook script is executable).
+
+`--agent`, `--ci` and `--hook` also add their files to a project that has a heki configuration. It
+stays as it is, with its baseline, and nothing is analyzed: `heki init --ci github` in such a
+project writes the workflow alone. `--force` then replaces a workflow or a script that differs, never the
+configuration, unless an option on it (`--config`, `--contracts`, `--baseline`, ...) is given too.
 
 An option answers each question, and `--yes` takes the default answer of the others: the contracts
-stay commented out unless `--contracts high` is given. The coding agents are set up with `--yes`
-only as `--skill` and `--agents-md` say:
+stay commented out unless `--contracts high` is given. The coding agents and the workflow are set up
+with `--yes` only as `--skill`, `--agents-md`, `--hook` and `--ci` say. `--agent` sets up everything
+at once: it stands for `--yes --contracts high --agents-md --skill claude-code --hook claude-code
+--ci github`, and `--agent codex` for the same with the skill for Codex and no hook:
 
 ```console
+$ heki init --agent
 $ heki init --yes --contracts high
 $ heki init --yes --dry-run
 $ heki init --yes --agents-md --skill claude-code
 $ heki init --config pyproject.toml --no-recommend --no-baseline
+$ heki init --ci github --hook claude-code
 ```
 
 When the standard input is not a terminal, as in CI or a coding agent's shell, a question no
 option answers stops the run at once with exit code 2. Its help names the command for a coding
-agent's shell, the options of the run with `--yes --agents-md --skill claude-code` (`--skill codex`
-for Codex), as the default answers set up no agent. The [CLI reference](cli-reference.md#heki-init) lists the
+agent's shell, the options of the run with `--agent claude-code` (`--agent codex` for Codex), as the
+default answers set up no agent. The [CLI reference](cli-reference.md#heki-init) lists the
 options.
 
 For completion and checking of `heki.toml` in an editor that reads JSON Schema, put

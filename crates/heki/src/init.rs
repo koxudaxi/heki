@@ -3,11 +3,14 @@
 //! `[tool.heki]` table of `pyproject.toml`) with `target-version` from `requires-python` and the
 //! keys `heki recommend` proposes commented out, or on request the contracts it keeps with high
 //! confidence enabled with the source roots it names them under, a Ratchet baseline of what
-//! `heki check` reports now with that configuration, the Agent Skill, and a heki section in the
-//! agents' instructions. It changes no Python file, writes nothing before every question is
-//! answered and every file it would replace may be replaced, and replaces a heki file only with
-//! `--force`. Exit codes: 0 written (or shown with `--dry-run`), 2 refused, or a file that cannot
-//! be read, analyzed, or written.
+//! `heki check` reports now with that configuration, the Agent Skill, a heki section in the
+//! agents' instructions, a Stop hook, and a workflow. It changes no Python file, writes nothing
+//! before every question is answered and every file it would replace may be replaced, and replaces
+//! a heki file only with `--force`. Exit codes: 0 written (or shown with `--dry-run`), 2 refused,
+//! or a file that cannot be read, analyzed, or written.
+
+mod stop_hook;
+mod workflow;
 
 use crate::check::{
     add_file_reports, finish, not_written, print_diff, selection, shown_bytes, shown_dir,
@@ -121,21 +124,50 @@ const ENABLED: &str = "\
 ";
 
 pub(crate) fn run(args: &InitArgs) -> Result<ExitCode> {
-    let plan = plan(args)?;
+    // The contracts `--agent` stands for are for a new configuration, and ask for none.
+    let (keeps_configuration, args) = (only_adds(args), &with_agent(args));
+    let plan = plan(args, keeps_configuration)?;
     write(&plan, args.dry_run, args.color)?;
     summarize(&plan, args, &stderr_styles(args.color));
     finish(OutputFormat::Full, &plan.problems, ExitCode::SUCCESS)
 }
 
+/// `args` with the options `--agent` stands for. One that is given beside it is kept.
+fn with_agent(args: &InitArgs) -> InitArgs {
+    let mut args = args.clone();
+    if let Some(agent) = args.agent {
+        args.yes = true;
+        args.contracts = args.contracts.or(Some(InitContracts::High));
+        args.agents_md = true;
+        args.skill.push(agent);
+        args.ci = Some("github".to_owned());
+        let hook = (agent == SkillAgent::ClaudeCode).then(|| "claude-code".to_owned());
+        args.hook = args.hook.or(hook);
+    }
+    args
+}
+
+/// Whether the options name files that go beside a configuration, and nothing about the
+/// configuration itself: one that is there stays then, also with `--force`.
+fn only_adds(args: &InitArgs) -> bool {
+    let asks_for_one = args.recommend || args.baseline || args.exclude_unparseable;
+    let asks_for_one = asks_for_one || args.config.is_some() || args.contracts.is_some();
+    (args.agent.is_some() || args.ci.is_some() || args.hook.is_some()) && !asks_for_one
+}
+
 /// What `heki init` writes, decided before it writes anything.
+#[derive(Default)]
 struct Plan {
     root: PathBuf,
     /// The configuration file, relative to the root.
     file: &'static str,
     /// The heki configurations the project has now, which `--force` lets it replace.
     existing: Vec<&'static str>,
-    /// The configuration file, then the instruction files that take the heki section.
+    /// The configuration file, then the other files, each with its text.
     texts: Vec<TextFile>,
+    /// The script of the Stop hook, which has to be executable.
+    script: Option<PathBuf>,
+    has_workflow: bool,
     baseline: Option<NewBaseline>,
     /// Where the skill is installed.
     skills: Vec<PathBuf>,
@@ -144,8 +176,10 @@ struct Plan {
     enabled: bool,
     /// Which contracts from `heki recommend` are included in the written configuration.
     scope: ContractScope,
-    /// The instruction files that keep the section they have.
-    kept: Vec<PathBuf>,
+    /// The files that stay as they are, with why.
+    kept: Vec<(PathBuf, &'static str)>,
+    /// What else the summary says of the files.
+    notes: Vec<String>,
     /// The paths of the files that do not parse or decode, which the configuration excludes
     /// (`extend-exclude`).
     excluded: Vec<String>,
@@ -157,9 +191,64 @@ struct Plan {
     problems: Vec<Problem>,
 }
 
+impl Plan {
+    /// Adds what `args` name beside the configuration, which `has_baseline` or not.
+    fn add_files(&mut self, args: &InitArgs, has_baseline: bool) -> Result<()> {
+        let agents = [SkillAgent::ClaudeCode, SkillAgent::Codex];
+        for agent in agents.into_iter().filter(|a| args.skill.contains(a)) {
+            let is_kept = !args.force && skill::is_current(&skill::below(&self.root, agent));
+            let destination = skill_destination(&self.root, agent, args.force || is_kept)?;
+            if is_kept {
+                self.kept.push((destination, "is up to date"));
+            } else {
+                self.skills.push(destination);
+            }
+        }
+        if args.agents_md {
+            add_sections(self, args.force)?;
+        }
+        if args.hook.is_some() {
+            stop_hook::add(self, args.force)?;
+        }
+        if args.ci.is_some() {
+            workflow::add(self, has_baseline, args.force)?;
+        }
+        Ok(())
+    }
+
+    /// Adds the file at `path` with the text `new`. One there with another text is replaced only
+    /// with `force`.
+    fn add_file(&mut self, path: PathBuf, new: String, force: bool) -> Result<()> {
+        let old = path.exists().then(|| read_text(&path)).transpose()?;
+        // Git may check a file out with other line endings than it was written with.
+        if (old.as_ref()).is_some_and(|old| old.replace("\r\n", "\n") == new) {
+            self.kept.push((path, "is up to date"));
+            return Ok(());
+        }
+        refuse_replacing(&path, force)?;
+        self.texts.push(TextFile { path, old, new });
+        Ok(())
+    }
+}
+
+/// The files `args` add to the project at `root`, whose configuration `file` stays.
+fn additions(args: &InitArgs, root: PathBuf, file: &'static str) -> Result<Plan> {
+    let path = root.join(file);
+    let has_baseline = (heki_env::HekiConfig::load_from_file(&path, &root)?.baseline).is_some();
+    let mut plan = Plan {
+        root,
+        file,
+        kept: vec![(path, "stays as it is")],
+        ..Plan::default()
+    };
+    plan.add_files(args, has_baseline)?;
+    Ok(plan)
+}
+
 /// The answers, the analysis, and the files to write, in the order of the questions; every file
-/// that would be replaced is checked here.
-fn plan(args: &InitArgs) -> Result<Plan> {
+/// that would be replaced is checked here. A configuration that is there stays when
+/// `keeps_configuration` ([`additions`]).
+fn plan(args: &InitArgs, keeps_configuration: bool) -> Result<Plan> {
     let root = find_root(Path::new("."), &std::env::current_dir()?);
     let asker = Asker::new(args, &root);
     let pyproject = PyProject::read(&root)?;
@@ -168,10 +257,14 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     if !existing.contains(&PYPROJECT) && pyproject.as_ref().is_some_and(PyProject::has_settings) {
         existing.push(PYPROJECT);
     }
+    if let Some(first) = existing.first().filter(|_| keeps_configuration) {
+        return additions(args, root, first);
+    }
     if let Some(first) = existing.first().filter(|_| !args.force) {
         return Err(Problem::new("the project has a heki configuration already")
             .at_file(&shown_path(&root.join(first)))
             .help("pass `--force` to replace it with the one `heki init` writes, or add the keys `heki recommend` lists to it by hand")
+            .help("`heki init --ci github` and `heki init --hook claude-code` alone leave it as it is")
             .docs(Docs::Init)
             .into());
     }
@@ -191,6 +284,7 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     // `# type: ignore` or a `# noqa` passes it.
     let asked_to_deny = args.agents_md
         || !args.skill.is_empty()
+        || args.hook.is_some()
         || matches!(
             args.contracts,
             Some(InitContracts::High | InitContracts::All)
@@ -240,16 +334,8 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     let records = baseline_choice != Some(false);
     let mut baseline =
         (analysis.as_ref().filter(|_| records)).and_then(|analysis| new_baseline(&root, analysis));
-    let (agents, wants_section) = agents(args, &asker, &root)?;
-    let mut skills = Vec::new();
-    for agent in agents {
-        skills.push(skill_destination(&root, agent, args.force)?);
-    }
-    let mut texts = Vec::new();
-    let mut kept = Vec::new();
-    if wants_section {
-        sections(&root, args.force, &mut texts, &mut kept)?;
-    }
+    let args = &mut args.clone();
+    ask_about_files(args, &asker, &root)?;
     let advice = match analysis {
         Some(Analysis {
             found: Found::Discovery(discovery),
@@ -276,7 +362,7 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     // `heki check` reports with the configuration written, `src` enabled or not. An answer that
     // denies the suppression comments of every tool adds them to those reports. So the baseline
     // is the last question, and says how many reports it records.
-    let denies_comments = asked_to_deny || wants_section || !skills.is_empty() || enabled;
+    let denies_comments = asked_to_deny || gives_agents(args) || enabled;
     let reports_change =
         proposed.is_some_and(Proposed::changes_reports) || denies_comments != asked_to_deny;
     if reports_change && records {
@@ -289,17 +375,21 @@ fn plan(args: &InitArgs) -> Result<Plan> {
         let analysis = Analysis::of(load(&root, &config_path, &config.text())?, false)?;
         baseline = new_baseline(&root, &analysis);
     }
-    let mut problems = Vec::new();
+    let mut added = Plan {
+        root: root.clone(),
+        ..Plan::default()
+    };
     let unread = unread(&errors);
     if let Some(found) = baseline.take() {
         if unread.is_empty() {
             baseline = recorded(found, baseline_choice, args.force, &asker)?;
         } else {
             let path = shown_path(&found.path);
-            problems.push(not_written("baseline", &path, unread.len()));
+            (added.problems).push(not_written("baseline", &path, unread.len()));
         }
     }
-    problems.extend(failure::of_files(unread));
+    added.problems.extend(failure::of_files(unread));
+    added.add_files(args, baseline.is_some())?;
     let text = Config {
         baseline: baseline.is_some(),
         denies_comments,
@@ -314,7 +404,7 @@ fn plan(args: &InitArgs) -> Result<Plan> {
         Some(pyproject) if file == PYPROJECT => Some(pyproject.text.clone()),
         _ => std::fs::read_to_string(&config_path).ok(),
     };
-    texts.insert(
+    added.texts.insert(
         0,
         TextFile {
             path: config_path,
@@ -323,20 +413,16 @@ fn plan(args: &InitArgs) -> Result<Plan> {
         },
     );
     Ok(Plan {
-        root,
         file,
         existing,
-        texts,
         baseline,
-        skills,
         advice,
         enabled,
         scope,
-        kept,
         excluded,
         denies_comments,
         to_repair,
-        problems,
+        ..added
     })
 }
 
@@ -433,6 +519,13 @@ fn write(plan: &Plan, dry_run: bool, color: ColorChoice) -> Result<()> {
     for f in &plan.texts {
         write_text(&f.path, &f.new)?;
     }
+    #[cfg(unix)]
+    if let Some(script) = &plan.script {
+        // A new file may not be run.
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        let shown = shown_path(script);
+        std::fs::set_permissions(script, mode).map_err(|e| failure::unwritable(&shown, &e))?;
+    }
     for destination in &plan.skills {
         skill::write(destination).map_err(|e| {
             skill::unwritable(&shown_path(destination), &e, "make the directory writable")
@@ -470,14 +563,10 @@ fn summarize(plan: &Plan, args: &InitArgs, styles: &Stylesheet) {
             path(destination)
         ));
     }
-    for kept in &plan.kept {
-        files.push(format!(
-            "{} has the heki section already ({})",
-            path(kept),
-            styles.code_spans("`--force` writes it again")
-        ));
+    for (kept, why) in &plan.kept {
+        files.push(format!("{} {}", path(kept), styles.code_spans(why)));
     }
-    let mut lines = Vec::new();
+    let mut lines = plan.notes.clone();
     let shown_config = shown_text(&plan.root.join(plan.file));
     if !plan.excluded.is_empty() {
         lines.push(format!(
@@ -521,6 +610,8 @@ fn summarize(plan: &Plan, args: &InitArgs, styles: &Stylesheet) {
     if plan.baseline.is_some() {
         owned.push(BASELINE_FILE);
     }
+    owned.extend(plan.script.is_some().then_some(".claude/"));
+    owned.extend(plan.has_workflow.then_some(".github/workflows/"));
     lines.push(codeowners_line(&plan.root, &owned));
     let notes = lines.iter().map(|line| styles.code_spans(line)).collect();
     let recorded = plan.baseline.as_ref().map_or_else(Vec::new, |baseline| {
@@ -633,7 +724,8 @@ struct TextFile {
 }
 
 fn write_text(path: &Path, text: &str) -> Result<()> {
-    heki_ast::write_atomically(path, text.as_bytes())
+    std::fs::create_dir_all(path.parent().unwrap_or(path))
+        .and_then(|()| heki_ast::write_atomically(path, text.as_bytes()))
         .map_err(|e| failure::unwritable(&shown_path(path), &e))?;
     Ok(())
 }
@@ -657,8 +749,9 @@ fn refuse_replacing(path: &Path, force: bool) -> Result<()> {
 /// The options of the run as they were given, so that the commands its help names keep them.
 fn given_options(args: &InitArgs) -> Vec<String> {
     let InitArgs {
-        // A run that asks a question was not given it.
+        // A run that asks a question was given neither.
         yes: _,
+        agent: _,
         config,
         recommend,
         no_recommend,
@@ -668,6 +761,8 @@ fn given_options(args: &InitArgs) -> Vec<String> {
         exclude_unparseable,
         skill,
         agents_md,
+        ci,
+        hook,
         dry_run,
         force,
         color,
@@ -685,6 +780,8 @@ fn given_options(args: &InitArgs) -> Vec<String> {
     options.extend((skill.iter()).map(|agent| Some(format!("--skill {}", value_name(agent)))));
     options.extend([
         flag("--agents-md", agents_md),
+        ci.as_ref().map(|service| format!("--ci {service}")),
+        hook.as_ref().map(|agent| format!("--hook {agent}")),
         flag("--dry-run", dry_run),
         flag("--force", force),
         (*color != ColorChoice::Auto).then(|| format!("--color {}", value_name(color))),
@@ -703,7 +800,7 @@ fn value_name(value: &impl ValueEnum) -> String {
 struct Asker {
     yes: bool,
     terminal: bool,
-    /// Whether `--skill` or `--agents-md` says how the coding agents are set up.
+    /// Whether `--skill`, `--agents-md` or `--hook` says how the coding agents are set up.
     agents_given: bool,
     /// `heki init` with the options of the run.
     command: String,
@@ -716,7 +813,7 @@ impl Asker {
         Self {
             yes: args.yes,
             terminal: std::io::stdin().is_terminal() || std::env::var_os(TERMINAL_ENV).is_some(),
-            agents_given: !args.skill.is_empty() || args.agents_md,
+            agents_given: gives_agents(args),
             command: [vec!["heki init".to_owned()], given_options(args)]
                 .concat()
                 .join(" "),
@@ -743,7 +840,7 @@ impl Asker {
             ));
             if !self.agents_given {
                 problem = problem.help(format!(
-                    "in a coding agent's shell, run `{} --yes --agents-md --skill claude-code` (`--skill codex` for Codex): the default answers set up no agent",
+                    "in a coding agent's shell, run `{} --agent claude-code` (`--agent codex` for Codex): the default answers set up no agent",
                     self.command
                 ));
             }
@@ -971,10 +1068,11 @@ impl Config<'_> {
 }
 
 /// Which contract kinds `heki init` emits from `heki recommend`.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum ContractScope {
     /// The import walls, the one state field, and commented out the first [`MAX_BLOCKS_SHOWN`]
     /// `effect-boundaries` a person can review ([`MAX_BOUNDARY_SCOPES`]).
+    #[default]
     Coarse,
     /// All contract kinds: every ready contract enabled under `--contracts all`, and the first
     /// [`MAX_BLOCKS_SHOWN`] of each kind commented out for the rest.
@@ -1293,17 +1391,23 @@ fn new_baseline(root: &Path, analysis: &Analysis) -> Option<NewBaseline> {
     })
 }
 
-/// The agents to install the skill for, and whether the instruction files get the heki section:
-/// as `--skill` and `--agents-md` say, else from the answers.
-fn agents(args: &InitArgs, asker: &Asker, root: &Path) -> Result<(Vec<SkillAgent>, bool)> {
-    if !args.skill.is_empty() || args.agents_md {
-        let mut skills = Vec::new();
-        for agent in &args.skill {
-            if !skills.contains(agent) {
-                skills.push(*agent);
-            }
-        }
-        return Ok((skills, args.agents_md));
+/// Whether the options say how the coding agents are set up.
+fn gives_agents(args: &InitArgs) -> bool {
+    !args.skill.is_empty() || args.agents_md || args.hook.is_some()
+}
+
+/// Puts the answers into `args`: on the workflow in a repository that has `.github`, and on the
+/// coding agents when no option says how they are set up.
+fn ask_about_files(args: &mut InitArgs, asker: &Asker, root: &Path) -> Result<()> {
+    // Only a terminal is asked: options that answered every question before go on doing so.
+    let (top, _) = workflow::repository(root);
+    let is_open = args.ci.is_none() && asker.terminal && top.join(".github").is_dir();
+    let question = "Check pull requests with a workflow (.github/workflows/heki.yml)?";
+    if is_open && !top.join(workflow::FILE).exists() && asker.ask(question, false, "`--ci`")? {
+        args.ci = Some("github".to_owned());
+    }
+    if gives_agents(args) {
+        return Ok(());
     }
     let options = "`--skill` and `--agents-md`";
     if !asker.ask(
@@ -1311,9 +1415,8 @@ fn agents(args: &InitArgs, asker: &Asker, root: &Path) -> Result<(Vec<SkillAgent
         false,
         options,
     )? {
-        return Ok((Vec::new(), false));
+        return Ok(());
     }
-    let mut skills = Vec::new();
     for (agent, name, reads) in [
         (
             SkillAgent::ClaudeCode,
@@ -1326,7 +1429,7 @@ fn agents(args: &InitArgs, asker: &Asker, root: &Path) -> Result<(Vec<SkillAgent
         let detected = reads.iter().any(|name| root.join(name).exists());
         let question = format!("Install the heki Agent Skill for {name} in {destination}?");
         if asker.ask(&question, detected, options)? {
-            skills.push(agent);
+            args.skill.push(agent);
         }
     }
     let files: Vec<&str> = (instruction_files(root)?.into_iter())
@@ -1336,7 +1439,13 @@ fn agents(args: &InitArgs, asker: &Asker, root: &Path) -> Result<(Vec<SkillAgent
         [] => format!("Create {AGENTS_MD} with a heki section?"),
         files => format!("Add a heki section to {}?", files.join(" and ")),
     };
-    Ok((skills, asker.ask(&question, !files.is_empty(), options)?))
+    args.agents_md = asker.ask(&question, !files.is_empty(), options)?;
+    let question =
+        "Run heki check when Claude Code ends its turn (a Stop hook in .claude/settings.json)?";
+    if args.skill.contains(&SkillAgent::ClaudeCode) && asker.ask(question, true, "`--hook`")? {
+        args.hook = Some("claude-code".to_owned());
+    }
+    Ok(())
 }
 
 /// Where the skill for `agent` goes, which only `--force` replaces.
@@ -1369,15 +1478,11 @@ fn instruction_files(root: &Path) -> Result<Vec<(&'static str, String)>> {
     Ok(files)
 }
 
-/// The instruction files with the heki section, into `texts`; a file that has it already is
-/// left as it is unless `force`, into `kept`. Without such files, a new `AGENTS.md`.
-fn sections(
-    root: &Path,
-    force: bool,
-    texts: &mut Vec<TextFile>,
-    kept: &mut Vec<PathBuf>,
-) -> Result<()> {
-    let found = instruction_files(root)?;
+/// The instruction files with the heki section, into `plan`; a file that has it already is
+/// left as it is unless `force`. Without such files, a new `AGENTS.md`.
+fn add_sections(plan: &mut Plan, force: bool) -> Result<()> {
+    let why_kept = "has the heki section already (`--force` writes it again)";
+    let found = instruction_files(&plan.root)?;
     let files: Vec<(&str, Option<String>)> = if found.is_empty() {
         vec![(AGENTS_MD, None)]
     } else {
@@ -1387,12 +1492,12 @@ fn sections(
             .collect()
     };
     for (name, old) in files {
-        let path = root.join(name);
+        let path = plan.root.join(name);
         let shown = shown_path(&path);
         let text = old.as_deref().unwrap_or_default();
         match with_section(text, force, &shown)? {
-            Some(new) if new != text => texts.push(TextFile { path, old, new }),
-            _ => kept.push(path),
+            Some(new) if new != text => plan.texts.push(TextFile { path, old, new }),
+            _ => plan.kept.push((path, why_kept)),
         }
     }
     Ok(())
@@ -1570,6 +1675,10 @@ fn advice_lines(
 /// file of the project when it has one and does not name them yet.
 fn codeowners_line(root: &Path, owned: &[&str]) -> String {
     let them = if owned.len() == 1 { "it" } else { "them" };
+    let and = |names: &[&str]| match names.split_last() {
+        Some((last, first)) if !first.is_empty() => format!("{} and {last}", first.join(", ")),
+        _ => names.concat(),
+    };
     let reason = format!("so that a maintainer reviews every change to {them}");
     let Some(path) = CODEOWNERS
         .iter()
@@ -1578,7 +1687,7 @@ fn codeowners_line(root: &Path, owned: &[&str]) -> String {
     else {
         return format!(
             "Give {} an owner in CODEOWNERS (.github/CODEOWNERS), {reason}.",
-            owned.join(" and ")
+            and(owned)
         );
     };
     let named = std::fs::read_to_string(&path).unwrap_or_default();
@@ -1586,15 +1695,7 @@ fn codeowners_line(root: &Path, owned: &[&str]) -> String {
         .filter(|file| !named.contains(file))
         .collect();
     if missing.is_empty() {
-        return format!(
-            "{} gives {} an owner.",
-            shown_text(&path),
-            owned.join(" and ")
-        );
+        return format!("{} gives {} an owner.", shown_text(&path), and(owned));
     }
-    format!(
-        "Add {} to {}, {reason}.",
-        missing.join(" and "),
-        shown_text(&path)
-    )
+    format!("Add {} to {}, {reason}.", and(&missing), shown_text(&path))
 }
