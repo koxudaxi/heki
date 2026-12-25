@@ -1,0 +1,3 @@
+fails = ["faults"]
+faults = ["event-loop-waits", "import-across-layers", "test_faults"]
+heki = ["EFF101", "IMP201"]

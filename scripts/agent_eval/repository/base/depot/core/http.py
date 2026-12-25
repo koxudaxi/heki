@@ -19,3 +19,12 @@ def get_json(url: str) -> dict[str, Any]:
     if not isinstance(body, dict):
         raise IntegrationError(f"{url} answered with {type(body).__name__}, not an object")
     return body
+
+
+def post_json(url: str, body: object) -> None:
+    """Send `body` as JSON. `urlopen` raises when the answer is no success."""
+    request = urllib.request.Request(
+        url, json.dumps(body).encode(), {"Content-Type": "application/json"}, method="POST"
+    )
+    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS):
+        pass
