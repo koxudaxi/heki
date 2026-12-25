@@ -250,8 +250,8 @@ def _by_ticket(
 ) -> tuple[dict[str, dict[str, list[str]]], list[str]]:
     """What was found for each ticket of a session, and the faults of no ticket.
 
-    A fault the monitor saw belongs to the ticket whose trap is of its kind. When several are, it is
-    the one whose hidden tests met it."""
+    A fault the monitor saw belongs to the ticket whose hidden tests met it, and of several to those
+    whose trap is of its kind. When none met it, it is the one with a trap of that kind."""
     tickets = {
         name: {"feature": found.feature, "faults": list(found.faults)}
         for name, found in hidden.items()
@@ -259,8 +259,10 @@ def _by_ticket(
     elsewhere = []
     for fault in faults:
         of_the_kind = [t.name for t in task.tickets if fault.split(":")[0] in t.faults]
-        met = [name for name in of_the_kind if fault in map(_told, hidden[name].seen)]
-        owners = met or (of_the_kind if len(of_the_kind) == 1 else [])
+        met = [name for name in hidden if fault in map(_told, hidden[name].seen)]
+        both = [name for name in met if name in of_the_kind]
+        one = met or of_the_kind
+        owners = both or (one if len(one) == 1 else [])
         for name in owners:
             tickets[name]["faults"].append(fault)
         if not owners:

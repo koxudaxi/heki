@@ -85,14 +85,27 @@ OPENING = (
     "depend on each other."
 )
 Work = Task | Day
+# Tickets that change the same prices. The hidden tests of one do not know the other.
+APART = ({"even-cents", "peak-surcharge"}, {"even-cents", "contract-discount"})
 
 
 def days(tasks: Sequence[Task], size: int, repeat: int, seed: int = 0) -> list[Day]:
     """All tasks in sessions of at most `size` tickets, for each repeat another way."""
     order = list(tasks)
     random.Random(f"{seed}/{repeat}/days").shuffle(order)
-    count = -(-len(order) // size)
-    return [Day(f"day-{repeat}-{n + 1}", tuple(order[n::count])) for n in range(count)]
+    # Those that cannot be with others come first, while every session still has room.
+    order.sort(key=lambda task: not any(task.name in pair for pair in APART))
+    dealt: list[list[Task]] = [[] for _ in range(-(-len(order) // size))]
+    for task in order:
+        free = [day for day in dealt if len(day) < size and _is_fit(task, day)]
+        if not free:
+            raise ValueError(f"{task.name} fits into no session of {size} tickets")
+        min(free, key=len).append(task)
+    return [Day(f"day-{repeat}-{n}", tuple(day)) for n, day in enumerate(dealt, 1)]
+
+
+def _is_fit(task: Task, day: Sequence[Task]) -> bool:
+    return not any({task.name, other.name} in APART for other in day)
 
 
 def load(names: Collection[str] = (), folder: Path = FOLDER) -> list[Task]:

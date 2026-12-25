@@ -151,10 +151,17 @@ def _choices(parser: argparse.ArgumentParser, results: str) -> None:
 def _sessions(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--tickets",
-        type=int,
+        type=_at_least_one,
         default=1,
         help="give a session up to this many tickets as one list of work, and grade each",
     )
+
+
+def _at_least_one(text: str) -> int:
+    number = int(text)
+    if number < 1:
+        raise argparse.ArgumentTypeError("a session has at least one ticket")
+    return number
 
 
 def _dealt(options: argparse.Namespace) -> str:

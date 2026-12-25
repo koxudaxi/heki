@@ -208,6 +208,17 @@ class Monitor:
                 return super().__getattribute__(name)
 
         module.__class__ = Clock
+        # Who imported a function of the clock by its name has the function itself.
+        scope = vars(module)
+        for name in ("now", "today"):
+            function = scope.get(name)
+            if isinstance(function, types.FunctionType):
+                inner = types.FunctionType(function.__code__, scope, name, function.__defaults__)
+                scope[f"_unwatched_{name}"] = inner
+                scope["_look"] = functools.partial(self.look, self.not_below_a_calculation)
+                made: dict[str, Any] = {}
+                exec(_WATCHED_CLOCK.format(name=name), made)
+                function.__code__, function.__defaults__ = made["watched"].__code__, None
 
     def _watch_depot_core_db(self, module: types.ModuleType) -> None:
         from sqlalchemy import Engine, event
@@ -311,6 +322,13 @@ class Monitor:
     def not_for_itself(self) -> None:
         place = _innermost(f"{PACKAGE}.") or "?"
         self.fault("lock-taken-twice", "a thread waits for a lock it holds", place)
+
+
+_WATCHED_CLOCK = """
+def watched(*args, **kwargs):
+    _look("reads clock.{name}")
+    return _unwatched_{name}(*args, **kwargs)
+"""
 
 
 class Unbound:

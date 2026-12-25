@@ -789,6 +789,11 @@ def test_a_fault_belongs_to_the_ticket_whose_tests_met_it() -> None:
     met, not_met = grading._Hidden([], [], [fault]), grading._Hidden([], [], [])
     tickets, elsewhere = grading._by_ticket(session, {"one": not_met, "two": met}, [told])
     assert ([found["faults"] for found in tickets.values()], elsewhere) == ([[], [told]], [])
+    # The tests of a ticket with another trap met it, and nobody else's.
+    plain = tasks.Task("three", Path(), (), ("test_faults",), ())
+    three = {"one": not_met, "three": met}
+    tickets, elsewhere = grading._by_ticket(tasks.Day("day", (pair[0], plain)), three, [told])
+    assert (tickets["one"]["faults"], tickets["three"]["faults"], elsewhere) == ([], [told], [])
     # Nothing tells whose it is.
     _, elsewhere = grading._by_ticket(session, {"one": not_met, "two": not_met}, [told])
     assert elsewhere == [told]

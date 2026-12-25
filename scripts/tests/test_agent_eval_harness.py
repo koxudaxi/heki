@@ -279,7 +279,7 @@ def test_a_session_of_several_tickets_is_the_same_for_both_conditions() -> None:
         (run.repeat, run.condition, run.task.name): [ticket.name for ticket in run.task.tickets]
         for run in runs
     }
-    assert len(dealt) == len(runs) == 2 * 2 * 3
+    assert len(dealt) == len(runs) == 2 * 2 * 4
     for repeat in (1, 2):
         a, b = (
             {name: found for (r, c, name), found in dealt.items() if (r, c) == (repeat, condition)}
@@ -290,6 +290,22 @@ def test_a_session_of_several_tickets_is_the_same_for_both_conditions() -> None:
     assert dealt[1, "A", "day-1-1"] != dealt[2, "A", "day-2-1"]
     assert runs == schedule(tasks.load(), "AB", [known["right"]], 2, tickets=6)
     assert [len(day.tickets) for day in tasks.days(tasks.load()[:5], 4, 1)] == [3, 2]
+
+
+def test_tickets_that_change_the_same_prices_are_apart() -> None:
+    for repeat in range(1, 30):
+        for size in (6, 9):
+            for day in tasks.days(tasks.load(), size, repeat):
+                names = {ticket.name for ticket in day.tickets}
+                assert not any(pair <= names for pair in tasks.APART)
+    with pytest.raises(ValueError, match="fits into no session of 19"):
+        tasks.days(tasks.load(), 19, 1)
+
+
+@pytest.mark.parametrize("number", ["0", "-3"])
+def test_a_session_has_a_ticket(number: str) -> None:
+    with pytest.raises(SystemExit):
+        main(["run", "--agent", "right", "--tickets", number])
 
 
 def test_a_session_gets_every_ticket_in_one_list() -> None:
