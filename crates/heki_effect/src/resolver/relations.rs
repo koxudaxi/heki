@@ -167,7 +167,7 @@ impl<'s> Call<'s> {
             Some(Some(Inst {
                 kind: InstKind::DictLiteral { entries, .. },
                 ..
-            })) => entries.iter().find_map(|entry| match entry {
+            })) => entries.iter().rev().find_map(|entry| match entry {
                 DictEntry::KeyValue { key, value } => {
                     (self.text(*key)? == loading.param).then_some(*value)
                 }

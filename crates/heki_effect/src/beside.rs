@@ -165,11 +165,9 @@ impl ProjectIndex {
     /// Stores the final facts of `func`, a propagation node, as [`crate::callgraph`] stores its
     /// summary.
     pub(crate) fn store_beside(&mut self, func: &FuncKey, facts: Beside) {
-        let file = (self.files.get_mut(&self.func_files[func]))
-            .expect("a propagation node belongs to an indexed file");
-        let Some(tables) = &mut file.opt_in_tables else {
-            return;
-        };
+        let tables = (self.files.get_mut(&self.func_files[func]))
+            .and_then(|file| file.opt_in_tables.as_mut())
+            .expect("facts beside a summary come from the tables of its file");
         match facts.fresh {
             Some(fact) => tables.fresh_returns.resolved.insert(func.clone(), fact),
             None => tables.fresh_returns.resolved.remove(func),

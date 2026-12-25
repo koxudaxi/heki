@@ -299,9 +299,8 @@ impl LocalReads {
             }
             Some(out)
         });
-        let Answer::Known(results) = results else {
-            return Resolved::default();
-        };
+        // Past the budget no call gives an object, so nothing is said of what it may be.
+        let results = results.open_means(Facts::default());
 
         let mut out = Resolved::default();
         let mut found = |mut held: Held, loads: &Loads, all: bool, needs: &Needs, by: &FuncKey| {
@@ -892,16 +891,12 @@ impl Finder<'_, '_> {
     /// `holds` at a place: an object is one of many only in a loop that goes on to the next one
     /// from there, where the code does not fix how many there are.
     fn here(&self, holds: &Holds, (b, i): Position) -> Kept {
-        let goes_on = |each: &Each| match each {
-            Each::Loop(index) => {
-                let lp = &self.shape.f.loops[*index as usize];
-                lp.bound == LoopBound::Unbounded
-                    && self.shape.repeats_after(lp, b, i).open_means(false)
-            }
-            Each::Call(_) => true,
+        let goes_on = |index: u32| {
+            let lp = &self.shape.f.loops[index as usize];
+            lp.bound == LoopBound::Unbounded && self.shape.repeats_after(lp, b, i).open_means(false)
         };
         kept(&map(holds, &Loads::new(), |mut held| {
-            held.each = held.each.filter(goes_on);
+            (held.each).take_if(|each| matches!(each, Each::Loop(index) if !goes_on(*index)));
             Some(held)
         }))
     }

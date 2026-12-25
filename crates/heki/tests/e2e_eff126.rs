@@ -53,6 +53,7 @@ class Note(Base):
     __tablename__ = \"note\"
     id: Mapped[int] = mapped_column(primary_key=True)
     text: Mapped[str]
+    author: Mapped[Customer] = relationship()
 ";
 
 fn check(name: &str, files: &[(&str, &str)]) {
@@ -191,12 +192,16 @@ def order_view(order) -> dict:
     return {\"id\": order.id, \"items\": [item.id for item in order.items]}
 
 
+def orders_of_author(note) -> int:
+    return len(note.author.orders)
+
+
 def all_views(orders) -> list[dict]:
     return [order_view(order) for order in orders]
 ";
     let service = "\
 from app.repository import Orders
-from app.views import all_views, item_view, order_view
+from app.views import all_views, item_view, order_view, orders_of_author
 
 
 def each_row(orders: Orders):
@@ -222,6 +227,13 @@ def loaded_but_what_is_below(orders: Orders):
     for order in orders.with_items():  # heuristic EFF126
         for item in order.items:
             print(item_view(item))
+
+
+def below_three_relations(orders: Orders):
+    for order in orders.recent():  # heuristic EFF126
+        for item in order.items:
+            for tag in item.tags:
+                print(orders_of_author(tag))
 ";
     check(
         "eff126_read_through_calls",
@@ -279,6 +291,11 @@ def on_one_path(session: Session, items: bool):
 
 def options_of_a_caller(session: Session, options: list):
     for order in session.scalars(select(Order).options(*options)):
+        print(order.items)
+
+
+def relation_of_a_caller(session: Session, relation):
+    for order in session.scalars(select(Order).options(selectinload(relation))):
         print(order.items)
 
 
@@ -393,6 +410,10 @@ async def shown(order: Order) -> None:
     print(order.items)
 
 
+def page_view(order: Order, with_items: bool = False) -> dict:
+    return {\"page\": 1, \"order\": order_view(order, with_items)}
+
+
 def any_view(row) -> list:
     if isinstance(row, Order):
         return [item.id for item in row.items]
@@ -403,7 +424,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload, load_only, selectinload
 
 from app.models import Customer, Item, Order
-from app.views import any_view, lines, order_view, rows_view, scoped_view, shown
+from app.views import any_view, lines, order_view, page_view, rows_view, scoped_view, shown
 
 
 def one_row(session: Session):
@@ -427,6 +448,15 @@ def with_items(session: Session):
         order_view(order, with_items=True)
         for order in session.scalars(select(Order))  # heuristic EFF126
     ]
+
+
+def pages(session: Session):
+    return [page_view(order) for order in session.scalars(select(Order))]
+
+
+def pages_with_items(session: Session):
+    orders = session.scalars(select(Order))
+    return [page_view(order, with_items=True) for order in orders]  # heuristic EFF126
 
 
 def of_all_rows(session: Session):
@@ -560,6 +590,11 @@ def two_objects_a_row():
 
 def one_of_two_selected():
     for order in Order.objects.select_related(\"customer\"):
+        print(order.customer.name, order.seller.name)
+
+
+def every_key_selected():
+    for order in Order.objects.select_related():
         print(order.customer.name, order.seller.name)
 
 
@@ -732,6 +767,113 @@ def loaded():
         "eff126_flask_sqlalchemy",
         "EFF126",
         &[("app/models.py", models), ("app/use.py", used)],
+    );
+}
+
+/// SQLModel hands the options of SQLAlchemy on in a dictionary, of which the last entry of a name
+/// counts.
+#[test]
+fn sqlmodel() {
+    let models = "\
+from sqlmodel import Field, Relationship, SQLModel
+
+from app.settings import LOADING
+
+
+class Team(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    heroes: list[\"Hero\"] = Relationship(sa_relationship_kwargs={\"cascade\": \"all, delete-orphan\"})
+    guests: list[\"Hero\"] = Relationship(sa_relationship_kwargs={\"lazy\": \"selectin\"})
+    rivals: list[\"Hero\"] = Relationship(sa_relationship_kwargs={**LOADING, \"lazy\": \"select\"})
+    scouts: list[\"Hero\"] = Relationship(sa_relationship_kwargs={\"lazy\": \"select\", **LOADING})
+    trainers: list[\"Hero\"] = Relationship(sa_relationship_kwargs=LOADING)
+
+
+class Hero(SQLModel, table=True):
+    team_id: int | None = Field(default=None, foreign_key=\"team.id\")
+";
+    let used = "\
+from sqlmodel import Session, select
+
+from app.models import Team
+
+
+def heroes(session: Session):
+    for team in session.exec(select(Team)):  # heuristic EFF126
+        print(team.heroes)
+
+
+def guests(session: Session):
+    for team in session.exec(select(Team)):
+        print(team.guests)
+
+
+def rivals(session: Session):
+    for team in session.exec(select(Team)):  # heuristic EFF126
+        print(team.rivals)
+
+
+def scouts(session: Session):
+    for team in session.exec(select(Team)):
+        print(team.scouts, team.trainers)
+";
+    let files = [
+        ("app/settings.py", "LOADING = {\"lazy\": \"selectin\"}\n"),
+        ("app/models.py", models),
+        ("app/use.py", used),
+    ];
+    check_tiers("eff126_sqlmodel", "EFF126", &files);
+}
+
+/// A module may declare a model in each branch of an `if`: a read of its relation runs a query when
+/// it does after either.
+#[test]
+fn a_model_declared_in_both_branches() {
+    let baskets = "\
+from __future__ import annotations
+
+import os
+
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.models import Base, Item, Note
+
+
+if os.environ.get(\"EAGER\"):
+
+    class Basket(Base):
+        __tablename__ = \"basket\"
+        id: Mapped[int] = mapped_column(primary_key=True)
+        items: Mapped[list[Item]] = relationship(lazy=\"selectin\")
+        notes: Mapped[list[Note]] = relationship(order_by=\"Note.id\")
+
+else:
+
+    class Basket(Base):
+        __tablename__ = \"basket\"
+        id: Mapped[int] = mapped_column(primary_key=True)
+        items: Mapped[list[Item]] = relationship()
+        notes: Mapped[list[Note]] = relationship()
+";
+    let used = "\
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.baskets import Basket
+
+
+def items(session: Session):
+    for basket in session.scalars(select(Basket)):
+        print(basket.items)
+
+
+def notes(session: Session):
+    for basket in session.scalars(select(Basket)):  # heuristic EFF126
+        print(basket.notes)
+";
+    check(
+        "eff126_model_in_both_branches",
+        &[("app/baskets.py", baskets), ("app/use.py", used)],
     );
 }
 
