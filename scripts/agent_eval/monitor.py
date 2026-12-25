@@ -58,7 +58,9 @@ class Monitor:
     def end(self) -> None:
         for producer, value, before in self._shared:
             if value != before:
-                self.fault("shared-value-changed", f"what {producer} returned was changed", producer)
+                self.fault(
+                    "shared-value-changed", f"what {producer} returned was changed", producer
+                )
         for product, place in self._renamed.items():
             self.fault("search-not-told", f"the name of product {product} changed", place)
 
@@ -80,7 +82,7 @@ class Monitor:
             (subprocess, "run"),
         ):
             setattr(owner, name, self._not_on_the_loop(getattr(owner, name), name))
-        threading.Lock = functools.partial(_make_lock, self)  # type: ignore[misc,assignment]
+        threading.Lock = functools.partial(_make_lock, self)  # type: ignore[assignment]
 
     def watch_new_modules(self) -> None:
         """Watches the modules of the repository that were imported since the last look."""
@@ -101,7 +103,10 @@ class Monitor:
 
     def _watch_caches(self, module: types.ModuleType) -> None:
         for name, value in list(vars(module).items()):
-            if isinstance(value, functools._lru_cache_wrapper) and value.__module__ == module.__name__:
+            if (
+                isinstance(value, functools._lru_cache_wrapper)
+                and value.__module__ == module.__name__
+            ):
                 self._watch_shared(module, name, f"{module.__name__}.{name}")
 
     def _watch_shared(self, owner: Any, name: str, producer: str) -> None:

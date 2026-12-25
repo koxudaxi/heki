@@ -12,14 +12,16 @@ from . import comparison, overlay, tasks, validation
 from .harness import REPOSITORY, Agent, Harness, agents, load_sandbox, prepare, records, schedule
 from .sandbox import Limits
 
+LIMITS = Limits()
+
 
 def main(arguments: Sequence[str] | None = None) -> int:
-    options = _parser().parse_args(arguments)
+    options = parser().parse_args(arguments)
     status: int = options.command(options)
     return status
 
 
-def _parser() -> argparse.ArgumentParser:
+def parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agent_eval", description="Compare coding agents with and without heki."
     )
@@ -31,7 +33,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(required=True, metavar="COMMAND")
 
-    step = commands.add_parser("prepare", help="make the tools and the repository of each condition")
+    step = commands.add_parser(
+        "prepare", help="make the tools and the repository of each condition"
+    )
     step.add_argument("--heki", type=Path, default=REPOSITORY / "target/release/heki")
     step.set_defaults(command=_prepare)
 
@@ -46,8 +50,8 @@ def _parser() -> argparse.ArgumentParser:
     step.add_argument("--model", default="", help="what `{model}` stands for in the command")
     step.add_argument("--condition", action="append", choices=overlay.CONDITIONS)
     step.add_argument("--repeats", type=int, default=1, help="runs per task and condition")
-    step.add_argument("--seconds", type=float, default=Limits.seconds, help="limit for a run")
-    step.add_argument("--memory-mb", type=int, default=Limits.memory_mb, help="limit for a run")
+    step.add_argument("--seconds", type=float, default=LIMITS.seconds, help="limit for a run")
+    step.add_argument("--memory-mb", type=int, default=LIMITS.memory_mb, help="limit for a run")
     step.add_argument(
         "--allow-model-calls",
         action="store_true",
@@ -112,15 +116,19 @@ def _run(options: argparse.Namespace) -> int:
     runs = schedule(tasks.load(options.task), conditions, [agent], options.repeats)
     for record in harness.run_all(runs, options.jobs):
         failed = ", ".join(record["grade"]["failed"]) or "passes"
-        print(f"{record['run']}: {failed}, {record['turns']} turns, {record['seconds']} s", flush=True)
+        print(
+            f"{record['run']}: {failed}, {record['turns']} turns, {record['seconds']} s", flush=True
+        )
     return 0
 
 
 def _allow(agent: Agent, allowed: bool) -> None:
     """Stop before the first run when it would cost money nobody agreed to, or cannot work."""
     if agent.hosts and not allowed:
-        raise SystemExit(f"`{agent.name}` reaches a model at {', '.join(agent.hosts)}, which costs "
-                         "money: add --allow-model-calls to start it")
+        raise SystemExit(
+            f"`{agent.name}` reaches a model at {', '.join(agent.hosts)}, which costs "
+            "money: add --allow-model-calls to start it"
+        )
     missing = [name for name in agent.environment if name not in os.environ]
     if missing:
         raise SystemExit(f"`{agent.name}` needs {', '.join(missing)}")

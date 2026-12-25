@@ -132,7 +132,9 @@ def _share(pairs: Sequence[Pair], side: str) -> str:
 def _costs(records: Sequence[dict[str, Any]]) -> list[str]:
     """What a run takes, and B relative to A within the tasks."""
     measures: dict[str, Callable[[dict[str, Any]], float]] = {
-        "tokens without cache reads": lambda r: sum(r["tokens"].values()) - r["tokens"]["cache_read"],
+        "tokens without cache reads": lambda r: (
+            sum(r["tokens"].values()) - r["tokens"]["cache_read"]
+        ),
         "tokens read from the cache": lambda r: r["tokens"]["cache_read"],
         "turns": lambda r: r["turns"],
         "seconds": lambda r: r["seconds"],

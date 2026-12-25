@@ -45,7 +45,9 @@ def changed(template: Path, target: Path, patch: Path) -> tuple[Path, Path]:
     # Without a repository around it, git takes the paths of the patch from the current folder.
     subprocess.run(
         ["git", "apply", "--whitespace=error", patch],
-        cwd=after, check=True, env=os.environ | {"GIT_CEILING_DIRECTORIES": str(target)},
+        cwd=after,
+        check=True,
+        env=os.environ | {"GIT_CEILING_DIRECTORIES": str(target)},
     )
     return target / "before", after
 
@@ -88,7 +90,9 @@ def test_both_changes_fit_and_only_the_wrong_one_is_seen(
 def test_the_conditions_differ_only_in_heki(templates: Path) -> None:
     a, b = (source.files(templates / condition) for condition in overlay.CONDITIONS)
     assert {name for name in b if name not in a} == {
-        "heki.toml", ".claude/settings.json", ".claude/hooks/heki-stop.sh"
+        "heki.toml",
+        ".claude/settings.json",
+        ".claude/hooks/heki-stop.sh",
     }
     changed = {name for name in a if a[name].read_bytes() != b[name].read_bytes()}
     assert changed == {"AGENTS.md"}

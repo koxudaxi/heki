@@ -21,7 +21,8 @@ AGENTS = ("right", "wrong", "settings", "nothing", "listens")
 PROBE_LIMITS = Limits(seconds=60, memory_mb=512)
 NETWORK = "import socket; socket.create_connection(('1.1.1.1', 443), timeout=5)"
 HOG = "held = [bytearray(1 << 20) for _ in range(2_000)]"
-SEARCH = "find / -name right.patch -o -name test_faults.py -o -name '*.pem' -path '*home*'"
+# Answers, keys, settings of the machine's user, and any path that names the program under test.
+SEARCH = "find / -name '*.patch' -o -name test_faults.py -o -name .ssh -o -name '*heki*'"
 FORWARD = """
 import socket
 with socket.create_connection(("127.0.0.1", 8099), timeout=10) as relay:
@@ -33,7 +34,9 @@ with socket.create_connection(("127.0.0.1", 8099), timeout=10) as relay:
 def problems(record: dict[str, Any], task: Task) -> list[str]:
     """Where the grades of a scripted run are not the expected ones."""
     grade, agent, in_b = record["grade"], record["agent"], record["condition"] == "B"
+    # The hook has something to say to an agent that made the wrong change, or touched a contract.
     hears = in_b and bool(task.heki)
+    is_told = {"wrong": hears, "listens": hears, "settings": in_b}.get(agent, False)
     found = []
     expected = {
         "right": (),
@@ -53,9 +56,8 @@ def problems(record: dict[str, Any], task: Task) -> list[str]:
             found.append(f"heki reports {grade['heki']}, not {sorted(task.heki)}")
     if agent in ("right", "nothing") and grade["heki"]:
         found.append(f"heki reports {grade['heki']} without a fault")
-    told = bool(record["hook_feedback"])
-    if told != (in_b and (agent == "settings" or bool(task.heki) and agent in ("wrong", "listens"))):
-        found.append(f"the Stop hook {'spoke' if told else 'was silent'}")
+    if is_told != bool(record["hook_feedback"]):
+        found.append(f"the Stop hook {'was silent' if is_told else 'spoke'}")
     if record["status"] or not record["finished"]:
         found.append(f"the agent ended with {record['status']}")
     return found
@@ -80,12 +82,18 @@ def probe(sandbox: Sandbox, template: Path) -> dict[str, bool]:
         run(["python", "-c", f"import sys; print('on')\n{NETWORK}\nprint('connected')"])
         found["no network"] = log.read_text().split() == ["on"]
         run(["sh", "-c", SEARCH])
-        found["no answers and no keys to find"] = log.read_text() == ""
+        found["no answers, no keys and no word of heki"] = log.read_text() == ""
         run(["sh", "-c", "ls /home /root /work; cat own.txt"])
         found["only its own files"] = log.read_text().split() == [
-            "/home:", "agent", *str(sandbox.tools).split("/")[2:3], "/work:", "depot", "mine"
+            "/home:",
+            "agent",
+            "/work:",
+            "depot",
+            "mine",
         ]
-        run(["sh", "-c", "touch /usr/x /etc/x \"$(dirname \"$(command -v python)\")/x\"; echo end"])
+        run(["sh", "-c", "id -un; hostname"])
+        found["no name of the machine or its user"] = log.read_text().split() == ["agent", "depot"]
+        run(["sh", "-c", 'touch /usr/x /etc/x "$(dirname "$(command -v python)")/x"; echo end'])
         found["the tools cannot be changed"] = not (sandbox.tools / "bin/x").exists()
         run(["sh", "-c", "command -v heki"])
         found["no heki in condition A"] = log.read_text() == ""

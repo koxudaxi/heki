@@ -39,7 +39,7 @@ class Summary:
 
 
 def summarize(lines: Iterable[str]) -> Summary:
-    """The numbers of one run. A run that was stopped has no result, so its messages are added up."""
+    """The numbers of one run. One that was stopped has no result: its messages are added up."""
     summary = Summary()
     usage: dict[str, dict[str, Any]] = {}
     total: dict[str, Any] = {}

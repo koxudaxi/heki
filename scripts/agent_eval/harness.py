@@ -1,9 +1,9 @@
 """Makes the copies of the repository, runs agents in them and keeps what they did.
 
-    STATE/tools           the Python environment with Ruff, mypy, pytest and SQLAlchemy
-    STATE/heki/heki       the heki under test
-    STATE/templates/A, B  the repository as every run finds it
-    RESULTS/<run>/        run.json, events.jsonl, change.diff and the output of the graders
+STATE/tools           a Python of its own with Ruff, mypy, pytest and SQLAlchemy
+STATE/heki/heki       the heki under test
+STATE/templates/A, B  the repository as every run finds it
+RESULTS/<run>/        run.json, events.jsonl, change.diff and the output of the graders
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import tomllib
 from collections.abc import Collection, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -26,17 +26,20 @@ from . import events, overlay, source
 from .grading import PYTEST, Grader
 from .relay import Relay
 from .repository.generator import build
-from .sandbox import Limits, Sandbox
+from .sandbox import TOOLS, Limits, Sandbox
 from .tasks import Task
 
 HERE = Path(__file__).parent
 REPOSITORY = HERE.parent.parent
 MAIN = "refs/remotes/origin/main"
+PYTHON = "3.13.18"
 AUTHOR = {
     f"GIT_{who}_{what}": value
     for who in ("AUTHOR", "COMMITTER")
     for what, value in (
-        ("NAME", "Depot"), ("EMAIL", "depot@example.com"), ("DATE", "2026-03-02T08:00:00Z")
+        ("NAME", "Depot"),
+        ("EMAIL", "depot@example.com"),
+        ("DATE", "2026-03-02T08:00:00Z"),
     )
 }
 
@@ -50,7 +53,7 @@ class Agent:
     script: bool = False
     hosts: tuple[str, ...] = ()
     environment: tuple[str, ...] = ()
-    visible: tuple[str, ...] = ()
+    visible: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,15 +69,22 @@ class Run:
 
 
 def agents(path: Path = HERE / "agents.toml") -> dict[str, Agent]:
-    profiles = tomllib.loads(path.read_text(encoding="utf-8"))
-    return {
-        name: Agent(name, **{k: tuple(v) if isinstance(v, list) else v for k, v in profile.items()})
-        for name, profile in profiles.items()
+    profiles: dict[str, dict[str, Any]] = tomllib.loads(path.read_text(encoding="utf-8"))
+    return {name: _agent(name, profile) for name, profile in profiles.items()}
+
+
+def _agent(name: str, profile: dict[str, Any]) -> Agent:
+    values: dict[str, Any] = {
+        key: tuple(value) if isinstance(value, list) else value for key, value in profile.items()
     }
+    return Agent(name, **values)
 
 
 def schedule(
-    tasks: Sequence[Task], conditions: Sequence[str], players: Sequence[Agent], repeats: int,
+    tasks: Sequence[Task],
+    conditions: Sequence[str],
+    players: Sequence[Agent],
+    repeats: int,
     seed: int = 0,
 ) -> list[Run]:
     """Every combination once per round, each round in its own order. What changes from one hour to
@@ -93,27 +103,47 @@ def schedule(
 def prepare(state: Path, heki: Path) -> Sandbox:
     """Make the tools and the two templates. The commands `AGENTS.md` names have to pass there."""
     state.mkdir(parents=True, exist_ok=True)
-    tools = state / "tools"
-    requirements = HERE / "conditions/requirements.txt"
-    subprocess.run(["uv", "venv", "--quiet", "--clear", "--python", "3.13", tools], check=True)
-    subprocess.run(
-        ["uv", "pip", "install", "--quiet", "--python", tools, "-r", requirements], check=True
-    )
+    _install_tools(state / "tools")
     (state / "heki").mkdir(exist_ok=True)
     shutil.copy(heki, state / "heki/heki")
     sandbox = load_sandbox(state)
-    templates = state / "templates"
-    if templates.exists():
-        shutil.rmtree(templates)
-    built = state / "built"
-    if built.exists():
-        shutil.rmtree(built)
-    build(built)
-    subprocess.run([tools / "bin/ruff", "format", "--quiet", built], check=True)
-    for condition in overlay.CONDITIONS:
-        make_template(templates / condition, built, overlay.files(condition, REPOSITORY))
-        _check_template(sandbox, templates / condition, with_heki=condition == "B")
+    templates = _empty(state / "templates")
+    with tempfile.TemporaryDirectory(prefix="built-", dir=state) as folder:
+        built = Path(folder) / "depot"
+        build(built)
+        subprocess.run([state / "tools/bin/ruff", "format", "--quiet", built], check=True)
+        for condition in overlay.CONDITIONS:
+            make_template(templates / condition, built, overlay.files(condition, REPOSITORY))
+            _check_template(sandbox, templates / condition, with_heki=condition == "B")
     return sandbox
+
+
+def _install_tools(tools: Path) -> None:
+    """A Python that needs nothing outside its folder, so that the sandbox can show it elsewhere."""
+    subprocess.run(
+        ["uv", "python", "install", "--quiet", "--no-bin", "--install-dir", _empty(tools), PYTHON],
+        check=True,
+    )
+    [installed] = (path for path in tools.glob("cpython-*") if not path.is_symlink())
+    requirements = HERE / "conditions/requirements.txt"
+    install = ["uv", "pip", "install", "--quiet", "--break-system-packages"]
+    subprocess.run(
+        [*install, "--python", installed / "bin/python3", "-r", requirements], check=True
+    )
+    for script in (installed / "bin").iterdir():
+        if script.is_symlink() or not script.read_bytes().startswith(b"#!"):
+            continue
+        _, _, rest = script.read_text(encoding="utf-8").partition("\n")
+        script.write_text(f"#!{TOOLS}/bin/python3\n{rest}", encoding="utf-8")
+    for part in installed.iterdir():
+        part.rename(tools / part.name)
+
+
+def _empty(folder: Path) -> Path:
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.mkdir()
+    return folder
 
 
 def make_template(target: Path, built: Path, files: dict[str, str]) -> None:
@@ -215,7 +245,7 @@ class Harness:
                 log,
                 limits=self.limits,
                 mounts=mounts,
-                visible=[str(Path(path).expanduser()) for path in agent.visible],
+                visible={at: Path(path).expanduser() for at, path in agent.visible.items()},
                 environment={name: os.environ[name] for name in agent.environment},
                 with_heki=run.condition == "B",
                 relay=relay.folder if relay else None,
@@ -248,7 +278,9 @@ def _script(folder: Path, task: Task) -> Path:
     return script
 
 
-def records(results: Path, conditions: Collection[str] = overlay.CONDITIONS) -> list[dict[str, Any]]:
+def records(
+    results: Path, conditions: Collection[str] = overlay.CONDITIONS
+) -> list[dict[str, Any]]:
     """The records of a folder of results, by the name of the run."""
     found = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(results.glob("*/run.json"))]
     return [record for record in found if record["condition"] in conditions]

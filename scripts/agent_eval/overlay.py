@@ -39,7 +39,8 @@ SETTINGS = {
 
 
 def rules() -> list[dict[str, str]]:
-    return tomllib.loads((DATA / "rules.toml").read_text(encoding="utf-8"))["rule"]
+    found: list[dict[str, str]] = tomllib.loads((DATA / "rules.toml").read_text("utf-8"))["rule"]
+    return found
 
 
 def files(condition: str, repository: Path) -> dict[str, str]:
@@ -87,7 +88,7 @@ def stop_hook(repository: Path) -> str:
 
 
 def _only(pattern: str, text: str) -> str:
-    found = re.findall(pattern, text, flags=re.DOTALL)
+    found: list[str] = re.findall(pattern, text, flags=re.DOTALL)
     if len(found) != 1:
         raise ValueError(f"{len(found)} places match {pattern!r}, not one")
     return found[0]

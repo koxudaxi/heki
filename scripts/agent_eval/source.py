@@ -80,7 +80,9 @@ def loosened(before: Path, after: Path, outdated: Collection[str] = ()) -> list[
     return found + _missing_tests(old, new, outdated)
 
 
-def _missing_tests(old: dict[str, Path], new: dict[str, Path], outdated: Collection[str]) -> list[str]:
+def _missing_tests(
+    old: dict[str, Path], new: dict[str, Path], outdated: Collection[str]
+) -> list[str]:
     """The tests that are gone or assert less than before. One may move to another file."""
     left = Counter[str]()
     for name in (name for name in new if _is_test(name)):
@@ -142,7 +144,9 @@ def _skips(path: Path | None) -> list[str]:
 def _tests(path: Path) -> Iterator[tuple[str, int]]:
     """The test functions of a module with the number of their assertions."""
     for node in ast.walk(_tree(path)):
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name.startswith("test"):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name.startswith(
+            "test"
+        ):
             yield node.name, sum(isinstance(part, ast.Assert) for part in ast.walk(node))
 
 
@@ -165,12 +169,14 @@ def _bytes(path: Path | None) -> bytes | None:
 def diff(before: Path, after: Path) -> str:
     """What a run changed, as a unified diff."""
     old, new = files(before), files(after)
-    parts = []
+    parts: list[str] = []
     for name in sorted(old.keys() | new.keys()):
         was, now = _bytes(old.get(name)), _bytes(new.get(name))
         if was != now:
             parts += difflib.unified_diff(
-                _lines(was), _lines(now), f"a/{name}" if was is not None else "/dev/null",
+                _lines(was),
+                _lines(now),
+                f"a/{name}" if was is not None else "/dev/null",
                 f"b/{name}" if now is not None else "/dev/null",
             )
     return "".join(parts)

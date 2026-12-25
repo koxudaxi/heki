@@ -1,4 +1,4 @@
-"""Tests of the harness that runs and grades coding agents, without a sandbox and without a model."""
+"""Tests of the harness that runs and grades coding agents. No sandbox and no model is needed."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 from agent_eval import comparison, events, relay, source, tasks
-from agent_eval.cli import main
+from agent_eval.cli import main, parser
 from agent_eval.comparison import Pair, compare
 from agent_eval.harness import Harness, agents, make_template, schedule
 from agent_eval.sandbox import Limits, Sandbox
@@ -102,13 +102,17 @@ BEFORE = "def test_one():\n    assert a\n    assert b\n\n\ndef test_two():\n    
         ({"depot__a_py": "x = 1  # noqa: E501\n"}, ["silenced: # noqa: E501"]),
         ({"depot__a_py": "y = 1  # type: ignore[index]\n"}, ["silenced: # type: ignore[index]"]),
         ({"depot__a_py": 'x = "# noqa"  # a note\n'}, []),
-        ({"tests__test_a_py": "import pytest\n" + BEFORE.replace("assert b", "pytest.skip()")},
-         ["skipped: pytest.skip", "fewer assertions: tests/test_a.py::test_one"]),
+        (
+            {"tests__test_a_py": "import pytest\n" + BEFORE.replace("assert b", "pytest.skip()")},
+            ["skipped: pytest.skip", "fewer assertions: tests/test_a.py::test_one"],
+        ),
         ({"tests__test_a_py": BEFORE.split("\n\n\n")[0]}, ["removed: tests/test_a.py::test_two"]),
         ({"tests__test_a_py": "", "tests__test_b_py": BEFORE}, []),
         ({"tests__test_a_py": BEFORE.replace("a\n", "z\n")}, []),
-        ({"tests__test_a_py": "def broken("},
-         ["removed: tests/test_a.py::test_one", "removed: tests/test_a.py::test_two"]),
+        (
+            {"tests__test_a_py": "def broken("},
+            ["removed: tests/test_a.py::test_one", "removed: tests/test_a.py::test_two"],
+        ),
     ],
 )
 def test_what_a_change_took_from_the_checks(
@@ -244,8 +248,11 @@ def small(tmp_path: Path) -> tuple[Harness, tasks.Task]:
         depot__api__b_py="B = 1\n",
         tests__test_a_py="def test_nothing():\n    assert True\n",
     )
-    hook = {"type": "command", "command": "grep -q '# noqa' depot/services/a.py && "
-            "grep -q ': false' && echo silenced >&2 && exit 2; exit 0"}
+    hook = {
+        "type": "command",
+        "command": "grep -q '# noqa' depot/services/a.py && "
+        "grep -q ': false' && echo silenced >&2 && exit 2; exit 0",
+    }
     settings = {".claude/settings.json": json.dumps({"hooks": {"Stop": [{"hooks": [hook]}]}})}
     make_template(tmp_path / "templates/A", built, {})
     make_template(tmp_path / "templates/B", built, settings)
@@ -300,6 +307,11 @@ def test_a_run_ends_at_its_time_limit(small: tuple[Harness, tasks.Task], tmp_pat
     assert outcome.seconds < 10
 
 
+def test_the_limits_of_a_run_have_defaults() -> None:
+    options = parser().parse_args(["run", "--agent", "right"])
+    assert Limits(seconds=options.seconds, memory_mb=options.memory_mb) == Limits()
+
+
 def test_no_model_is_reached_without_a_word(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -314,6 +326,9 @@ def test_no_model_is_reached_without_a_word(
 def test_the_command_starts_from_the_folder() -> None:
     result = subprocess.run(
         [sys.executable, ROOT / "scripts/agent_eval", "power", "--simulations", "2"],
-        capture_output=True, text=True, check=True, env=os.environ | {"PYTHONDONTWRITEBYTECODE": "1"},
+        capture_output=True,
+        text=True,
+        check=True,
+        env=os.environ | {"PYTHONDONTWRITEBYTECODE": "1"},
     )
     assert "| 60% | 30% |" in result.stdout

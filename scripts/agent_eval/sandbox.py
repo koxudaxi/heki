@@ -2,7 +2,8 @@
 
 bubblewrap gives the command its own file system, processes and network, and systemd limits the
 memory. The answers of the tasks, the home folder and the network of the machine do not exist
-inside. The graders run the same way, since what they run is the code an agent wrote.
+inside, and no path or name tells whose machine it is or what is measured. The graders run the
+same way, since what they run is the code an agent wrote.
 """
 
 from __future__ import annotations
@@ -19,16 +20,16 @@ from pathlib import Path
 
 WORK = "/work/depot"
 HOME = "/home/agent"
+TOOLS = "/opt/tools"
+HEKI = "/opt/heki"
 RELAY_PORT = 8099
-SYSTEM = ("/usr",)
+USER_ID = 1_000
 # `ro-bind-try`: what exists of these is enough to start programs, find users and check TLS.
 SYSTEM_FILES = (
     "/etc/alternatives",
-    "/etc/group",
     "/etc/ld.so.cache",
     "/etc/localtime",
     "/etc/nsswitch.conf",
-    "/etc/passwd",
     "/etc/ssl",
 )
 # Notes how often the kernel ended a process for its memory, which only the group itself knows.
@@ -55,8 +56,8 @@ class Outcome:
 
 @dataclass(frozen=True, slots=True)
 class Sandbox:
-    """The tools a command finds. `confined=False` runs it without walls, for the tests of the
-    harness itself."""
+    """The tools a command finds: `tools` has a `bin` folder, and `heki` is the binary.
+    `confined=False` runs a command without walls, for the tests of the harness itself."""
 
     tools: Path
     heki: Path | None = None
@@ -70,7 +71,7 @@ class Sandbox:
         *,
         limits: Limits | None = None,
         mounts: Mapping[str, Path] | None = None,
-        visible: Sequence[str] = (),
+        visible: Mapping[str, Path] | None = None,
         environment: Mapping[str, str] | None = None,
         with_heki: bool = False,
         relay: Path | None = None,
@@ -78,7 +79,7 @@ class Sandbox:
         """Run a command in `work` and keep what it prints in `log` and `log` + `.err`.
 
         `{name}` in an argument or a variable stands for the place of `mounts[name]`. The command
-        may write below `work` and the mount `out`.
+        may write below `work` and the mount `out`. It sees what `visible` names at that place.
         """
         limits = limits or Limits()
         mounts = dict(mounts or {})
@@ -93,11 +94,19 @@ class Sandbox:
                     variables["HTTPS_PROXY"] = f"http://127.0.0.1:{RELAY_PORT}"
                     mounts["relay"] = relay
                     filled = [
-                        "python", "/relay/relay.py", str(RELAY_PORT), "/relay/socket", *filled
+                        "python",
+                        "/relay/relay.py",
+                        str(RELAY_PORT),
+                        "/relay/socket",
+                        *filled,
                     ]
-                walls = self._walls(work, mounts, visible, variables, with_heki)
+                seen = {TOOLS: self.tools, **(visible or {}), **_user(Path(scratch))}
+                if with_heki and self.heki:
+                    seen[f"{HEKI}/heki"] = self.heki
+                walls = _walls(work, mounts, seen, variables)
                 filled = [*_memory(limits), "sh", "-c", COUNT_KILLS, "sh", str(events)] + [
-                    *walls, *filled
+                    *walls,
+                    *filled,
                 ]
                 variables = dict(os.environ)
             started = time.monotonic()
@@ -106,11 +115,10 @@ class Sandbox:
             return Outcome(status, round(seconds, 2), out_of_time, _killed_for_memory(events))
 
     def _environment(self, with_heki: bool) -> dict[str, str]:
-        folders = [str(self.tools / "bin")]
-        if with_heki and self.heki:
-            folders.append(str(self.heki.parent))
+        tools = TOOLS if self.confined else str(self.tools)
+        folders = [f"{tools}/bin", *([HEKI] if with_heki else []), "/usr/bin", "/bin"]
         return {
-            "PATH": ":".join([*folders, "/usr/bin", "/bin"]),
+            "PATH": ":".join(folders),
             "HOME": HOME if self.confined else str(self.tools),
             "LANG": "C.UTF-8",
             "TERM": "dumb",
@@ -118,32 +126,36 @@ class Sandbox:
             "USER": "agent",
         }
 
-    def _walls(
-        self,
-        work: Path,
-        mounts: Mapping[str, Path],
-        visible: Sequence[str],
-        variables: Mapping[str, str],
-        with_heki: bool,
-    ) -> list[str]:
-        walls = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv"]
-        for name, text in variables.items():
-            walls += ["--setenv", name, text]
-        for path in SYSTEM:
-            walls += ["--ro-bind", path, path]
-        for name in ("bin", "sbin", "lib", "lib64"):
-            walls += ["--symlink", f"usr/{name}", f"/{name}"]
-        for path in SYSTEM_FILES:
-            walls += ["--ro-bind-try", path, path]
-        walls += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", HOME]
-        tools = [str(self.tools), *_interpreter(self.tools), *visible]
-        if with_heki and self.heki:
-            tools.append(str(self.heki.parent))
-        for path in tools:
-            walls += ["--ro-bind", path, path]
-        for name, path in mounts.items():
-            walls += ["--bind" if name == "out" else "--ro-bind", str(path), f"/{name}"]
-        return [*walls, "--bind", str(work), WORK, "--chdir", WORK, "--"]
+
+def _walls(
+    work: Path, mounts: Mapping[str, Path], seen: Mapping[str, Path], variables: Mapping[str, str]
+) -> list[str]:
+    walls = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv"]
+    walls += ["--hostname", "depot", "--uid", str(USER_ID), "--gid", str(USER_ID)]
+    for name, text in variables.items():
+        walls += ["--setenv", name, text]
+    walls += ["--ro-bind", "/usr", "/usr"]
+    for name in ("bin", "sbin", "lib", "lib64"):
+        walls += ["--symlink", f"usr/{name}", f"/{name}"]
+    for name in SYSTEM_FILES:
+        walls += ["--ro-bind-try", name, name]
+    walls += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", HOME]
+    for place, path in seen.items():
+        walls += ["--ro-bind", str(path), place]
+    for name, path in mounts.items():
+        walls += ["--bind" if name == "out" else "--ro-bind", str(path), f"/{name}"]
+    return [*walls, "--bind", str(work), WORK, "--chdir", WORK, "--"]
+
+
+def _user(folder: Path) -> dict[str, Path]:
+    """The files that name the user inside."""
+    lines = {
+        "passwd": f"agent:x:{USER_ID}:{USER_ID}::{HOME}:/bin/sh\n",
+        "group": f"agent:x:{USER_ID}:\n",
+    }
+    for name, line in lines.items():
+        (folder / name).write_text(line, encoding="utf-8")
+    return {f"/etc/{name}": folder / name for name in lines}
 
 
 def _fill(text: str, places: Mapping[str, str]) -> str:
@@ -160,14 +172,6 @@ def _memory(limits: Limits) -> list[str]:
     }
     options = [part for name, text in properties.items() for part in ("-p", f"{name}={text}")]
     return ["systemd-run", "--user", "--scope", "--quiet", "--collect", *options]
-
-
-def _interpreter(tools: Path) -> list[str]:
-    """The folder of the Python the environment was made from, unless the system has it."""
-    settings = (tools / "pyvenv.cfg").read_text(encoding="utf-8")
-    home = next(line.split("=")[1] for line in settings.splitlines() if line.startswith("home"))
-    base = Path(home.strip()).resolve().parent
-    return [] if base.is_relative_to("/usr") else [str(base), str(Path(home.strip()).parent)]
 
 
 def _wait(

@@ -3,7 +3,7 @@
 # `{prompt}` stands for the ticket and `{model}` for `--model`. `script = true` shows the command
 # the patches of the task at `{script}`, which only an agent without a model gets. An agent with
 # `hosts` talks to a model there: it starts only with `--allow-model-calls`, gets the variables
-# named in `environment`, and sees the paths in `visible` (`~` is the home folder).
+# named in `environment`, and finds the files of `visible` at the places before them.
 
 [right]
 script = true
@@ -29,9 +29,9 @@ command = ["python", "{script}/scripted.py", "listens", "{script}"]
 [claude-code]
 hosts = ["api.anthropic.com:443"]
 environment = ["ANTHROPIC_API_KEY"]
-visible = ["~/.local/bin/claude", "~/.local/share/claude"]
+visible = { "/opt/claude" = "~/.local/bin/claude" }
 command = [
-    "claude", "-p", "{prompt}",
+    "/opt/claude", "-p", "{prompt}",
     "--model", "{model}",
     "--output-format", "stream-json", "--verbose",
     "--setting-sources", "project",
