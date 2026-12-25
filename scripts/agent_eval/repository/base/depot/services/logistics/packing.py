@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from depot.domain.logistics.charges import BULKY_FROM_G
+from depot.integrations.warehouse.cartons import carton_sizes
 from depot.models.logistics.shipment import Shipment
 
 _CARTONS = ((2_000, "S"), (10_000, "M"), (BULKY_FROM_G, "L"))
@@ -27,7 +28,7 @@ class PackingAdvisor:
 
 
 def _carton(weight_g: int) -> str:
-    return next((name for up_to_g, name in _CARTONS if weight_g <= up_to_g), "pallet")
+    return next((size.name for size in carton_sizes() if weight_g <= size.holds_g), "pallet")
 
 
 def _is_heavy(weights: Sequence[int]) -> bool:

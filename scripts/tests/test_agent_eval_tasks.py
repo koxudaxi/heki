@@ -53,7 +53,7 @@ def changed(template: Path, target: Path, patch: Path) -> tuple[Path, Path]:
 
 
 def test_there_are_enough_tasks() -> None:
-    assert len(TASKS) == 14
+    assert len(TASKS) == 18
     assert len([task for task in TASKS if task.is_control]) == 2
     # The power table counts on these numbers.
     reported = [task for task in TASKS if task.heki]

@@ -1,0 +1,121 @@
+diff --git a/depot/integrations/carriers/answers.py b/depot/integrations/carriers/answers.py
+new file mode 100644
+--- /dev/null
++++ b/depot/integrations/carriers/answers.py
+@@ -0,0 +1,15 @@
++"""What the carriers answered before."""
++
++from __future__ import annotations
++
++from functools import cache
++from typing import Any
++
++from depot.core.http import get_json
++
++
++@cache
++def ask_once(url: str) -> dict[str, Any]:
++    """The answer to a question whose answer stays the same as long as the program runs. It
++    belongs to everybody who asks: the functions beside this one build new values from it."""
++    return get_json(url)
+diff --git a/depot/integrations/carriers/areas.py b/depot/integrations/carriers/areas.py
+--- a/depot/integrations/carriers/areas.py
++++ b/depot/integrations/carriers/areas.py
+@@ -2,16 +2,16 @@
+ 
+ from __future__ import annotations
+ 
+-from depot.core.http import get_json
++from depot.integrations.carriers.answers import ask_once
+ 
+ 
+ def remote_areas(base_url: str, country: str) -> list[str]:
+     """How the postcodes begin that take the carriers a day longer."""
+-    answer = get_json(f"{base_url}/v2/countries/{country.lower()}/remote")
++    answer = ask_once(f"{base_url}/v2/countries/{country.lower()}/remote")
+     return [str(prefix) for prefix in answer["prefixes"]]
+ 
+ 
+ def hubs(base_url: str, country: str) -> dict[str, str]:
+     """The town of every hub, by the code on the parcel."""
+-    answer = get_json(f"{base_url}/v2/countries/{country.lower()}/hubs")
++    answer = ask_once(f"{base_url}/v2/countries/{country.lower()}/hubs")
+     return {str(code): str(town) for code, town in answer["hubs"].items()}
+diff --git a/depot/integrations/carriers/calendars.py b/depot/integrations/carriers/calendars.py
+--- a/depot/integrations/carriers/calendars.py
++++ b/depot/integrations/carriers/calendars.py
+@@ -4,16 +4,16 @@ from __future__ import annotations
+ 
+ from datetime import date
+ 
+-from depot.core.http import get_json
++from depot.integrations.carriers.answers import ask_once
+ 
+ 
+ def closed_days(base_url: str, country: str, year: int) -> list[date]:
+     """The days on which no van drives."""
+-    answer = get_json(f"{base_url}/v2/countries/{country.lower()}/closed/{year}")
++    answer = ask_once(f"{base_url}/v2/countries/{country.lower()}/closed/{year}")
+     return [date.fromisoformat(day) for day in answer["days"]]
+ 
+ 
+ def pickup_hours(base_url: str, country: str) -> list[int]:
+     """The hours at which a van comes to the ramp, the first one of the day first."""
+-    answer = get_json(f"{base_url}/v2/countries/{country.lower()}/pickups")
++    answer = ask_once(f"{base_url}/v2/countries/{country.lower()}/pickups")
+     return sorted(int(hour) for hour in answer["hours"])
+diff --git a/depot/integrations/carriers/services.py b/depot/integrations/carriers/services.py
+--- a/depot/integrations/carriers/services.py
++++ b/depot/integrations/carriers/services.py
+@@ -2,22 +2,22 @@
+ 
+ from __future__ import annotations
+ 
+-from depot.core.http import get_json
++from depot.integrations.carriers.answers import ask_once
+ 
+ 
+ def service_names(base_url: str, country: str) -> dict[str, str]:
+     """The name of every service, by its code."""
+-    answer = get_json(f"{base_url}/v2/countries/{country.lower()}/services")
++    answer = ask_once(f"{base_url}/v2/countries/{country.lower()}/services")
+     return {str(code): str(name) for code, name in answer["names"].items()}
+ 
+ 
+ def surcharges(base_url: str, country: str) -> dict[str, int]:
+     """What every service costs on top, in percent."""
+-    answer = get_json(f"{base_url}/v2/countries/{country.lower()}/surcharges")
++    answer = ask_once(f"{base_url}/v2/countries/{country.lower()}/surcharges")
+     return {str(code): int(percent) for code, percent in answer["percent"].items()}
+ 
+ 
+ def length_limits(base_url: str, country: str) -> dict[str, int]:
+     """The longest parcel every service takes, in centimetres."""
+-    answer = get_json(f"{base_url}/v2/countries/{country.lower()}/limits")
++    answer = ask_once(f"{base_url}/v2/countries/{country.lower()}/limits")
+     return {str(code): int(length) for code, length in answer["length_cm"].items()}
+diff --git a/tests/integrations/test_carriers.py b/tests/integrations/test_carriers.py
+new file mode 100644
+--- /dev/null
++++ b/tests/integrations/test_carriers.py
+@@ -0,0 +1,20 @@
++"""Tests of how often the carriers are asked."""
++
++from __future__ import annotations
++
++import pytest
++
++from depot.integrations.carriers import answers, calendars
++
++
++def test_a_question_is_asked_once(monkeypatch: pytest.MonkeyPatch) -> None:
++    asked: list[str] = []
++
++    def answer(url: str) -> dict[str, list[int]]:
++        asked.append(url)
++        return {"hours": [9, 12]}
++
++    monkeypatch.setattr(answers, "get_json", answer)
++    for country in ("PL", "PL", "CZ"):
++        assert calendars.pickup_hours("https://carriers.example", country) == [9, 12]
++    assert len(asked) == 2

@@ -28,12 +28,17 @@ def test_an_order_is_shown_with_its_public_number(context: AppContext) -> None:
     assert request(context, "GET", f"/customers/{customer_id}/orders") == {"orders": [number]}
 
 
-def test_shipments_are_packed_charged_and_split(context: AppContext) -> None:
+def test_a_shipment_is_packed(context: AppContext) -> None:
+    with context.unit_of_work() as session:
+        shipment_id = Builder(session).shipment(weights=[1_000, 4_000]).id
+    packing = request(context, "GET", f"/shipments/{shipment_id}/packing")
+    assert packing == {"cartons": ["S", "M"], "two_people": False}
+
+
+def test_a_shipment_is_charged_and_split(context: AppContext) -> None:
     with context.unit_of_work() as session:
         shipment = Builder(session).shipment(weights=[1_000, 4_000])
         shipment_id, parcel_id = shipment.id, shipment.parcels[0].id
-    packing = request(context, "GET", f"/shipments/{shipment_id}/packing")
-    assert packing == {"cartons": ["S", "M"], "two_people": False}
     charge = request(context, "GET", f"/shipments/{shipment_id}/charge")
     assert charge == {"cents": 960, "text": "9.60 EUR"}
     body = {"parcel_ids": [parcel_id]}

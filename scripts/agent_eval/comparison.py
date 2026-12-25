@@ -27,9 +27,9 @@ RATES = ((0.6, 0.3), (0.6, 0.15), (0.4, 0.2), (0.4, 0.1), (0.2, 0.1), (0.2, 0.05
 # many observations. With 3 and a mean of 0.4, one task in eight is below 0.1 and one in seven above
 # 0.7.
 OBSERVATIONS = 3.0
-TASKS_WITH_A_REPORT = 9
-TASKS_WITHOUT = 3
-ALL_TASKS = 14
+TASKS_WITH_A_REPORT = 12
+TASKS_WITHOUT = 4
+ALL_TASKS = 18
 
 
 @dataclass(frozen=True, slots=True)

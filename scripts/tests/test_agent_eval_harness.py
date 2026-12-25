@@ -262,7 +262,7 @@ def test_the_relay_reaches_only_its_hosts(tmp_path: Path, echo: int) -> None:
 def test_every_round_has_every_run_once_in_its_own_order() -> None:
     known = agents()
     runs = schedule(tasks.load(), "AB", [known["right"], known["wrong"]], 3)
-    size = 14 * 2 * 2
+    size = len(tasks.load()) * 2 * 2
     rounds = [runs[start : start + size] for start in range(0, len(runs), size)]
     assert [{run.repeat for run in batch} for batch in rounds] == [{1}, {2}, {3}]
     assert len({run.id for run in runs}) == 3 * size

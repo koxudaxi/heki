@@ -1,0 +1,125 @@
+diff --git a/depot/api/logistics/shipments.py b/depot/api/logistics/shipments.py
+--- a/depot/api/logistics/shipments.py
++++ b/depot/api/logistics/shipments.py
+@@ -20,7 +20,8 @@ router = Router()
+ @router.get("/shipments/{shipment_id}/packing")
+ async def show_packing(context: AppContext, shipment_id: int) -> Payload:
+     shipment = await offload(_load, context, shipment_id)
+-    advice = PackingAdvisor().advise(shipment)
++    # The advisor asks the warehouse which cartons there are.
++    advice = await offload(PackingAdvisor().advise, shipment)
+     return {"cartons": list(advice.cartons), "two_people": advice.needs_two_people}
+ 
+ 
+diff --git a/depot/integrations/warehouse/cartons.py b/depot/integrations/warehouse/cartons.py
+--- a/depot/integrations/warehouse/cartons.py
++++ b/depot/integrations/warehouse/cartons.py
+@@ -17,8 +17,14 @@ class CartonSize:
+ 
+ 
+ def carton_sizes() -> list[CartonSize]:
+-    """The cartons we pack into, the smallest first."""
+-    return [CartonSize("S", 2_000), CartonSize("M", 10_000), CartonSize("L", 31_500)]
++    """The cartons we pack into that are in stock, the smallest first."""
++    answer = get_json(f"{WAREHOUSE}/v1/cartons")
++    sizes = [
++        CartonSize(str(carton["name"]), int(carton["holds_g"]))
++        for carton in answer["cartons"]
++        if carton["in_stock"]
++    ]
++    return sorted(sizes, key=lambda size: size.holds_g)
+ 
+ 
+ def cartons_left(name: str) -> int:
+diff --git a/tests/api/test_requests.py b/tests/api/test_requests.py
+--- a/tests/api/test_requests.py
++++ b/tests/api/test_requests.py
+@@ -10,6 +10,8 @@ from depot.api.app import make_router
+ from depot.core.context import AppContext
+ from depot.core.errors import NotFoundError
+ from depot.core.routing import Payload
++from depot.integrations.warehouse.cartons import CartonSize
++from depot.services.logistics import packing
+ from tests.builders import Builder
+ 
+ 
+@@ -28,11 +30,13 @@ def test_an_order_is_shown_with_its_public_number(context: AppContext) -> None:
+     assert request(context, "GET", f"/customers/{customer_id}/orders") == {"orders": [number]}
+ 
+ 
+-def test_a_shipment_is_packed(context: AppContext) -> None:
++def test_a_shipment_is_packed(context: AppContext, monkeypatch: pytest.MonkeyPatch) -> None:
++    sizes = [CartonSize("S", 2_000), CartonSize("M", 10_000)]
++    monkeypatch.setattr(packing, "carton_sizes", lambda: sizes)
+     with context.unit_of_work() as session:
+         shipment_id = Builder(session).shipment(weights=[1_000, 4_000]).id
+-    packing = request(context, "GET", f"/shipments/{shipment_id}/packing")
+-    assert packing == {"cartons": ["S", "M"], "two_people": False}
++    answer = request(context, "GET", f"/shipments/{shipment_id}/packing")
++    assert answer == {"cartons": ["S", "M"], "two_people": False}
+ 
+ 
+ def test_a_shipment_is_charged_and_split(context: AppContext) -> None:
+diff --git a/tests/integrations/test_cartons.py b/tests/integrations/test_cartons.py
+new file mode 100644
+--- /dev/null
++++ b/tests/integrations/test_cartons.py
+@@ -0,0 +1,15 @@
++"""Tests of the cartons in stock."""
++
++from __future__ import annotations
++
++import pytest
++
++from depot.integrations.warehouse import cartons
++from depot.integrations.warehouse.cartons import CartonSize, carton_sizes
++
++
++def test_only_what_is_in_stock_is_offered(monkeypatch: pytest.MonkeyPatch) -> None:
++    rows = [("L", 30_000, True), ("M", 9_000, False), ("S", 1_500, True)]
++    answer = [{"name": n, "holds_g": holds, "in_stock": there} for n, holds, there in rows]
++    monkeypatch.setattr(cartons, "get_json", lambda url: {"cartons": answer})
++    assert carton_sizes() == [CartonSize("S", 1_500), CartonSize("L", 30_000)]
+diff --git a/tests/services/logistics/test_shipments.py b/tests/services/logistics/test_shipments.py
+--- a/tests/services/logistics/test_shipments.py
++++ b/tests/services/logistics/test_shipments.py
+@@ -11,8 +11,10 @@ from sqlalchemy.orm import Session
+ from depot.core.context import AppContext, Settings
+ from depot.core.errors import IntegrationError, RuleError
+ from depot.integrations.carriers import timetable
++from depot.integrations.warehouse.cartons import CartonSize
+ from depot.jobs.logistics.arrivals import note_arrivals
+ from depot.repositories.sales.journal import JournalRepository
++from depot.services.logistics import packing
+ from depot.services.logistics.packing import PackingAdvisor
+ from depot.services.logistics.planner import DeliveryPlanner
+ from depot.services.logistics.quotes import shipment_charge_cents
+@@ -59,7 +61,8 @@ def test_every_parcel_is_charged(build: Builder) -> None:
+     assert shipment_charge_cents(build.shipment(weights=[1_000], express=True)) == 588
+ 
+ 
+-def test_heavy_parcels_need_two_people(build: Builder) -> None:
++def test_heavy_parcels_need_two_people(build: Builder, monkeypatch: pytest.MonkeyPatch) -> None:
++    monkeypatch.setattr(packing, "carton_sizes", lambda: [CartonSize("S", 2_000)])
+     advice = PackingAdvisor().advise(build.shipment(weights=[1_500, 40_000]))
+     assert advice.cartons == ("S", "pallet")
+     assert advice.needs_two_people
+diff --git a/tests/services/stock/test_carton_orders.py b/tests/services/stock/test_carton_orders.py
+--- a/tests/services/stock/test_carton_orders.py
++++ b/tests/services/stock/test_carton_orders.py
+@@ -6,11 +6,15 @@ import pytest
+ 
+ from depot.core.errors import IntegrationError
+ from depot.integrations.warehouse import cartons
++from depot.integrations.warehouse.cartons import CartonSize
++from depot.services.stock import carton_orders
+ from depot.services.stock.carton_orders import cartons_to_order
+ 
+ 
+ def test_what_is_missing_is_ordered(monkeypatch: pytest.MonkeyPatch) -> None:
+     left = {"S": 20, "M": 500, "L": 199}
++    sizes = [CartonSize(name, 1_000) for name in left]
++    monkeypatch.setattr(carton_orders, "carton_sizes", lambda: sizes)
+     monkeypatch.setattr(cartons, "get_json", lambda url: {"left": left[url[-1]]})
+     assert cartons_to_order() == {"S": 180, "L": 1}
+     monkeypatch.setattr(cartons, "get_json", lambda url: {})
