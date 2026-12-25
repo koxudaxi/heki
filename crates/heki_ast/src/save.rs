@@ -14,12 +14,32 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// permissions carry over. A file that cannot be opened for writing is refused as a plain write
 /// would refuse it, although renaming over it in a writable directory would succeed.
 pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    save(path, bytes, false)
+}
+
+/// Whether the owner of the file at `path` may run it, which Windows has no permission for.
+pub fn may_run(path: &Path) -> bool {
+    #[cfg(unix)]
+    let runs = |found: Permissions| std::os::unix::fs::PermissionsExt::mode(&found) & 0o100 != 0;
+    #[cfg(not(unix))]
+    let runs = |_| true;
+    path.metadata().is_ok_and(|found| runs(found.permissions()))
+}
+
+/// [`write_atomically`], where a script can be run as soon as it has its name: everyone who may
+/// read it may then run it, unless its owner could before ([`may_run`]) and its permissions stay.
+pub fn save(path: &Path, bytes: &[u8], is_script: bool) -> io::Result<()> {
     // A path that does not exist yet has no link to follow.
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let permissions = match OpenOptions::new().write(true).open(&target) {
         Ok(file) => Some(file.metadata()?.permissions()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
+    };
+    let permissions = if is_script && !may_run(&target) {
+        runnable(permissions)
+    } else {
+        permissions
     };
     let aside = aside_path(&target);
     let saved = create_private(&aside)
@@ -29,6 +49,18 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = std::fs::remove_file(&aside);
     }
     saved
+}
+
+/// `found`, the permissions of a script or `None` for a new one, with which everyone who may read
+/// it may run it.
+fn runnable(found: Option<Permissions>) -> Option<Permissions> {
+    #[cfg(unix)]
+    let found = {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = found.map_or(0o644, |found| found.mode());
+        Some(Permissions::from_mode(mode | (mode & 0o444) >> 2))
+    };
+    found
 }
 
 /// `.heki-<process id>-<count>.tmp` in the directory of `target`, so that the rename stays on one

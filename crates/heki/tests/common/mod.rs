@@ -499,6 +499,24 @@ pub fn repo_file(rel: &str) -> String {
     std::fs::read_to_string(repo_root().join(rel)).unwrap()
 }
 
+/// The first code block in `language` after `marker` in the documentation page `page`, without
+/// the indentation of a tab and a first line that names the file.
+pub fn page_block(page: &str, marker: &str, language: &str) -> String {
+    let text = repo_file(page);
+    let (_, after) = text.split_once(marker).unwrap();
+    let mut lines = after.lines();
+    let fence = lines
+        .find(|line| line.trim_start() == format!("```{language}"))
+        .unwrap();
+    let indentation = &fence[..fence.len() - fence.trim_start().len()];
+    lines
+        .map(|line| line.strip_prefix(indentation).unwrap_or(line))
+        .take_while(|line| *line != "```")
+        .filter(|line| !line.starts_with("# .github/"))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
 /// The CPython used by the differential tests (`HEKI_TEST_PYTHON`, default `python3.15`).
 /// The tests fail rather than skip when it is missing: the M6 gate runs on real CPython.
 pub fn python() -> String {

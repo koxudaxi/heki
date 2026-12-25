@@ -177,29 +177,31 @@ impl<'a> Extractor<'a> {
     /// copies ([`Self::copied_class`]), or the class a replace calls ([`Self::replaced_class`]).
     /// A call building one only from a dict builds none from a value not established to be one.
     pub(super) fn built_receiver(&self, symbol: &str, call: &Call<'_>) -> Option<String> {
-        let entry = self.cx.catalog(symbol)?;
-        let Some(fields) = entry.builds_receiver.as_ref() else {
+        if self.cx.catalog(symbol)?.builds_receiver.is_none() {
             if let Some(how) = resolver::replace_protocol(symbol) {
                 return self.replaced_class(how, call);
             }
             return self.copied_class(symbol, call);
-        };
-        let class = match self.val(call.recv_var?)?.closed() {
+        }
+        let model = self.val(call.recv_var?)?.closed();
+        let class = match model {
             Val::Ref(class) | Val::Class(class) | Val::Inst(class, _) => class,
             Val::Super(_) | Val::Union(_) | Val::OneOf(_) | Val::Open(_) => return None,
         };
+        let fields = self.builder(symbol, model)?;
         if !self.cx.project.is_project_class(class) {
             return None;
         }
-        if fields.only_from_dict {
-            let mapping = self.field_mapping(call, fields)?;
-            let dict = matches!(self.mapping(mapping), Ways::Built(_))
-                || matches!(self.val(mapping), Some(Val::Inst(c, _)) if c == "builtins.dict");
-            if !dict {
-                return None;
-            }
+        if fields.only_from_dict && !self.is_a_dict(self.field_mapping(call, fields)?) {
+            return None;
         }
         Some(class.clone())
+    }
+
+    /// Whether `value` is a dict for certain, so no instance of a model.
+    pub(super) fn is_a_dict(&self, value: VarId) -> bool {
+        matches!(self.mapping(value), Ways::Built(_))
+            || matches!(self.val(value), Some(Val::Inst(c, _)) if c == "builtins.dict")
     }
 
     /// The project class of the object a call of the copy protocol `symbol`
@@ -665,7 +667,8 @@ impl<'a> Extractor<'a> {
 
     /// The argument a call reads as a mapping without keeping it: the one of `dict(m)`, and the
     /// field values of a library API building its receiver's class from a mapping
-    /// (`model_validate(m)`, `model_copy(update=m)`).
+    /// (`model_validate(m)`, `model_copy(update=m)`), unless pydantic may hand the mapping itself
+    /// to a validator, or pydantic 1 keep it as the `__root__`.
     fn read_mapping(&self, kind: &InstKind) -> Option<VarId> {
         if let Some((args, _)) = self.dict_call(kind) {
             return args.first().copied();
@@ -684,9 +687,16 @@ impl<'a> Extractor<'a> {
         let Callee::External(symbol) = self.method_callee(*recv, method) else {
             return None;
         };
-        let fields = self.cx.catalog(&symbol)?.builds_receiver.as_ref()?;
+        let model = self.val(*recv)?;
+        let fields = self.builder(&symbol, model)?;
+        let stays = match fields.only_from_dict {
+            true => (self.cx).every_model(model, |class| {
+                self.cx.validators_run(class, false).is_empty()
+            }),
+            false => fields.through.is_empty(),
+        };
         let at = (fields.arg, fields.param.as_deref());
-        (!fields.keywords)
+        (!fields.keywords && stays)
             .then(|| resolver::passed_var(args, kwargs, *star_from, at))
             .flatten()
     }

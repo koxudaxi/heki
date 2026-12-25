@@ -50,6 +50,7 @@ docs_pages! {
     CodingAgents => "coding-agents/",
     AgentSkill => "coding-agents/#agent-skill-experimental",
     InstallSkill => "coding-agents/#install-the-skill",
+    StopHook => "coding-agents/#a-stop-hook-for-claude-code",
     LlmsTxt => "llms.txt",
     ConfigFiles => "configuration/#where-heki-finds-the-configuration",
     ConfigTables => "configuration/#which-tables-hold-the-settings",
