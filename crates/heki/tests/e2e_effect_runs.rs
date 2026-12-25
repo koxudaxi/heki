@@ -5528,6 +5528,130 @@ class Case(unittest.TestCase):
     );
 }
 
+/// A class handed to a worker makes an object there, which its `__init__` may fill. What it does to
+/// the arguments counts, also to one that `*` unpacks from a display or a keyword passes.
+#[test]
+fn a_class_handed_to_a_worker_makes_a_new_object() {
+    let core = r#"import asyncio
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+
+LOG = []
+
+
+class Parser:
+    def __init__(self, grammar: str):
+        self.grammar = grammar
+
+
+class Filler:
+    def __init__(self, rows: list[str]):
+        self.rows = rows
+        rows.append("x")
+
+
+class Keeper:
+    def __init__(self, rows: list[str] | None = None):
+        self.rows = rows
+        if rows is not None:
+            rows.append("x")
+
+
+class Loud:
+    def __init__(self):
+        LOG.append(1)
+
+
+class Made:
+    def __new__(cls, rows: list[str], *rest: str):
+        rows.append("x")
+        return super().__new__(cls)
+
+
+def submits(pool: ThreadPoolExecutor):
+    pool.submit(Parser, "a")
+
+
+async def on_a_thread():
+    parser = await asyncio.to_thread(Parser, "a")
+    parser.grammar = "b"
+    return parser
+
+
+async def in_an_executor(loop: asyncio.AbstractEventLoop):
+    return await loop.run_in_executor(None, Parser, "a")
+
+
+def submits_unpacked(pool: ThreadPoolExecutor):
+    pool.submit(Parser, *("a",))
+
+
+def fills(pool: ThreadPoolExecutor, rows: list[str]):
+    pool.submit(Filler, rows)
+
+
+def fills_unpacked(pool: ThreadPoolExecutor, rows: list[str]):
+    pool.submit(Filler, *(rows,))
+
+
+def fills_the_log(pool: ThreadPoolExecutor):
+    pool.submit(Filler, *(LOG,))
+
+
+def fills_the_log_by_keyword(pool: ThreadPoolExecutor):
+    pool.submit(Keeper, rows=LOG)
+
+
+async def fills_the_log_on_a_thread():
+    await asyncio.to_thread(Keeper, rows=LOG)
+
+
+def fills_by_keyword(pool: ThreadPoolExecutor, rows: list[str]):
+    pool.submit(Keeper, rows=rows)
+
+
+def fills_its_own_by_keyword(pool: ThreadPoolExecutor):
+    pool.submit(Keeper, rows=[])
+
+
+def fills_its_own(pool: ThreadPoolExecutor):
+    pool.submit(Filler, [])
+
+
+def fills_a_copy(pool: ProcessPoolExecutor, rows: list[str]):
+    pool.submit(Filler, rows)
+
+
+def logs(pool: ThreadPoolExecutor):
+    pool.submit(Loud)
+
+
+def makes(*args):
+    return Made(*args)
+"#;
+    assert_reasons(
+        "runs_classes_on_workers",
+        "",
+        core,
+        &[
+            ("submits", "thread_start"),
+            ("on_a_thread", "thread_start"),
+            ("in_an_executor", "thread_start"),
+            ("submits_unpacked", "thread_start"),
+            ("fills", "thread_start mutates-params"),
+            ("fills_unpacked", "thread_start mutates-params"),
+            ("fills_the_log", "global-state thread_start"),
+            ("fills_the_log_by_keyword", "global-state thread_start"),
+            ("fills_the_log_on_a_thread", "global-state thread_start"),
+            ("fills_by_keyword", "thread_start mutates-params"),
+            ("fills_its_own_by_keyword", "thread_start"),
+            ("fills_its_own", "thread_start"),
+            ("fills_a_copy", "subprocess"),
+            ("logs", "global-state thread_start"),
+            ("makes", "mutates-params"),
+        ],
+    );
+}
+
 /// A function that another thread calls blocks that thread, not the one that hands it over. A thread
 /// the call starts runs it, whether or not the code reads what the call returns.
 #[test]

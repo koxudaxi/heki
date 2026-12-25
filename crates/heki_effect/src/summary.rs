@@ -8726,7 +8726,7 @@ impl<'a> Extractor<'a> {
                     args,
                     kwargs,
                     star_from: *star_from,
-                    args_at: Some(0),
+                    args_at: Some((*dst, 0)),
                     is_awaited: *is_awaited,
                     recv_is_self,
                     constructs,
@@ -8820,7 +8820,7 @@ impl<'a> Extractor<'a> {
                     args: &[],
                     kwargs: &[],
                     star_from: None,
-                    args_at: Some(0),
+                    args_at: Some((*dst, 0)),
                     is_awaited: false,
                     recv_is_self: false,
                     constructs: None,
@@ -8960,7 +8960,7 @@ impl<'a> Extractor<'a> {
                 args,
                 kwargs,
                 star_from: *star_from,
-                args_at: Some(0),
+                args_at: Some((*dst, 0)),
                 is_awaited: *is_awaited,
                 recv_is_self,
                 constructs: None,
@@ -9016,7 +9016,7 @@ impl<'a> Extractor<'a> {
             args,
             kwargs,
             star_from: *star_from,
-            args_at: Some(0),
+            args_at: Some((*dst, 0)),
             is_awaited: *is_awaited,
             recv_is_self: false,
             constructs,
@@ -9799,7 +9799,7 @@ impl<'a> Extractor<'a> {
             args: &[],
             kwargs: &[],
             star_from: None,
-            args_at: Some(0),
+            args_at: dst.map(|dst| (dst, 0)),
             is_awaited,
             recv_is_self,
             constructs: None,
@@ -11447,10 +11447,8 @@ impl<'a> Extractor<'a> {
         let mut out = Vec::new();
         let mut slot = offset;
         for (j, a) in call.args.iter().enumerate() {
-            if !call
-                .args_at
-                .is_some_and(|at| call.dst.is_some_and(|dst| self.f.is_starred(dst, at + j)))
-            {
+            let starred = |(call, at)| self.f.is_starred(call, at + j);
+            if !call.args_at.is_some_and(starred) {
                 out.push((slot, *a));
                 slot += 1;
                 continue;
@@ -12935,8 +12933,8 @@ impl<'a> Extractor<'a> {
     /// offloading API that passes it the call's own arguments) a `functools.partial` of one, which
     /// passes the arguments it holds first: an offloading API's (`asyncio.to_thread(f, *args)`,
     /// `loop.run_in_executor(None, f, *args)`, `ex.submit(f, *args)`) on a worker, with the
-    /// positional arguments after it (keyword arguments are left unbound: some APIs forward them,
-    /// others take their own), or once per item of them (`ex.map(f, xs)`); a sync-facade API's
+    /// positional arguments after it (keyword arguments bind only to a class, where the catalog
+    /// says the API forwards them), or once per item of them (`ex.map(f, xs)`); a sync-facade API's
     /// (`AsyncSession.run_sync(f, *args)`) on the caller's thread, with the facade first and the
     /// arguments left unbound; the one a builtin calls once per item (`map(f, xs)`, `sorted(xs,
     /// key=f)`) on the caller's thread; and the one a project callee calls through the parameter
@@ -13136,16 +13134,20 @@ impl<'a> Extractor<'a> {
                 .is_some_and(|d| !d.is_generator && (!d.is_async || awaited))
         };
         let after = takes_call_args.then(|| call.args.len() - passed.len());
-        let (kwargs, star_from) = passed_on(call, kept, worker_entry, after);
-        let held = (partial.clone()).and_then(|p| p.called_with(passed, kwargs, star_from));
+        let (forwarded, star_from) = passed_on(call, kept, worker_entry, after);
+        let held = (partial.clone()).and_then(|p| p.called_with(passed, forwarded, star_from));
         let mut written = match &held {
             Some(p) => Passed::written(&p.args, &p.kwargs, p.star_from),
-            None => Passed::written(passed, kwargs, star_from),
+            None => Passed::written(passed, forwarded, star_from),
         };
         written.recv = recv_var;
+        // The call returns no object made of a class on a worker, or of one a library keeps.
+        let elsewhere = !never_runs && (kept.is_some() || worker.is_some());
+        let constructs = self.class_called(target).filter(|_| elsewhere);
         if !never_runs {
             let at = (call.span, self.shape.loop_depth(bb));
-            let made = self.handed_construction((target, &callee), written, at);
+            let made =
+                self.handed_construction((target, &callee, constructs.is_some()), written, at);
             construct(self, made);
         }
         let Callee::Project(targets, _) = &callee else {
@@ -13243,12 +13245,10 @@ impl<'a> Extractor<'a> {
             Some(name) => (self.cx).method_keywords(self.val(callable), name),
             None => self.held_keywords(target),
         };
-        kwargs.extend(
-            kept.into_iter()
-                .flat_map(|kept| kept.kwargs.iter().cloned()),
-        );
-        // The call of a library that keeps a class does not return the object it makes of it.
-        let constructs = kept.and_then(|_| self.class_called(target));
+        // What a library keeps for the call, and the keywords a worker passes on to a class.
+        if kept.is_some() || constructs.is_some() {
+            kwargs.extend(forwarded.iter().cloned());
+        }
         let handed = Call {
             dst: call.dst.filter(|_| constructs.is_none()),
             value: member.is_none().then_some(target),
@@ -13259,7 +13259,7 @@ impl<'a> Extractor<'a> {
             star_from,
             // A worker's arguments are the call's own after the callable; the others are the
             // arguments a partial holds.
-            args_at: after,
+            args_at: call.dst.zip(after),
             is_awaited: awaited,
             recv_is_self,
             constructs,
@@ -16231,10 +16231,10 @@ struct Call<'c> {
     kwargs: &'c [(Option<String>, VarId)],
     /// `InstKind::Call::star_from`.
     star_from: Option<u8>,
-    /// Where `args` start among the instruction's arguments, whose `*` unpacking marks them
-    /// (`IrFunction::is_starred` of `dst`); `None` for arguments a partial object holds, which
+    /// The instruction, and where `args` start among its arguments, whose `*` unpacking marks them
+    /// (`IrFunction::is_starred`); `None` for arguments a partial object holds, which
     /// are never unpacked.
-    args_at: Option<usize>,
+    args_at: Option<(VarId, usize)>,
     is_awaited: bool,
     recv_is_self: bool,
     /// The project class the call constructs (`CallSite::constructs`).
