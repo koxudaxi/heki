@@ -12454,6 +12454,95 @@ fn the_read_owners_walk_up_a_chain_of_private_gates_once() {
     );
 }
 
+/// Private readers of an attribute each, with a contract of its own, called by `readers` private
+/// gates in a chain, or by that many public ones with none between them. Every other contract
+/// allows the tests, and is judged on the calls outside them.
+#[cfg(unix)]
+fn contracts_over_gates(readers: usize, chained: bool) -> Project {
+    let gate = if chained { "_gate" } else { "gate" };
+    let mut lines = vec![
+        "class Box:".to_owned(),
+        "    def __init__(self):".to_owned(),
+    ];
+    lines.extend((0..readers).map(|n| format!("        self.value_{n} = 0")));
+    let mut contracts = String::new();
+    for n in 0..readers {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def _read_{n}(b: Box):"),
+            format!("    return b.value_{n}"),
+            String::new(),
+            String::new(),
+            format!("def {gate}_{n}(b: Box):"),
+            format!("    _read_{n}(b)"),
+        ]);
+        if chained && n + 1 < readers {
+            lines.push(format!("    _gate_{}(b)", n + 1));
+        }
+        let tests = if n % 2 == 0 { ", \"<tests>\"" } else { "" };
+        contracts += &format!(
+            "[[read-owners]]\nname = \"value-{n}\"\ntargets = [\"app.Box.value_{n}\"]\nallowed-readers = [\"app.{gate}_*\"{tests}]\n\n"
+        );
+    }
+    let p = Project::new(&format!("bounds_contracts_over_{gate}s"));
+    p.write("app.py", &(lines.join("\n") + "\n"))
+        .write(
+            "tests/test_app.py",
+            &format!("import app\n\n\ndef test_gates():\n    app.{gate}_0(app.Box())\n"),
+        )
+        .write("heki.toml", &contracts);
+    p
+}
+
+/// Public functions reading one global object, each calling the next: judged lexically each
+/// answers for its own read, whoever calls it, with a test in the project as without.
+#[test]
+fn lexical_reads_along_a_chain_beside_a_test_stay_linear() {
+    let shape = |n: usize| {
+        let mut code =
+            "class Box:\n    def __init__(self):\n        self.value = 0\n\n\nBOX = Box()\n"
+                .to_owned();
+        for i in 0..n {
+            let next = if i + 1 < n {
+                format!("    read_{}()\n", i + 1)
+            } else {
+                String::new()
+            };
+            code += &format!("\n\ndef read_{i}():\n    print(BOX.value)\n{next}");
+        }
+        let p = Project::new(&format!("bounds_lexical_chain_{n}"));
+        p.write("app.py", &code)
+            .write("tests/test_app.py", "import app\n\n\ndef test_read():\n    app.read_0()\n")
+            .write(
+                "heki.toml",
+                "[[read-owners]]\nname = \"value\"\ntargets = [\"app.Box.value\"]\nallowed-readers = [\"<tests>\"]\nattribution = \"lexical\"\n",
+            );
+        p
+    };
+    let _ = check_linear(300, shape);
+}
+
+/// Whether a private function hands its accesses up is kept once for all contracts: a table per
+/// contract would hold the whole chain for each of them.
+#[cfg(unix)]
+#[test]
+fn contracts_over_one_private_chain_share_what_its_functions_hand_up() {
+    let shapes = [false, true].map(|chained| contracts_over_gates(1_500, chained));
+    let heki = common::heki_exe();
+    let peaks = shapes.each_ref().map(|p| {
+        let measure = format!(
+            "import os, resource, subprocess\nos.environ[\"HEKI_NO_CACHE\"] = \"true\"\ndone = subprocess.run([{:?}, \"check\", \"--select\", \"MUT203\"], capture_output=True)\nassert done.returncode == 0, done\nprint(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n",
+            heki.to_str().unwrap()
+        );
+        p.write("measure.txt", &measure);
+        let peak = common::run_python(&p.dir, "measure.txt");
+        peak.trim().parse::<u64>().unwrap()
+    });
+    let [flat, chained] = peaks;
+    assert!(2 * chained < 3 * flat, "{chained} against {flat}");
+}
+
 /// A public function and a private one no call runs, each calling the head of a chain of
 /// `helpers` private helpers that call the next with the object they are handed. The last helper
 /// rebinds an attribute of it and calls itself.
