@@ -22,8 +22,8 @@ $ cargo fmt --all -- --check crates/heki/tests/*.rs
   `lsp_oracle`, and the binaries the documentation job of CI builds alone. The tests of a file have
   its name in front (`e2e_mut114::...`), and `cargo test -p heki --test 'part*' e2e_mut114::` runs
   them and builds the one part again after an edit. Cargo does not notice an added file in a test
-  build it already has: `architecture_test_files.rs` then fails and names the command that builds the
-  parts again. rustfmt does not look into the macro, so name the files to it, as above.
+  build it already has: the part the file belongs to then fails and names the command that builds it
+  again. rustfmt does not look into the macro, so name the files to it, as above.
 - A test waits for `heki` by what it reports, not by the clock: a wait for the language server's
   diagnostics ends when `heki/stats` shows the server idle, and fails then if they never came. The
   only time limit, `HANG` in `crates/heki/tests/common/mod.rs`, stops a run, a reply, or a
