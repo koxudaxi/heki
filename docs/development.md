@@ -552,10 +552,10 @@ the call graph, or the class hierarchy goes through them:
   unit, at least 4,096. Past it every walk of the owner answers open.
 - `FnShape` holds the tables of one function that walks read instead of scanning it:
   definitions, readers, copy roots, predecessors, reverse postorder, dominators, and loops.
-- `SharedMemo` keeps answers over the project declarations across functions, and replays what
-  deciding each one read, so the language server's recorded dependencies stay complete. The
-  other engines hold per-analysis state and are not `Sync`, so none can be stored in the shared
-  `ProjectIndex`.
+- `SharedMemo` keeps answers over the project declarations or the functions of the index across
+  functions, and replays what deciding each one read, so the reads recorded of a check stay
+  complete. The other engines hold per-analysis state and are not `Sync`, so none can be stored in
+  the shared `ProjectIndex`.
 - `Metered` holds every table of the project-wide indexes: the project index (the summaries by
   file, the reverse call graph, the defining file of each function), the project declarations
   (the modules, the subclasses, the name sets, the protocols, the stores modules make

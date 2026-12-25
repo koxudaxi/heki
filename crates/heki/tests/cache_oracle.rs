@@ -1853,8 +1853,8 @@ fn a_coroutine_is_driven_by_the_calls_of_both_files_of_a_module() {
     }
 }
 
-/// A project in which the reports of one file depend on the code of a function it does not call,
-/// and the edit of that code, which leaves every summary as it is.
+/// A project in which the reports of one file depend on a function it does not call, and the edit of
+/// that function, which changes no fact of the functions in the file.
 struct ReadElsewhere {
     /// The rule and the contract that read it.
     config: &'static str,
@@ -2000,6 +2000,33 @@ const READ_ELSEWHERE: &[ReadElsewhere] = &[
         ),
         reported: "use",
     },
+    // What a property returns becomes a kept list, two calls below it.
+    ReadElsewhere {
+        config: "select = [\"MUT114\"]\n",
+        files: &[
+            (
+                "low.py",
+                "from functools import lru_cache\n\n\n@lru_cache\ndef kept() -> list[int]:\n    return [1]\n",
+            ),
+            (
+                "rows.py",
+                "from low import kept\n\n\ndef rows() -> list[int]:\n    found = kept()\n    found = [2]\n    return found\n",
+            ),
+            (
+                "box.py",
+                "from rows import rows\n\n\nclass Box:\n    @property\n    def held(self) -> list[int]:\n        out = rows()\n        return out\n",
+            ),
+            (
+                "use.py",
+                "from box import Box\n\n\ndef grow(box: Box) -> None:\n    box.held.append(1)\n",
+            ),
+        ],
+        edited: (
+            "rows.py",
+            "from low import kept\n\n\ndef rows() -> list[int]:\n    found = [2]\n    found = kept()\n    return found\n",
+        ),
+        reported: "use",
+    },
     // A handler between an entry point and the call no longer takes the exception.
     ReadElsewhere {
         config: "select = [\"EFF121\"]\n\n[tool.heki.lint.exceptions]\nentries = [\"main.main\"]\n",
@@ -2025,10 +2052,10 @@ const READ_ELSEWHERE: &[ReadElsewhere] = &[
     },
 ];
 
-/// A report reads the code of functions its file does not call, and who calls them: the file is
-/// checked again when either changes, though no summary does.
+/// A report reads the code of functions its file does not call, who calls them, and what they
+/// return: the file is checked again when one of these changes.
 #[test]
-fn a_file_is_checked_again_when_the_code_it_read_changes() {
+fn a_file_is_checked_again_when_what_it_read_of_a_function_changes() {
     for (n, case) in READ_ELSEWHERE.iter().enumerate() {
         let p = Project::new(&format!("cache_oracle_read_elsewhere_{n}"));
         let config = format!(

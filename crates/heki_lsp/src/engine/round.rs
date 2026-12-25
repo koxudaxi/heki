@@ -306,8 +306,7 @@ impl Workspace {
     fn reading(&self, update: &IncrementalUpdate, change: &DeclKeys) -> FxHashSet<PathBuf> {
         // The functions whose facts changed include the other members of a call cycle through
         // the file: their own reports (`MUT103` against the snapshot, ...) read them.
-        let mut reading: FxHashSet<PathBuf> = (update.affected_callers.iter())
-            .chain(&update.changed)
+        let mut reading: FxHashSet<PathBuf> = (update.changed.iter())
             .filter_map(|k| self.index.file_of(k).map(Path::to_path_buf))
             .collect();
         for changed in [change, &update.functions] {

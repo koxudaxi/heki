@@ -5419,8 +5419,8 @@ pub(crate) fn mut202(
             continue;
         }
         // `MUT115` reads the copies of any value.
-        if !(below_copies
-            || returns.may_reach(cx.index, f, &sites, &mut called)
+        if !(returns.may_reach(cx.index, f, &sites, &mut called)
+            || below_copies
             || cx.calls_beyond_sites(unit, f))
         {
             continue;

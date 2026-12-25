@@ -641,19 +641,18 @@ fn gate_5_update_file_early_cutoff() {
         "# a comment shifting every offset\n\n\ndef helper():\n    return 1\n",
     );
     assert!(!res.summary_changed);
-    assert!(res.affected_callers.is_empty());
+    assert!(res.changed.is_empty());
 
-    // Summary change: only then are reverse-call-graph callers notified and re-propagated.
+    // Summary change: only then are the facts of the callers propagated again.
     let res = reanalyze(
         &mut index,
         "pkg/a.py",
         "import time\n\ndef helper():\n    time.sleep(1)\n    return 1\n",
     );
     assert!(res.summary_changed);
-    assert_eq!(
-        res.affected_callers,
-        vec![key("pkg.b", "caller"), key("pkg.b", "top")]
-    );
+    let and_callers = [("pkg.a", "helper"), ("pkg.b", "caller"), ("pkg.b", "top")];
+    let and_callers = and_callers.map(|(module, func)| key(module, func));
+    assert_eq!(res.changed, and_callers);
     assert_eq!(
         chain_callees(summary(&index, "pkg.b", "top"), Sleep),
         vec!["pkg.b.caller", "pkg.a.helper", "time.sleep"]
@@ -662,10 +661,7 @@ fn gate_5_update_file_early_cutoff() {
     // Removing the effect again also reaches the callers (summaries may shrink).
     let res = reanalyze(&mut index, "pkg/a.py", "def helper():\n    return 2\n");
     assert!(res.summary_changed);
-    assert_eq!(
-        res.affected_callers,
-        vec![key("pkg.b", "caller"), key("pkg.b", "top")]
-    );
+    assert_eq!(res.changed, and_callers);
     assert!(
         summary(&index, "pkg.b", "top")
             .transitive_exec_effects
@@ -931,7 +927,6 @@ fn an_edit_of_registration_facts_alone_reaches_no_caller() {
     let edited = "def helper():\n    key = \"second\"\n    return None\n";
     let res = reanalyze(&mut index, "pkg/a.py", edited);
     assert_eq!(res.changed, vec![key("pkg.a", "helper")]);
-    assert!(res.affected_callers.is_empty(), "{res:?}");
     assert!(!res.summary_changed);
     // Without the registration facts the same edit changes nothing.
     let mut index = project(&files);
@@ -1090,15 +1085,15 @@ fn gate_5_handbuilt_file_summaries() {
     file_a.content_hash = "h1_edited".into();
     let res = index.update_file(file_a.clone());
     assert!(!res.summary_changed);
-    assert!(res.affected_callers.is_empty());
+    assert!(res.changed.is_empty());
 
     // Now add a BlockingNet effect to helper -> caller is affected!
     let mut sum = EffectSummary::default();
     sum.direct_exec_effects.insert(BlockingNet);
-    file_a.local_functions.insert(f_helper, sum.into());
+    file_a.local_functions.insert(f_helper.clone(), sum.into());
     let res2 = index.update_file(file_a);
     assert!(res2.summary_changed);
-    assert_eq!(res2.affected_callers, vec![f_caller.clone()]);
+    assert_eq!(res2.changed, vec![f_helper, f_caller.clone()]);
     assert!(
         index
             .summary(&f_caller)
@@ -2067,7 +2062,7 @@ fn callers_left_without_a_defining_file_are_skipped() {
     index.update_file(file("b_alt.py", "b", &[]));
     assert_eq!(index.file_of(&caller), None);
 
-    // `helper` starts blocking (and async): the stale caller is reported as affected, but
+    // `helper` starts blocking (and async): the stale caller is reported as changed, but
     // propagation and the `sync_driven_only` pass skip it (it has no summary to update).
     let mut blocking = file_a;
     let mut s = EffectSummary {
@@ -2078,7 +2073,7 @@ fn callers_left_without_a_defining_file_are_skipped() {
     blocking.local_functions.insert(helper.clone(), s.into());
     let res = index.update_file(blocking);
     assert!(res.summary_changed);
-    assert_eq!(res.affected_callers, vec![caller.clone(), live]);
+    assert_eq!(res.changed, vec![helper.clone(), caller.clone(), live]);
     assert!(index.summary(&caller).is_none());
     assert!(
         index
@@ -2158,7 +2153,7 @@ fn py_implementation_takes_precedence_over_sibling_pyi_stub() {
     // Removing the `.py` file falls back to the remaining stub: its declarations, and its
     // functions, which no longer block (the caller's effect goes away).
     let update = index.remove_file(Path::new("pkg/util.py"));
-    assert_eq!(update.affected_callers, vec![key("pkg.api", "handler")]);
+    assert!(update.changed.contains(&key("pkg.api", "handler")));
     assert_eq!(index.module_decls("pkg.util"), Some(stub_decls));
     assert_eq!(
         index.file_of(&key("pkg.util", "helper")),

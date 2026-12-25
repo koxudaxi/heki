@@ -91,8 +91,6 @@ impl FinalFacts {
 pub struct IncrementalUpdate {
     /// True if any function's `EffectSummary` changed and callers need re-evaluation.
     pub summary_changed: bool,
-    /// Functions (transitive callers) that depend on changed summaries.
-    pub affected_callers: Vec<FuncKey>,
     /// The functions of the files (and of call cycles through them) whose facts changed or that
     /// disappeared, and the callers whose facts changed with them, sorted.
     pub changed: Vec<FuncKey>,
@@ -536,7 +534,6 @@ impl ProjectIndex {
         for func in changed.iter().filter(|func| !for_no_check.contains(*func)) {
             (out.functions).insert_function(KeyKind::FunctionFacts, func);
         }
-        out.affected_callers = affected;
         out.changed = changed;
         for edited in edited.iter().filter(|edited| edited.relocation.is_none()) {
             let new = self.files.get(&edited.path);
