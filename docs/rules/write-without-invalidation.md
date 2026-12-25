@@ -66,9 +66,8 @@ It does not report:
   nothing has derived facts from yet. Objects it gets from a call are left alone too, since
   heki cannot tell whether they are new.
 - a function whose every caller announces the change after calling it (invalidation in bulk by
-  a caller, at any distance). A test that announces the change, builds the object, or is in
-  `allowed-writers` is no such caller of a function outside the test modules, which is judged by
-  its other callers.
+  a caller, at any distance). With `<tests>` in `allowed-writers`, a test is no such caller: a
+  function outside the test modules is judged by its other callers.
 - paths that leave the function by raising: only normal returns count.
 
 The help starts with the contract's `message` and then names up to three announcing writers of

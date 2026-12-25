@@ -227,8 +227,8 @@ guarded-by = "pkg.state._LOCK"
   public function, and a function handed on as a value, have callers heki does not see: they
   hold the lock themselves. After the helper releases a lock it does not take itself, no lock
   its callers hold on the object counts.
-- A lock a test holds is held for the code of the test modules only: a private helper outside
-  them is judged by its other calls, or as a function without callers.
+- With `<tests>` in the allowed list, a lock a test holds is not held for the code it calls: a
+  private helper is judged by its other calls, or as a function without callers.
 - A generator's write runs where the generator is iterated, and holds the locks held there: a
   generator a helper call iterates (`consume(self._count())` inside `with self._lock:`) holds
   the locks held at that call, and a generator a plain function returns
@@ -1044,14 +1044,18 @@ def cancel(appointment: Appointment) -> None:
     appointment.status = "cancelled"
 ```
 
-The entry allows what the tests and the helpers of the test modules do themselves. It allows
-nothing to the rest of the project: a function outside the test modules is reported as it is in
-the project without its tests, whichever way they reach it. One that only tests call is judged
-as a function without callers, and one that a handler calls too for the handler. An entry naming
-some of the tests does the same, and the contract also reports what the other tests do and make
-that function do. Code written for the tests outside the
-test modules, such as a helper in `clinic/testing.py` that sets a status, is an entry of its own:
+The entry allows what the tests and the helpers of the test modules do themselves, and nothing to
+the rest of the project: the contract looks at the calls made outside the test modules only. A
+function there that only tests call is judged as a function without callers, and one that a
+handler calls too by the handler. A function that is handed on as a value, by a test too
+(`inspect.getsource(_store)`), is judged itself. Code written for the tests outside the test
+modules, such as a helper in `clinic/testing.py` that sets a status, is an entry of its own:
 `allowed-writers = ["clinic.domain.schedule.Schedule", "clinic.testing", "<tests>"]`.
+
+Only `<tests>` does this. An entry that names tests in another way (`"tests.*"`,
+`"tests.test_schedule.test_cancel"`) makes them owners like any other, and a function outside the
+test modules that only they call counts as one of theirs, so its access is not reported. Allow
+the tests with `<tests>`.
 
 A module pattern such as `"tests.*"` names a top-level `tests` package only, not
 `clinic/tests/`, a `test_*.py` beside the code, or a `conftest.py` at the root. `<tests>` is an
@@ -1150,9 +1154,9 @@ These need no announcement:
   (not the objects reached through its attributes) and objects the function constructs or
   copies.
 - writes to objects the function gets from a call.
-- a function whose every caller announces the change after calling it. A test announces nothing
-  for a function outside the test modules: one that only tests call must announce the change
-  itself.
+- a function whose every caller announces the change after calling it. With `<tests>` in
+  `allowed-writers`, a test is no such caller: a function that only tests call must announce the
+  change itself.
 
 These are not seen:
 
@@ -1207,8 +1211,8 @@ takes the function from the project calls that lead to the access. `invalidation
   project code calls, or only its own recursion, is judged itself.
 - A function is allowed when every path of project calls into it starts in an allowed function or
   in a class's own initialization. It needs no entry of its own.
-- The call of a test the contract allows counts for code of the test modules only: a function
-  outside them, a private helper too, is judged by its other callers, or itself without any
+- With `<tests>` in the list, the calls of the tests are not looked at: a function outside the
+  test modules, a private helper too, is judged by its other callers, or itself without any
   ([Tests and walls](#tests-and-walls)).
 - Any other function outside the allowed code is reported, at the access in its body or at its
   call of the private helper.

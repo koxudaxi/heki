@@ -17,7 +17,7 @@ use heki_ast::text;
 use heki_ast::text::{Piece, Text};
 use heki_diagnostics::{ContractEntry, Diagnostic};
 use heki_effect::{
-    Asker, ContractClass, CoveredAfter, FuncKey, Reach, Unannounced, UnmetWrite, body_runs_at,
+    ContractClass, CoveredAfter, FuncKey, Reach, Unannounced, UnmetWrite, body_runs_at,
     builds_written_object, is_initializer, known_by, reach_across,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -37,6 +37,7 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
     let exempt: Vec<Exemption<'_>> = (names.invalidations.iter().enumerate())
         .map(|(c, names)| Exemption {
             names,
+            made: Made::of(&cx.config.invalidation[c].allowed_writers),
             writers: AllowanceUses::marks(cx.allowance_uses, "invalidation", c, "allowed-writers"),
         })
         .collect();
@@ -82,15 +83,11 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
             if is_private(&key.qualname) {
                 continue;
             }
-            // A test announces a change for no function that runs without it.
-            let in_program = cx.decls.asker_of(key) == Asker::Production;
             for u in &s.unmet_invalidation {
                 // The index was built with these contracts, so the contract exists.
                 let rule = &cx.config.invalidation[usize::from(u.contract)];
                 let exempt = &exempt[usize::from(u.contract)];
-                let announced =
-                    |made| announced_by_callers(cx, (&sites, made, &covers), exempt, key, u);
-                if (!in_program || announced(Made::ByProgram)) && announced(Made::Anywhere) {
+                if announced_by_callers(cx, (&sites, &covers), exempt, key, u) {
                     continue;
                 }
                 // The configured target that names the write, as the summary matched it.
@@ -221,6 +218,8 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
 /// the key (`unused-allowances`).
 struct Exemption<'n> {
     names: &'n InvalidationNames,
+    /// The calls that announce a change for the function they call.
+    made: Made,
     writers: EntryMarks,
 }
 
@@ -274,7 +273,7 @@ fn reported_names(contract: &str, target: &str, class: &str, attr: &str) -> (Str
 /// writer of each exempt caller a path ends in unannounced.
 fn announced_by_callers<'i>(
     cx: &CheckContext<'i>,
-    (sites, made, covers): (&SitesByCaller<'i>, Made, &CoveredAfter<'i>),
+    (sites, covers): (&SitesByCaller<'i>, &CoveredAfter<'i>),
     exempt: &Exemption<'_>,
     func: &FuncKey,
     u: &UnmetWrite,
@@ -287,7 +286,7 @@ fn announced_by_callers<'i>(
     visited.insert(start);
     let mut announced = false;
     while let Some((callee, reach, obj_params)) = queue.pop_front() {
-        let callers = made.callers(cx, &callee);
+        let callers = exempt.made.callers(cx, &callee);
         if callers.is_empty() {
             return false;
         }

@@ -12453,8 +12453,9 @@ fn the_read_owners_walk_up_a_chain_of_private_gates_once() {
     );
 }
 
-/// Private readers of an attribute each, with a contract of its own that allows the tests, called
-/// by `readers` private gates in a chain, or by that many public ones with none between them.
+/// Private readers of an attribute each, with a contract of its own, called by `readers` private
+/// gates in a chain, or by that many public ones with none between them. Every other contract
+/// allows the tests, and is judged on the calls outside them.
 #[cfg(unix)]
 fn contracts_over_gates(readers: usize, chained: bool) -> Project {
     let gate = if chained { "_gate" } else { "gate" };
@@ -12478,8 +12479,9 @@ fn contracts_over_gates(readers: usize, chained: bool) -> Project {
         if chained && n + 1 < readers {
             lines.push(format!("    _gate_{}(b)", n + 1));
         }
+        let tests = if n % 2 == 0 { ", \"<tests>\"" } else { "" };
         contracts += &format!(
-            "[[read-owners]]\nname = \"value-{n}\"\ntargets = [\"app.Box.value_{n}\"]\nallowed-readers = [\"app.{gate}_*\", \"<tests>\"]\n\n"
+            "[[read-owners]]\nname = \"value-{n}\"\ntargets = [\"app.Box.value_{n}\"]\nallowed-readers = [\"app.{gate}_*\"{tests}]\n\n"
         );
     }
     let p = Project::new(&format!("bounds_contracts_over_{gate}s"));
@@ -12490,6 +12492,34 @@ fn contracts_over_gates(readers: usize, chained: bool) -> Project {
         )
         .write("heki.toml", &contracts);
     p
+}
+
+/// Public functions reading one global object, each calling the next: judged lexically each
+/// answers for its own read, whoever calls it, with a test in the project as without.
+#[test]
+fn lexical_reads_along_a_chain_beside_a_test_stay_linear() {
+    let shape = |n: usize| {
+        let mut code =
+            "class Box:\n    def __init__(self):\n        self.value = 0\n\n\nBOX = Box()\n"
+                .to_owned();
+        for i in 0..n {
+            let next = if i + 1 < n {
+                format!("    read_{}()\n", i + 1)
+            } else {
+                String::new()
+            };
+            code += &format!("\n\ndef read_{i}():\n    print(BOX.value)\n{next}");
+        }
+        let p = Project::new(&format!("bounds_lexical_chain_{n}"));
+        p.write("app.py", &code)
+            .write("tests/test_app.py", "import app\n\n\ndef test_read():\n    app.read_0()\n")
+            .write(
+                "heki.toml",
+                "[[read-owners]]\nname = \"value\"\ntargets = [\"app.Box.value\"]\nallowed-readers = [\"<tests>\"]\nattribution = \"lexical\"\n",
+            );
+        p
+    };
+    let _ = check_linear(300, shape);
 }
 
 /// Whether a private function hands its accesses up is kept once for all contracts: a table per

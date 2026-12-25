@@ -9,6 +9,7 @@ use crate::CheckContext;
 use crate::contract_view::sites::SiteNotes;
 use crate::selection::RuleSelection;
 use crate::unchecked::{checks_nothing, passes_over};
+use crate::unmatched::reached::reaches;
 use heki_effect::FuncKey;
 use heki_env::{
     AttributeEntry, EntryPlace, FunctionEntry, HekiConfig, ImportExclusion, UnmatchedEntries,
@@ -656,6 +657,34 @@ impl AllowanceUses {
             allowed: marks(keys.keys[0]),
             protocols: marks(keys.keys[1]),
             accesses: marks(ACCESSES),
+        }
+    }
+
+    /// Mark `<tests>`, and what else names test modules only, in each list that has `<tests>`:
+    /// such a contract looks at no call of a test (`mut_rules::call_views`), so whether an
+    /// entry allowed one is not judged.
+    pub(crate) fn mark_the_tests(cx: &CheckContext<'_>) {
+        let Some(uses) = cx.allowance_uses else {
+            return;
+        };
+        let (tests, others): (BTreeSet<&str>, BTreeSet<&str>) = (cx.index.files.values())
+            .map(|file| file.module_name.as_str())
+            .partition(|module| cx.decls.module(module).is_some_and(|m| m.test_module));
+        for c in contracts(cx.config) {
+            let Some(&Allowing::Code(entries, _)) = c.lists.first() else {
+                continue;
+            };
+            let named = entries.iter().any(FunctionEntry::names_the_tests);
+            if !named || c.kind.rule == "EFF201" {
+                continue;
+            }
+            let marks = uses.key(c.kind.kind, c.index, c.kind.keys[0]);
+            for (position, entry) in entries.iter().enumerate() {
+                let only_tests = |text| reaches(text, &tests) && !reaches(text, &others);
+                if entry.names_the_tests() || entry.pattern().is_some_and(only_tests) {
+                    marks.set(position);
+                }
+            }
         }
     }
 

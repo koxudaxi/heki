@@ -759,6 +759,11 @@ impl FunctionEntry {
             Self::Table(_) => None,
         }
     }
+
+    /// Whether the entry is [`TESTS`].
+    pub fn names_the_tests(&self) -> bool {
+        matches!(self, Self::Table(table) if table.tests)
+    }
 }
 
 impl From<&str> for FunctionEntry {

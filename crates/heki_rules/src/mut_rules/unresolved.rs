@@ -11,13 +11,13 @@
 //! rules.
 
 use super::call_owners::{CallOwnerRule, CallTargetPattern, calls_of};
-use super::call_views::{CallViews, Calls, Made};
+use super::call_views::{CallViews, Made};
 use super::{
     Accessed, Allowance, AllowedExamples, ClassMembers, ContractTarget, Entering, FamilyMembers,
     MemberNames, Membership, MergedReports, Named, OwnerRule, ReadOwnerRule, placed_functions,
     project_classes, runs_inside_allowed, write_hits,
 };
-use crate::CheckContext;
+use crate::{CheckContext, SitesByCaller};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::{Access, ClassObjectOf, FuncKey, NameEnds, Unresolved};
@@ -460,7 +460,7 @@ pub(super) fn mut207(
         return;
     }
     let views = CallViews::default();
-    let sites = views.calls(cx, Made::Anywhere).sites;
+    let (sites, _) = views.calls(cx, Made::Anywhere);
     let references = cx.reference_sites_by_caller();
     // `MUT204` judges `type(h)._m()` by the declaration of the protocol typing `h`, as `h._m()`.
     let by_declaration = |rule: &CallOwnerRule<'_>, key: &FuncKey, span: Span| {
@@ -898,29 +898,26 @@ impl Unseen<'_> {
         family: &FxHashSet<String>,
         callers: Callers<'_>,
     ) -> bool {
+        let (sites, _) = views.calls(cx, allowance.made);
         let (judged, obj) = allowance.judged_access(cx.decls, self.func, self.obj);
         if allowance.allows(&judged)
             || !allowance.in_scope(&judged)
             || allowance.owns(cx, &judged, family, (obj, obj))
+            || runs_inside_allowed(cx, sites, allowance, family, &judged, obj)
         {
             return false;
         }
-        let ends = match callers {
-            Callers::Ignored => None,
-            Callers::TieEveryClass => Some((None, true)),
-            Callers::LeaveTargetClasses(accepts) => Some((Some(accepts), true)),
-            Callers::BindTargetClasses(accepts) => Some((Some(accepts), false)),
+        let (leave, unknown) = match callers {
+            Callers::Ignored => return true,
+            Callers::TieEveryClass => (None, true),
+            Callers::LeaveTargetClasses(accepts) => (Some(accepts), true),
+            Callers::BindTargetClasses(accepts) => (Some(accepts), false),
         };
-        views.judging(cx, allowance, &judged).any(|calls| {
-            !runs_inside_allowed(cx, calls, allowance, family, &judged, obj)
-                && ends.is_none_or(|(leave, unknown)| {
-                    if self.obj == 0 {
-                        return unknown;
-                    }
-                    let ends = Ends { leave, unknown };
-                    unknown_above(cx, calls, allowance, self.func, self.obj, ends)
-                })
-        })
+        if self.obj == 0 {
+            return unknown;
+        }
+        let ends = Ends { leave, unknown };
+        unknown_above(cx, sites, allowance, self.func, self.obj, ends)
     }
 }
 
@@ -945,7 +942,7 @@ struct Ends<'f> {
 /// object of unknown class.
 fn unknown_above(
     cx: &CheckContext<'_>,
-    calls: Calls<'_, '_>,
+    sites: &SitesByCaller<'_>,
     allowance: &Allowance,
     func: &FuncKey,
     obj: u64,
@@ -961,12 +958,12 @@ fn unknown_above(
     // too many classes or any class may be one), once per class however many callers pass one.
     let mut outside: FxHashMap<&str, Option<bool>> = FxHashMap::default();
     while let Some((callee, obj)) = queue.pop_front() {
-        let callers = calls.made.callers(cx, &callee);
+        let callers = allowance.made.callers(cx, &callee);
         if callers.is_empty() && ends.unknown {
             return true;
         }
         for caller in callers {
-            for (_, site) in calls.sites.get(caller).into_iter().flatten() {
+            for (_, site) in sites.get(caller).into_iter().flatten() {
                 // A call in a class statement the module body runs is the class's.
                 let caller = cx.index.owner_at(caller, site.span);
                 for bc in site

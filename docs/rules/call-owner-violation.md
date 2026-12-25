@@ -159,7 +159,7 @@ coroutine's where it is awaited. Not reported either:
 - a function that only runs inside allowed callers: it has project callers, and every path of
   callers above it starts in an allowed caller or a class's own
   initialization (as for `MUT201`). The report of one called from elsewhere names those callers.
-  What a test allows counts for test code only, as for `MUT201`.
+  `<tests>` in the list takes the calls of the tests out of these paths, as for `MUT201`.
 - a class's own initialization: an initializer (`__init__`, `__post_init__`, ...) of a class of
   the target's family calling a guarded method on its own `self`, or handing it on with
   `references = "calls"`, directly or through a private helper (for a target naming no class,

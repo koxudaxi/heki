@@ -16,7 +16,6 @@ use heki_env::HekiConfig;
 use heki_ir::walk::Budget;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
-use std::sync::Arc;
 
 /// Whether the check runs a `write-owners` contract naming a lock (`MUT201` with `guarded-by`):
 /// the locks held at writes and calls are then computed ([`heki_effect::OptInFacts::guarded`]).
@@ -134,19 +133,15 @@ pub(crate) struct HeldLocks<'k> {
     returns: FxHashMap<&'k FuncKey, Vec<usize>>,
     /// The project functions handed on as values: callers heki does not see may run them
     /// holding nothing ([`CheckContext::escaping_functions`]).
-    escaping: Arc<FxHashSet<FuncKey>>,
+    escaping: FxHashSet<FuncKey>,
     conditions: Conditions,
     /// The functions every call of which holds each lock asked about ([`every_call_holds`]).
     held: RefCell<FxHashMap<LockKey, FxHashSet<FuncKey>>>,
 }
 
 impl<'k> HeldLocks<'k> {
-    /// Those of the calls `made`; `escaping` are the functions handed on as values.
-    pub(crate) fn new(
-        cx: &CheckContext<'k>,
-        made: Made,
-        escaping: Arc<FxHashSet<FuncKey>>,
-    ) -> Self {
+    /// Those of the calls `made`.
+    pub(crate) fn new(cx: &CheckContext<'k>, made: Made) -> Self {
         let conditions = Conditions::of(cx.index);
         let (mut calls, mut at) = (Vec::new(), FxHashMap::default());
         let mut returns: FxHashMap<&'k FuncKey, Vec<usize>> = FxHashMap::default();
@@ -176,7 +171,7 @@ impl<'k> HeldLocks<'k> {
             calls,
             at,
             returns,
-            escaping,
+            escaping: cx.escaping_functions(),
             conditions,
             held: RefCell::default(),
         }

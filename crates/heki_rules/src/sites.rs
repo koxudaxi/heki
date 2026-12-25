@@ -7,7 +7,7 @@ use heki_effect::resolver::is_overload;
 use heki_effect::{CallSite, FileSummary, FuncKey, ProjectIndex, func_qualname};
 use heki_env::HekiConfig;
 use heki_ir::IrFunction;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 use std::path::Path;
 
@@ -189,27 +189,6 @@ impl<'a> CheckContext<'a> {
             Some(shared) => Cow::Borrowed(shared),
             None => Cow::Owned(SharedSites::new(self.index)),
         }
-    }
-
-    /// The project functions some code hands on as values (a reference site of one that is no
-    /// read only: an argument, a stored attribute, item, or global, a display a module binds to
-    /// a name, a `return`; `FileSummary::reference_sites`): they have callers heki does not see.
-    /// `counts` tells whether a function handing on another one counts.
-    pub(crate) fn escaping_functions(
-        &self,
-        counts: impl Fn(&FuncKey, &FuncKey) -> bool,
-    ) -> FxHashSet<FuncKey> {
-        let handed_on = |site: &'a CallSite| {
-            let callees = site.project_callees().iter().map(|bc| &bc.callee);
-            callees.map(move |callee| (&site.caller, callee))
-        };
-        (self.index.files.values())
-            .flat_map(|file| &file.reference_sites)
-            .filter(|site| !site.is_read)
-            .flat_map(handed_on)
-            .filter(|(by, function)| counts(by, function))
-            .map(|(_, function)| function.clone())
-            .collect()
     }
 
     /// The reference sites of every summarized function ([`reference_sites_by_caller`]).

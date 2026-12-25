@@ -227,12 +227,10 @@ elsewhere names its callers whose paths start outside the allowed writers ("call
 lists the calls of such a path as related information, so `--touched` on the caller's file shows
 it.
 
-For both rules, a contract that allows a test (`<tests>`, or an entry naming it) or names a lock
-(`guarded-by`) reports a function outside the test modules as the project without its tests does
-([Tests and walls](../contracts/ownership.md#tests-and-walls)): the function is judged by its other
-callers, and one that only tests call as a function without callers. A test the contract does not
-allow that makes the function write is reported too. In a contract that allows no test and names
-no lock, a test is a caller like any other.
+A contract with `<tests>` in its allowed list applies both rules to the calls made outside the
+test modules ([Tests and walls](../contracts/ownership.md#tests-and-walls)): a function there is
+judged by its other callers, and one that only tests call as a function without callers. In every
+other contract a test is a caller like any other.
 
 With `attribution = "lexical"`, neither of the two rules above applies: a write is judged in the
 function whose code holds it, whoever calls that function. The write statement is its function's

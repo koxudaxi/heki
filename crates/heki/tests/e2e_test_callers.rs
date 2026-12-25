@@ -1,5 +1,5 @@
 //! What the calls of tests say about the code outside the test modules, in each kind of
-//! contract whose list names the tests, end to end through the real binary.
+//! contract whose list has `<tests>`, end to end through the real binary.
 
 mod common;
 
@@ -106,18 +106,20 @@ fn a_test_does_not_hide_the_production_caller_outside_the_owners() {
     let expected = "shop/orders.py:14:5: MUT201 [error, heuristic] `set_status` writes \
         `shop.orders.Order.status` (by attribute) outside the write owners of `status`: called from \
         `shop.orders.Desk.close` (line 25), which is not an owner";
-    for (i, tests) in ["<tests>", "tests.*", "tests.test_desk.test_close"]
-        .into_iter()
-        .enumerate()
-    {
+    let p = shop("test_callers_desk", WRITES, &code, TEST_CLOSE);
+    assert_eq!(found(&p), [expected]);
+}
+
+/// A contract without `<tests>` is judged on every call: a test an entry names is an owner that
+/// calls the function, whatever the entry.
+#[test]
+fn an_entry_naming_some_tests_lets_them_speak_for_the_code_they_call() {
+    let code = format!("{DESK}{CLOSE}");
+    for (i, tests) in ["tests.*", "tests.test_desk.test_close"].iter().enumerate() {
         let contract = WRITES.replace("<tests>", tests);
-        let p = shop(
-            &format!("test_callers_desk_{i}"),
-            &contract,
-            &code,
-            TEST_CLOSE,
-        );
-        assert_eq!(found(&p), [expected], "{tests}");
+        let name = format!("test_callers_some_{i}");
+        let p = shop(&name, &contract, &code, TEST_CLOSE);
+        assert_eq!(found(&p), [""; 0], "{tests}");
     }
 }
 
@@ -482,41 +484,6 @@ def test_archive(order: Order) -> None:
     assert_eq!(places(&p), ["tests/test_desk.py:9 MUT201"]);
 }
 
-/// `<tests>` allowed an access when a report names the test without the entry, and none when the
-/// function the test calls is reported either way.
-#[test]
-fn an_allowance_that_changes_no_report_is_unused() {
-    let contract = format!("{WRITES}unused-allowances = \"error\"\n");
-    let reopen = "\
-def reopen(order: Order) -> None:
-    order.status = \"open\"
-
-
-class Lifecycle:
-    def cancel(self, order: Order) -> None:
-        order.status = \"cancelled\"
-";
-    let unused = |name: &str, code: &str, call: &str| {
-        let called = call.split('(').next().unwrap();
-        let tests = format!(
-            "from shop.orders import Order, {called}\n\n\ndef test_it(order: Order) -> None:\n    {call}\n"
-        );
-        let (_, _, err) = shop(name, &contract, code, &tests).heki(&["check"]);
-        let reported = |l: &str| {
-            l.contains("`<tests>`") && l.ends_with("allowed no access in the analyzed files")
-        };
-        err.lines().any(reported)
-    };
-    assert!(!unused(
-        "test_callers_used",
-        DESK,
-        "set_status(order, \"old\")"
-    ));
-    assert!(unused("test_callers_unused", reopen, "reopen(order)"));
-    let private = reopen.replace("reopen", "_reopen");
-    assert!(!unused("test_callers_private", &private, "_reopen(order)"));
-}
-
 /// Contracts on the writes and reads of `Order.status` and the calls of `Order.settle`, whose
 /// lists hold `allowed`.
 fn owned_by(allowed: &str) -> String {
@@ -547,8 +514,7 @@ class Desk:
         handle(order)
 ";
 
-/// A helper of the tests that the list does not name stands between the test it names and the
-/// production caller outside the owners.
+/// A helper of the tests stands between a test and the production caller outside the owners.
 #[test]
 fn a_test_behind_a_helper_does_not_hide_the_production_caller() {
     let tests = "\
@@ -562,7 +528,7 @@ def run(order: Order) -> None:
 def test_run() -> None:
     run(Order())
 ";
-    let contract = owned_by("\"shop.orders.Lifecycle.*\", \"tests.test_desk.test_run\"");
+    let contract = owned_by("\"shop.orders.Lifecycle.*\", \"<tests>\"");
     judged_without_the_tests(
         "test_callers_behind_helper",
         (&contract, HANDLE, tests),
@@ -646,8 +612,7 @@ def test_store(store: Store, order: Order) -> None:
     judged_without_the_tests("test_callers_protocol", (&contract, code, tests), &[]);
 }
 
-/// A call in the body of a class of a test module is made by the class. A list naming the class
-/// allows it, one naming the module body only does not.
+/// A call in the body of a class of a test module is a call of the tests.
 #[test]
 fn a_class_body_of_a_test_module_allows_nothing_in_production_code() {
     let code = "\
@@ -663,23 +628,18 @@ from shop.orders import Order, change
 class TestOne:
     change(Order())
 ";
-    let naming = |allowed: &str| {
-        let contract = owned_by(&format!("\"shop.orders.Lifecycle.*\", \"{allowed}\""));
-        contract.replace("]\n\n", "]\nunresolved = \"report\"\n\n") + "unresolved = \"report\"\n"
-    };
-    let program = [
-        "shop/orders.py:14 MUT205",
-        "shop/orders.py:15 MUT206",
-        "shop/orders.py:16 MUT207",
-    ];
-    for (i, allowed) in ["tests.test_desk.TestOne", "<tests>"].iter().enumerate() {
-        let name = format!("test_callers_class_body_{i}");
-        judged_without_the_tests(&name, (&naming(allowed), code, tests), &program);
-    }
-    let contract = naming("tests.test_desk.<module>");
-    let p = shop("test_callers_class_beside_module", &contract, code, tests);
-    let class = ["tests/test_desk.py:5 MUT201"];
-    assert_eq!(places(&p), [&program[..], &class].concat(), "{contract}");
+    let contract = owned_by("\"shop.orders.Lifecycle.*\", \"<tests>\"");
+    let strict =
+        contract.replace("]\n\n", "]\nunresolved = \"report\"\n\n") + "unresolved = \"report\"\n";
+    judged_without_the_tests(
+        "test_callers_class_body",
+        (&strict, code, tests),
+        &[
+            "shop/orders.py:14 MUT205",
+            "shop/orders.py:15 MUT206",
+            "shop/orders.py:16 MUT207",
+        ],
+    );
 }
 
 /// A test above a helper of the tests announces nothing for a production writer that calls itself.
@@ -703,16 +663,14 @@ def test_purge(order: Order) -> None:
     purged(order)
     order.refresh()
 ";
-    let contract = ANNOUNCED.replace("allowed-writers = [\"<tests>\"]\n", "");
     judged_without_the_tests(
         "test_callers_recursive_writer",
-        (&contract, code, tests),
+        (ANNOUNCED, code, tests),
         &["shop/orders.py:14 MUT208"],
     );
 }
 
-/// A test that holds the lock proves nothing about the production code it calls, whether the
-/// list names the test or there is none.
+/// A test that holds the lock proves nothing about the production code it calls.
 #[test]
 fn a_test_holding_the_lock_holds_it_for_no_production_code() {
     let code = "\
@@ -751,42 +709,24 @@ def test_forget(cache: Cache) -> None:
     with cache._lock:
         cache._forget(\"a\")
 ";
-    let contract = "\
-[[write-owners]]
-targets = [\"shop.orders.Order.status\"]
-guarded-by = \"shop.orders.LOCK\"
-
-[[read-owners]]
-targets = [\"shop.orders.Order.status\"]
-guarded-by = \"shop.orders.LOCK\"
-
-[[write-owners]]
-targets = [\"shop.orders.Cache.entries\"]
-guarded-by = \"shop.orders.Cache._lock\"
-";
-    let listed = contract
-        .replacen(
-            "LOCK\"\n\n[[read",
-            "LOCK\"\nallowed-writers = [\"<tests>\"]\n\n[[read",
-            1,
+    let guarded = |section: &str, who: &str, target: &str, lock: &str| {
+        format!(
+            "[[{section}]]\ntargets = [\"shop.orders.{target}\"]\nguarded-by = \"shop.orders.{lock}\"\n\
+             allowed-{who} = [\"<tests>\"]\n\n"
         )
-        .replacen(
-            "LOCK\"\n\n[[write",
-            "LOCK\"\nallowed-readers = [\"<tests>\"]\n\n[[write",
-            1,
-        );
-    assert_eq!(listed.matches("<tests>").count(), 2);
-    for (name, contract) in [("lock", contract), ("lock_listed", listed.as_str())] {
-        judged_without_the_tests(
-            &format!("test_callers_{name}"),
-            (contract, code, tests),
-            &[
-                "shop/orders.py:19 MUT201",
-                "shop/orders.py:23 MUT203",
-                "shop/orders.py:32 MUT201",
-            ],
-        );
-    }
+    };
+    let contract = guarded("write-owners", "writers", "Order.status", "LOCK")
+        + &guarded("read-owners", "readers", "Order.status", "LOCK")
+        + &guarded("write-owners", "writers", "Cache.entries", "Cache._lock");
+    judged_without_the_tests(
+        "test_callers_lock",
+        (&contract, code, tests),
+        &[
+            "shop/orders.py:19 MUT201",
+            "shop/orders.py:23 MUT203",
+            "shop/orders.py:32 MUT201",
+        ],
+    );
 }
 
 /// The helper of the tests that iterates a private generator runs its code, and the generator
@@ -812,7 +752,7 @@ def drain(items) -> None:
 def test_stages(order: Order) -> None:
     drain(_stages(order))
 ";
-    let contract = owned_by("\"shop.orders.Lifecycle.*\", \"tests.test_desk.drain\"");
+    let contract = owned_by("\"shop.orders.Lifecycle.*\", \"<tests>\"");
     judged_without_the_tests(
         "test_callers_drained",
         (&contract, code, tests),
@@ -824,50 +764,225 @@ def test_stages(order: Order) -> None:
     );
 }
 
-/// A function handed on as a value has callers heki does not see. What a test hands on, it has
-/// in the tests only: its owner stays its one caller, and the lock stays held at each call.
+/// A function handed on as a value has callers heki does not see, whoever hands it on, and
+/// answers for its accesses itself: a caller outside the owners finds none of them gone.
 #[test]
-fn a_function_a_test_hands_on_has_no_unseen_caller_in_the_program() {
-    let code = "\
-import threading
-
-LOCK = threading.Lock()
-
-
-class Ledger:
-    rows = 0
-
-
-class Lifecycle:
-    def run(self, order: Order, ledger: Ledger) -> None:
-        _apply(order)
-        with LOCK:
-            _count(ledger)
-
-
-def _apply(order: Order) -> None:
-    order.status = \"applied\"
-    print(order.status)
-    order.settle()
-
-
-def _count(ledger: Ledger) -> None:
-    ledger.rows = 1
-";
+fn a_function_a_test_hands_on_answers_for_its_accesses() {
+    let code = HANDLE.split("\n\nclass Desk").next().unwrap();
+    let code = code.replace("handle(", "_handle(") + "\n";
     let tests = "\
 import inspect
 
-from shop.orders import _apply, _count
+from shop.orders import Order, _handle
 
 
-def test_sources() -> None:
-    assert inspect.getsource(_apply)
-    assert inspect.getsource(_count)
+def test_source() -> None:
+    assert inspect.getsource(_handle)
+
+
+def test_handle(order: Order) -> None:
+    _handle(order)
 ";
-    let contract = owned_by("\"shop.orders.Lifecycle.*\", \"<tests>\"")
-        .replace("]\n\n", "]\nunresolved = \"report\"\n\n")
-        + "unresolved = \"report\"\n\n[[write-owners]]\ntargets = [\"shop.orders.Ledger.rows\"]\nguarded-by = \"shop.orders.LOCK\"\n";
-    judged_without_the_tests("test_callers_handed_on", (&contract, code, tests), &[]);
+    let strict = |allowed: &str| {
+        let contract = owned_by(&format!("\"shop.orders.Lifecycle.*\", \"{allowed}\""));
+        contract.replace("]\n\n", "]\nunresolved = \"report\"\n\n") + "unresolved = \"report\"\n"
+    };
+    let answers = [
+        "shop/orders.py:14 MUT201",
+        "shop/orders.py:15 MUT203",
+        "shop/orders.py:16 MUT204",
+    ];
+    for (i, allowed) in ["<tests>", "tests.test_desk.test_source"]
+        .iter()
+        .enumerate()
+    {
+        let name = format!("test_callers_handed_on_{i}");
+        let p = shop(&name, &strict(allowed), &code, tests);
+        assert_eq!(places(&p), answers, "{allowed}");
+    }
+}
+
+/// Two private wrappers of one writer, one handed on by the program and one by a test: each
+/// answers for the write, and no path to it is lost in the function that calls both.
+#[test]
+fn a_wrapper_a_test_hands_on_hides_no_path_to_a_write() {
+    let code = "\
+def _set(order: Order) -> None:
+    order.status = \"set\"
+
+
+def _first(order: Order) -> None:
+    _set(order)
+
+
+def _second(order: Order) -> None:
+    _set(order)
+
+
+def both(order: Order) -> None:
+    _first(order)
+    _second(order)
+
+
+def give():
+    return _first
+";
+    let hands_on = |function: &str| {
+        format!("from shop.orders import {function}\n\n\ndef given():\n    return {function}\n")
+    };
+    let contract = "\
+[[write-owners]]
+targets = [\"shop.orders.Order.status\"]
+allowed-writers = [\"<tests>\"]
+unresolved = \"report\"
+";
+    for (name, function, expected) in [
+        (
+            "both",
+            "_second",
+            ["shop/orders.py:18 MUT201", "shop/orders.py:22 MUT201"],
+        ),
+        (
+            "first",
+            "_first",
+            ["shop/orders.py:18 MUT201", "shop/orders.py:27 MUT201"],
+        ),
+    ] {
+        let name = format!("test_callers_wrapper_{name}");
+        let p = shop(&name, contract, code, &hands_on(function));
+        assert_eq!(places(&p), expected, "{function}");
+    }
+}
+
+/// Of the tests that call a function, the report names those the list leaves out, so a check of
+/// their file shows it.
+#[test]
+fn a_test_outside_the_list_is_on_the_path_beside_one_in_it() {
+    let code = "\
+def handle(order: Order) -> None:
+    order.status = \"handled\"
+    print(order.status)
+    order.settle()
+";
+    let tests = "\
+from shop.orders import Order, handle
+
+
+def test_one(order: Order) -> None:
+    handle(order)
+";
+    let contract = owned_by("\"tests.test_desk.test_one\"");
+    let p = shop("test_callers_touched", &contract, code, tests);
+    p.write("tests/test_other.py", tests);
+    let check = [
+        "--select",
+        "MUT201,MUT203,MUT204",
+        "--touched",
+        "tests/test_other.py",
+    ];
+    let (exit, out, err) = p.heki(&[&["check", "--output-format", "concise"][..], &check].concat());
+    assert_eq!(exit, 1, "{out}{err}");
+    let named = "called from `tests.test_other.test_one` (line 5), which is not an owner";
+    assert_eq!(out.matches(named).count(), 3, "{out}");
+}
+
+/// The entries of a run that allowed no access, by contract kind and text.
+fn unused(p: &Project) -> Vec<String> {
+    let (_, _, err) = p.heki(&["check"]);
+    let entry = |l: &str| {
+        let (_, rest) = l.split_once("entry `")?;
+        let (text, rest) = rest.split_once("` of ")?;
+        let kind = rest.split(' ').next()?;
+        l.ends_with("allowed no access in the analyzed files")
+            .then(|| format!("{kind} {text}"))
+    };
+    err.lines().filter_map(entry).collect()
+}
+
+/// `<tests>` takes the calls of the tests out of what the contract looks at, so nothing tells
+/// whether it allowed one: neither it nor another entry naming tests only is called unused. The
+/// other entries of the list are judged, and the entries of a list without it.
+#[test]
+fn the_entries_naming_the_tests_beside_tests_are_not_called_unused() {
+    let code = HANDLE.split("\n\nclass Desk").next().unwrap().to_owned() + "\n";
+    let tests = "\
+from shop.orders import Order, handle
+
+
+def test_handle(order: Order) -> None:
+    handle(order)
+";
+    let error = |contracts: String| {
+        contracts.replace("]\n\n", "]\nunused-allowances = \"error\"\n\n")
+            + "unused-allowances = \"error\"\n"
+    };
+    let contracts = |allowed: &str| {
+        let written = ANNOUNCED.replace("\"<tests>\"", allowed);
+        error(owned_by(allowed) + "\n" + &written)
+    };
+    let owners = "\"shop.orders.Lifecycle.*\", \"shop.orders.Order.settle\"";
+    let listed = contracts(&format!(
+        "{owners}, \"<tests>\", \"tests.*\", \"tests.test_desk.test_handle\""
+    ));
+    let p = shop("test_callers_not_unused", &listed, &code, tests);
+    let kinds = ["write-owners", "read-owners", "call-owners", "invalidation"];
+    let of_owners = |entry: &str| kinds.map(|kind| format!("{kind} {entry}")).to_vec();
+    assert_eq!(unused(&p), of_owners("shop.orders.Order.settle"));
+    let p = shop(
+        "test_callers_unused",
+        &contracts("\"tests.test_desk.missing\""),
+        &code,
+        tests,
+    );
+    assert_eq!(unused(&p), of_owners("tests.test_desk.missing"));
+}
+
+/// Without a caller outside the owners an owner allowed the access, and with one it allowed
+/// nothing, however many tests the list names.
+#[test]
+fn an_owner_beside_a_caller_outside_the_owners_is_unused() {
+    let tests = "def test_nothing() -> None:\n    pass\n";
+    for allowed in ["<tests>", "tests.test_desk.test_nothing"] {
+        let list = format!("\"shop.orders.Lifecycle.*\", \"{allowed}\"");
+        let contract = owned_by(&list).replace("]\n\n", "]\nunused-allowances = \"error\"\n\n")
+            + "unused-allowances = \"error\"\n";
+        let p = shop(
+            &format!("test_callers_owner_{}", allowed.len()),
+            &contract,
+            HANDLE,
+            tests,
+        );
+        let owners = |entry: &str| ["write", "read", "call"].map(|k| format!("{k}-owners {entry}"));
+        let expected = match allowed {
+            "<tests>" => owners("shop.orders.Lifecycle.*").to_vec(),
+            _ => {
+                let both = owners("shop.orders.Lifecycle.*")
+                    .into_iter()
+                    .zip(owners(allowed));
+                both.flat_map(|(owner, test)| [owner, test]).collect()
+            }
+        };
+        assert_eq!(unused(&p), expected, "{allowed}");
+    }
+}
+
+/// A writer the contract exempts allowed nothing while a test beside it, which it does not
+/// exempt, leaves the change unannounced: the write is reported either way.
+#[test]
+fn an_exemption_beside_a_test_that_announces_nothing_is_unused() {
+    let code = format!("{REOPEN}\n\ndef resume(order: Order) -> None:\n    reopen(order)\n");
+    let tests = "\
+from shop.orders import Order, reopen
+
+
+def test_reopen(order: Order) -> None:
+    reopen(order)
+";
+    let contract =
+        ANNOUNCED.replace("<tests>", "shop.orders.resume") + "unused-allowances = \"error\"\n";
+    let p = shop("test_callers_exemption", &contract, &code, tests);
+    assert_eq!(places(&p), ["shop/orders.py:14 MUT208"]);
+    assert_eq!(unused(&p), ["invalidation shop.orders.resume"]);
 }
 
 /// An entry that lets a test through a wall allowed its calls of private helpers.
@@ -1031,8 +1146,8 @@ fn drawn_module(draw: &mut Draw, n: usize) -> String {
     code.replace('#', &n.to_string())
 }
 
-/// The tests of [`drawn_module`], which reach its functions through a helper, a protocol, a
-/// class body, and as values.
+/// The tests of [`drawn_module`], which reach its functions through a helper, a protocol, and a
+/// class body. None is handed on as a value: it would answer for its accesses itself.
 fn drawn_tests(draw: &mut Draw, n: usize) -> String {
     let mut code = "\
 import shop.m# as m
@@ -1051,11 +1166,10 @@ class TestBody:
     for name in ["_help", "test_one", "test_two", "test_three"] {
         code += &format!("\n\ndef {name}(item: m.Item, port: m.Port):\n");
         for _ in 0..=draw.below(3) {
-            let call = match draw.below(8) {
+            let call = match draw.below(7) {
                 0 => "_help(item, port)".to_owned(),
                 1 => "port.store#(item)".to_owned(),
                 2 => format!("drain(m.{}(item))", draw.one(&FUNCTIONS)),
-                3 => format!("print(m.{})", draw.one(&FUNCTIONS[2..])),
                 _ => format!("m.{}(item)", draw.one(&FUNCTIONS)),
             };
             code += &format!(
@@ -1068,8 +1182,8 @@ class TestBody:
     code.replace('#', &n.to_string())
 }
 
-/// A contract of each kind for the item of `shop.m{n}`, whose lists name `tests`.
-fn drawn_contracts(draw: &mut Draw, n: usize, tests: &str) -> String {
+/// A contract of each kind for the item of `shop.m{n}`, whose lists have `<tests>`.
+fn drawn_contracts(draw: &mut Draw, n: usize) -> String {
     let mut contracts = String::new();
     for (kind, who, target) in [
         ("write", "writers", "state#"),
@@ -1084,18 +1198,16 @@ fn drawn_contracts(draw: &mut Draw, n: usize, tests: &str) -> String {
         }
         let unresolved = draw.one(&["report", "unique", "ignore"]);
         contracts += &format!(
-            "[[{kind}-owners]]\nname = \"{kind}-#\"\ntargets = [\"shop.m#.Item.{target}\"]\nallowed-{who} = [\"shop.m#.Owner.*\", \"{tests}\"]\n{}unresolved = \"{unresolved}\"\n\n",
+            "[[{kind}-owners]]\nname = \"{kind}-#\"\ntargets = [\"shop.m#.Item.{target}\"]\nallowed-{who} = [\"shop.m#.Owner.*\", \"<tests>\"]\n{}unresolved = \"{unresolved}\"\n\n",
             draw.one(&more)
         );
     }
-    contracts += &format!(
-        "[[invalidation]]\nname = \"changes-#\"\ntargets = [\"shop.m#.Item.state#\"]\ninvalidators = [\"shop.m#.Item.refresh#\"]\nallowed-writers = [\"shop.m#.Owner.*\", \"{tests}\"]\n\n"
-    );
+    contracts += "[[invalidation]]\nname = \"changes-#\"\ntargets = [\"shop.m#.Item.state#\"]\ninvalidators = [\"shop.m#.Item.refresh#\"]\nallowed-writers = [\"shop.m#.Owner.*\", \"<tests>\"]\n\n";
     contracts.replace('#', &n.to_string())
 }
 
-/// The program is reported as it is without its tests, whatever a contract asks and whichever
-/// way the tests reach it. A list naming some of the tests adds what the others do.
+/// The program is reported as it is without its tests, whatever a contract with `<tests>` asks
+/// and whichever way the tests reach it.
 #[test]
 fn drawn_code_has_the_same_reports_with_and_without_its_tests() {
     let mut reported = String::new();
@@ -1122,28 +1234,12 @@ fn drawn_reports(seed: u64) -> Vec<String> {
             p.write(&format!("shop/m{n}.py"), &module);
         }
         with.write(&format!("tests/test_m{n}.py"), &drawn_tests(&mut draw, n));
-        let some = format!("tests.test_m{n}.test_one");
-        let named = if n % 4 == 3 { &*some } else { "<tests>" };
-        contracts += &drawn_contracts(&mut draw, n, named);
+        contracts += &drawn_contracts(&mut draw, n);
     }
     for p in [&with, &without] {
         p.write("heki.toml", &contracts);
     }
-    // The name of the list's test is of the project with tests only.
-    let names_all = |report: &String| {
-        let module = report.trim_start_matches("shop/m").split('.').next();
-        module.unwrap().parse::<usize>().unwrap() % 4 != 3
-    };
-    let of_program = |p: &Project| {
-        let mut reports = found(p);
-        reports.retain(|report| report.starts_with("shop/"));
-        reports
-    };
-    let (tested, alone) = (of_program(&with), of_program(&without));
-    let lost: Vec<_> = (alone.iter()).filter(|r| !tested.contains(r)).collect();
-    let added: Vec<_> = (tested.iter())
-        .filter(|r| names_all(r) && !alone.contains(r))
-        .collect();
-    assert_eq!((lost, added), (Vec::new(), Vec::new()), "seed {seed}");
+    let (tested, alone) = (found(&with), found(&without));
+    assert_eq!(tested, alone, "seed {seed}");
     alone
 }

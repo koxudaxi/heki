@@ -13,10 +13,9 @@
 //! change, a helper's change at the call that hands the attribute (the object holding it, or the
 //! read-only parameter) over, with the calls down to the change as related locations.
 
-use super::call_views::{CallViews, Made};
 use super::{Allowance, facts_run_at, initializes_itself, runs_inside_allowed};
 use crate::premises;
-use crate::{CheckContext, ModuleUnit};
+use crate::{CheckContext, ModuleUnit, SitesByCaller};
 use heki_ast::Span;
 use heki_ast::text;
 use heki_ast::text::Text;
@@ -28,6 +27,7 @@ use heki_effect::{
 };
 use heki_ir::small::{SmallMap, SmallSet};
 use rustc_hash::FxHashSet;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -67,7 +67,7 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
         params,
         views,
         calls: cx.index.calls_by_caller(),
-        call_views: CallViews::default(),
+        sites: None,
         seen: FxHashSet::default(),
         none: Allowance::default(),
     };
@@ -156,7 +156,8 @@ struct Rule<'c, 'a> {
     views: bool,
     /// The calls the reports' chains walk, indexed once for every report.
     calls: CallsByCaller<'a>,
-    call_views: CallViews<'a>,
+    /// Built on the first need (`runs_inside_allowed`).
+    sites: Option<Cow<'a, SitesByCaller<'a>>>,
     /// `(rule, function, span, target)` already reported.
     seen: FxHashSet<(&'static str, FuncKey, Span, String)>,
     /// No allowed writers: only a class's own initialization is allowed.
@@ -248,8 +249,8 @@ impl Rule<'_, '_> {
         if initializes_itself(self.cx, key, &family, obj) {
             return true;
         }
-        let calls = self.call_views.calls(self.cx, Made::Anywhere);
-        runs_inside_allowed(self.cx, calls, &self.none, &family, key, obj)
+        let sites = self.sites.get_or_insert_with(|| self.cx.sites_by_caller());
+        runs_inside_allowed(self.cx, sites, &self.none, &family, key, obj)
     }
 
     /// The target (`Class.attr`) and how a message names it.
