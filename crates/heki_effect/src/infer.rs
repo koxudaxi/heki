@@ -5447,7 +5447,8 @@ impl TypeCtx<'_> {
             return Ok(value);
         }
         if let Ty::Inst(obj) = recv
-            && let Some(t) = cx.project.type_argument(obj, attr)
+            && let Some(t) =
+                (cx.project.type_argument(obj, attr)).or_else(|| cx.relation_read(class, attr))
         {
             return Ok(Some(t));
         }
@@ -5460,10 +5461,8 @@ impl TypeCtx<'_> {
             }
         };
         if let Some(t) = t {
-            return Ok(cx
-                .project
-                .declared_ty(&t)
-                .and_then(|t| t.bind_self(Some(&self_ty))));
+            let declared = cx.project.declared_ty(&t);
+            return Ok(declared.and_then(|t| t.bind_self(Some(&self_ty))));
         }
         let Ty::Inst(_) = recv else {
             return Ok(None);

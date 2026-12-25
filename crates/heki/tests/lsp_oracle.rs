@@ -5421,6 +5421,46 @@ fn steps_returned_rows() -> Vec<Step> {
     ]
 }
 
+/// A loop over the relation that a class of another module adds to the class it names
+/// (`ProjectDecls::relation_read`), in a file that imports only the named class: the name the
+/// relation gives it, the class whose table holds the foreign key, and the module itself each
+/// decide whether the loop calls the related class's method.
+fn steps_relations() -> Vec<Step> {
+    const BUYER: &str = "import time\n\nfrom sqlalchemy.orm import DeclarativeBase\n\n\nclass Base(DeclarativeBase):\n    def load(self):\n        time.sleep(1)\n\n\nclass Buyer(Base):\n    __tablename__ = \"buyer\"\n";
+    const ORDER: &str = "from sqlalchemy import Column, ForeignKey\nfrom sqlalchemy.orm import relationship\n\nfrom pkg.rel_buyer import Base\n\n\nclass Order(Base):\n    __tablename__ = \"orders\"\n    buyer_id = Column(ForeignKey(\"buyer.id\"))\n    buyer = relationship(\"Buyer\", backref=\"orders\")\n";
+    const USE: &str = "from pkg.rel_buyer import Buyer\n\n\nasync def run(buyer: Buyer):\n    for order in buyer.orders:\n        order.load()\n";
+    const READ: &[(&str, &str)] = &[("pkg/rel_use.py", "EFF101 [heuristic]")];
+    let order = |from: &str, to: &str| vec![save("pkg/rel_order.py", &ORDER.replace(from, to))];
+    vec![
+        Step::new(
+            "a loop over the relation another module's class adds to its parameter's class",
+            vec![
+                Action::Create("pkg/rel_buyer.py", BUYER.to_owned()),
+                Action::Create("pkg/rel_order.py", ORDER.to_owned()),
+                Action::Create("pkg/rel_use.py", USE.to_owned()),
+            ],
+        )
+        .present(READ),
+        Step::new(
+            "the relation adds an attribute of another name",
+            order("\"orders\")\n", "\"purchases\")\n"),
+        )
+        .absent(READ),
+        Step::new("it adds the attribute again", order("", "")).present(READ),
+        Step::new(
+            "the foreign key points to another table",
+            order("buyer.id", "seller.id"),
+        )
+        .absent(READ),
+        Step::new("it points to the class's table again", order("", "")).present(READ),
+        Step::new(
+            "the module with the relation is deleted",
+            vec![Action::Delete("pkg/rel_order.py")],
+        )
+        .absent(READ),
+    ]
+}
+
 /// A list whose length constructing its instance checks (`ProjectDecls::validated_len`, a
 /// class declaration of another module) makes the loop's report heuristic, and an immutable field
 /// of a frozen model (`ProjectDecls::held_len`) none: editing the class's cap changes the tier
@@ -22516,6 +22556,7 @@ sessions!(editing, Session::start, {
     effect_index: steps_effect_index,
     exact_effects: steps_exact_effects,
     returned_rows: steps_returned_rows,
+    relations: steps_relations,
     passed_items: steps_passed_items,
     validated_caps: steps_validated_caps,
     annotated_alias_caps: steps_annotated_alias_caps,

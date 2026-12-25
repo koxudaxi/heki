@@ -4103,7 +4103,8 @@ object, so `EFF102` and `EFF103` can still report the loop.
 - a manager that binds a name its query methods use (`get_queryset`, `_queryset_class`, `__init__`) runs its own code under them: heuristic. So is a model's default `objects` while the project defines such a manager, since heki takes a `Manager` to be possibly an instance of any project subclass;
 - a project `QuerySet` subclass (`models.QuerySet` is the catalog's `QuerySet`) that binds a name a query method looks up on the queryset (`get`'s `filter` and `_fetch_all`, `acount`'s `count`) runs its own code under that method: a call of it on a `QuerySet` is heuristic, since heki takes a `QuerySet` to be possibly an instance of any project subclass. A subclass that only adds methods keeps every row, on its own instances too;
 - `create` and `acreate` save a new instance of the model: while a project model binds `save` (or a method `save` reaches, `save_base`, `_save_table`, ...) otherwise than as a method calling `super().save(...)` on every path, they are heuristic. `get_or_create` and `update_or_create` query by `get` first on every call, and `QuerySet.delete` never calls the model's `delete`, so a model's overrides leave them exact;
-- a manager `from_queryset()` or `as_manager()` builds, one of a class outside the project, and related managers (`question.choice_set`, a many-to-many field read on an instance) are unknown: they add no effect.
+- a related manager (`question.choice_set`, the `related_name` of a foreign key, a many-to-many field read on an instance) is of a class Django makes from the related model's own manager, and answers from what `prefetch_related()` loaded: heuristic;
+- a manager `from_queryset()` or `as_manager()` builds and one of a class outside the project are unknown: they add no effect.
 
 `EFF109` (a lock taken again while it is held) is under [Exclusive use and lock safety](https://heki.koxudaxi.dev/effects/#a-lock-taken-again-while-it-is-held), and `EFF116` (a generator that nothing iterates) is on [State Ownership and Mutation](https://heki.koxudaxi.dev/ownership/#a-generator-that-is-never-iterated). Both are exact and run by default.
 
@@ -15251,13 +15252,23 @@ Catalog lookups are exact. These contribute no effect until you add them with
 - a class reached through another public name: `from sqlalchemy import Engine` for
   `sqlalchemy.engine.Engine`, `redis.StrictRedis` for `redis.Redis`;
 - a method the catalog does not list;
-- objects reached through subscripts or framework attributes, which have no known class:
-  `client["app"]["users"]`, Django's related managers (`question.choice_set`, a many-to-many
-  field read on an instance).
+- objects reached through subscripts, which have no known class: `client["app"]["users"]`.
 
 An effect boundary that forbids `unknown` or `pure` reports the calls of library functions the
 catalog says nothing of ([Libraries the catalog does not
 know](https://heki.koxudaxi.dev/contracts/effects/#libraries-the-catalog-does-not-know)).
+
+An attribute that a class body binds to `relationship(...)`, SQLModel's `Relationship(...)`,
+`models.ForeignKey(...)`, `OneToOneField(...)` or `ManyToManyField(...)` (a `[[relations]]` row
+of the catalog) gives, read on an instance, the related object or a collection of them, and so
+does the attribute it adds to the related class (`backref`, `related_name`, `question.choice_set`).
+An annotation (`Mapped[list["Book"]]`) wins over the call and is taken as any other. Without one,
+the foreign keys say which class of a SQLAlchemy relationship reads one object: the one whose
+column points to the table of the other. What heki finds by the foreign keys or by a string that
+only the library looks up is one candidate, and so is every collection, whose class is the
+library's own (for Django one derived from the manager of the related model): what is called
+through it is heuristic. A relationship of a mixin (`declared_attr`), one whose target is a
+`lambda`, and one with a `collection_class`, `lazy="dynamic"` or `lazy="write_only"` have no type.
 
 Django's `Model.objects` is a `Manager` (a `[[class_attributes]]` row of the catalog): reading
 it on a model class, or on `cls` or `type(self)`, gives the manager Django adds to a model that

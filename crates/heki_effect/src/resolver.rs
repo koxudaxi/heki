@@ -84,6 +84,7 @@ mod models;
 mod own_changes;
 mod package_paths;
 pub(crate) mod public;
+mod relations;
 pub(crate) mod results_by_argument;
 pub use public::{ImportFinds, ModuleFound, PublicMembers, PublicModule};
 mod returns;
@@ -160,6 +161,7 @@ pub(crate) mod tables {
         pub(crate) ElsewhereParamStores = "index ProjectDecls::elsewhere.param_stores";
         pub(crate) ElsewhereNewOnClasses = "index ProjectDecls::elsewhere.new_on_classes";
         pub(crate) ElsewhereNewOnLibrary = "index ProjectDecls::elsewhere.new_on_library";
+        pub(crate) Relations = "index ProjectDecls::elsewhere.relations";
     }
 }
 
@@ -3499,6 +3501,9 @@ pub struct SparseDecls {
     /// qualname ([`ProjectDecls::accessor`]).
     #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
     pub accessors: SmallMap<String, [Installed; 2]>,
+    /// The relations the module's classes declare ([`relations`]).
+    #[serde(default)]
+    pub relations: relations::Relations,
 }
 
 /// A member the code of a module reads off an object it names (`Store.export`), to bind it in a
@@ -17279,16 +17284,10 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     decls.literal_constants = literal_constants(input, &decls);
     decls.file_constants = file_constants(input, &decls, &stores);
     decls.object_sentinels = sentinels::object_sentinels(input, &decls);
-    sentinels::named_attrs(input, &mut decls);
-    let taken_reads = sentinels::taken_reads(input, &decls, None);
-    if !taken_reads.is_empty() {
-        decls.sparse.get_or_insert_with(Box::default).taken_reads = taken_reads;
-    }
+    sentinels::named_attrs(input, &mut decls, kb);
+    sentinels::record_taken_reads(input, &mut decls);
     fields::init_fields(input, &mut decls);
-    let made_classes = sentinels::made_classes(input, &decls);
-    if !made_classes.is_empty() {
-        decls.sparse.get_or_insert_with(Box::default).made_classes = made_classes;
-    }
+    sentinels::record_made_classes(input, &mut decls);
     decls.copy_registrations = sentinels::copy_registrations(input, &decls);
     decls.abc_registrations = sentinels::abc_registrations(input, &decls);
     returns::record_return_facts(input, &mut decls, kb);

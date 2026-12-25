@@ -615,13 +615,23 @@ Catalog lookups are exact. These contribute no effect until you add them with
 - a class reached through another public name: `from sqlalchemy import Engine` for
   `sqlalchemy.engine.Engine`, `redis.StrictRedis` for `redis.Redis`;
 - a method the catalog does not list;
-- objects reached through subscripts or framework attributes, which have no known class:
-  `client["app"]["users"]`, Django's related managers (`question.choice_set`, a many-to-many
-  field read on an instance).
+- objects reached through subscripts, which have no known class: `client["app"]["users"]`.
 
 An effect boundary that forbids `unknown` or `pure` reports the calls of library functions the
 catalog says nothing of ([Libraries the catalog does not
 know](contracts/effects.md#libraries-the-catalog-does-not-know)).
+
+An attribute that a class body binds to `relationship(...)`, SQLModel's `Relationship(...)`,
+`models.ForeignKey(...)`, `OneToOneField(...)` or `ManyToManyField(...)` (a `[[relations]]` row
+of the catalog) gives, read on an instance, the related object or a collection of them, and so
+does the attribute it adds to the related class (`backref`, `related_name`, `question.choice_set`).
+An annotation (`Mapped[list["Book"]]`) wins over the call and is taken as any other. Without one,
+the foreign keys say which class of a SQLAlchemy relationship reads one object: the one whose
+column points to the table of the other. What heki finds by the foreign keys or by a string that
+only the library looks up is one candidate, and so is every collection, whose class is the
+library's own (for Django one derived from the manager of the related model): what is called
+through it is heuristic. A relationship of a mixin (`declared_attr`), one whose target is a
+`lambda`, and one with a `collection_class`, `lazy="dynamic"` or `lazy="write_only"` have no type.
 
 Django's `Model.objects` is a `Manager` (a `[[class_attributes]]` row of the catalog): reading
 it on a model class, or on `cls` or `type(self)`, gives the manager Django adds to a model that
