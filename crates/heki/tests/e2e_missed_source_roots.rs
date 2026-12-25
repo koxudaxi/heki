@@ -369,6 +369,7 @@ fn imports_by_the_path_from_the_project_root() {
             "directories": ["src"],
             "example": "src.shop.rates",
             "named_now": "shop.rates",
+            "no_longer_followed": 0,
         })
     );
     // The names are of the project, not of a library `src`.
@@ -386,6 +387,50 @@ fn imports_by_the_path_from_the_project_root() {
     let (code, out, err) = p.heki(&["check", "--output-format", "concise"]);
     assert_eq!((code, out.matches("EFF101").count()), (1, 3), "{out}");
     assert!(!err.contains("import(s)"), "{err}");
+}
+
+/// Where the project writes both spellings, the line says how many imports the key would lose, and
+/// they are the ones heki no longer follows with it.
+#[test]
+fn the_imports_the_key_would_stop_following() {
+    let p = by_path("missed_by_path_lost", 3);
+    p.write("heki.toml", "")
+        .write("src/shop/late_0.py", ROUTE)
+        .write("src/shop/late_1.py", ROUTE);
+    let reports = |p: &Project| {
+        let (_, out, err) = p.heki(&["check", "--output-format", "concise"]);
+        let count = |file: &str| (out.lines().filter(|l| l.starts_with(file))).count();
+        (count("src/shop/route_"), count("src/shop/late_"), err)
+    };
+    let line = format!(
+        "\n{}. It then no longer follows the 2 import(s) that name files from their source root\n",
+        by_path_line(3, "")
+    );
+    let (by_path, from_root, err) = reports(&p);
+    assert_eq!((by_path, from_root), (0, 2), "{err}");
+    assert!(err.ends_with(&line), "{err}");
+    let (_, out, _) = p.heki(&["recommend", "--output-format", "json"]);
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        report["blind_spots"]["imports_by_path"]["no_longer_followed"],
+        2
+    );
+    p.write("heki.toml", "src = [\".\"]\n");
+    let (by_path, from_root, err) = reports(&p);
+    assert_eq!((by_path, from_root), (3, 0), "{err}");
+    // An import that names a file under both names, a relative one, one of the standard library
+    // and one of nothing in the project are not lost.
+    p.write("heki.toml", "")
+        .write("src/shop/late_1.py", "import shop\nfrom shop.rates import *\n")
+        .write("src/json.py", "")
+        .write("tools.py", "")
+        .write("src/tools.py", "")
+        .write(
+            "src/shop/late_0.py",
+            "import json\nimport tools\nimport requests\nfrom . import rates\nfrom .rates import *\n",
+        );
+    let (_, _, err) = reports(&p);
+    assert!(err.ends_with(&line), "{err}");
 }
 
 /// Beside files below another directory that imports name from there, each has its sentence.

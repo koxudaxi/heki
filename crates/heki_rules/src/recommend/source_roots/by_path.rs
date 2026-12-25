@@ -5,7 +5,7 @@
 //! others, which other imports, contracts, and baselines may name as they are named now.
 
 use super::{Names, Searched, TreeFile, listed, outside};
-use heki_effect::module_name_for_path;
+use heki_effect::{module_name_for_path, module_prefix};
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -23,6 +23,9 @@ pub struct ImportsByPath {
     pub example: String,
     /// The name heki gives this module now (`store.db`).
     pub named_now: String,
+    /// The imports that name files from their source root (`import store.db`), which heki follows
+    /// now and no longer with this setting.
+    pub no_longer_followed: usize,
 }
 
 impl ImportsByPath {
@@ -37,13 +40,16 @@ impl ImportsByPath {
         if project.env.cfg.src.is_some() {
             return None;
         }
-        let files: FxHashMap<String, (usize, &str)> = (tree.iter().enumerate())
+        let files: FxHashMap<String, (usize, Option<&str>)> = (tree.iter().enumerate())
             .filter_map(|(i, f)| {
-                let root = names.root_of(tree, i)?;
-                Some((module_name_for_path(Path::new(&*f.rel))?.0, (i, root)))
+                let (by_path, _) = module_name_for_path(Path::new(&*f.rel))?;
+                Some((by_path, (i, names.root_of(tree, i))))
             })
             .collect();
+        let is_followed_by_path =
+            |name: &str| module_prefix(name, |m| files.contains_key(m)).is_some();
         let mut found: Option<Self> = None;
+        let mut no_longer_followed = 0;
         for semantic in project.files.iter().map(|f| &f.semantic) {
             // Each import by the modules it may name: `from a.b import c` the module `a.b.c`, or
             // `a.b`, which it takes a name of.
@@ -56,8 +62,12 @@ impl ImportsByPath {
             let stars = (semantic.star_imports.iter().filter(|star| star.level == 0))
                 .filter_map(|star| Some((star.module.clone()?, None)));
             for (whole, from) in imports.chain(stars) {
+                if names.target(&whole).is_some() && !outside(project.env, own, &whole) {
+                    no_longer_followed += usize::from(!is_followed_by_path(&whole));
+                }
                 let mut spelled = [Some(&*whole), from].into_iter().flatten();
-                let Some((module, (i, root))) = spelled.find_map(|m| files.get_key_value(m)) else {
+                let Some((module, (i, Some(root)))) = spelled.find_map(|m| files.get_key_value(m))
+                else {
                     continue;
                 };
                 if names.target(module).is_some() || outside(project.env, own, module) {
@@ -69,6 +79,7 @@ impl ImportsByPath {
                     directories: Vec::new(),
                     example: module.clone(),
                     named_now: names.files[*i].0.clone(),
+                    no_longer_followed: 0,
                 });
                 found.imports += 1;
                 if !found.directories.iter().any(|dir| dir == root) {
@@ -76,7 +87,10 @@ impl ImportsByPath {
                 }
             }
         }
-        found
+        found.map(|found| Self {
+            no_longer_followed,
+            ..found
+        })
     }
 
     /// What heki says of them: how many, where, and what the setting that names files so changes.
@@ -84,10 +98,18 @@ impl ImportsByPath {
     pub fn line(&self, place: &str) -> String {
         let directories: Vec<&str> = self.directories.iter().map(String::as_str).collect();
         let comma = if place.is_empty() { "" } else { "," };
+        let lost = match self.no_longer_followed {
+            0 => String::new(),
+            lost => format!(
+                ". It then no longer follows the {lost} import(s) that name files from their source \
+                 root"
+            ),
+        };
         format!(
             "{} import(s) name files below {} by their path from the project root (`{example}`), \
              and heki does not follow them. With `src = [\".\"]`{place}{comma} it does, and names \
-             every module by that path: `{}` is then `{example}`, also in contracts and baselines",
+             every module by that path: `{}` is then `{example}`, also in contracts and \
+             baselines{lost}",
             self.imports,
             listed(&directories),
             self.named_now,

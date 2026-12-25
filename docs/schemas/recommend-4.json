@@ -1042,13 +1042,20 @@
         "named_now": {
           "description": "The name heki gives this module now (`store.db`).",
           "type": "string"
+        },
+        "no_longer_followed": {
+          "description": "The imports that name files from their source root (`import store.db`), which heki follows\nnow and no longer with this setting.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
         "imports",
         "directories",
         "example",
-        "named_now"
+        "named_now",
+        "no_longer_followed"
       ],
       "type": "object"
     },
