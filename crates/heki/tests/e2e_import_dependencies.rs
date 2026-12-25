@@ -2228,6 +2228,8 @@ fn a_report_without_a_lock_of_the_project_is_exact_only_without_dependencies() {
         &[("httpx", "")],
     );
     let without = LOCKED.replace("\"httpx\"", "");
+    let any_python = LOCKED.replace("requires-python = \">=3.12\"\n", "");
+    assert_ne!(any_python, LOCKED);
     let (exact, open) = (redis_report(""), redis_report(NO_LOCK));
     let asks = |terms: &str| {
         let httpx = "requires-dist = [{ name = \"httpx\"";
@@ -2285,12 +2287,6 @@ fn a_report_without_a_lock_of_the_project_is_exact_only_without_dependencies() {
             &open,
         ),
         (
-            "another URL of a dependency since",
-            &LOCKED.replace("\"httpx\"", "\"httpx @ https://a.b/httpx-2.tar.gz\""),
-            Some(asks("url = \"https://a.b/httpx-1.tar.gz\"")),
-            &open,
-        ),
-        (
             "a dependency no longer from a URL",
             LOCKED,
             Some(asks("url = \"https://a.b/httpx-1.tar.gz\"")),
@@ -2344,6 +2340,46 @@ fn a_report_without_a_lock_of_the_project_is_exact_only_without_dependencies() {
             &open,
         ),
         (
+            "a dependency for other environments since",
+            &format!("{LOCKED}\n[tool.uv]\nenvironments = [\"sys_platform == 'linux'\"]\n"),
+            Some(good.clone()),
+            &open,
+        ),
+        (
+            "an environment the lock is required to have since",
+            &format!("{LOCKED}\n[tool.uv]\nrequired-environments = [\"os_name == 'nt'\"]\n"),
+            Some(good.clone()),
+            &open,
+        ),
+        (
+            "a lock for some environments",
+            LOCKED,
+            Some(good.replacen(
+                "version = 1\n",
+                "version = 1\nsupported-markers = [\"sys_platform == 'linux'\"]\n",
+                1,
+            )),
+            &open,
+        ),
+        (
+            "no Python named",
+            &any_python,
+            Some(good.clone()),
+            &exact,
+        ),
+        (
+            "no Python named and a marker of it",
+            &any_python.replace("\"httpx\"", "\"httpx\", \"tomli; python_version < '3.11'\""),
+            Some(good.clone()),
+            &open,
+        ),
+        (
+            "an extra asked for by a dependency's own marker since",
+            &LOCKED.replace("\"httpx\"", "\"httpx; extra == 'redis'\""),
+            Some(good.clone()),
+            &open,
+        ),
+        (
             "an override since",
             &format!("{LOCKED}\n[tool.uv]\noverride-dependencies = [\"anyio>=4\"]\n"),
             Some(good.clone()),
@@ -2392,7 +2428,7 @@ fn a_report_without_a_lock_of_the_project_is_exact_only_without_dependencies() {
                 "requires-dist = [{ name = \"httpx\" }",
                 "requires-dist = [{ name = \"httpx\", url = \"https://a.b/httpx-1.tar.gz\" }",
             )),
-            &exact,
+            &open,
         ),
         (
             "another Python supported since",
@@ -2821,6 +2857,9 @@ fn a_change_of_the_lock_reaches_every_run() {
     let selected = ["--select", "IMP302", "."];
     let touched = ["--select", "IMP302", "--touched", "uv.lock", "."];
     let unselected = ["--select", "IMP104", "--touched", "uv.lock", "."];
+    // The pre-commit hook passes the lock also where no rule reads it.
+    let (_, _, err) = p.heki(&[&["check"], &unselected[..]].concat());
+    assert!(!err.contains("uv.lock"), "{err}");
     for _ in 0..2 {
         assert!(cached(&selected));
         assert!(cached(&touched));

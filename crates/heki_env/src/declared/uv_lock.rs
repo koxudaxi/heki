@@ -40,19 +40,13 @@ struct Terms {
     extras: BTreeSet<String>,
     /// The clauses of the version specifier, without spaces.
     versions: BTreeSet<String>,
-    /// The direct URL.
-    url: Option<String>,
     marker: Conditions,
 }
 
-/// The tables and lists of `[tool.uv]` that change what uv resolves for the requirements of any
-/// project, itself included.
-const RESOLUTION: [&str; 4] = [
-    "constraint-dependencies",
-    "dependency-metadata",
-    "exclude-dependencies",
-    "override-dependencies",
-];
+/// The settings of `[tool.uv]` that change what uv resolves for the requirements of any project,
+/// itself included.
+const RESOLUTION: &str = "constraint-dependencies dependency-metadata environments \
+     exclude-dependencies override-dependencies required-environments";
 
 impl Asked {
     /// The PEP 508 requirement `text`, listed by the extra `by`, in a project with the settings `uv`
@@ -67,11 +61,14 @@ impl Asked {
         let name = installed_name(text, supported)?;
         let mut sources = table_entries(uv.and_then(|uv| uv.get("sources")));
         let resolved_as_written = !sources.any(|(of, _)| normalize_distribution(of) == name)
-            && !uv.is_some_and(|uv| RESOLUTION.iter().any(|key| uv.contains_key(*key)));
+            && !uv.is_some_and(|uv| RESOLUTION.split(' ').any(|key| uv.contains_key(key)));
         let marker = requirement_marker(text);
+        // A URL, an extra, which uv writes for the list of one, and a Python uv picked.
+        let is_open = text.contains('@')
+            || marker.is_some_and(|m| {
+                m.contains("extra") || supported.is_none() && m.contains("python_")
+            });
         let text = &text[..text.len() - marker.map_or(0, |marker| marker.len() + 1)];
-        // `name[extras] >= 1`, or `name[extras] @ url`, which has no specifier.
-        let (text, url) = (text.split_once('@')).map_or((text, None), |(t, url)| (t, Some(url)));
         let (head, versions) =
             text.split_at(text.find(['<', '>', '=', '!', '~']).unwrap_or(text.len()));
         let extras = head.split_once('[').map_or("", |(_, extras)| extras);
@@ -81,13 +78,12 @@ impl Asked {
                 .map(normalize_distribution)
                 .collect(),
             versions: clauses(versions.trim_end().trim_end_matches(')')),
-            url: url.map(|url| url.trim().to_owned()),
             marker,
         });
         Some(Self {
             by: by.map(normalize_distribution),
             name,
-            terms: terms.filter(|_| resolved_as_written),
+            terms: terms.filter(|_| resolved_as_written && !is_open),
         })
     }
 
@@ -98,7 +94,6 @@ impl Asked {
         let terms = Conditions::of(&read.marker).map(|marker| Terms {
             extras: read.extras.clone(),
             versions: clauses(&read.specifier),
-            url: read.url.clone(),
             marker,
         });
         Self {
@@ -129,7 +124,9 @@ fn clauses(specifier: &str) -> BTreeSet<String> {
 struct Lock {
     version: u32,
     requires_python: Option<String>,
-    /// The settings of `[tool.uv]` it was resolved with ([`RESOLUTION`]), among others.
+    /// The environments it is limited to.
+    supported_markers: Vec<String>,
+    /// The settings of `[tool.uv]` it was resolved with, among others.
     manifest: toml::Table,
     #[serde(rename = "package")]
     packages: Vec<Package>,
@@ -167,8 +164,7 @@ struct Read {
     extras: BTreeSet<String>,
     marker: String,
     specifier: String,
-    url: Option<String>,
-    /// Where `[tool.uv.sources]` takes the distribution from.
+    /// Where uv takes the distribution from: a URL, or a place `[tool.uv.sources]` names.
     #[serde(flatten)]
     source: toml::Table,
 }
@@ -263,10 +259,9 @@ fn is_current(lock: &Lock, entry: &Package, declared: &Declared) -> bool {
     // Without `requires-python`, uv takes the Python it ran on.
     let written_for = declared.requires_python.as_deref();
     (written_for.is_none() || Supported::of(written_for).as_ref() == supported)
-        && !RESOLUTION.iter().any(|key| {
-            let key = key.trim_end_matches("-dependencies");
-            lock.manifest.keys().any(|of| of.starts_with(key))
-        })
+        && lock.supported_markers.is_empty()
+        && !("constraints dependency-metadata excludes overrides".split(' '))
+            .any(|key| lock.manifest.contains_key(key))
         && resolved.is_some()
         && resolved == compared(&mut declared.asked.iter().cloned())
 }

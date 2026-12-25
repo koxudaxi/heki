@@ -724,13 +724,13 @@ impl Touched {
                 .cloned()
                 .collect()
         };
-        // A TOML file that is no configuration file changes no report: the pre-commit hook
-        // passes every staged one, since a file `include` lists may have any name.
-        let other_toml = |p: &PathBuf| p.is_file() && p.extension().is_some_and(|e| e == "toml");
+        // A TOML file that is no configuration file, or a lock no rule reads, changes no report: the
+        // pre-commit hook passes every staged one, since a file `include` lists may have any name.
+        let unread = |p: &PathBuf| {
+            p.is_file() && (p.ends_with("uv.lock") || p.extension().is_some_and(|e| e == "toml"))
+        };
         Some(Self {
-            unknown: (not_found(touched).into_iter())
-                .filter(|p| !other_toml(p))
-                .collect(),
+            unknown: (not_found(touched).into_iter().filter(|p| !unread(p))).collect(),
             unknown_files: not_found(files),
             files: analyzed_files,
             every_report,

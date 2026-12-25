@@ -19,7 +19,7 @@ distribution installed there would provide a module the program's installation l
 - `IMP302`: the wheel is built and unpacked as for `IMP104`, and stand-ins for the distributions
   the project's dependencies install lie beside it. Importing the module the report names has to
   raise `ModuleNotFoundError` for the extra's module at the reported import
-  (`checkers.check_missing_module`).
+  (`checkers.check_imp302`).
 
 The program's own entry is run too: whether it fails as the program was built (`fails_at`) is
 counted per premise, so a stripped premise whose program still fails shows in the summary.
@@ -57,7 +57,7 @@ except BaseException as error:
         if filename.startswith(base + "/"):
             where = [filename[len(base) + 1:], tb.tb_lineno]
         tb = tb.tb_next
-    outcome = {"error": type(error).__name__, "message": str(error), "name": getattr(error, "name", None), "where": where}
+    outcome = {"error": type(error).__name__, "message": str(error), "name": getattr(error, "name", None), "where": where, "loaded": sorted(sys.modules)}
 print(json.dumps(outcome))
 """
 

@@ -1358,6 +1358,19 @@ class ImportPrograms(unittest.TestCase):
             result = checkers.check(claim, [run, self.run_of("app")])
             self.assertEqual((result["checked"], [f["kind"] for f in result["refutations"]]), (1, [kind]))
 
+    def test_imp302_judged_only_by_a_run_that_reaches_the_import(self):
+        claim = {"id": "c", "rule": "IMP302", "module": "app", "target": "redis", "at": ["app/cache.py", 2]}
+        before = self.run_of("app", "ModuleNotFoundError", ["app/cache.py", 1], name="yaml")
+        for run, checked, kinds in [
+            (self.run_of("app", "ModuleNotFoundError", ["app/cache.py", 2], name="redis"), 1, []),
+            (before, 0, []),
+            ({**before, "loaded": ["app", "redis"]}, 1, ["fails-elsewhere"]),
+            (self.run_of("app", "ImportError", ["app/cache.py", 2]), 1, ["fails-elsewhere"]),
+            (self.run_of("app"), 1, ["import-completes"]),
+        ]:
+            result = checkers.check(claim, [run])
+            self.assertEqual((result["checked"], [f["kind"] for f in result["refutations"]]), (checked, kinds))
+
     def test_imp201_confirmed_when_importer_loads_forbidden_module(self):
         import import_runs
 

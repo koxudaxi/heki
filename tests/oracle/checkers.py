@@ -1040,6 +1040,16 @@ def check_missing_module(claim, runs, sources=None):
     return result
 
 
+def check_imp302(claim, runs, sources=None):
+    """`check_missing_module` for the runs that reach the reported import. One that ends at another
+    import before it, without the module, says nothing about the claim."""
+
+    def reached(run):
+        return run.get("error") is None or run.get("where") == claim["at"] or claim["target"] in (run.get("loaded") or ())
+
+    return check_missing_module(claim, [run for run in runs if reached(run)])
+
+
 def check_imp201(claim, runs, sources=None):
     """Importing the reported importer module loads the claimed forbidden module into
     `sys.modules` (or its owning parent module only when the claim is for a name imported from
@@ -1088,7 +1098,7 @@ CHECKERS = {
     "OPT113": check_opt113,
     "IMP102": check_imp102,
     "IMP104": check_missing_module,
-    "IMP302": check_missing_module,
+    "IMP302": check_imp302,
     "IMP201": check_imp201,
 }
 
