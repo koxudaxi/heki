@@ -38,13 +38,17 @@ three to the user, and leave `lint-imports` in CI.
 When the repository configures heki already, `heki init` stops, and `--force` would replace the
 whole configuration: leave it, and go on with step 4.
 
-## 4. Propose one or two more
+## 4. Add the walls the team wants
 
-Run `heki recommend` (experimental). It writes no file. Propose the read-only types first
-(`heki recommend --focus types --diff` prints them as a patch), then one or two walls the user
-wants. Do not propose the whole list of `heki recommend --all`: a contract the team has not agreed
-on becomes a report nobody reads. Wait for the user's answer before writing either, and read
-[contracts.md](contracts.md) first.
+When `AGENTS.md` or `CLAUDE.md` says which code may import, reach, change, read or call what, the
+team has agreed on those walls already: turn them into contracts as section 3 of
+[contracts.md](contracts.md) says.
+
+Then run `heki recommend` (experimental). It writes no file. Propose the read-only types first
+(`heki recommend --focus types --diff` prints them as a patch), then one or two more walls the
+user wants. Do not propose the whole list of `heki recommend --all`: a contract the team has not
+agreed on becomes a report nobody reads. Wait for the user's answer before writing either, and
+read [contracts.md](contracts.md) first.
 
 ## 5. Write the rest
 

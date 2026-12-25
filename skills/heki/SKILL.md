@@ -3,10 +3,10 @@ name: heki
 description: >
   Use in a project that uses heki (a `[tool.heki]` table in pyproject.toml, a heki.toml, or heki
   among its development dependencies or pre-commit hooks) before you finish a change to Python
-  code or when a heki report is to be fixed, or when the user asks to check Python code for side
-  effects, changes to shared state, blocking calls in async code, queries in loops, or quadratic
-  patterns. Before finishing, run `heki check` once at the project root and fix what makes it
-  exit with 1.
+  code or when a heki report is to be fixed, or when the user asks to turn the architecture rules
+  of an AGENTS.md or CLAUDE.md into contracts, or to check Python code for side effects, changes
+  to shared state, blocking calls in async code, queries in loops, or quadratic patterns. Before
+  finishing, run `heki check` once at the project root and fix what makes it exit with 1.
 license: MIT
 metadata:
   status: experimental
@@ -44,7 +44,8 @@ its error says why.
 ## On demand
 
 - [references/output.md](references/output.md): `heki inspect <function>` and the JSON output.
-- [references/contracts.md](references/contracts.md), before you draft or change a contract.
+- [references/contracts.md](references/contracts.md), before you draft or change a contract, also
+  from a rule in `AGENTS.md`.
 - [references/maintain.md](references/maintain.md), only when a person asks for an upkeep pass.
 - [references/troubleshooting.md](references/troubleshooting.md), when a command fails or a
   report seems wrong.

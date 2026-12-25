@@ -5,6 +5,8 @@
 //! script hands a failing run and a run that could not check back to the agent once.
 
 mod common;
+#[path = "agent_skill/rules_from_prose.rs"]
+mod rules_from_prose;
 
 use common::{Project, heki_command, heki_exe, repo_file, repo_root};
 use std::collections::BTreeMap;
@@ -322,6 +324,9 @@ fn the_contracts_and_upkeep_references_are_linked_and_installed() {
         "fail-on = \"warning\"",
         "--update-baseline",
         "Never add an old or undesired writer",
+        "`heki inspect --contracts`: a contract with 0 under Checked and Unresolved guards nothing",
+        "A second file\n   would switch the first one off",
+        "Break each rule once",
         "Never weaken a wall silently",
     ] {
         assert!(reference.contains(words), "{words}");
