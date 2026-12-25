@@ -615,13 +615,27 @@ Catalog lookups are exact. These contribute no effect until you add them with
 - a class reached through another public name: `from sqlalchemy import Engine` for
   `sqlalchemy.engine.Engine`, `redis.StrictRedis` for `redis.Redis`;
 - a method the catalog does not list;
-- objects reached through subscripts or framework attributes, which have no known class:
-  `client["app"]["users"]`, Django's related managers (`question.choice_set`, a many-to-many
-  field read on an instance).
+- objects reached through subscripts, which have no known class: `client["app"]["users"]`.
 
 An effect boundary that forbids `unknown` or `pure` reports the calls of library functions the
 catalog says nothing of ([Libraries the catalog does not
 know](contracts/effects.md#libraries-the-catalog-does-not-know)).
+
+An attribute that a class body binds to `relationship(...)`, SQLModel's `Relationship(...)`,
+`models.ForeignKey(...)`, `OneToOneField(...)` or `ManyToManyField(...)` (a `[[relations]]` row
+of the catalog) gives, read on an instance, the related object or a collection of them, and so
+does the attribute it adds to the related class (`backref`, `related_name`,
+`question.choice_set`). Django's fields give one only in a class that derives from
+`models.Model`. An annotation (`Mapped[list["Book"]]`) wins over the call. Without one, the
+foreign keys say which class of a SQLAlchemy relationship reads one object: the one whose column
+points to the table of the other. A string names a model (`"Order"`, `"shop.Order"`), never what
+the module imports under that name. A report through a relation is heuristic: the library
+decides at run time what the attribute gives. A related manager of Django has the class of the
+default manager of the related model, whatever its name, and no type where a class declares
+several. A relationship of a mixin (`declared_attr`), one whose target is a `lambda`, one with a
+`collection_class`, `lazy="dynamic"` or `lazy="write_only"`, one whose annotation heki does not
+know (`WriteOnlyMapped`, `DynamicMapped`), and one declared through the dotted name of a module
+(`sqlalchemy.orm.relationship(...)`) have no type.
 
 Django's `Model.objects` is a `Manager` (a `[[class_attributes]]` row of the catalog): reading
 it on a model class, or on `cls` or `type(self)`, gives the manager Django adds to a model that

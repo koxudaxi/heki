@@ -3,6 +3,7 @@
 //! ([`super::ProjectDecls::held_sentinels`], [`super::ProjectDecls::copy_of`]). Also the classes
 //! it registers with an ABC ([`super::ProjectDecls::implementers`]).
 
+use super::relations::{Finder, Relations};
 use super::stores::{self, AttrName};
 use super::{
     ClassDecl, MADE, ModuleDecls, NamedAttr, PartialAttr, PassedFlag, TakenRead, TypeCtx,
@@ -155,8 +156,16 @@ pub(super) fn module_read<'s>(shape: &FnShape<'s>, var: VarId) -> Option<&'s str
 /// [`super::ClassDecl::named_attrs`] of the module's classes: what their bodies bind and
 /// annotate, and what their methods store on `self` (a name, or a parameter whose default is
 /// one), among the names that may be sentinels.
-pub(super) fn named_attrs(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
+pub(super) fn named_attrs(
+    input: &ModuleInput<'_>,
+    decls: &mut ModuleDecls,
+    kb: &heki_kb::EffectiveEcosystemKb,
+) {
     let mut found: Vec<(String, String, NamedAttr)> = Vec::new();
+    let mut relations = Finder {
+        kb,
+        found: Relations::default(),
+    };
     let mut defaults: FxHashMap<FunctionId, Vec<(VarId, String)>> = FxHashMap::default();
     let constants = &input.ir.constants;
     let staticmethod_trusted = !constants.dynamic && !constants.shadowed.contains("staticmethod");
@@ -169,6 +178,7 @@ pub(super) fn named_attrs(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             staticmethod_trusted,
             constants,
             &mut found,
+            &mut relations,
         );
         method_defaults(input, body, decls, &stores, &mut defaults);
     }
@@ -210,6 +220,7 @@ pub(super) fn named_attrs(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             }
         }
     }
+    relations.record(decls);
     // The semantic model declares every class the IR has (one AST).
     for (class, attr, named) in found {
         if let Some(c) = decls.classes.get_mut(&class) {
@@ -283,10 +294,26 @@ pub(super) fn taken_reads(
     out.into()
 }
 
+/// Files the reads the text of the module tells ([`taken_reads`]) in `decls`.
+pub(super) fn record_taken_reads(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
+    let taken_reads = taken_reads(input, decls, None);
+    if !taken_reads.is_empty() {
+        decls.sparse.get_or_insert_with(Box::default).taken_reads = taken_reads;
+    }
+}
+
+/// Files the [`made_classes`] of the module in `decls`.
+pub(super) fn record_made_classes(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
+    let made_classes = made_classes(input, decls);
+    if !made_classes.is_empty() {
+        decls.sparse.get_or_insert_with(Box::default).made_classes = made_classes;
+    }
+}
+
 /// The classes the module's code makes by a call ([`MemberReads::class_call`]), each as a `class`
 /// statement would declare it: its bases, and the names its namespace binds, to objects heki does
 /// not name. A namespace heki cannot read may bind any name: an unknown base before the others.
-pub(super) fn made_classes(input: &ModuleInput<'_>, decls: &ModuleDecls) -> Box<[ClassDecl]> {
+fn made_classes(input: &ModuleInput<'_>, decls: &ModuleDecls) -> Box<[ClassDecl]> {
     let imports = super::import_statement_targets(input);
     let (cells, makes_classes) = (OnceCell::new(), OnceCell::new());
     let mut out = Vec::new();
@@ -945,6 +972,7 @@ fn class_body_names(
     staticmethod_trusted: bool,
     constants: &ModuleConstants,
     found: &mut Vec<(String, String, NamedAttr)>,
+    relations: &mut Finder<'_>,
 ) {
     let resolve = |name: &str| decls.resolve_dotted(name, true);
     let shape = FnShape::new(body);
@@ -1027,6 +1055,7 @@ fn class_body_names(
                 let Binding::Copy(value) = binds[i].2 else {
                     continue;
                 };
+                relations.bind(&shape, name, value, (decls, stores));
                 if !field && let Some(attr) = method_binding(&shape, value, decls, stores) {
                     found.push((body.qualname.clone(), name.to_owned(), attr));
                     continue;
@@ -1254,7 +1283,7 @@ fn partial_of(
 /// The module-level name whose call gives `value` (`StreamManager()`, `models.Manager()`), by
 /// the fqn its module gives it ([`named_value`]), a name of a module it imports, or the class of
 /// the list, dictionary or set a display makes.
-fn called_name(
+pub(super) fn called_name(
     shape: &FnShape<'_>,
     value: VarId,
     decls: &ModuleDecls,

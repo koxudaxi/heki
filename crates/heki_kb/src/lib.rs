@@ -29,6 +29,7 @@ mod effects;
 pub mod environment_rows;
 mod invokes;
 mod raising;
+mod relations;
 pub mod results;
 pub mod sqlite;
 mod starts;
@@ -39,6 +40,7 @@ pub use builders::FieldValues;
 pub use effects::ExecEffectKind;
 pub use environment_rows::{EnvironmentReads, EnvironmentRows, Seen};
 pub use invokes::{InvokedValue, Invokes};
+pub use relations::{ClassAttribute, Relation, Reverse, Side};
 pub use results::{RowItems, SELF_ITEMS_SUFFIX, SELF_RETURN_TYPE, depends_on_call, split_items};
 pub use starts::{Party, PartyHandle, Starts, StdoutAt};
 pub use stubs::{
@@ -2004,27 +2006,6 @@ pub struct DottedPatch {
     pub value: Option<usize>,
 }
 
-/// What reading an attribute on a class object deriving from a library base gives
-/// (`[[class_attributes]]`): the base keeps, for each of its subclasses, instances of the
-/// library class `type` as class attributes. Reading `attribute` on a subclass gives an instance
-/// of `type` when no class along its MRO binds the name, nor binds another name in its body to
-/// an instance of `type` or of a subclass of it (the base then makes none); a name a subclass's
-/// body binds to an instance of a project subclass of `type` gives, read on the class, an
-/// instance of that class (Django's `ModelBase` adds a `Manager` as `objects` to a model that
-/// declares no manager, and its `ManagerDescriptor` gives a copy of the manager a model
-/// declares). An instance of the subclass has no such attribute, so a read on one is not typed.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ClassAttribute {
-    /// The library base, as an import names it (`django.db.models.Model`).
-    pub base: String,
-    pub attribute: String,
-    #[serde(rename = "type")]
-    pub class: String,
-    /// The versions whose source the row was checked against.
-    pub versions: String,
-}
-
 /// Library parameters that take a regular expression (`[[pattern_parameters]]`): a string
 /// literal passed as `parameter` to one of `symbols` is compiled by the engine `engine` names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2131,6 +2112,8 @@ struct EcosystemKbFile {
     #[serde(default)]
     class_attributes: Vec<ClassAttribute>,
     #[serde(default)]
+    relations: Vec<Relation>,
+    #[serde(default)]
     pattern_parameters: Vec<PatternParameter>,
     #[serde(default)]
     held_classes: Vec<HeldClass>,
@@ -2192,6 +2175,10 @@ pub struct EffectiveEcosystemKb {
     /// ([`ClassAttribute`]).
     #[serde(default)]
     pub class_attributes: Vec<ClassAttribute>,
+    /// The library calls a class body declares an attribute of related objects with
+    /// ([`Relation`]).
+    #[serde(default)]
+    pub relations: Vec<Relation>,
     /// The library parameters that take a regular expression ([`PatternParameter`]).
     #[serde(default)]
     pub pattern_parameters: Vec<PatternParameter>,
@@ -2347,6 +2334,7 @@ impl EffectiveEcosystemKb {
             annotation_readers: Vec::new(),
             attributes: BTreeMap::new(),
             class_attributes: Vec::new(),
+            relations: Vec::new(),
             pattern_parameters: Vec::new(),
             held_classes: BTreeMap::new(),
             fixture_rows: Vec::new(),
@@ -2382,6 +2370,7 @@ impl EffectiveEcosystemKb {
         let mut annotation_readers = Vec::new();
         let mut attributes = BTreeMap::new();
         let mut class_attributes = Vec::new();
+        let mut relations = Vec::new();
         let mut pattern_parameters = Vec::new();
         let mut held_classes = BTreeMap::new();
         let mut fixture_rows = Vec::new();
@@ -2400,6 +2389,7 @@ impl EffectiveEcosystemKb {
             raw.extend(parsed.entries.into_iter().map(|e| (e.symbol.clone(), e)));
             attributes.extend(parsed.attributes.into_iter().map(|a| (a.symbol, a.class)));
             class_attributes.extend(parsed.class_attributes);
+            relations.extend(parsed.relations);
             pattern_parameters.extend(parsed.pattern_parameters);
             held_classes.extend(parsed.held_classes.into_iter().map(|h| (h.symbol, h.class)));
             fixture_rows.extend(parsed.fixtures);
@@ -2458,7 +2448,8 @@ impl EffectiveEcosystemKb {
         let fields = serde_json::to_string(&declared_fields).unwrap_or_default();
         let readers = serde_json::to_string(&annotation_readers).unwrap_or_default();
         let read = serde_json::to_string(&attributes).unwrap_or_default();
-        let class_read = serde_json::to_string(&class_attributes).unwrap_or_default();
+        let class_read =
+            serde_json::to_string(&(&class_attributes, &relations)).unwrap_or_default();
         let patterns = serde_json::to_string(&pattern_parameters).unwrap_or_default();
         let held = serde_json::to_string(&held_classes).unwrap_or_default();
         let fixtures = serde_json::to_string(&fixture_rows).unwrap_or_default();
@@ -2488,6 +2479,7 @@ impl EffectiveEcosystemKb {
         kb.annotation_readers = annotation_readers;
         kb.attributes = attributes;
         kb.class_attributes = class_attributes;
+        kb.relations = relations;
         kb.pattern_parameters = pattern_parameters;
         kb.held_classes = held_classes;
         kb.fixture_rows = fixture_rows;
@@ -2917,11 +2909,6 @@ impl EffectiveEcosystemKb {
     /// The `[[pattern_parameters]]` row that lists `symbol` ([`PatternParameter`]).
     pub fn pattern_parameter(&self, symbol: &str) -> Option<&PatternParameter> {
         (self.pattern_parameters.iter()).find(|row| row.symbols.iter().any(|s| s == symbol))
-    }
-
-    /// The rows of `[[class_attributes]]` for the library base `base` ([`ClassAttribute`]).
-    pub fn class_attributes_of(&self, base: &str) -> impl Iterator<Item = &ClassAttribute> {
-        (self.class_attributes.iter()).filter(move |row| row.base == base)
     }
 }
 

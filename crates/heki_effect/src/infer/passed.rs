@@ -247,7 +247,7 @@ impl Engine<'_, '_> {
 impl TypeCtx<'_> {
     /// What the attribute a row of `[[class_attributes]]` types as `row` holds on the class object
     /// `class` (`django.db.models.Manager[Self]`).
-    pub(super) fn class_row(&self, row: &str, class: &str) -> Option<Ty> {
+    pub(crate) fn class_row(&self, row: &str, class: &str) -> Option<Ty> {
         let instance = Ty::inst(class);
         row_result(&self.library, row, Some((class, &instance)), &|_, _| None)
     }

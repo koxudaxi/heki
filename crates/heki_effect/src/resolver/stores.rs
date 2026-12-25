@@ -187,10 +187,10 @@ const NAMELESS_BASES: &[&str] = &[
 pub(super) const SETSTATE_KEY: &str = "__setstate__";
 
 /// The key of the declarations' read log ([`super::KeyKind::GrownGlobal`]) an answer of
-/// [`ProjectDecls::attr_stored_untyped`], [`ProjectDecls::attr_stored_untyped_by_name`] or
-/// [`ProjectDecls::stored_on_any_instance`] notes: the attribute after a dot, which no fqn starts
-/// with.
-fn untyped_key(attr: &str) -> String {
+/// [`ProjectDecls::attr_stored_untyped`], [`ProjectDecls::attr_stored_untyped_by_name`],
+/// [`ProjectDecls::stored_on_any_instance`] or [`ProjectDecls::relation_read`] notes: the
+/// attribute after a dot, which no fqn starts with.
+pub(super) fn untyped_key(attr: &str) -> String {
     format!(".{attr}")
 }
 
@@ -8128,6 +8128,8 @@ pub(super) struct Elsewhere {
     /// The names outside the project such a store binds it through ([`StoreTie::Library`]).
     new_on_library: Metered<FxHashMap<String, Asker>, tables::ElsewhereNewOnLibrary>,
     unnamed_reach: UnnamedReach,
+    /// What reading the relations of the project's classes gives ([`super::relations`]).
+    pub(super) relations: Metered<super::relations::Reads, tables::Relations>,
 }
 
 /// The code that sees the stores of one attribute on the instances of a class of another module
@@ -8447,16 +8449,11 @@ impl Elsewhere {
     /// classes, and the modules.
     pub(super) fn changes(&self, after: &Self) -> SmallSet<String> {
         let mut out = SmallSet::new();
-        out.extend(
-            changed_keys(&self.globals, &after.globals)
-                .into_iter()
-                .cloned(),
-        );
-        out.extend(
-            changed_keys(&self.globals_in_tests, &after.globals_in_tests)
-                .into_iter()
-                .cloned(),
-        );
+        let globals = changed_keys(&self.globals, &after.globals);
+        let in_tests = changed_keys(&self.globals_in_tests, &after.globals_in_tests);
+        out.extend(globals.into_iter().chain(in_tests).cloned());
+        let relations = changed_keys(&self.relations, &after.relations);
+        out.extend(relations.into_iter().map(|attr| untyped_key(attr)));
         out.extend(changed_keys(&self.attrs, &after.attrs).into_iter().cloned());
         out.extend(
             changed_keys(&self.attrs_in_tests, &after.attrs_in_tests)
@@ -8836,6 +8833,7 @@ impl ProjectDecls {
             })
             .collect();
         out.opened = self.read_from_handed_on(&out.handed_on);
+        out.relations = Metered::new(self.relation_reads());
         out
     }
 

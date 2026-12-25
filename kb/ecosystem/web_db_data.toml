@@ -2834,6 +2834,33 @@ symbol = "sqlalchemy.orm.Query.__iter__"
 effects = ["blocking_db", "db_query"]
 opaque_to_layer3 = true
 
+# A relationship gives, read on an instance, what its annotation names inside `Mapped[...]`. Without
+# one, the class whose table holds the foreign key to the other reads one object, and the other a
+# list; `uselist` says one or a list, `secondary` (many to many) a list, and `collection_class`,
+# `lazy="dynamic"` and `lazy="write_only"` make the collection of another class. `backref` adds the
+# way back to the related class. The `SQLAlchemy` object of Flask-SQLAlchemy gives the names of
+# `sqlalchemy.orm` as attributes, beside its base class `Model`.
+[[relations]]
+symbols = ["sqlalchemy.orm.relationship"]
+base = "Model"
+target = { arg = 0, param = "argument" }
+wrappers = ["sqlalchemy.orm.Mapped", "sqlalchemy.orm.base.Mapped"]
+many = "builtins.list"
+one-unless = "uselist"
+many-with = { arg = 1, param = "secondary" }
+other-collections = { collection_class = [], lazy = ["dynamic", "write_only"] }
+key = "ForeignKey"
+table = "__tablename__"
+reverse = { param = "backref" }
+versions = "SQLAlchemy 2.0.59, 2.1.10; Flask-SQLAlchemy 3.1.1"
+
+# The annotation alone names the related class.
+[[relations]]
+symbols = ["sqlmodel.Relationship", "sqlmodel.main.Relationship"]
+wrappers = ["sqlalchemy.orm.Mapped", "sqlalchemy.orm.base.Mapped"]
+many = "builtins.list"
+versions = "SQLModel 0.0.51"
+
 # A statement that selects one mapped class keeps it as its type argument (`select(Order)`), and
 # so does what the session gives of its rows: `scalars` the objects, `execute` rows whose first
 # column they are. A statement of several columns, or of other ones, keeps none. Checked with
@@ -5881,6 +5908,50 @@ base = "django.db.models.Model"
 attribute = "objects"
 type = "django.db.models.Manager[Self]"
 versions = "Django 3.2.25, 4.2.20, 5.2.8, 6.0"
+
+# --- Relations between models ---
+# `[[relations]]`: the attribute a class body binds to what one of the `symbols` returns gives, read
+# on an instance, the related object or a collection of them; the class object keeps the
+# descriptor. A foreign key's `ForwardManyToOneDescriptor` gives an instance of the related model
+# (or `None`), and the reverse and many-to-many descriptors a manager whose class derives from the
+# class of the related model's default manager: its `get_queryset()` gives the results
+# `prefetch_related()` loaded, so its methods may query nothing. Only `ModelBase` installs the
+# descriptors: a class that is no model keeps the field object. The reverse attribute is
+# `related_name`, else the model's name in lower case, with `_set` where it gives many.
+[[relations]]
+symbols = ["django.db.models.ForeignKey"]
+owner = "django.db.models.Model"
+target = { arg = 0, param = "to" }
+gives = "one"
+many = "django.db.models.Manager"
+reverse = { param = "related_name", arg = 2, default = "{class}_set", gives = "many" }
+versions = "Django 5.2.20, 6.1.4"
+
+[[relations]]
+symbols = ["django.db.models.OneToOneField"]
+owner = "django.db.models.Model"
+target = { arg = 0, param = "to" }
+gives = "one"
+many = "django.db.models.Manager"
+reverse = { param = "related_name", default = "{class}", gives = "one" }
+versions = "Django 5.2.20, 6.1.4"
+
+[[relations]]
+symbols = ["django.db.models.ManyToManyField"]
+owner = "django.db.models.Model"
+target = { arg = 0, param = "to" }
+gives = "many"
+many = "django.db.models.Manager"
+reverse = { param = "related_name", arg = 1, default = "{class}_set", gives = "many" }
+versions = "Django 5.2.20, 6.1.4"
+
+[[relations]]
+symbols = ["django.contrib.contenttypes.fields.GenericRelation"]
+owner = "django.db.models.Model"
+target = { arg = 0, param = "to" }
+gives = "many"
+many = "django.db.models.Manager"
+versions = "Django 5.2.20, 6.1.4"
 
 # Neither `Model` nor `ModelBase` defines `__setattr__`, `__delattr__`, `__getattribute__` or
 # `__getattr__`; `ModelBase.__new__` hands a class-body object with a `contribute_to_class`
