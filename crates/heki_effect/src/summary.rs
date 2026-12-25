@@ -55,9 +55,9 @@ use crate::{
     GuardTest, HandedBy, HandedCallable, HandedOn, HandedState, HeldClasses, Implementers,
     InputGuard, Items, KeptFacts, ListedCache, MayGiven, ModuleInput, MustExec, NameEnds, NewArg,
     NewFrom, NewKind, OnEveryReturn, OptInFacts, OverrideRoles, ParamCall, PerItem, ProjectDecls,
-    RareOrigin, ReadKind, ReturnsNew, Runner, SharedLine, SharedStateFacts, SiteRole, Slot,
-    TypedFieldReadSite, TypedFieldWriteSite, UnawaitedHandoff, Unresolved, UnresolvedAccessSite,
-    UnresolvedWriteSite, WriteKind,
+    RareOrigin, ReadKind, ReturnsNew, Runner, SharedHop, SharedLine, SharedStateFacts, SiteRole,
+    Slot, TypedFieldReadSite, TypedFieldWriteSite, UnawaitedHandoff, Unresolved,
+    UnresolvedAccessSite, UnresolvedWriteSite, WriteKind,
 };
 use crate::{ClassObjectOf, ClassOwner, ConstArg, PassedFunctions, attempts};
 use heki_ast::{Place, Span};
@@ -2054,7 +2054,7 @@ struct Extractor<'a> {
     /// ([`ExecEffectKind::had_when_raised`]), that have not returned whenever the function
     /// returns: several of them may have together ([`Self::must_through_one_of`]). Each with
     /// the effect, the call's position, and its hop.
-    returned_calls: Vec<(ExecEffectKind, Position, Arc<CallHop>)>,
+    returned_calls: Vec<(ExecEffectKind, Position, SharedHop)>,
     /// [`KeyFacts`], built on first use.
     key_facts: OnceCell<KeyFacts<'a>>,
     /// The changes of checked containers of `self` the visit finds, recorded after it
@@ -5111,7 +5111,7 @@ impl<'a> Extractor<'a> {
         });
         calls.dedup_by(|a, b| a.span == b.span && a.callee == b.callee);
         for call in calls {
-            let hop = Arc::new(self.hop(call.callee.clone(), call.span));
+            let hop = SharedHop::from(self.hop(call.callee.clone(), call.span));
             for (class, on) in &call.rows {
                 let origin = raises::Origin {
                     path: path.clone(),
@@ -14452,18 +14452,18 @@ impl<'a> Extractor<'a> {
                     .collect()
             });
         for e in established {
-            let hops: Vec<&Arc<CallHop>> = (calls.iter())
+            let hops: Vec<&SharedHop> = (calls.iter())
                 .filter(|(k, ..)| *k == e)
                 .map(|(.., hop)| hop)
                 .collect();
-            let mut witnesses: Vec<Arc<CallHop>> = Vec::new();
+            let mut witnesses: Vec<SharedHop> = Vec::new();
             for hop in &hops {
                 if witnesses.iter().all(|w| w.callee != hop.callee) {
-                    witnesses.push(Arc::clone(hop));
+                    witnesses.push(SharedHop::clone(hop));
                 }
             }
             let facts = self.summary.must_exec.get_or_insert_with(Box::default);
-            facts.effects.insert(e, vec![Arc::clone(hops[0])]);
+            facts.effects.insert(e, vec![hops[0].clone()]);
             if witnesses.len() > 1 {
                 facts.alternatives.insert(e, witnesses);
             }
@@ -15564,7 +15564,7 @@ impl<'a> Extractor<'a> {
                     ..raises::Targets::default()
                 });
             }
-            let chain = vec![Arc::new(self.hop(api.clone(), span))];
+            let chain = vec![SharedHop::from(self.hop(api.clone(), span))];
             let needs = witness::needs_of(&guards.inputs);
             let cleanup = self.in_cleanup(bb, span);
             let had = !self.summary.direct_exec_effects.insert(*e);
@@ -15592,8 +15592,8 @@ impl<'a> Extractor<'a> {
             .copied()
             .filter(|e| complete && summary_unconditional & crate::effect_bit(*e) != 0)
             .collect();
-        let hop =
-            (!must.is_empty() || !given.is_empty()).then(|| Arc::new(self.hop(api.clone(), span)));
+        let hop = (!must.is_empty() || !given.is_empty())
+            .then(|| SharedHop::from(self.hop(api.clone(), span)));
         let target = CallTarget::Layer2 {
             symbol: api,
             effects,
@@ -15608,9 +15608,9 @@ impl<'a> Extractor<'a> {
             for e in must {
                 if site.made_on_every_return(e) {
                     let facts = self.summary.must_exec.get_or_insert_with(Box::default);
-                    facts.effects.insert_new(e, || vec![Arc::clone(&hop)]);
+                    facts.effects.insert_new(e, || vec![hop.clone()]);
                 } else if site.progress_for(e) == Progress::Returned {
-                    self.returned_calls.push((e, self.pos, Arc::clone(&hop)));
+                    self.returned_calls.push((e, self.pos, hop.clone()));
                 }
             }
             for (e, param, test) in given {
@@ -15618,7 +15618,7 @@ impl<'a> Extractor<'a> {
                     let facts = self.summary.must_exec.get_or_insert_with(Box::default);
                     facts
                         .given
-                        .insert(e, vec![(param, test)], vec![Arc::clone(&hop)], Vec::new());
+                        .insert(e, vec![(param, test)], vec![hop.clone()], Vec::new());
                 }
             }
         }
@@ -15881,7 +15881,7 @@ impl<'a> Extractor<'a> {
         produced: ContractSharing,
         span: Span,
     ) {
-        let chain = vec![Arc::new(self.hop(producer.clone(), span))];
+        let chain = vec![SharedHop::from(self.hop(producer.clone(), span))];
         let produced = ProtectedReturn::declared(producer, produced, chain);
         let exit_tests = self.exit_tests();
         let at_exits = |r: &ProtectedReturn, exits: u64| {

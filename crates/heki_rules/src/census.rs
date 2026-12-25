@@ -24,7 +24,7 @@ use crate::mut_rules::{
 use crate::{SitesByCaller, sites_by_caller};
 use heki_ast::Span;
 use heki_effect::{
-    BLOCKING_EFFECTS, CallHop, EffectSummary, FuncKey, ObjectTarget, ProjectDecls, ProjectIndex,
+    BLOCKING_EFFECTS, EffectSummary, FuncKey, ObjectTarget, ProjectDecls, ProjectIndex, SharedHop,
     WriteKind, initializes_own_self,
 };
 use heki_kb::EffectiveEcosystemKb;
@@ -32,7 +32,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
 
 /// One function's accesses of one attribute: where the first is, and how many there are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -333,7 +332,7 @@ impl<'i> Judging<'i> {
     fn judge(
         &self,
         function: &'i FuncKey,
-        via_chain: &[Arc<CallHop>],
+        via_chain: &[SharedHop],
         place_span: Span,
         kind: WriteKind,
     ) -> Option<(&'i FuncKey, Span)> {
@@ -344,7 +343,7 @@ impl<'i> Judging<'i> {
     }
 
     /// The chain of a write below the function holding it ([`below_on_chain_hops`]).
-    fn chain(&self, via_chain: &[Arc<CallHop>]) -> Chain<'i> {
+    fn chain(&self, via_chain: &[SharedHop]) -> Chain<'i> {
         (below_on_chain_hops(&self.keys_by_fqn, via_chain))
             .filter_map(|k| {
                 let path = self.index.file_of(k)?;
@@ -396,7 +395,7 @@ fn gather<'i>(
          kind: WriteKind,
          obj: ObjectTarget,
          fresh: bool,
-         via_chain: &[Arc<CallHop>],
+         via_chain: &[SharedHop],
          place_span: Span,
          origins: Option<&'i [heki_effect::OriginSite]>| {
             let gathered = attributes.entry((class, attr)).or_default();

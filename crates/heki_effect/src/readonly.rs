@@ -2493,7 +2493,7 @@ mod tests {
     #[test]
     fn a_join_keeps_the_shorter_chain_and_both_sharings() {
         let hop = |callee: &str| {
-            std::sync::Arc::new(crate::CallHop {
+            crate::SharedHop::from(crate::CallHop {
                 caller: crate::FuncKey {
                     module: "m".into(),
                     qualname: "f".into(),

@@ -30,10 +30,10 @@ use heki_effect::with_paths;
 use heki_effect::{
     Access, AccessKind, Asker, BlindCall, BoundCallee, BoundaryReport, CallHop, CallSite,
     CallTarget, ClassOwner, ComputedRead, Delivery, EffectSummary, EntryKey, ExternalAccess, Facts,
-    FuncKey, HopGap, MustGap, NewArg, NewCond, NewKind, ReadKind, SharedState, SiteEffect,
-    SiteMust, TypeCtx, TypedFieldReadSite, TypedFieldWriteSite, Unresolved, UnresolvedAccessSite,
-    UnresolvedWriteSite, WriteKind, anchors_call_site, boundary_reports_in, effect_bit,
-    func_qualname, initializes_own_self,
+    FuncKey, HopGap, MustGap, NewArg, NewCond, NewKind, ReadKind, SharedHop, SharedState,
+    SiteEffect, SiteMust, TypeCtx, TypedFieldReadSite, TypedFieldWriteSite, Unresolved,
+    UnresolvedAccessSite, UnresolvedWriteSite, WriteKind, anchors_call_site, boundary_reports_in,
+    effect_bit, func_qualname, initializes_own_self,
 };
 use heki_env::{
     AttributeEntry, EffectBoundaryRule, FunctionEntry, HekiConfig, PassedTo, ScopeEntry,
@@ -200,7 +200,7 @@ fn always_waits(function: &str, kind: &str, must: &SiteMust) -> String {
 
 /// The calls of several implementations' chains with the effect, each named with the function
 /// that makes it.
-fn each_witness(witnesses: &[Arc<CallHop>]) -> String {
+fn each_witness(witnesses: &[SharedHop]) -> String {
     witnesses
         .iter()
         .map(|w| format!("`{}` (in `{}`)", w.callee, w.caller.qualname))

@@ -5,9 +5,8 @@
 //! after the call. The fact is neither an effect nor a reason a function is impure, and no rule
 //! reads it: `heki inspect` shows it.
 
-use crate::{CallHop, EntryKey, FuncKey, SharedChain, zero_hop_spans};
+use crate::{CallHop, EntryKey, FuncKey, SharedChain, SharedHop, zero_hop_spans};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 
 /// The most modules one function's fact names, the first by [`ImportedName`]'s order. Past it,
 /// [`ImportedModules::more`] is set. A function calling many importers would otherwise hold every
@@ -82,7 +81,7 @@ pub struct ImportedModule {
     /// The import itself for the function's own: a hop whose callee is the function importing
     /// by name (`importlib.import_module`) or [`STATEMENT`]. Else the call of the callee of
     /// [`Self::next`].
-    pub first: Arc<CallHop>,
+    pub first: SharedHop,
     /// For a module a callee imports: the callee and the name its fact gives the module.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<Box<(FuncKey, ImportedName)>>,
@@ -107,7 +106,7 @@ impl ImportedModules {
     pub(crate) fn add_own(&mut self, name: ImportedName, import: CallHop) {
         self.add(ImportedModule {
             name,
-            first: Arc::new(import),
+            first: SharedHop::from(import),
             next: None,
             steps: 1,
         });
@@ -147,7 +146,7 @@ impl ImportedModules {
     pub(crate) fn join_call(
         &mut self,
         (callee, theirs): (&FuncKey, &Self),
-        hop: &Arc<CallHop>,
+        hop: &SharedHop,
         passed: impl Fn(u8) -> (Option<String>, EntryKey),
     ) {
         self.more |= theirs.more;

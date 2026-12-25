@@ -46,9 +46,9 @@
 //! statement many calls build for a session that finds
 //! objects of its class, the `str` enums whose special methods as many string additions may run,
 //! what thousands of functions below a `pure` boundary do outside their calls, the verdicts
-//! `heki inspect` gives thousands of functions above one chain, the classes that may implement
-//! thousands of protocols, and the contract entries the trial of a source root matches against
-//! thousands of files.
+//! `heki inspect` gives thousands of functions above one chain, the size of the cache for a long
+//! chain of helpers, the classes that may implement thousands of protocols, and the contract
+//! entries the trial of a source root matches against thousands of files.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them, and `heki baseline upgrade
@@ -10345,31 +10345,76 @@ fn thousands_of_prints_of_one_entry_find_the_work_calls_once() {
     assert_eq!((small_found, found), (1, 1));
 }
 
-/// A value in a set's order handed down four thousand helpers to the one that writes it: each
-/// helper's written parameter comes from its callee's summary once.
-#[test]
-fn an_order_handed_down_thousands_of_helpers_is_decided_once_each() {
-    let found = set_order_outputs("bounds_order_handed_down", 4_000, |n| {
-        let mut lines = vec![SET_ORDER_HEAD.to_owned()];
-        lines.push("def h0(path: Path, data: object) -> None:".to_owned());
-        lines.push("    path.write_text(json.dumps(data))".to_owned());
-        for i in 1..n {
-            lines.extend([
-                String::new(),
-                String::new(),
-                format!("def h{i}(path: Path, data: object) -> None:"),
-                format!("    h{}(path, data)", i - 1),
-            ]);
-        }
+/// A value in a set's order handed down `n` helpers to the one that writes it.
+fn order_handed_down(n: usize) -> String {
+    let mut lines = vec![SET_ORDER_HEAD.to_owned()];
+    lines.push("def h0(path: Path, data: object) -> None:".to_owned());
+    lines.push("    path.write_text(json.dumps(data))".to_owned());
+    for i in 1..n {
         lines.extend([
             String::new(),
             String::new(),
-            "def top(table: dict[str, int], path: Path) -> None:".to_owned(),
-            format!("    h{}(path, [k for k in names(table)])", n - 1),
+            format!("def h{i}(path: Path, data: object) -> None:"),
+            format!("    h{}(path, data)", i - 1),
         ]);
-        lines.join("\n") + "\n"
-    });
+    }
+    lines.extend([
+        String::new(),
+        String::new(),
+        "def top(table: dict[str, int], path: Path) -> None:".to_owned(),
+        format!("    h{}(path, [k for k in names(table)])", n - 1),
+    ]);
+    lines.join("\n") + "\n"
+}
+
+/// [`order_handed_down`] four thousand helpers: each helper's written parameter comes from its
+/// callee's summary once.
+#[test]
+fn an_order_handed_down_thousands_of_helpers_is_decided_once_each() {
+    let found = set_order_outputs("bounds_order_handed_down", 4_000, order_handed_down);
     assert_eq!(found, 1);
+}
+
+/// The calls below each helper of [`order_handed_down`] are in the summaries of all the helpers
+/// above it. The cache holds each call in full once and its number after that, so that with every
+/// rule its size grows far less than with the square of the helpers, and a run after an edit reads
+/// the chains back from it.
+#[test]
+fn the_cache_of_a_long_chain_of_helpers_holds_each_call_once() {
+    let [small, large] = [100, 100 * SCALE].map(|n| {
+        let name = format!("bounds_cache_of_a_chain_{n}");
+        let p = module_project(&name, EFF112_CONFIG, &order_handed_down(n));
+        p.write("other.py", "");
+        let cache = p.dir.join("cache");
+        let args = ["check", "--select", "ALL", "."];
+        let ((code, _, err), _) = p.heki_incrementally(&cache, &args);
+        assert_eq!(code, 0, "{err}");
+        let size = size_of_folder(&cache);
+        p.write("other.py", "# a comment\n");
+        let (_, way) = p.heki_incrementally(&cache, &args);
+        assert!(way.starts_with("warm"), "{way}");
+        size
+    });
+    // The module is `SCALE` times larger too: a cache that does not grow is not the chain's.
+    assert!(
+        large > 2 * small && large as f64 <= MAX_STEP_GROWTH * small as f64,
+        "{small} bytes, then {large}"
+    );
+}
+
+/// The bytes of the files below `folder`.
+fn size_of_folder(folder: &Path) -> u64 {
+    (std::fs::read_dir(folder).unwrap())
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let found = entry.metadata().unwrap();
+            if found.is_dir() {
+                size_of_folder(&entry.path())
+            } else {
+                found.len()
+            }
+        })
+        .sum()
 }
 
 /// Twenty thousand unrelated classes in two hundred modules, each keeping a set's order in an

@@ -6,12 +6,11 @@ use super::object_steps::ObjectAt;
 use super::{BLOCKING_EFFECTS, Call, Extractor, Passed, container_mutator};
 use crate::environment::{self, AccessKind, ExternalAccess};
 use crate::resolver::{BoundArg, Callee};
-use crate::{Runner, guards};
+use crate::{Runner, SharedHop, guards};
 use heki_ast::Span;
 use heki_ir::small::SmallSet;
 use heki_ir::{BlockId, VarId};
 use heki_kb::{EcosystemEntry, EnvironmentAccess, ExecEffectKind, OffloadsTo, ProcessStateWrite};
-use std::sync::Arc;
 
 /// Which code makes a call the catalog describes ([`Extractor::external_call`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,7 +196,7 @@ impl Extractor<'_> {
                 had,
                 &crate::EffectGuards::default(),
             );
-            let chain = vec![Arc::new(self.hop(fqn.clone(), self.f.span))];
+            let chain = vec![SharedHop::from(self.hop(fqn.clone(), self.f.span))];
             self.summary.add_way(e, Vec::new(), false, chain, true);
         }
         if let Some(k) = entry.offloads_blocking_arg {

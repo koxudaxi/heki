@@ -28,7 +28,7 @@ use crate::locks::{self, ObjRef};
 use crate::order_flow::PATH_KEEPING;
 use crate::ownership::Live;
 use crate::resolver::{BoundArg, Callee, TypeCtx, Val, bound_arg, const_literal};
-use crate::{CallHop, FuncKey, SharedChain};
+use crate::{CallHop, FuncKey, SharedChain, SharedHop};
 use heki_ast::Span;
 use heki_ir::small::SmallMap;
 use heki_ir::walk::{Answer, Budget, FnShape, Use};
@@ -41,7 +41,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::path::Path;
-use std::sync::Arc;
 
 /// The most derivation steps followed from a value to its base: past them it names no path heki
 /// knows.
@@ -1126,7 +1125,7 @@ pub fn own_changes(
         };
         let change = PathChange {
             symbol: change.symbol,
-            chain: vec![Arc::new(hop)],
+            chain: vec![SharedHop::from(hop)],
         };
         out.add(name, change);
     }

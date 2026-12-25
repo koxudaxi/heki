@@ -49,7 +49,7 @@
 use crate::ownership::Slots;
 use crate::resolver::{Callee, func_qualname};
 use crate::types::{Args, Elem, Ty};
-use crate::{CallHop, EffectSummary, FuncKey, SharedChain, TypeCtx, Val};
+use crate::{CallHop, EffectSummary, FuncKey, SharedChain, SharedHop, TypeCtx, Val};
 use heki_ast::{Place, Span};
 use heki_ir::walk::{
     Answer, Budget, Closure, Facts, FnShape, Join, KeySet, Sparse, Use, Visit, fixpoint, reach,
@@ -2981,7 +2981,7 @@ impl<'i> Resolver<'i> {
                         .filter_map(|callee| {
                             let cf = self.facts(callee).filter(|cf| cf.returns_at(None, *item))?;
                             let origin = cf.returns.as_ref()?;
-                            let hop = Arc::new(CallHop {
+                            let hop = SharedHop::from(CallHop {
                                 caller: function.clone(),
                                 callee: callee.fqn(),
                                 span: *span,
@@ -3109,7 +3109,7 @@ impl<'i> Resolver<'i> {
         match end {
             OrderEnd::Return | OrderEnd::ReturnItem(_) | OrderEnd::Stored { .. } => None,
             OrderEnd::Output { span, symbol } | OrderEnd::Progress { span, symbol } => {
-                Some(vec![Arc::new(CallHop {
+                Some(vec![SharedHop::from(CallHop {
                     caller: function.clone(),
                     callee: symbol.clone(),
                     span: *span,
@@ -3138,7 +3138,7 @@ impl<'i> Resolver<'i> {
                             Handed::Each => output.is_some_and(appends),
                         }
                     })?;
-                let hop = Arc::new(CallHop {
+                let hop = SharedHop::from(CallHop {
                     caller: function.clone(),
                     callee: callee.fqn(),
                     span: *site,

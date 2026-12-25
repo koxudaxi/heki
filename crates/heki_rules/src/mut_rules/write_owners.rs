@@ -18,8 +18,8 @@ use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::guarded::StateKey;
 use heki_effect::{
-    CallHop, DeclKeys, EntryKey, FuncKey, NewArg, ObjectTarget, OriginSite, ProjectIndex,
-    PropagatedFieldWrite, TypedFieldWriteSite, WriteKind, chain_cmp,
+    DeclKeys, EntryKey, FuncKey, NewArg, ObjectTarget, OriginSite, ProjectIndex,
+    PropagatedFieldWrite, SharedHop, TypedFieldWriteSite, WriteKind, chain_cmp,
 };
 use heki_ir::small::SmallSet;
 use heki_ir::walk::ReadLog;
@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 /// What the own sites of one write share: each class's site of a write through a protocol has
 /// them (`TypedFieldWriteSite::through_protocol`).
-type WriteOf<'s> = (&'s str, WriteKind, Span, &'s [Arc<CallHop>], u64);
+type WriteOf<'s> = (&'s str, WriteKind, Span, &'s [SharedHop], u64);
 
 fn write_of(site: &TypedFieldWriteSite) -> WriteOf<'_> {
     (
@@ -391,7 +391,7 @@ fn write_examples<'a>(
 fn writer_of_chain<'k>(
     keys_by_fqn: &'k FxHashMap<String, FuncKey>,
     key: &'k FuncKey,
-    via_chain: &[Arc<CallHop>],
+    via_chain: &[SharedHop],
 ) -> Option<&'k FuncKey> {
     match via_chain.last() {
         None => Some(key),
@@ -414,7 +414,7 @@ pub(crate) fn function_keys(index: &ProjectIndex) -> FxHashMap<String, FuncKey> 
 pub(crate) fn write_holder_chain<'k>(
     index: &'k ProjectIndex,
     key: &'k FuncKey,
-    via_chain: &[Arc<CallHop>],
+    via_chain: &[SharedHop],
     place_span: Span,
 ) -> (&'k FuncKey, Span) {
     let span = via_chain.first().map_or(place_span, |h| h.span);
@@ -434,7 +434,7 @@ pub(crate) fn keeps_accesses(
 /// The functions below the one holding a write on `via_chain`, outermost first.
 pub(crate) fn below_on_chain_hops<'k>(
     keys_by_fqn: &'k FxHashMap<String, FuncKey>,
-    via_chain: &'k [Arc<CallHop>],
+    via_chain: &'k [SharedHop],
 ) -> impl Iterator<Item = &'k FuncKey> {
     via_chain.iter().filter_map(|h| keys_by_fqn.get(&h.callee))
 }
@@ -443,7 +443,7 @@ pub(crate) fn below_on_chain_hops<'k>(
 pub(crate) fn judges_write_in_chain(
     keys_by_fqn: &FxHashMap<String, FuncKey>,
     owner: &FuncKey,
-    via_chain: &[Arc<CallHop>],
+    via_chain: &[SharedHop],
     kind: WriteKind,
     keeps: impl Fn(&FuncKey) -> bool,
 ) -> bool {

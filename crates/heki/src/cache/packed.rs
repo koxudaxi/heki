@@ -5,8 +5,10 @@
 //! `skip_serializing_if` leaves out takes its position all the same, so the next one keeps its
 //! own, and a reader fills it with its default as it would a name left out. An enum variant is
 //! its position: alone for a unit variant, else the key of a one-entry map holding its value.
-//! Everything else is written as `rmp_serde` writes it.
+//! Everything else is written as `rmp_serde` writes it, but for the hops of call chains
+//! ([`numbered_hops`]): a body holds each in full once, and its number after that.
 
+use heki_effect::{numbered_hops, whole_hops};
 use rmp::encode;
 use serde::de::DeserializeOwned;
 use serde::ser::{self, Serialize};
@@ -54,18 +56,18 @@ pub(crate) fn decode_frame<T: DeserializeOwned>(body: &[u8]) -> Option<T> {
     use std::io::Read;
     let mut bytes = Vec::with_capacity(body.len() * 4);
     (lz4_flex::frame::FrameDecoder::new(body).read_to_end(&mut bytes)).ok()?;
-    rmp_serde::from_slice(&bytes).ok()
+    numbered_hops(|| rmp_serde::from_slice(&bytes)).ok()
 }
 
-/// Write `value` into `out`.
+/// Write `value` into `out`, for a read in [`numbered_hops`].
 pub(crate) fn write<W: Write>(out: W, value: &impl Serialize) -> Result<W, Refused> {
-    written_with(out, value, true)
+    numbered_hops(|| written_with(out, value, true))
 }
 
 /// Write `value` into `out` with each place in a text ([`heki_ast::Span`]) as nil: two values
-/// equal but for where they are in their texts write the same bytes.
+/// equal but for where they are in their texts write the same bytes. Hops are written in full.
 pub(crate) fn write_without_places<W: Write>(out: W, value: &impl Serialize) -> Result<W, Refused> {
-    written_with(out, value, false)
+    whole_hops(|| written_with(out, value, false))
 }
 
 fn written_with<W: Write>(out: W, value: &impl Serialize, places: bool) -> Result<W, Refused> {
@@ -492,6 +494,7 @@ impl<W: Write> ser::SerializeStructVariant for Fields<'_, W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use heki_effect::{SharedChain, SharedHop};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
     use std::collections::BTreeMap;
 
@@ -538,7 +541,7 @@ mod tests {
 
     struct Items<I>(I);
 
-    impl<'a, I: Iterator<Item = &'a u8> + Clone> Serialize for Items<I> {
+    impl<I: Iterator<Item: Serialize> + Clone> Serialize for Items<I> {
         fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
             s.collect_seq(self.0.clone())
         }
@@ -653,6 +656,83 @@ mod tests {
         assert_eq!(here.1, there.1);
         assert_ne!(here.1, other.1);
         assert!(here.1.len() < here.0.len());
+    }
+
+    fn hop(callee: &str) -> SharedHop {
+        let (module, qualname) = ("m".to_owned(), "f".to_owned());
+        SharedHop::from(heki_effect::CallHop {
+            caller: heki_effect::FuncKey { module, qualname },
+            callee: callee.to_owned(),
+            span: heki_ast::Span { start: 3, end: 7 },
+            path: "pkg/m.py".into(),
+        })
+    }
+
+    /// A body holds a hop once however many chains go through it, and equal hops once whether or
+    /// not they share their memory. The chains read back equal, and share their hops.
+    #[test]
+    fn a_body_holds_each_hop_once() {
+        let (a, b) = (hop("m.a"), hop("m.b"));
+        let shared = [vec![a.clone(), b.clone()], vec![a, b.clone()], vec![b]];
+        let copied = |chain: &SharedChain| chain.iter().map(|h| hop(&h.callee)).collect();
+        let written = |chains: &[SharedChain; 3]| write(Vec::new(), chains).unwrap();
+        let held = |bytes: &[u8]| bytes.windows(8).filter(|w| w == b"pkg/m.py").count();
+        assert_eq!(held(&written(&shared)), 2);
+        assert_eq!(written(&shared.each_ref().map(copied)), written(&shared));
+        let read: [SharedChain; 3] = decode_frame(&encode_frame(&shared).unwrap()).unwrap();
+        assert_eq!(read, shared);
+        let same = |a: &SharedHop, b: &SharedHop| std::ptr::eq(&**a, &**b);
+        assert!(same(&read[0][0], &read[1][0]) && same(&read[0][1], &read[2][0]));
+    }
+
+    /// A hop freed once it is written keeps its number, whichever hop gets its memory next.
+    #[test]
+    fn hops_made_while_writing_stay_apart() {
+        let callees = ["m.a", "m.b", "m.c", "m.a", "m.b"];
+        let body = encode_frame(&Items(callees.into_iter().map(hop))).unwrap();
+        let read: SharedChain = decode_frame(&body).unwrap();
+        assert_eq!(read, callees.map(hop));
+    }
+
+    /// Any other format reads the hops it wrote, also one that writes a struct as a sequence.
+    #[test]
+    fn another_format_reads_the_hops_it_wrote() {
+        let chain = vec![hop("m.a"); 2];
+        for bytes in [rmp_serde::to_vec(&chain), rmp_serde::to_vec_named(&chain)] {
+            let read: SharedChain = rmp_serde::from_slice(&bytes.unwrap()).unwrap();
+            assert_eq!(read, chain);
+        }
+    }
+
+    /// The number of a hop not read before it is damage, also after a body that held one.
+    #[test]
+    fn the_number_of_a_hop_not_read_is_damage() {
+        let one = encode_frame(&[hop("m.a")]).unwrap();
+        for number in [0, 1, u64::MAX] {
+            assert!(decode_frame::<SharedChain>(&one).is_some());
+            let damaged = encode_frame(&[number]).unwrap();
+            assert_eq!(decode_frame::<SharedChain>(&damaged), None, "{number}");
+        }
+    }
+
+    /// A value written or read inside another, one that panics too, leaves the other's hops.
+    #[test]
+    fn a_value_inside_another_has_its_own_hops() {
+        let json = |chain: &SharedChain| serde_json::to_string(chain).unwrap();
+        let read = |text: &str| serde_json::from_str::<SharedChain>(text);
+        let chain = vec![hop("m.a"), hop("m.b")];
+        let full = |chain: &SharedChain| write_without_places(Vec::new(), chain).unwrap();
+        let (body, digested) = (encode_frame(&chain), full(&chain));
+        numbered_hops(|| {
+            assert_eq!(read(&json(&chain)).unwrap(), chain);
+            assert_eq!((encode_frame(&chain), full(&chain)), (body, digested));
+            let why = numbered_hops(|| read("[0]")).unwrap_err().to_string();
+            assert!(why.contains("a hop or the number of one read"), "{why}");
+            assert!(std::panic::catch_unwind(|| numbered_hops(|| panic!("inside"))).is_err());
+            assert_eq!(json(&chain), "[0,1]");
+            assert_eq!(read("[0,1]").unwrap(), chain);
+        });
+        assert!(read("[0]").is_err());
     }
 
     /// A struct that writes other fields than it counts.

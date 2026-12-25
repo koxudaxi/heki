@@ -48,6 +48,7 @@ pub mod guarded;
 pub mod guards;
 pub mod handlers;
 pub mod held;
+mod hops;
 pub mod imports;
 mod index_files;
 mod index_reads;
@@ -110,6 +111,8 @@ pub use capacity::{
 pub use changed_files::{FileNow, ModuleText, Redeclared};
 pub use contracts::{ContractClass, Contracts, OverrideRoles};
 pub use environment::{AccessKind, ExternalAccess};
+use hops::zero_hop_spans;
+pub use hops::{CallHop, SharedChain, SharedHop, numbered_hops, owned_chain, whole_hops};
 pub use index_files::{IndexFiles, analyze_declared_project};
 pub use index_update::IncrementalUpdate;
 pub use infer::{KeptTypes, NarrowedVals};
@@ -220,32 +223,6 @@ impl TypedFieldWrite {
         (obj_params, fresh)
     }
 }
-
-/// One hop in an interprocedural call chain (for Boundary-Only & LSP RelatedLocation).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct CallHop {
-    pub caller: FuncKey,
-    /// `FuncKey::fqn()` of a project function, or a Layer 2 symbol.
-    pub callee: String,
-    pub span: Span,
-    pub path: PathBuf,
-}
-
-impl CallHop {
-    /// Whether this hop, following `prev` in a chain, stands for a call `prev`'s caller makes:
-    /// the hop a function that iterates a generator it is handed adds to the generator's
-    /// chains (`callgraph::lead_hops` with `via`) sits at the span of the call handing it the
-    /// generator, in the function making that call. The generator's body runs inside the
-    /// function iterating it, but it was created, and its arguments bound, by that call.
-    pub fn relocated_after(&self, prev: &CallHop) -> bool {
-        self.span == prev.span && self.path == prev.path && prev.callee == self.caller.fqn()
-    }
-}
-
-/// A call chain kept in a summary. Propagation copies a callee's chains into its callers, so
-/// the hops are shared: a chain through a call points to the hop that call made, and extending
-/// a chain copies pointers. `Arc` compares, orders, and hashes by value, so the chains do too.
-pub type SharedChain = Vec<Arc<CallHop>>;
 
 /// A project class and its MRO (the class first), shared by every call site and fact naming it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -615,7 +592,7 @@ impl MustExec {
 
     /// Whether every normal return of the function has run `e`, and the chain that shows it
     /// (empty for a function that never returns normally).
-    pub fn chain(&self, e: ExecEffectKind) -> Option<&[Arc<CallHop>]> {
+    pub fn chain(&self, e: ExecEffectKind) -> Option<&[SharedHop]> {
         if self.bound_twice {
             return None;
         }
@@ -758,21 +735,9 @@ pub struct Dispatch {
     pub recv_params: u64,
 }
 
-/// The hops of a kept chain, owned (what a report shows).
-pub fn owned_chain(chain: &[Arc<CallHop>]) -> Vec<CallHop> {
-    chain.iter().map(|hop| CallHop::clone(hop)).collect()
-}
-
 /// A parameter mask that names no parameter: left out of a serialized fact.
 pub(crate) fn no_params(mask: &u64) -> bool {
     *mask == 0
-}
-
-/// Zero the position of every hop of a kept chain (a hop shared with other chains is copied).
-pub(crate) fn zero_hop_spans(chain: &mut [Arc<CallHop>]) {
-    for hop in chain {
-        Arc::make_mut(hop).span = Span { start: 0, end: 0 };
-    }
 }
 
 /// Write site detail for MUT201.

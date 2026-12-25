@@ -6,12 +6,11 @@
 
 use crate::guards::{NeedAtCall, need_at_call};
 use crate::{
-    BoundCallee, CallHop, CallSite, EffectSummary, GuardTest, InputGuard, PROVIDED_CHAIN_LIMIT,
-    SharedChain, WITNESS_LIMIT, WayFact, WitnessWay, WitnessWays,
+    BoundCallee, CallSite, EffectSummary, GuardTest, InputGuard, PROVIDED_CHAIN_LIMIT, SharedChain,
+    SharedHop, WITNESS_LIMIT, WayFact, WitnessWay, WitnessWays,
 };
 use heki_ir::small::SmallMap;
 use heki_kb::ExecEffectKind;
-use std::sync::Arc;
 
 /// The tests among `guards` a way is behind: `isinstance` tests of parameters themselves.
 pub(crate) fn needs_of<'g>(guards: impl IntoIterator<Item = &'g InputGuard>) -> Vec<InputGuard> {
@@ -26,7 +25,7 @@ pub(crate) fn needs_of<'g>(guards: impl IntoIterator<Item = &'g InputGuard>) -> 
 }
 
 /// The order of ways whose tests a call leaves open: the normal path first, then the shorter.
-fn rank(cleanup: bool, chain: &[Arc<CallHop>]) -> (bool, usize) {
+fn rank(cleanup: bool, chain: &[SharedHop]) -> (bool, usize) {
     (cleanup, chain.len())
 }
 
@@ -166,7 +165,7 @@ pub(crate) struct WayAtCall<'f> {
     pub needs: Vec<InputGuard>,
     pub cleanup: bool,
     /// The callee's chain.
-    pub tail: &'f [Arc<CallHop>],
+    pub tail: &'f [SharedHop],
 }
 
 /// The ways of `facts` (a callee's) to `e` the call at `site` binding `bc` can take, each with
@@ -179,7 +178,7 @@ pub(crate) fn ways_at_call<'f>(
     e: ExecEffectKind,
     site: &CallSite,
     bc: &BoundCallee,
-    tail: &'f [Arc<CallHop>],
+    tail: &'f [SharedHop],
 ) -> Vec<WayAtCall<'f>> {
     let own = needs_of(&site.guards);
     let through_subclasses = facts.only_provided(WayFact::Exec(e));
@@ -228,7 +227,7 @@ pub(crate) fn chosen<'f>(
     e: ExecEffectKind,
     site: &CallSite,
     bc: &BoundCallee,
-) -> &'f [Arc<CallHop>] {
+) -> &'f [SharedHop] {
     let kept = facts.exec_chains.get(&e).map_or(&[][..], Vec::as_slice);
     if facts
         .witness_ways
