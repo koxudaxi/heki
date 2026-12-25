@@ -45,17 +45,6 @@ pub(crate) fn parts<'a>(
 }
 
 impl Partial {
-    /// The callable `callable` itself, holding nothing.
-    pub(crate) fn holding_nothing(callable: VarId) -> Self {
-        Self {
-            callable,
-            calls: Vec::new(),
-            args: Vec::new(),
-            kwargs: Vec::new(),
-            open: false,
-        }
-    }
-
     /// What calling `var` calls when it holds a `functools.partial` object, through copies
     /// (`copied`) and at most 16 nested partials (the inner one's arguments go first; past the
     /// bound, the call is not resolved). `made` gives the [`parts`] of the call that makes the
@@ -73,7 +62,13 @@ impl Partial {
             let Some((inner, held, kwargs, open)) = made(object) else {
                 break;
             };
-            let p = found.get_or_insert_with(|| Partial::holding_nothing(inner));
+            let p = found.get_or_insert_with(|| Partial {
+                callable: inner,
+                calls: Vec::new(),
+                args: Vec::new(),
+                kwargs: Vec::new(),
+                open: false,
+            });
             p.callable = inner;
             p.calls.push((object, inner));
             // The outer partials' arguments come after what this one unpacks with `*`.

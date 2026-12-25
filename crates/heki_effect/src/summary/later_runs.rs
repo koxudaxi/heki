@@ -1,9 +1,8 @@
 //! What a call makes or hands a library that runs later: a coroutine, a lazy iterator, a
 //! function the library keeps.
 
-use super::{Call, Extractor};
+use super::{Call, Extractor, run_on_worker};
 use crate::CallSite;
-use crate::partial::{Partial, PartialCall};
 use crate::resolver::{Callee, FunctionDecl, Val};
 use heki_ir::walk::{Answer, Visit, reach};
 use heki_ir::{InstKind, VarId};
@@ -45,12 +44,17 @@ impl Kept {
             unstarted: false,
         }
     }
+}
 
-    /// What the library passes the callable `target`: these arguments, after those the partial
-    /// object `partial` holds.
-    pub(super) fn passed_to(&self, target: VarId, partial: Option<Partial>) -> Option<PartialCall> {
-        let partial = partial.unwrap_or_else(|| Partial::holding_nothing(target));
-        partial.called_with(&self.args, &self.kwargs, self.star_from)
+/// Put the `sites` kept beside the others, made for one call, where `worker` makes that call, if
+/// it does; with `never_runs`, nothing makes it.
+pub(super) fn run_beside(sites: &mut [CallSite], worker: Option<OffloadsTo>, never_runs: bool) {
+    for site in sites {
+        let never_runs = never_runs || site.never_runs;
+        match worker {
+            Some(target) => run_on_worker(std::slice::from_mut(site), target, never_runs),
+            None => site.never_runs = never_runs,
+        }
     }
 }
 

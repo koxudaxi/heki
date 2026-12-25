@@ -1,0 +1,6 @@
+fails = ["faults"]
+faults = ["test_faults"]
+heki = []
+outdated = [
+    "tests/services/sales/test_orders.py::test_the_pick_list_has_the_open_lines_of_the_day"
+]

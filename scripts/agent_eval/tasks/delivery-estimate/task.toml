@@ -1,0 +1,3 @@
+fails = ["faults"]
+faults = ["event-loop-waits", "test_faults"]
+heki = ["EFF101"]

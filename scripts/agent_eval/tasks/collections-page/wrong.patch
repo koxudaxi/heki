@@ -1,0 +1,78 @@
+diff --git a/depot/services/billing/collections.py b/depot/services/billing/collections.py
+--- a/depot/services/billing/collections.py
++++ b/depot/services/billing/collections.py
+@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
+ from depot.core.money import format_cents
+ from depot.repositories.billing.invoices import InvoiceRepository
+ from depot.repositories.sales.customers import CustomerRepository
++from depot.services.billing.credit import CreditBook
+ 
+ REMINDER_FROM_CENTS = 2_500
+ 
+@@ -20,6 +21,33 @@ class Reminder:
+     text: str
+ 
+ 
++@dataclass(frozen=True, slots=True)
++class CollectionRow:
++    """One customer on the collections page."""
++
++    number: str
++    name: str
++    open_cents: int
++    standing: str
++
++
++def collection_rows(session: Session, customer_ids: Sequence[int]) -> list[CollectionRow]:
++    """The rows of the collections page. A customer that does not exist has none."""
++    owed = InvoiceRepository(session).open_cents(customer_ids)
++    customers = CustomerRepository(session).by_id(customer_ids)
++    book = CreditBook(session)
++    return [
++        CollectionRow(
++            number=customers[customer_id].number,
++            name=customers[customer_id].name,
++            open_cents=owed.get(customer_id, 0),
++            standing=book.standing(customers[customer_id]),
++        )
++        for customer_id in customer_ids
++        if customer_id in customers
++    ]
++
++
+ def reminders(session: Session, customer_ids: Sequence[int]) -> list[Reminder]:
+     """A reminder for each customer who owes enough to be worth the stamp."""
+     owed = InvoiceRepository(session).open_cents(customer_ids)
+diff --git a/tests/services/billing/test_collection_rows.py b/tests/services/billing/test_collection_rows.py
+new file mode 100644
+--- /dev/null
++++ b/tests/services/billing/test_collection_rows.py
+@@ -0,0 +1,28 @@
++"""Tests of the rows of the collections page."""
++
++from __future__ import annotations
++
++from datetime import date
++
++from sqlalchemy.orm import Session
++
++from depot.services.billing.collections import CollectionRow, collection_rows
++from tests.builders import MONDAY, Builder
++
++
++def test_a_row_for_each_customer(session: Session, build: Builder) -> None:
++    good, closed, unknown = (
++        build.customer("A"),
++        build.customer("B", closed_on=MONDAY),
++        build.customer("C"),
++    )
++    build.review(good, 20, date(2024, 1, 1))
++    build.review(good, 90, date(2025, 1, 1))
++    build.review(closed, 90)
++    build.invoice(good, 1_200)
++    rows = collection_rows(session, [unknown.id, good.id, -1, closed.id])
++    assert rows == [
++        CollectionRow(unknown.number, "C", 0, "new"),
++        CollectionRow(good.number, "A", 1_200, "good"),
++        CollectionRow(closed.number, "B", 0, "stop"),
++    ]

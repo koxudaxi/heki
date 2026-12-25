@@ -3534,6 +3534,8 @@ opaque_to_layer3 = true
 symbol = "concurrent.futures.Executor.submit"
 offloads_blocking_arg = 0
 offloads_to = "thread-or-process"
+result_of = { arg = 0, keywords = true }
+return_type = "concurrent.futures.Future"
 opaque_to_layer3 = true
 
 [[entries]]
