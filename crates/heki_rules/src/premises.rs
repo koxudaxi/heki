@@ -20,7 +20,7 @@
 //!   separate yet, and says so, rather than guessing one of them. The rules recording causes so
 //!   far are `EFF101`, `EFF105`, `EFF102`, `EFF103`, `IMP102`, `IMP104`, `IMP107`, `IMP302`, the
 //!   eight `OPT` rewrites (a cause of "Rewrite proven safe" per proof obligation,
-//!   [`OBLIGATION_CAUSES`]), `OPT113`, `DATA101`, `MUT110`, and `MUT114`.
+//!   [`OBLIGATION_CAUSES`]), `OPT113`, `DATA101`, `MUT106`, `MUT110`, and `MUT114`.
 //! - The exact tier of a size-dependent `OPT` rewrite and of `OPT113` also asks for a
 //!   [`Condition`] that is no premise: "Trip count open" (Safety × Profitability:
 //!   the claim holds over a loop the code counts, the change does not pay off there). A
@@ -29,8 +29,10 @@
 //!   the claims, and the oracle's strips stay as they are.
 
 mod conditions;
+mod consumption;
 mod imp_boundaries;
 pub use conditions::*;
+pub use consumption::*;
 pub use imp_boundaries::{
     ALLOWED_SUBMODULE, BREAKS_THE_CONTRACT, CONDITIONAL_IMPORT, IMPORT_BY_NAME, JUDGED_IMPORTER,
     MODULE_LOADED, MODULE_READ, NO_ONE_FILE, OUTSIDE_THE_PROJECT, PACKAGE_OR_SUBMODULE,
@@ -1657,6 +1659,10 @@ pub const ALL: &[&Premise] = &[
     &RUNS_ON_WINDOWS,
     &GENERATOR_FUNCTION,
     &NEVER_ITERATED,
+    &SINGLE_PASS,
+    &FULL_FIRST_PASS,
+    &ON_EVERY_PATH,
+    &NOTHING_ELSE_TAKEN,
     &PLAIN_GENERATOR,
     &SCOPE_HELD,
     &HOLDS_ACROSS_ITS_YIELD,
@@ -1767,6 +1773,10 @@ pub const CAUSES: &[&OpenCause] = &[
     &ADVANCING_RUNS_CODE,
     &COLLECTION_MAY_CHANGE,
     &KEYS_MAY_CHANGE,
+    &MAY_GIVE_ITEMS_AGAIN,
+    &MAY_END_EARLY,
+    &NOT_ON_EVERY_PATH,
+    &TAKES_OTHER_ITEMS,
     &UNKNOWN_DECORATOR,
     &HANDED_ON,
     &BOUND_TWICE,
@@ -1869,6 +1879,14 @@ pub fn of_rule(code: &str) -> &'static [&'static Premise] {
             &CHANGED_AT_THE_LINE,
         ],
         "MUT101" => MUT101_CLAIM,
+        "MUT106" => &[
+            &SINGLE_PASS,
+            &FULL_FIRST_PASS,
+            &ON_EVERY_PATH,
+            &EVERY_ITERATION,
+            &NOTHING_ELSE_TAKEN,
+            &EVERY_IMPLEMENTATION,
+        ],
         "MUT111" => &[
             &CACHED_PROPERTY,
             &READS_ON_EVERY_PATH,

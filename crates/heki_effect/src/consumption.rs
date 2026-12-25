@@ -179,6 +179,28 @@ fn constructor_args<T: Copy + PartialEq>(symbol: &str, args: &[T]) -> Option<Wra
     })
 }
 
+/// The arguments whose items a call of the external `symbol`, or the iterator it returns, takes:
+/// one where they are all the same.
+pub fn taken_args(symbol: &str, args: &[VarId]) -> Vec<VarId> {
+    let mut taken = match constructor_args(symbol, args) {
+        Some(wrapped) if symbol != "builtins.reversed" => wrapped.stepped,
+        Some(_) => args.to_vec(),
+        None => iterated_args(symbol, args),
+    };
+    taken.dedup();
+    taken
+}
+
+/// Whether the iterator a call of `symbol` with `args` returns gives nothing after its end,
+/// whatever it iterates: it lets go of its input there, or took it all when it was built. The
+/// others ask their input again (`map(f, file)` gives the lines again after `file.seek(0)`).
+pub fn ends_for_good(symbol: &str, args: &[VarId]) -> bool {
+    matches!(symbol, "heapq.merge" | "itertools.zip_longest")
+        || symbol.starts_with("itertools.chain")
+        || (symbol == "builtins.iter" && args.len() == 2)
+        || constructor_args(symbol, args).is_some_and(|w| w.eager)
+}
+
 /// The arguments a full consumer iterates to exhaustion (`list(it)`, `sum(it)`, ...).
 fn consumer_args<T: Copy>(symbol: &str, args: &[T]) -> Vec<T> {
     let Some(&(_, how)) = FULL_CONSUMERS.iter().find(|c| c.0 == symbol) else {

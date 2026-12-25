@@ -573,14 +573,15 @@ impl BlockDominators {
             .open_means(None)
     }
 
-    /// Whether every path from the entry to block `to` passes block `through`: also when no
-    /// path reaches `to` (none avoids `through` either).
-    pub fn passes(&self, through: BlockId, to: BlockId) -> bool {
+    /// Whether every path from the entry to block `to` passes block `through`, to its end with
+    /// `ended`: also when no path reaches `to` (none avoids `through` either).
+    pub fn passes(&self, (through, ended): (BlockId, bool), to: BlockId) -> bool {
         let head = |b: BlockId| self.local.get(&b).map(|k| 2 * *k as usize);
         let Some(x) = head(to).filter(|x| self.preorder[*x] != UNREACHED) else {
             return true;
         };
-        let Some(d) = head(through).filter(|d| self.preorder[*d] != UNREACHED) else {
+        let node = head(through).map(|d| d + usize::from(ended));
+        let Some(d) = node.filter(|d| self.preorder[*d] != UNREACHED) else {
             return false;
         };
         (self.preorder[d]..self.preorder[d] + self.subtree[d]).contains(&self.preorder[x])
