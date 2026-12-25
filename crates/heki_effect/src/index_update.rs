@@ -1,9 +1,10 @@
 //! Files put in the index together, with the facts of the functions they change propagated once
 //! however many files changed ([`ProjectIndex::update_files`]).
 
+use crate::index_reads::changed_code;
 use crate::{
-    EffectSummary, FileSummary, FuncKey, ProjectIndex, SmallSet, callgraph, capacity, fresh,
-    module_precedence, positions,
+    DeclKeys, EffectSummary, FileSummary, FuncKey, KeyKind, ProjectIndex, SmallSet, callgraph,
+    capacity, fresh, module_precedence, positions,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -43,6 +44,7 @@ fn moved_final_facts(
 /// all overrides may stay the same when the reads on one subclass change.
 #[derive(Clone)]
 struct FinalFacts {
+    path: PathBuf,
     summary: Arc<EffectSummary>,
     local: Arc<EffectSummary>,
     fresh_return: Option<fresh::FreshReturn>,
@@ -53,6 +55,7 @@ impl FinalFacts {
     fn of(file: &FileSummary, func: &FuncKey) -> Option<Self> {
         let tables = file.opt_in_tables.as_ref();
         Some(Self {
+            path: file.path.clone(),
             summary: Arc::clone(file.functions.get(func)?),
             local: Arc::clone(file.local_functions.get(func)?),
             fresh_return: tables
@@ -61,10 +64,17 @@ impl FinalFacts {
         })
     }
 
-    /// Location-insensitive equality ([`EffectSummary::same_facts`]).
+    /// Equality of the facts and of the file holding them, wherever they are in it
+    /// ([`EffectSummary::same_facts`]).
     fn same_facts(&self, other: &Self) -> bool {
-        self.summary.same_facts(&other.summary)
-            && self.fresh_return == other.fresh_return
+        self.same_facts_for_checks(other) && self.summary.same_facts(&other.summary)
+    }
+
+    /// [`Self::same_facts`] of what the check of a file reads
+    /// ([`EffectSummary::same_facts_for_callers`]).
+    fn same_facts_for_checks(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.same_facts_for_callers(other)
             && self.local.reads_self_attrs == other.local.reads_self_attrs
             && self.local.item_read_self_attrs == other.local.item_read_self_attrs
     }
@@ -86,6 +96,10 @@ pub struct IncrementalUpdate {
     /// The functions of the files (and of call cycles through them) whose facts changed or that
     /// disappeared, and the callers whose facts changed with them, sorted.
     pub changed: Vec<FuncKey>,
+    /// What of the functions a check may have read changed ([`crate::ProjectDecls::record_check`]):
+    /// the code and the callers of the functions of the files, and the final facts of those of
+    /// `changed` whose facts for a check changed.
+    pub functions: DeclKeys,
     /// The import facts of a file changed, wherever its sites are written
     /// ([`crate::imports::ModuleImports::same_facts`]), or it appeared or disappeared with some:
     /// the import graph changed.
@@ -435,11 +449,16 @@ impl ProjectIndex {
         // Registration facts and local reads used by class families can change while
         // every fact a caller propagates stays the same.
         let mut own_only: SmallSet<FuncKey> = SmallSet::new();
+        // Of those, the ones whose change only the join over the whole index reads.
+        let mut for_no_check: SmallSet<FuncKey> = SmallSet::new();
         for func in &region {
             match (previous.get(func), self.final_facts(func)) {
                 (Some(old), Some(new)) if old.same_facts_for_callers(&new) => {
                     if !old.same_facts(&new) {
                         own_only.insert(func.clone());
+                        if old.same_facts_for_checks(&new) {
+                            for_no_check.insert(func.clone());
+                        }
                     }
                     if !old.summary.same_for_callers(&new.summary) {
                         moved.insert(func.clone());
@@ -514,8 +533,15 @@ impl ProjectIndex {
             changed.sort();
             changed.dedup();
         }
+        for func in changed.iter().filter(|func| !for_no_check.contains(*func)) {
+            (out.functions).insert_function(KeyKind::FunctionFacts, func);
+        }
         out.affected_callers = affected;
         out.changed = changed;
+        for edited in edited.iter().filter(|edited| edited.relocation.is_none()) {
+            let new = self.files.get(&edited.path);
+            changed_code(&edited.path, edited.old.as_ref(), new, &mut out.functions);
+        }
         let changed_files = edited.into_iter().filter(|e| !e.beside);
         (out.files).extend(changed_files.map(|e| (e.path, e.relocation)));
     }

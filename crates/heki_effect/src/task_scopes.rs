@@ -16,7 +16,8 @@
 
 use crate::consumption::resolve_inst;
 use crate::held;
-use crate::resolver::{Callee, TypeCtx, Val};
+use crate::resolver::reads::note_function;
+use crate::resolver::{Callee, KeyKind, TypeCtx, Val};
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Def, FnShape};
 use heki_ir::{BlockId, InstKind, VarId};
@@ -329,8 +330,9 @@ pub struct TaskScopeFacts {
 /// A reference handing a project function on ([`crate::FileSummary::reference_sites`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HandOn<'a> {
-    /// The module holding the reference.
+    /// The module holding the reference, and the function it is in.
     pub path: &'a Path,
+    by: &'a FuncKey,
     pub span: Span,
     /// It hands a generator function to a call that makes it a context manager
     /// ([`crate::CallSite::into_wrapper`]).
@@ -365,6 +367,7 @@ impl<'a> HandedOn<'a> {
                 for bc in site.project_callees() {
                     out.by_function.entry(&bc.callee).or_default().push(HandOn {
                         path,
+                        by: &site.caller,
                         span: site.span,
                         into_wrapper: site.into_wrapper,
                     });
@@ -379,7 +382,12 @@ impl<'a> HandedOn<'a> {
         if self.open {
             return Answer::Open;
         }
-        Answer::Known(self.by_function.get(func).map_or(&[][..], Vec::as_slice))
+        note_function(KeyKind::FunctionCallers, func);
+        let found = self.by_function.get(func).map_or(&[][..], Vec::as_slice);
+        for hand_on in found {
+            note_function(KeyKind::FunctionBody, hand_on.by);
+        }
+        Answer::Known(found)
     }
 }
 

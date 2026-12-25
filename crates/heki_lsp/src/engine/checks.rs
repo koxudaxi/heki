@@ -42,7 +42,7 @@ impl Workspace {
             must_explainer,
             ..self.check_extras(texts)
         };
-        let (checked, reads) = self.decls.completed().record(|| {
+        let (checked, reads) = self.decls.completed().record_check(|| {
             let mut diags = check_project(
                 &units,
                 &self.env.cfg,

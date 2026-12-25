@@ -2012,9 +2012,7 @@ impl<'a, 'u> FnCheck<'a, 'u> {
             .find(|m| cx.index.summary(&m.key).is_some_and(in_place))?;
         let site = cx
             .index
-            .files
-            .get(m.path)
-            .and_then(|f| f.local_functions.get(&m.key))
+            .local_summary_in(m.path, &m.key)
             .and_then(|s| {
                 s.typed_field_write_sites.own.iter().find(|w| {
                     w.attr == attr

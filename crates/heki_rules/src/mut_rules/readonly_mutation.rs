@@ -73,7 +73,7 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     };
     // The checked files the index has, in path order: a check reads no other file here.
     let mut checked: Vec<(&ModuleUnit<'_>, &FileSummary)> = (cx.units.iter())
-        .filter_map(|u| Some((u, cx.index.files.get(&u.input.path)?)))
+        .filter_map(|u| Some((u, cx.index.own_file(&u.input)?)))
         .collect();
     checked.sort_by(|a, b| a.0.input.path.cmp(&b.0.input.path));
     for (unit, file) in checked {
@@ -584,7 +584,7 @@ impl Rule<'_, '_> {
     fn inplace_site(&self, func: &FuncKey, j: u8) -> Option<(&Path, Span)> {
         let index = self.cx.index;
         let path = index.file_of(func)?;
-        let local = index.files.get(path)?.local_functions.get(func)?;
+        let local = index.local_summary(func)?;
         let narrowed = local.narrowed_param_changes.as_deref();
         let sites = narrowed.and_then(|n| n.get(&j));
         let first = sites
@@ -662,8 +662,7 @@ impl Rule<'_, '_> {
 /// changes in place where a type test narrowed it (`EffectSummary::narrowed_param_changes`) is
 /// changed there unchecked, so it counts as neither.
 fn checked_params(index: &ProjectIndex, func: &FuncKey, decl: &FunctionDecl) -> (u64, u64) {
-    let narrowed = (index.file_of(func))
-        .and_then(|path| index.files.get(path)?.local_functions.get(func))
+    let narrowed = (index.local_summary(func))
         .and_then(|local| local.narrowed_param_changes.as_deref())
         .map_or(0, |changes| {
             changes.keys().fold(0u64, |bits, &i| bits | 1u64 << i)
@@ -707,7 +706,7 @@ pub const CHAIN_RULES: &[&str] = &["MUT108", "MUT110", "MUT120"];
 /// summary stays the same.
 pub fn chain_facts(index: &ProjectIndex, path: &Path) -> ChainFacts {
     let mut out = ChainFacts::new();
-    let Some(file) = index.files.get(path) else {
+    let Some(file) = index.files().get(path) else {
         return out;
     };
     let rebound = |s: &EffectSummary| -> BTreeMap<u8, BTreeSet<String>> {

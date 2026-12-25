@@ -57,7 +57,7 @@ fn entry_key(cx: &CheckContext<'_>, name: &str) -> Option<FuncKey> {
 /// What the code of the `__main__` blocks of the file at `path`, the only code of its module body
 /// that is an entry, may raise.
 pub fn main_blocks_raise(index: &ProjectIndex, path: &Path) -> Option<MayRaise> {
-    let file = index.files.get(path)?;
+    let file = index.files().get(path)?;
     let guards = file.main_guards();
     if guards.is_empty() {
         return None;
@@ -102,7 +102,7 @@ impl Entries {
                 });
             }
         }
-        entries.extend(cx.index.files.iter().filter_map(|(path, file)| {
+        entries.extend(cx.index.files().iter().filter_map(|(path, file)| {
             Some(Entry {
                 key: module_body(&file.module_name),
                 named: format!("the `__main__` block of `{}`", file.module_name),

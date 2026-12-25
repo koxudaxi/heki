@@ -254,11 +254,9 @@ fn chain_below(cx: &CheckContext<'_>, cm: &FuncKey) -> WithSites {
         && let Some(facts) = cx.index.summary(&at).and_then(|s| s.task_scopes.as_deref())
         && let Some(path) = cx.index.file_of(&at)
     {
-        let file = &cx.index.files[path];
         let next = (facts.needs.iter().flatten()).find_map(|span| {
-            file.call_sites
-                .iter()
-                .filter(|s| s.caller == at && s.span == *span)
+            (cx.index.calls_in(path, &at))
+                .filter(|s| s.span == *span)
                 .flat_map(|s| s.project_callees())
                 .find(|bc| {
                     (cx.index.summary(&bc.callee))

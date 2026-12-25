@@ -86,7 +86,7 @@ impl Workspace {
             callers: self.caller_view(path),
             chains: chain_facts(&self.index, path),
             ecosystem: self.ecosystem_view(path),
-            accessors: AccessorWrites::of(self.index.files.get(path)),
+            accessors: AccessorWrites::of(self.index.files().get(path)),
             main_blocks: (self.selection.is_enabled("EFF121"))
                 .then(|| heki_rules::main_blocks_raise(&self.index, path))
                 .flatten(),
@@ -98,7 +98,7 @@ impl Workspace {
     /// positions), and the cached properties it invalidates.
     fn caller_view(&self, path: &Path) -> CallerView {
         let mut out = CallerView::new();
-        let Some(file) = self.index.files.get(path) else {
+        let Some(file) = self.index.files().get(path) else {
             return out;
         };
         for site in file
@@ -126,7 +126,7 @@ impl Workspace {
     /// (`EcosystemView`).
     fn ecosystem_view(&self, path: &Path) -> EcosystemView {
         let mut out = EcosystemView::new();
-        let file = self.index.files.get(path);
+        let file = self.index.files().get(path);
         let unplaced = heki_ast::Span { start: 0, end: 0 };
         // What the call only makes, and something runs later, is in no summary either.
         let runs_later = |site: &CallSite, bc: &heki_effect::BoundCallee| {
@@ -191,7 +191,7 @@ impl Workspace {
             return Vec::new();
         }
         self.index
-            .files
+            .files()
             .values()
             .filter(|f| {
                 f.decls
@@ -209,7 +209,7 @@ impl Workspace {
     /// callers that run it).
     fn handed_over_files(&self, changed: &[FuncKey]) -> Vec<PathBuf> {
         let index = &self.index;
-        let callers = |p: &FuncKey| index.reverse_call_graph.get(p).into_iter().flatten();
+        let callers = |p: &FuncKey| index.callers(p).into_iter().flatten();
         // The files defining a caller of a changed function, each read once: a function called
         // from thousands of functions of one module would otherwise have that module's sites
         // read once per caller. The sites of a caller are those of the file defining it.
@@ -220,7 +220,7 @@ impl Workspace {
         let changed: FxHashSet<&FuncKey> = changed.iter().collect();
         let mut out = FxHashSet::default();
         for path in files {
-            let sites = (index.files.get(path).into_iter())
+            let sites = (index.files().get(path).into_iter())
                 .flat_map(|file| &file.call_sites)
                 .filter(|s| index.file_of(&s.caller) == Some(path));
             for site in sites {
@@ -230,7 +230,7 @@ impl Workspace {
                 // A site handing its value through a changed function its caller calls.
                 let handed = via.iter().any(|(k, _)| {
                     let calls = |callers: &FxHashSet<FuncKey>| callers.contains(&site.caller);
-                    changed.contains(k) && index.reverse_call_graph.get(k).is_some_and(calls)
+                    changed.contains(k) && index.callers(k).is_some_and(calls)
                 });
                 if handed {
                     out.extend(
@@ -263,6 +263,7 @@ impl Workspace {
             .filter_map(|k: &FuncKey| self.index.file_of(k).map(Path::to_path_buf))
             .collect();
         affected.extend(self.check_reads.reading(change).cloned());
+        affected.extend(self.check_reads.reading(&update.functions).cloned());
         affected.extend(self.callee_files(&callers));
         affected.extend(self.handed_over_files(&update.changed));
         // `EFF121` reports at the origins of an entry point's exceptions, in the files below
@@ -383,7 +384,7 @@ impl Workspace {
             return out;
         }
         let mut below: FxHashMap<&FuncKey, Vec<&FuncKey>> = FxHashMap::default();
-        for site in self.index.files.values().flat_map(|f| &f.call_sites) {
+        for site in self.index.files().values().flat_map(|f| &f.call_sites) {
             below
                 .entry(&site.caller)
                 .or_default()
@@ -410,13 +411,7 @@ impl Workspace {
         let mut seen: FxHashSet<&FuncKey> = queue.iter().copied().collect();
         let mut out = FxHashSet::default();
         while let Some(func) = queue.pop() {
-            for caller in self
-                .index
-                .reverse_call_graph
-                .get(func)
-                .into_iter()
-                .flatten()
-            {
+            for caller in self.index.callers(func).into_iter().flatten() {
                 if seen.insert(caller) {
                     out.extend(self.index.file_of(caller).map(Path::to_path_buf));
                     queue.push(caller);

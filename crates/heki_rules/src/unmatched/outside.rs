@@ -48,13 +48,16 @@ pub(super) fn imported<'a>(
     index: &'a ProjectIndex,
     project: &FxHashSet<&str>,
 ) -> FxHashSet<&'a str> {
-    let sites = (index.files.values().filter_map(|f| f.imports())).flat_map(|i| &i.sites);
+    let sites = (index.files().values().filter_map(|f| f.imports())).flat_map(|i| &i.sites);
     let modules = sites.filter_map(|site| match &site.modules {
         Answer::Known(named) => Some(named),
         Answer::Open => None,
     });
-    let declared = (index.files.values().flat_map(|f| f.decls.imports.values()))
-        .filter_map(|name| name.split('.').next());
+    let declared = (index
+        .files()
+        .values()
+        .flat_map(|f| f.decls.imports.values()))
+    .filter_map(|name| name.split('.').next());
     (modules.flatten())
         .filter_map(|named| match named {
             Named::Module(module) => module.split('.').next(),

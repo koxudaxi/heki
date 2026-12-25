@@ -156,7 +156,9 @@ pub(super) fn contract_walks<'a>(cx: &CheckContext<'a>) -> (&'a ContractWalks, A
 /// them may be a gone module, [`super::modules_placed`] need not walk the import graph.
 pub(crate) fn placed_anywhere<'a>(cx: &CheckContext<'a>) -> &'a BTreeSet<Named> {
     (cx.shared_tables().imports.placed_anywhere).get_or_init(|| {
-        let facts = cx.index.files.values().filter_map(|f| f.imports());
-        facts.flat_map(|i| &i.modules_placed).cloned().collect()
+        cx.decls.apart(|| {
+            let facts = cx.index.files().values().filter_map(|f| f.imports());
+            facts.flat_map(|i| &i.modules_placed).cloned().collect()
+        })
     })
 }

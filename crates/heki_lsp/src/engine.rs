@@ -539,7 +539,7 @@ impl SideTables {
         };
         let sentinel_tests = if selection.is_enabled("MUT118") {
             index
-                .files
+                .files()
                 .keys()
                 .map(|path| (path.clone(), sentinel_tests_in(index, path)))
                 .filter(|(_, tests)| !tests.is_empty())
@@ -549,7 +549,7 @@ impl SideTables {
         };
         let kept_removals = if kept_values(selection) {
             index
-                .files
+                .files()
                 .keys()
                 .map(|path| (path.clone(), kept_removals_in(index, path)))
                 .filter(|(_, names)| !names.is_empty())
@@ -785,7 +785,7 @@ impl Workspace {
             import_report_files,
         } = SideTables::of(&env, &selection, snapshot.as_ref(), &index, completed)?;
         let stats = EngineStats {
-            indexed_files: index.files.len(),
+            indexed_files: index.files().len(),
             ..EngineStats::default()
         };
         Ok((
@@ -933,7 +933,7 @@ impl Workspace {
             check_failures: BTreeMap::new(),
             stats: EngineStats::default(),
         };
-        ws.stats.indexed_files = ws.index.files.len();
+        ws.stats.indexed_files = ws.index.files().len();
         ws.note_data_directories(ProjectTree::disk());
         let extras = ws.check_extras(texts);
         let (env, index, selection) = (&ws.env, &ws.index, &ws.selection);
@@ -1014,7 +1014,7 @@ impl Workspace {
 
     /// The summary of the file at `path` in the index.
     pub fn summary(&self, path: &Path) -> Option<&FileSummary> {
-        self.index.files.get(path)
+        self.index.files().get(path)
     }
 
     /// Whether the summary of the file at `path` holds what it read of the declarations.
@@ -1093,7 +1093,7 @@ impl Workspace {
     /// What the final facts of each file's summary are now, to tell later which of them a
     /// re-analysis of other files changed ([`Self::summaries_changed`]).
     pub fn mark_summaries(&self) -> SummaryMarks {
-        let files = self.index.files.iter().map(|(path, file)| {
+        let files = self.index.files().iter().map(|(path, file)| {
             let functions: Vec<(FuncKey, std::sync::Arc<heki_effect::EffectSummary>)> =
                 (file.functions.iter())
                     .map(|(k, s)| (k.clone(), s.clone()))
@@ -1108,7 +1108,7 @@ impl Workspace {
     /// were not in the index then included. A final summary that propagation stored again is a
     /// change even when it holds the same facts.
     pub fn summaries_changed(&self, marks: &SummaryMarks) -> Vec<PathBuf> {
-        let changed = self.index.files.iter().filter(|(path, file)| {
+        let changed = self.index.files().iter().filter(|(path, file)| {
             let Some((functions, fresh)) = marks.0.get(*path) else {
                 return true;
             };
@@ -1336,7 +1336,7 @@ impl Workspace {
             |s: &heki_effect::EffectSummary| s.typed_field_write_sites.any_in_place_attr(attrs);
         let mut writers: Vec<&FuncKey> = Vec::new();
         let mut out: FxHashSet<PathBuf> = FxHashSet::default();
-        for f in self.index.files.values() {
+        for f in self.index.files().values() {
             for (key, summary) in f.functions.iter().chain(&f.local_functions) {
                 if changes(summary) {
                     writers.push(key);
@@ -1386,7 +1386,7 @@ impl Workspace {
     fn summaries_reading(&self, change: &DeclKeys) -> FxHashSet<PathBuf> {
         let mut out: FxHashSet<PathBuf> = self
             .index
-            .files
+            .files()
             .values()
             .filter(|f| f.decl_reads.intersects(change))
             .map(|f| f.path.clone())
@@ -1440,7 +1440,7 @@ impl Workspace {
             return Vec::new();
         }
         self.index
-            .files
+            .files()
             .values()
             .filter(|f| {
                 f.local_functions.values().any(|s| {
@@ -1465,7 +1465,7 @@ impl Workspace {
             return Vec::new();
         };
         if before.guards_differ(now) {
-            self.index.files.keys().cloned().collect()
+            self.index.files().keys().cloned().collect()
         } else {
             (before.moved_functions(now))
                 .filter_map(|k| self.index.file_of(k).map(Path::to_path_buf))
@@ -1690,11 +1690,11 @@ mod tests {
         assert!(kept.kept.is_some());
         assert!(kept.project.unread.len() == 1, "{:?}", kept.project.unread);
         assert_eq!(
-            kept.index.files.keys().collect::<BTreeSet<_>>(),
-            ws.index.files.keys().collect::<BTreeSet<_>>()
+            kept.index.files().keys().collect::<BTreeSet<_>>(),
+            ws.index.files().keys().collect::<BTreeSet<_>>()
         );
-        for (path, loaded) in &ws.index.files {
-            let captured = &kept.index.files[path];
+        for (path, loaded) in ws.index.files() {
+            let captured = &kept.index.files()[path];
             // A kept run records what its summaries read, as the load does.
             assert!(captured == loaded, "{path:?}");
             let module = loaded.module_name.as_str();
@@ -1705,7 +1705,7 @@ mod tests {
         // projection of the completed ones.
         let pass1: FxHashMap<String, std::sync::Arc<heki_effect::resolver::ModuleDecls>> =
             (kept.kept.as_ref().unwrap().pass1.iter().cloned()).collect();
-        let mut summaries: Vec<&FileSummary> = kept.index.files.values().collect();
+        let mut summaries: Vec<&FileSummary> = kept.index.files().values().collect();
         summaries.sort_by(|a, b| {
             heki_effect::module_precedence(&a.path).cmp(&heki_effect::module_precedence(&b.path))
         });
@@ -1789,7 +1789,7 @@ mod tests {
         let texts = RunTexts::new(&Source::read_text);
         let (diags, errors) = ws.diagnose_all(&texts);
         assert!(errors.is_empty(), "{errors:?}");
-        let files = (ws.index.files.values())
+        let files = (ws.index.files().values())
             .map(|summary| {
                 let path = summary.path.as_path();
                 let known = (kept.summary_reads)(path);
@@ -1818,7 +1818,7 @@ mod tests {
             })
             .collect();
         let mut reads = CheckReads::default();
-        for path in ws.index.files.keys() {
+        for path in ws.index.files().keys() {
             if let Some(keys) = (kept.check_reads)(path, &ws) {
                 reads.insert(path.clone(), reads.intern(&keys));
             }

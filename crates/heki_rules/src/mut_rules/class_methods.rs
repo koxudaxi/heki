@@ -5,7 +5,7 @@ use super::{StaleWrite, private_methods_called_from_init, private_methods_named_
 use crate::{CheckContext, ModuleUnit};
 use heki_effect::{Asker, DeclKeys, FuncKey, ProjectDecls, ProjectIndex};
 use heki_ir::IrFunction;
-use heki_ir::walk::{Budget, Metered, ReadLog, SharedMemo};
+use heki_ir::walk::{Budget, Metered, SharedMemo};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
@@ -100,10 +100,14 @@ impl<'a> IndexedMethods<'a> {
     /// hierarchy of each family it looks at itself, and the one of each class it checks, which
     /// changes when the class enters or leaves another family.
     pub(crate) fn of(index: &'a ProjectIndex, decls: &ProjectDecls) -> Self {
+        decls.apart(|| Self::found(index, decls))
+    }
+
+    fn found(index: &'a ProjectIndex, decls: &ProjectDecls) -> Self {
         // Two files may define one method (the same module under two source roots): each has its
         // own definition, as a check of both finds.
         let mut methods: Vec<(&FuncKey, &Path, &str)> = Vec::new();
-        for (path, file) in &index.files {
+        for (path, file) in index.files() {
             methods.extend(file.local_functions.iter().filter_map(|(key, s)| {
                 Some((key, path.as_path(), s.owner_class_qualname.as_deref()?))
             }));
@@ -116,16 +120,16 @@ impl<'a> IndexedMethods<'a> {
                 .or_default()
                 .push(Method::new(key.clone(), path, None));
         }
-        let (in_family_of, _) = decls.isolated(|| {
-            let mut out: FxHashMap<String, Vec<String>> = FxHashMap::default();
-            for class in by_class.keys() {
-                let (subclasses, ancestors) = relatives(decls, class);
-                for relative in subclasses.into_iter().chain(ancestors) {
-                    out.entry(relative).or_default().push(class.clone());
-                }
+        let mut in_family_of: FxHashMap<String, Vec<String>> = FxHashMap::default();
+        for class in by_class.keys() {
+            let (subclasses, ancestors) = relatives(decls, class);
+            for relative in subclasses.into_iter().chain(ancestors) {
+                in_family_of
+                    .entry(relative)
+                    .or_default()
+                    .push(class.clone());
             }
-            out
-        });
+        }
         Self {
             by_class,
             in_family_of,
@@ -191,7 +195,7 @@ impl<'a> ClassMethods<'a> {
             }
         }
         let paths: FxHashSet<&Path> = cx.units.iter().map(|u| u.input.path.as_path()).collect();
-        let others = !(cx.index.files.keys()).all(|path| paths.contains(path.as_path()));
+        let others = !cx.index.is_all_of(&paths);
         let shared = cx.tables.and_then(|tables| tables.methods.as_ref());
         Self {
             checked: Metered::new(checked),

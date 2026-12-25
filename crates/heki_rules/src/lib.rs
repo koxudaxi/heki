@@ -2314,7 +2314,7 @@ pub fn check_project(
 fn cap_environment_reports(cx: &CheckContext<'_>, reports: &mut [Diagnostic]) {
     let unlocked = &premises::UNLOCKED_LIBRARY_TYPE;
     for d in reports {
-        if premises::of_rule(&d.rule_code).is_empty() || !rests_on_the_environment(cx.index, d) {
+        if premises::of_rule(&d.rule_code).is_empty() || !rests_on_the_environment(cx, d) {
             continue;
         }
         d.certainty = Certainty::Heuristic;
@@ -2332,13 +2332,13 @@ fn cap_environment_reports(cx: &CheckContext<'_>, reports: &mut [Diagnostic]) {
 }
 
 /// Whether the function `d` is reported in rests on declarations of the Python environment.
-fn rests_on_the_environment(index: &ProjectIndex, d: &Diagnostic) -> bool {
-    index.files.get(&d.path).is_some_and(|file| {
+fn rests_on_the_environment(cx: &CheckContext<'_>, d: &Diagnostic) -> bool {
+    cx.unit(&d.path).is_some_and(|unit| {
         let key = FuncKey {
-            module: file.module_name.clone(),
+            module: unit.input.module_name.clone(),
             qualname: d.qualname.clone(),
         };
-        index.summary(&key).is_some_and(|s| s.environment_types)
+        cx.index.summary(&key).is_some_and(|s| s.environment_types)
     })
 }
 
@@ -2557,9 +2557,11 @@ impl<'a> CheckContext<'a> {
         func: &'f FuncKey,
     ) -> impl Iterator<Item = (&'a Path, &'a heki_effect::ExternalAccess)> + use<'a, 'f> {
         let index = self.index;
-        index.file_of(func).into_iter().flat_map(move |path| {
-            let own = index.files[path].external_accesses.get(func);
-            own.into_iter().flatten().map(move |a| (path, a))
+        (index.file_of(func).into_iter()).flat_map(move |path| {
+            index
+                .external_accesses_of(func)
+                .iter()
+                .map(move |a| (path, a))
         })
     }
 
@@ -2569,7 +2571,7 @@ impl<'a> CheckContext<'a> {
     /// is judged against them, so it selects a class body where a pattern naming the class's
     /// module does.
     pub(crate) fn code_keys(&self) -> Vec<&'a FuncKey> {
-        (self.index.files.values())
+        (self.index.files().values())
             .flat_map(|f| {
                 (f.local_functions.keys()).chain(f.class_owners().iter().map(|c| &c.class))
             })
@@ -2580,7 +2582,7 @@ impl<'a> CheckContext<'a> {
     pub fn defined_functions(&self) -> Vec<(&'a FuncKey, &'a EffectSummary)> {
         let mut funcs: Vec<(&FuncKey, &EffectSummary)> = self
             .index
-            .files
+            .files()
             .iter()
             .flat_map(|(path, f)| {
                 f.functions
@@ -2598,7 +2600,7 @@ impl<'a> CheckContext<'a> {
     /// a name, a `return`; `FileSummary::reference_sites`): they have callers heki does not see.
     pub fn escaping_functions(&self) -> FxHashSet<FuncKey> {
         self.index
-            .files
+            .files()
             .values()
             .flat_map(|file| &file.reference_sites)
             .filter(|site| !site.is_read)

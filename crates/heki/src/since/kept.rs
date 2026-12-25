@@ -57,7 +57,7 @@ impl BoundNames {
             names.cloned().collect()
         };
         // Files of several source roots may share a module name, and with it the declarations.
-        let modules: BTreeSet<&String> = index.files.values().map(|f| &f.module_name).collect();
+        let modules: BTreeSet<&String> = index.files().values().map(|f| &f.module_name).collect();
         Self(
             (modules.into_iter())
                 .filter_map(|name| Some((name.clone(), bound(decls.module(name)?))))

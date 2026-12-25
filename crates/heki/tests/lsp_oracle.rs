@@ -12213,7 +12213,8 @@ unresolved = "report"
 }
 
 /// The boundary skips unresolved calls, but a method called on a known argument can
-/// reach a forbidden read. Swapping an argument of an ordinary call needs no such walk.
+/// reach a forbidden read. Swapping an argument in a function the scope does not reach needs no
+/// such walk.
 #[test]
 fn changing_only_the_receiver_of_a_helper_method_rechecks_boundary_callers() {
     let config = r#"[project]
@@ -12226,9 +12227,9 @@ scopes = ["pkg.glue"]
 forbid-reads = ["pkg.model.Knob.level"]
 "#;
     let model = "class Knob:\n    level = 0\n    def get(self):\n        return self.level\n\nclass Other:\n    def get(self):\n        return 0\n";
-    let relay = |arg: &str, other: &str| {
+    let relay = |arg: &str, aside: &str| {
         format!(
-            "from pkg.model import Knob, Other\nfrom pkg.helper import peek, plain\n\ndef relay():\n    n = Knob()\n    o = Other()\n    return peek({arg}) + plain({other})\n"
+            "from pkg.model import Knob, Other\nfrom pkg.helper import peek, plain\n\ndef relay():\n    n = Knob()\n    o = Other()\n    return peek({arg}) + plain(o)\n\ndef aside():\n    return plain({aside}())\n"
         )
     };
     let files = vec![
@@ -12238,7 +12239,7 @@ forbid-reads = ["pkg.model.Knob.level"]
             "pkg/helper.py",
             "def peek(x):\n    return x.get()\n\ndef plain(x):\n    return 0\n".to_owned(),
         ),
-        ("pkg/relay.py", relay("o", "o")),
+        ("pkg/relay.py", relay("o", "Other")),
         (
             "pkg/glue.py",
             "from pkg.relay import relay\n\ndef look():\n    return relay()\n".to_owned(),
@@ -12248,13 +12249,13 @@ forbid-reads = ["pkg.model.Knob.level"]
     let steps = [
         Step::new(
             "pass a Knob to the helper",
-            vec![Action::Save("pkg/relay.py", relay("n", "o"))],
+            vec![Action::Save("pkg/relay.py", relay("n", "Other"))],
         )
         .present(&[("pkg/glue.py", "EFF201")])
         .checks_again(&["pkg/glue.py"]),
         Step::new(
             "pass the other receiver again",
-            vec![Action::Save("pkg/relay.py", relay("o", "o"))],
+            vec![Action::Save("pkg/relay.py", relay("o", "Other"))],
         )
         .absent(&[("pkg/glue.py", "EFF201")])
         .checks_again(&["pkg/glue.py"]),
@@ -12265,8 +12266,8 @@ forbid-reads = ["pkg.model.Knob.level"]
     }
     let first = s.lsp.publications.len();
     let step = Step::new(
-        "change the ordinary argument",
-        vec![Action::Save("pkg/relay.py", relay("o", "n"))],
+        "change the argument in the other function",
+        vec![Action::Save("pkg/relay.py", relay("o", "Knob"))],
     )
     .absent(&[("pkg/glue.py", "EFF201")]);
     let failures = s.run(&step);

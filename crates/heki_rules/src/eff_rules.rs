@@ -2282,7 +2282,7 @@ pub(crate) enum EnvironmentUse {
 /// The project's resolved call edges: what the bare searches of `unused-allowances` are
 /// budgeted by.
 fn project_call_edges(cx: &CheckContext<'_>) -> usize {
-    let sites = cx.index.files.values().flat_map(|file| &file.call_sites);
+    let sites = cx.index.files().values().flat_map(|file| &file.call_sites);
     sites.map(|site| site.project_callees().len()).sum()
 }
 
@@ -2294,7 +2294,7 @@ pub(crate) fn passed_functions<'i>(
 ) -> Vec<&'i heki_effect::PassedFunctions> {
     let callee = cx.decls.canonical(&to.passed_to);
     let entry = heki_effect::lambdas::passed_entry(&callee, &to.parameter);
-    (cx.index.files.values())
+    (cx.index.files().values())
         .filter_map(|f| f.passed_functions(&entry))
         .collect()
 }
@@ -2428,7 +2428,7 @@ pub fn modules_checked_against_options(
     decls: &ProjectDecls,
 ) -> BTreeSet<String> {
     let entries = typed_entries(config, decls);
-    (index.files.values())
+    (index.files().values())
         .filter(|f| entries.iter().any(|(e, _)| f.passes_lambdas_to(e)))
         .map(|f| f.module_name.clone())
         .collect()
@@ -2457,7 +2457,7 @@ pub(crate) fn lambda_parameter_classes(cx: &CheckContext<'_>) -> Result<(), Rule
     if entries.is_empty() {
         return Ok(());
     }
-    for file in (cx.units.iter()).filter_map(|u| cx.index.files.get(&u.input.path)) {
+    for file in (cx.units.iter()).filter_map(|u| cx.index.own_file(&u.input)) {
         let decls = cx.index.module_decls(&file.module_name);
         for (_, table) in entries.iter().filter(|(e, _)| file.passes_lambdas_to(e)) {
             let names_no_class = |class: &&String| {
@@ -2503,7 +2503,7 @@ fn boundaries<'a>(
         let bare = (marks.is_on()).then(|| {
             let budget = Budget::of_graph(
                 "effect_boundaries_unused_allowances",
-                *call_edges.get_or_init(|| project_call_edges(cx)),
+                *call_edges.get_or_init(|| cx.decls.apart(|| project_call_edges(cx))),
             );
             Box::new(Boundary {
                 search_budget: Some(budget),
@@ -2876,10 +2876,7 @@ fn body_locals<'c>(
     func: &FuncKey,
     facts: Facts,
 ) -> Option<&'c EffectSummary> {
-    let path = cx.index.file_of(func)?;
-    (cx.index.files[path].local_functions.get(func))
-        .map(Arc::as_ref)
-        .filter(|s| facts == s.body_facts())
+    (cx.index.local_summary(func)).filter(|s| facts == s.body_facts())
 }
 
 /// The nodes of each function, kind of facts, and whether it runs in another process
@@ -3913,7 +3910,7 @@ impl<'a> ModuleCode<'a> {
         sites: &SharedSites<'s>,
     ) -> Option<Self> {
         let index: &'c heki_effect::ProjectIndex = cx.index;
-        let file = index.files.get(&unit.input.path)?;
+        let file = index.own_file(&unit.input)?;
         let classes = file.class_owners();
         if classes.is_empty() {
             return None;
@@ -4071,8 +4068,10 @@ impl<'a> Reach<'a> {
         let mut index_of = NodeIndex::default();
         // The classes this search binds to helpers' parameters, and the methods it resolves
         // on them, in proportion to the project's callers.
-        let receiver_steps =
-            Budget::of_graph("eff_rules::Reach::parameter_methods", sites.calls.len());
+        let receiver_steps = Budget::of_graph(
+            "eff_rules::Reach::parameter_methods",
+            sites.calls.every().len(),
+        );
         // The states the search visits, a node per function, facts, place, and receiver classes.
         // Unmetered: the search reports what it reaches. Counted for `--walk-steps`, since a state
         // whose classes resolve no method takes no step of `receiver_steps`.
@@ -4410,8 +4409,7 @@ impl<'a> Reach<'a> {
     /// Whether node `k` makes a call heki cannot resolve that it did not resolve on a
     /// receiver's class ([`Self::collect_unjudged`]).
     fn makes_open_calls(&self, cx: &CheckContext<'_>, k: usize, func: &FuncKey) -> bool {
-        let path = cx.index.file_of(func).expect("summarized");
-        let calls = cx.index.files[path].blind_calls_of(func);
+        let calls = cx.index.blind_spots_of(func);
         (calls.iter()).any(|c| {
             matches!(c.blind, heki_effect::Blind::Unresolved { .. })
                 && !self.resolved_on_receiver(k, c)
@@ -4435,7 +4433,7 @@ impl<'a> Reach<'a> {
         steps: &Budget,
     ) -> Vec<(&'a Path, ReachedSite<'a>)> {
         let path = cx.index.file_of(func).expect("summarized");
-        let calls = cx.index.files[path].blind_calls_of(func);
+        let calls = cx.index.blind_spots_of(func);
         let mut resolved = Vec::new();
         for (k, call) in calls.iter().enumerate() {
             if !steps.take(1) {
@@ -5818,7 +5816,7 @@ impl<'a> Reach<'a> {
         // The node runs its body: the function has a summary, kept with its file.
         let path = cx.index.file_of(func).expect("summarized");
         let summary = cx.index.summary(func);
-        let blind = cx.index.files[path].blind_calls_of(func);
+        let blind = cx.index.blind_spots_of(func);
         let named = self.name_of(i, func).clone();
         let mut unresolved_here = false;
         for call in self.facts(i, |m| &m.blind, blind, |c| c.span) {

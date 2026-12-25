@@ -131,7 +131,7 @@ pub fn imports_report(indexed: &Indexed, query: &str) -> Result<ImportsReport, I
     let by_path: FxHashMap<&Path, &ParsedFile> = (indexed.project.files.iter())
         .map(|f| (f.path.as_path(), f))
         .collect();
-    let mut wanted: Vec<(&heki_effect::FileSummary, u32)> = (index.files.values())
+    let mut wanted: Vec<(&heki_effect::FileSummary, u32)> = (index.files().values())
         .filter(|f| pattern.matches_whole(&f.module_name))
         .filter_map(|f| Some((f, graph.module(&f.module_name)?)))
         .collect();

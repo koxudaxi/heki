@@ -100,11 +100,7 @@ fn writer_holds(decls: &ProjectDecls, class: &str, module: &str, writer: &Method
 /// The method's own (local) summary: one write is one report, where it happens, so the
 /// writes merged up from the helpers it calls do not count.
 fn local_summary<'a>(index: &'a ProjectIndex, m: &Method<'_>) -> Option<&'a EffectSummary> {
-    index
-        .files
-        .get(m.path)
-        .and_then(|f| f.local_functions.get(&m.key))
-        .map(|s| &**s)
+    index.local_summary_in(m.path, &m.key)
 }
 
 /// Disjoint constant dict keys: every read and every write names a constant key, and no key
@@ -213,11 +209,7 @@ fn stale_writes<'m, 'a>(
             let Some(ms) = index.summary(&m.key) else {
                 continue;
             };
-            let flows = index
-                .files
-                .get(m.path)
-                .and_then(|f| f.cache_flows.get(&m.key))
-                .map_or(&[][..], Vec::as_slice);
+            let flows = index.cache_flows_in(m.path, &m.key);
             // Filter 4: the method invalidates the cache after the write on every path. A
             // method that may store a value under the name, itself or through a `self` call, may
             // hold that value at the write instead of one the getter computed.
@@ -238,7 +230,7 @@ fn stale_writes<'m, 'a>(
             // and calls it holding no value it computed again after its removal that stays to a
             // return, is covered.
             let covered_by_callers = is_private(m.name())
-                && index.reverse_call_graph.get(&m.key).is_some_and(|callers| {
+                && index.callers(&m.key).is_some_and(|callers| {
                     !callers.is_empty()
                         && callers.iter().all(|c| {
                             (index.summary(c))
@@ -877,13 +869,8 @@ fn called_holding_recomputed<'a>(
     prop: &str,
 ) -> FxHashSet<&'a FuncKey> {
     let called = |path| {
-        let flows = (index
-            .files
-            .get(path)
-            .and_then(|f| f.cache_flows.get(caller)))
-        .into_iter();
         let mut spans: FxHashSet<Span> = FxHashSet::default();
-        for flow in flows.flatten() {
+        for flow in index.cache_flows_in(path, caller) {
             let method = (path, caller);
             let events = CacheEvents::of(index, sites, method, flow, prop, OpenCall::Invalidates);
             for b in 0..flow.blocks.len() {
@@ -1019,12 +1006,8 @@ fn private_methods_called_from_init(
         .filter(|m| m.name() == "__init__")
         .collect();
     let self_callees = |path: &Path, caller: &FuncKey| -> Vec<FuncKey> {
-        index
-            .files
-            .get(path)
-            .into_iter()
-            .flat_map(|f| &f.call_sites)
-            .filter(|s| s.caller == *caller && s.recv_is_self)
+        (index.calls_in(path, caller))
+            .filter(|s| s.recv_is_self)
             .flat_map(|s| s.project_callees())
             .filter(|c| is_private(&c.callee.qualname))
             .map(|c| c.callee.clone())
@@ -1039,9 +1022,7 @@ fn private_methods_called_from_init(
     while let Some((path, caller)) = work.pop() {
         for callee in self_callees(path, &caller) {
             let runs_only_there = !only_init.contains(&callee)
-                && index
-                    .reverse_call_graph
-                    .get(&callee)
+                && (index.callers(&callee))
                     .is_some_and(|callers| callers.iter().all(|k| only_init.contains(k)));
             if runs_only_there && let Some(p) = index.file_of(&callee) {
                 only_init.insert(callee.clone());
@@ -1717,7 +1698,7 @@ impl<'a> ClassMembers<'a> {
             written: FxHashMap::default(),
             computed: FxHashSet::default(),
         };
-        for (path, file) in &index.files {
+        for (path, file) in index.files() {
             let defined = (file.functions.iter())
                 .filter(|(k, _)| index.file_of(k) == Some(path.as_path()) && takes(k))
                 .map(|(_, s)| &**s);
@@ -1903,7 +1884,7 @@ impl<'d> MemberNames<'d> {
         members: &ClassMembers<'d>,
     ) -> Self {
         // A module with a stub and an implementation declares its classes in both.
-        let all: BTreeSet<String> = (index.files.values())
+        let all: BTreeSet<String> = (index.files().values())
             .flat_map(|f| (f.decls.classes.keys()).map(move |q| format!("{}.{q}", f.module_name)))
             .collect();
         let has_objects = |class: &str| !decls.is_protocol(class) && !decls.is_typed_dict(class);
@@ -2164,7 +2145,7 @@ pub(crate) fn project_classes(cx: &CheckContext<'_>) -> Arc<ContractClasses> {
     let build = || {
         let mut all: Vec<ContractClass> = cx
             .index
-            .files
+            .files()
             .values()
             .flat_map(|f| {
                 f.decls.classes.keys().map(move |q| ContractClass {
@@ -3819,12 +3800,7 @@ fn callers_of<'a>(
     facts: Facts,
 ) -> Vec<Caller<'a>> {
     let summary = index.summary(callee);
-    let mut callers: Vec<&FuncKey> = index
-        .reverse_call_graph
-        .get(callee)
-        .into_iter()
-        .flatten()
-        .collect();
+    let mut callers: Vec<&FuncKey> = index.callers(callee).into_iter().flatten().collect();
     callers.sort();
     let mut out = Vec::new();
     for caller in callers {
@@ -4319,10 +4295,7 @@ fn changes_param<'s>(
         if !seen.insert((func.clone(), k, want)) {
             continue;
         }
-        let local = cx
-            .index
-            .file_of(&func)
-            .and_then(|p| cx.index.files[p].local_functions.get(&func));
+        let local = cx.index.local_summary(&func);
         let paths = u8::try_from(k)
             .ok()
             .and_then(|k| local?.mutated_param_paths.get(&k));
@@ -7656,12 +7629,7 @@ fn self_reads_through<'s, 'k>(
     runs: impl Fn(&'k CallSite) -> Vec<&'k FuncKey>,
     mut read: impl FnMut(&'s EffectSummary, bool),
 ) {
-    let local = |k: &'k FuncKey| {
-        index
-            .file_of(k)
-            .and_then(|p| index.files.get(p))
-            .and_then(|f| f.local_functions.get(k))
-    };
+    let local = |k: &'k FuncKey| index.local_summary(k);
     let next = |(k, caught): (&'k FuncKey, bool), out: &mut Vec<(&'k FuncKey, bool)>| {
         let handlers = local(k).and_then(|s| s.caught_self_calls.as_deref());
         let self_calls = sites.get(k).into_iter().flatten();
@@ -8437,7 +8405,7 @@ pub struct AttrHookNote {
 /// ([`heki_effect::ProjectDecls::hook_site_classes`]). A store through a receiver that may be
 /// any class drops none: it only keeps the writes' reports heuristic.
 pub fn attr_hook_notes(index: &ProjectIndex) -> Vec<AttrHookNote> {
-    let mut sites: Vec<(&Path, bool, &heki_effect::HookSite)> = (index.files.values())
+    let mut sites: Vec<(&Path, bool, &heki_effect::HookSite)> = (index.files().values())
         .flat_map(|f| {
             let stores = f.decls.stores_elsewhere.as_deref();
             let sites = stores.map_or(&[][..], |s| &s.hook_sites[..]);
@@ -8451,7 +8419,7 @@ pub fn attr_hook_notes(index: &ProjectIndex) -> Vec<AttrHookNote> {
     }
     sites.sort_by_key(|(path, _, s)| (*path, s.span.start));
     let decls = index.project_decls();
-    let mut cached: Vec<String> = (index.files.values())
+    let mut cached: Vec<String> = (index.files().values())
         .flat_map(|f| f.functions.iter())
         .filter(|(_, s)| s.is_cached_property)
         .filter_map(|(k, s)| {

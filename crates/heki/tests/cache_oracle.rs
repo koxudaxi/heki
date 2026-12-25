@@ -1853,6 +1853,158 @@ fn a_coroutine_is_driven_by_the_calls_of_both_files_of_a_module() {
     }
 }
 
+/// A project in which the reports of one file depend on the code of a function it does not call,
+/// and the edit of that code, which leaves every summary as it is.
+struct ReadElsewhere {
+    /// The rule and the contract that read it.
+    config: &'static str,
+    files: &'static [(&'static str, &'static str)],
+    /// The file edited, with its text after the edit.
+    edited: (&'static str, &'static str),
+    /// The file with the report after the edit.
+    reported: &'static str,
+}
+
+const NAP_AND_WAIT: &str = "import time
+
+
+def nap() -> None:
+    time.sleep(1)
+
+
+def wait() -> None:
+    time.sleep(1)
+";
+const LOADED_BASE: &str = "from functools import cached_property
+
+
+class Base:
+    def __init__(self) -> None:
+        self.rows: list[int] = []
+        self._load()
+
+    def _load(self) -> None:
+        self._decode()
+
+    def _decode(self) -> None:
+        pass
+
+    @cached_property
+    def size(self) -> int:
+        return len(self.rows)
+";
+const SIZED_MODEL: &str = "from functools import cached_property
+
+
+class Model:
+    def __init__(self) -> None:
+        self.rows: list[int] = []
+
+    @cached_property
+    def size(self) -> int:
+        return len(self.rows)
+
+    def _add(self) -> None:
+        self.rows.append(1)
+
+    def add(self) -> None:
+        self._add()
+        self.__dict__.pop(\"size\", None)
+";
+
+const READ_ELSEWHERE: &[ReadElsewhere] = &[
+    // A boundary reaches a call it forbids beside one it allows, two calls below its scope.
+    ReadElsewhere {
+        config: "select = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"no-sleep\"\nscopes = [\"root.run\"]\nforbid = [\"sleep\"]\nallow-calls = [\"helpers.nap\"]\n",
+        files: &[
+            ("helpers.py", NAP_AND_WAIT),
+            (
+                "root.py",
+                "from bridge import bridge\n\n\ndef run() -> None:\n    bridge()\n",
+            ),
+            (
+                "bridge.py",
+                "from mid import relay\n\n\ndef bridge() -> None:\n    relay()\n",
+            ),
+            (
+                "mid.py",
+                "from helpers import nap\n\n\ndef relay() -> None:\n    nap()\n",
+            ),
+        ],
+        edited: (
+            "mid.py",
+            "from helpers import nap, wait\n\n\ndef relay() -> None:\n    nap()\n    wait()\n",
+        ),
+        reported: "root",
+    },
+    // A helper above the one that writes no longer runs during the initialization alone.
+    ReadElsewhere {
+        config: "select = [\"MUT101\"]\n",
+        files: &[
+            ("base.py", LOADED_BASE),
+            (
+                "child.py",
+                "from base import Base\n\n\nclass Child(Base):\n    def _decode(self) -> None:\n        self.rows.append(1)\n",
+            ),
+            (
+                "other.py",
+                "from child import Child\n\n\ndef again(it: Child) -> None:\n    pass\n",
+            ),
+        ],
+        edited: (
+            "other.py",
+            "from child import Child\n\n\ndef again(it: Child) -> None:\n    it._load()\n",
+        ),
+        reported: "child",
+    },
+    // A private writer gets a caller that does not remove the kept value.
+    ReadElsewhere {
+        config: "select = [\"MUT111\"]\n",
+        files: &[
+            ("model.py", SIZED_MODEL),
+            (
+                "use.py",
+                "from model import Model\n\n\ndef run(it: Model) -> int:\n    return it.size\n",
+            ),
+            ("other.py", "from model import Model\n"),
+        ],
+        edited: (
+            "other.py",
+            "from model import Model\n\n\ndef again(it: Model) -> None:\n    it._add()\n",
+        ),
+        reported: "use",
+    },
+];
+
+/// A report reads the code of functions its file does not call, and who calls them: the file is
+/// checked again when either changes, though no summary does.
+#[test]
+fn a_file_is_checked_again_when_the_code_it_read_changes() {
+    for (n, case) in READ_ELSEWHERE.iter().enumerate() {
+        let p = Project::new(&format!("cache_oracle_read_elsewhere_{n}"));
+        let config = format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\n{}",
+            case.config
+        );
+        p.write("pyproject.toml", &config);
+        for (path, text) in case.files {
+            p.write(path, text);
+        }
+        let (path, text) = case.edited;
+        let before = (case.files.iter())
+            .find(|(file, _)| *file == path)
+            .unwrap()
+            .1;
+        assert_eq!(reported_files(&p).0, BTreeSet::new(), "{path}");
+        for (text, reported) in [(text, Some(case.reported)), (before, None)] {
+            p.write(path, text);
+            let (files, way) = reported_files(&p);
+            assert!(way.starts_with("warm"), "{path}: {way}");
+            assert_eq!(Vec::from_iter(files), Vec::from_iter(reported), "{path}");
+        }
+    }
+}
+
 /// Code that becomes the `__main__` block of its module, or is none any more, makes no other fact
 /// of the module: the call below it that raises on input is reported in its own file all the same.
 #[test]

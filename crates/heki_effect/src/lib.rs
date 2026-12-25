@@ -49,6 +49,8 @@ pub mod handlers;
 pub mod held;
 pub mod imports;
 mod index_files;
+mod index_reads;
+pub use index_reads::{ByFunction, SitesByCaller};
 mod index_update;
 mod infer;
 mod invalidation;
@@ -152,6 +154,7 @@ use heki_ir::walk::Metered;
 use heki_kb::{EffectiveEcosystemKb, EffectiveSoundnessKb, ExecEffectKind};
 use heki_semantic::SemanticModel;
 use rayon::prelude::*;
+use resolver::reads::note_function;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -4709,8 +4712,8 @@ pub type Files = Metered<FxHashMap<PathBuf, FileSummary>, tables::Files>;
 /// Incremental project-wide summary & reverse call-graph index.
 #[derive(Debug, Default, Clone)]
 pub struct ProjectIndex {
-    pub files: Files,
-    pub reverse_call_graph:
+    pub(crate) files: Files,
+    pub(crate) reverse_call_graph:
         Metered<FxHashMap<FuncKey, FxHashSet<FuncKey>>, tables::ReverseCallGraph>,
     /// Defining file of every summarized function.
     pub(crate) func_files: Metered<FxHashMap<FuncKey, PathBuf>, tables::FuncFiles>,
@@ -5380,7 +5383,7 @@ impl ProjectIndex {
 
     /// The final `MUT119` fact of `func` ([`fresh::FreshReturns::resolved`]), if it has one.
     pub fn fresh_return(&self, func: &FuncKey) -> Option<&fresh::FreshReturn> {
-        let file = self.files.get(self.func_files.get(func)?)?;
+        let file = self.files.get(self.defined(func)?.1)?;
         file.opt_in_tables
             .as_ref()?
             .fresh_returns
@@ -5389,10 +5392,14 @@ impl ProjectIndex {
     }
 
     fn shared_summary(&self, func: &FuncKey) -> Option<&Arc<EffectSummary>> {
-        self.files
-            .get(self.func_files.get(func)?)?
-            .functions
-            .get(func)
+        let path = self.defined(func)?.1;
+        self.files.get(path)?.functions.get(func)
+    }
+
+    /// The key the index holds for the summarized function `func`, with the file defining it.
+    pub(crate) fn defined(&self, func: &FuncKey) -> Option<(&FuncKey, &PathBuf)> {
+        note_function(KeyKind::FunctionFacts, func);
+        self.func_files.get_key_value(func)
     }
 
     /// Declarations of every indexed module (for re-summarizing an edited module), preferring
@@ -5488,7 +5495,7 @@ impl ProjectIndex {
 
     /// Defining file of a summarized function.
     pub fn file_of(&self, func: &FuncKey) -> Option<&Path> {
-        self.func_files.get(func).map(PathBuf::as_path)
+        self.defined(func).map(|(_, path)| path.as_path())
     }
 
     /// The owner the contracts name for the code at `span` in `func`: the innermost class whose
@@ -5497,11 +5504,7 @@ impl ProjectIndex {
     /// statement in a function runs once per call, so its code stays that function's.
     pub fn owner_at<'a>(&'a self, func: &'a FuncKey, span: Span) -> &'a FuncKey {
         (func.qualname == "<module>")
-            .then(|| {
-                self.files
-                    .get(self.func_files.get(func)?)?
-                    .class_owner_at(span)
-            })
+            .then(|| self.module_of(func)?.class_owner_at(span))
             .flatten()
             .unwrap_or(func)
     }
@@ -5509,8 +5512,7 @@ impl ProjectIndex {
     /// The function whose decorators hold `span`, the place of a call `func` makes: the code
     /// running the `def` statement calls `patch` of `@patch("pkg.api.run")`.
     pub fn decorated_at(&self, func: &FuncKey, span: Span) -> Option<&FuncKey> {
-        let file = self.files.get(self.func_files.get(func)?)?;
-        let decorated = &file.opt_in_tables.as_ref()?.decorated;
+        let decorated = &self.module_of(func)?.opt_in_tables.as_ref()?.decorated;
         // The decorators of two functions never overlap.
         let after = decorated.partition_point(|d| d.decorators.start <= span.start);
         let last = after.checked_sub(1).map(|i| &decorated[i])?;
@@ -5531,8 +5533,8 @@ impl ProjectIndex {
 
     /// The declaration of a summarized function, from its file's declarations.
     pub(crate) fn function_decl(&self, func: &FuncKey) -> Option<&FunctionDecl> {
-        let decls = &self.files.get(self.func_files.get(func)?)?.decls;
-        decls.functions.get(&func.qualname).map(Box::as_ref)
+        let file = self.code_of(self.func_files.get(func)?, func)?;
+        file.decls.functions.get(&func.qualname).map(Box::as_ref)
     }
 
     /// Whether the call `site` changes in place, through `bc`'s callee whose body runs at the

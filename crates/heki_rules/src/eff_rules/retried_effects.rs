@@ -56,7 +56,7 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
     if !cx.enabled("EFF124", unit) {
         return;
     }
-    let file = cx.index.files.get(&unit.input.path);
+    let file = cx.index.own_file(&unit.input);
     let mut sites: FxHashMap<&str, FxHashMap<Span, &CallSite>> = FxHashMap::default();
     let calls = (file.into_iter().flat_map(|file| &file.call_sites))
         .filter(|s| matches!(s.role, SiteRole::Call));

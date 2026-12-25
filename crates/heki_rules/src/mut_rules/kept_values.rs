@@ -31,12 +31,7 @@ pub(super) type CallsBySpan<'i> = FxHashMap<Span, Vec<&'i FuncKey>>;
 /// [`CallsBySpan`] of `writer`.
 pub(super) fn calls_by_span<'i>(index: &'i ProjectIndex, writer: &Method<'_>) -> CallsBySpan<'i> {
     let mut out: CallsBySpan<'i> = FxHashMap::default();
-    let sites = index
-        .files
-        .get(writer.path)
-        .into_iter()
-        .flat_map(|f| &f.call_sites);
-    for site in sites.filter(|s| s.caller == writer.key) {
+    for site in index.calls_in(writer.path, &writer.key) {
         let callees = out.entry(site.span).or_default();
         callees.extend(site.project_callees().iter().map(|bc| &bc.callee));
     }
@@ -113,9 +108,8 @@ fn setup_step(
                     .is_some_and(|s| s.mutates_self_attrs.iter().any(|w| w.attr == name));
                 stores_through
                     || index.file_of(&init).is_some_and(|path| {
-                        index.files[path].call_sites.iter().any(|site| {
-                            site.caller == init
-                                && site.recv_is_self
+                        index.calls_in(path, &init).any(|site| {
+                            site.recv_is_self
                                 && site.project_callees().iter().any(|bc| bc.callee == *writer)
                         })
                     })
@@ -128,7 +122,7 @@ fn setup_step(
         .summary(writer)
         .is_some_and(|s| s.is_cached_property && s.listed_cache().is_some());
     lazy_getter
-        && !invalidated_anywhere(index, name)
+        && !decls.apart(|| invalidated_anywhere(index, name))
         && holders.iter().all(|class| {
             decls
                 .function_taken(class, prop, asker)
@@ -143,7 +137,7 @@ fn setup_step(
 /// ([`lazy_setup_files`]).
 fn invalidated_anywhere(index: &ProjectIndex, name: &str) -> bool {
     index
-        .files
+        .files()
         .values()
         .any(|f| f.kept_removals().any(|n| n == name))
 }
@@ -152,7 +146,7 @@ fn invalidated_anywhere(index: &ProjectIndex, name: &str) -> bool {
 /// (`FileSummary::kept_removals`).
 pub fn kept_removals_in(index: &ProjectIndex, path: &Path) -> BTreeSet<String> {
     index
-        .files
+        .files()
         .get(path)
         .into_iter()
         .flat_map(|f| f.kept_removals())
@@ -165,7 +159,7 @@ pub fn kept_removals_in(index: &ProjectIndex, path: &Path) -> BTreeSet<String> {
 /// removes their value ([`setup_step`]).
 pub fn lazy_setup_files(index: &ProjectIndex, names: &BTreeSet<&str>) -> Vec<PathBuf> {
     index
-        .files
+        .files()
         .values()
         .filter(|f| {
             f.cache_flows.iter().any(|(key, flows)| {

@@ -236,7 +236,7 @@ impl Workspace {
         );
         let paths = files.iter().map(|(path, _)| path.clone());
         let update = self.index.update_files(paths.zip(summaries).collect());
-        self.stats.indexed_files = self.index.files.len();
+        self.stats.indexed_files = self.index.files().len();
         let views: Vec<(Views, Views)> = before.into_iter().zip(views(self)).collect();
         // What the checks of other files read of the project besides its declarations: which
         // files there are, their imports, and what the accessors of properties write.
@@ -358,7 +358,7 @@ impl Workspace {
     fn known(&self, path: &Path, found: &Found) -> Option<FileMeta> {
         match found {
             Found::Text(text) => {
-                let places = (self.index.files.get(path))
+                let places = (self.index.files().get(path))
                     .map_or_else(no_places, |f| shown_places_digest(f, &text.source));
                 let example_digest = (self.example_owners.as_ref())
                     .map_or(0, |owners| example_digest(owners, &self.index, path));

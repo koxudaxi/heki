@@ -53,7 +53,7 @@ pub(super) fn scope_patterns(
 ) -> Vec<FunctionEntry> {
     let modules: Vec<String> = if holding_tests {
         (members.iter())
-            .filter(|m| !holds_no_code(&index.files[m.path]))
+            .filter(|m| !holds_no_code(&index.files()[m.path]))
             .map(|m| m.module.to_owned())
             .collect()
     } else if members.iter().any(|m| m.module != scope) {

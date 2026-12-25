@@ -728,13 +728,13 @@ struct FileAt<'a> {
 /// The files whose summaries read each module of `index` by name ([`Glance::readers`]), counted
 /// in one pass over what the summaries read.
 fn readers_of(index: &heki_effect::ProjectIndex) -> FxHashMap<&str, u32> {
-    let modules: FxHashMap<u64, &str> = (index.files.values())
+    let modules: FxHashMap<u64, &str> = (index.files().values())
         .map(|f| {
             let module = f.module_name.as_str();
             (DeclKeys::hash_of(KeyKind::Module, module), module)
         })
         .collect();
-    let files: Vec<&heki_effect::FileSummary> = index.files.values().collect();
+    let files: Vec<&heki_effect::FileSummary> = index.files().values().collect();
     (files.into_par_iter())
         .fold(FxHashMap::default, |mut counts: FxHashMap<&str, u32>, f| {
             let read = f.decl_reads.hashes().iter();
@@ -817,13 +817,13 @@ fn entries_of<'a>(indexed: &'a Indexed, key: &Key) -> Option<Vec<KeptFile<'a>>> 
     let pass1: FxHashMap<&str, &ModuleDecls> = (kept.pass1.iter())
         .map(|(name, decls)| (name.as_str(), &**decls))
         .collect();
-    let mut paths: Vec<&PathBuf> = indexed.index.files.keys().collect();
+    let mut paths: Vec<&PathBuf> = indexed.index.files().keys().collect();
     paths.sort_unstable();
     // The shown places of each parsed file, and the digest of pass 1 of its module: the one
     // kept apart, or the projection of its completed declarations.
     let digested: FxHashMap<&Path, (Option<u64>, u64)> = (paths.par_iter())
         .map(|path| {
-            let summary = &indexed.index.files[*path];
+            let summary = &indexed.index.files()[*path];
             let places = (parsed.get(path.as_path()))
                 .map(|f| heki_lsp::engine::shown_places_digest(summary, &f.source));
             let structure = match pass1.get(summary.module_name.as_str()) {
@@ -840,7 +840,7 @@ fn entries_of<'a>(indexed: &'a Indexed, key: &Key) -> Option<Vec<KeptFile<'a>>> 
         .unwrap_or_default();
     let files = (paths.into_iter())
         .map(|path| {
-            let summary = &indexed.index.files[path];
+            let summary = &indexed.index.files()[path];
             let file = parsed.get(path.as_path());
             let entry = FileEntry {
                 digest: digests.get(path.as_path()).map(|d| d.to_hex().to_string()),
@@ -2278,8 +2278,8 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
         let selection =
             RuleSelection::resolve(&project.env.cfg.lint, &Selectors::default()).unwrap();
         let indexed = Indexed::build(project, selection, None, Facts::Check).unwrap();
-        assert_eq!(indexed.index.files.len(), 3);
-        let files = indexed.index.files.values();
+        assert_eq!(indexed.index.files().len(), 3);
+        let files = indexed.index.files().values();
         let read_back: Vec<(&PathBuf, bool)> = (files.clone())
             .map(|summary| {
                 let body = encode(&StoredSummary::of(summary)).unwrap();

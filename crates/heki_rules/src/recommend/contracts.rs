@@ -1398,7 +1398,7 @@ impl<'a> Calls<'a> {
         }
         // Each method's calls, one per call site, by the function making it.
         let mut calls: FxHashMap<&'a FuncKey, Vec<Accesses<'a>>> = FxHashMap::default();
-        for file in self.index.files.values() {
+        for file in self.index.files().values() {
             for site in (file.call_sites.iter()).filter(|s| !s.runner.validates()) {
                 for callee in site.project_callees() {
                     let Some((&method, _)) = class_of.get_key_value(&callee.callee) else {
@@ -1639,7 +1639,7 @@ impl<'a> Walls<'a> {
     ) -> Vec<Candidate> {
         // The packages holding other code: a wildcard below one would cover the tests too.
         let holding_others = scopes::packages_above(self.modules_apart.iter().copied());
-        let names = (self.index.files.values()).map(|f| f.module_name.as_str());
+        let names = (self.index.files().values()).map(|f| f.module_name.as_str());
         let packages = scopes::packages_above(names);
         // Who calls into each scope from outside it.
         let scope_of: FxHashMap<&FuncKey, usize> = (scopes.values().enumerate())
@@ -1652,7 +1652,7 @@ impl<'a> Walls<'a> {
             .collect();
         let mut callers: Vec<FxHashSet<&FuncKey>> =
             scopes.values().map(|_| FxHashSet::default()).collect();
-        for file in self.index.files.values() {
+        for file in self.index.files().values() {
             for site in &file.call_sites {
                 let from = scope_of.get(&site.caller);
                 for callee in site.project_callees() {

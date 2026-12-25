@@ -110,7 +110,7 @@ impl ReadOnlyReturns {
         };
         let getters = cx
             .index
-            .files
+            .files()
             .values()
             .flat_map(|f| &f.functions)
             .filter(|(k, s)| {

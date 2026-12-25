@@ -205,7 +205,7 @@ pub(super) fn place_functions<'a>(
     cx: &CheckContext<'a>,
 ) -> impl Iterator<Item = (&'a FuncKey, &'a Path, &'a EffectSummary)> {
     let index = cx.index;
-    (index.files.iter()).flat_map(|(path, file)| places_in(index, path, file))
+    (index.files().iter()).flat_map(|(path, file)| places_in(index, path, file))
 }
 
 fn places_in<'a>(
@@ -238,7 +238,7 @@ pub(super) fn placed_functions<'a, 'r, K: Copy + Send + Sync + 'r>(
     };
     // One task per file, in the judgment that asked; the files' order is kept, as the serial
     // walk had it.
-    let files: Vec<_> = cx.index.files.iter().collect();
+    let files: Vec<_> = cx.index.files().iter().collect();
     let per_file = par::each(files, |(path, file)| -> Vec<_> {
         places_in(cx.index, path, file).filter_map(placed).collect()
     });
@@ -382,7 +382,7 @@ fn last_of(fqn: &str) -> &str {
 /// function with the writes it leaves unannounced. The language server checks the files with
 /// reports of [`EXAMPLE_RULES`] again when it changes.
 pub fn example_digest(owners: &ExampleOwners, index: &ProjectIndex, path: &Path) -> u64 {
-    (index.files.get(path)).map_or(0, |file| {
+    (index.files().get(path)).map_or(0, |file| {
         digest_of(owners, index, file, &mut NamedTargets::default())
     })
 }
@@ -392,7 +392,7 @@ pub fn example_digests<'a>(
     owners: &ExampleOwners,
     index: &'a ProjectIndex,
 ) -> FxHashMap<&'a Path, u64> {
-    let files: Vec<(&PathBuf, &FileSummary)> = index.files.iter().collect();
+    let files: Vec<(&PathBuf, &FileSummary)> = index.files().iter().collect();
     let digests = par::each_with(files, NamedTargets::default, |named, (path, file)| {
         (path.as_path(), digest_of(owners, index, file, named))
     });
