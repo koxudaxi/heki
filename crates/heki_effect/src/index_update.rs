@@ -427,7 +427,7 @@ impl ProjectIndex {
         }
         callgraph::reset_to_local(self, &region);
         callgraph::propagate(self, &region);
-        let sync_changed = callgraph::recompute_sync_driven_for(self, &sync_candidates);
+        let sync_changed = callgraph::recompute_sync_driven(self, &sync_candidates);
 
         let mut changed: SmallSet<FuncKey> = SmallSet::new();
         // Same facts, but positions callers copy (call chains, write sites) moved.
@@ -496,7 +496,7 @@ impl ProjectIndex {
                 .collect();
             callgraph::reset_to_local(self, &region);
             callgraph::propagate(self, &region);
-            callgraph::recompute_sync_driven_for(self, &sync_candidates);
+            callgraph::recompute_sync_driven(self, &sync_candidates);
             // The callers whose facts changed with them (a cached property whose helper now
             // reads an attribute): the rules reading their summaries elsewhere see the change
             // too.

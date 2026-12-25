@@ -5121,7 +5121,7 @@ impl ProjectIndex {
         drop(links);
         let _phase = heki_ir::walk::phase("propagate");
         callgraph::propagate(&mut index, &all);
-        callgraph::recompute_sync_driven(&mut index);
+        callgraph::recompute_sync_driven(&mut index, &all);
         index
     }
 

@@ -1820,6 +1820,39 @@ fn a_method_two_files_define_does_what_either_does() {
     assert_eq!(files, BTreeSet::new());
 }
 
+/// A private coroutine that only sync functions drive by hand runs on no event loop. Of two files
+/// defining the function that calls it, the calls of both count, whichever of them changed.
+#[test]
+fn a_coroutine_is_driven_by_the_calls_of_both_files_of_a_module() {
+    let runner = |body: &str| format!("from worker import _drive\n\n\ndef run():\n    {body}\n");
+    let drives = "_drive().send(None)";
+    let p = Project::new("cache_oracle_drivers");
+    p.write("pyproject.toml", &two_roots("EFF101"))
+        .write(
+            "b/worker.py",
+            "import time\n\n\nasync def _drive():\n    time.sleep(1)\n",
+        )
+        .write("a/lib.py", &runner(drives))
+        .write("b/lib.py", &runner("pass"));
+    let (files, _) = reported_files(&p);
+    assert_eq!(files, BTreeSet::new());
+    for (path, body, on_a_loop) in [
+        ("b/lib.py", "return 1", false),
+        ("b/lib.py", drives, false),
+        ("b/lib.py", "return 1", false),
+        ("b/lib.py", "return _drive()", true),
+        ("a/lib.py", "return 1", true),
+        ("b/lib.py", drives, false),
+        ("b/lib.py", "return 1", true),
+        ("a/lib.py", drives, false),
+    ] {
+        p.write(path, &runner(body));
+        let (files, way) = reported_files(&p);
+        assert!(way.starts_with("warm"), "{way}");
+        assert_eq!(files.contains("b/worker"), on_a_loop, "{path}: {body}");
+    }
+}
+
 /// Code that becomes the `__main__` block of its module, or is none any more, makes no other fact
 /// of the module: the call below it that raises on input is reported in its own file all the same.
 #[test]
