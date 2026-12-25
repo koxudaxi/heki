@@ -8,7 +8,7 @@ crates/heki/src/check.rs 2634
 crates/heki_diagnostics/src/lib.rs 4124
 crates/heki_diagnostics/src/suppression/directives.rs 2042
 crates/heki_effect/src/attempts.rs 2039
-crates/heki_effect/src/cache_flow.rs 3149
+crates/heki_effect/src/cache_flow.rs 3117
 crates/heki_effect/src/callgraph.rs 4441
 crates/heki_effect/src/dispatch.rs 2255
 crates/heki_effect/src/guards.rs 4612

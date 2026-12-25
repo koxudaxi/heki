@@ -2081,6 +2081,39 @@ fn a_file_is_checked_again_when_what_it_read_of_a_function_changes() {
     }
 }
 
+/// A statement that does nothing, put before the others of a method, changes no fact of it: the
+/// file whose boundary read the method is not checked again.
+#[test]
+fn a_statement_in_front_that_does_nothing_checks_no_other_file_again() {
+    let named = |front: &str| {
+        format!(
+            "class Named:\n    def __init__(self, name: str) -> None:\n        self.name = name\n\n\nclass Text(Named):\n    def __init__(self, name: str) -> None:\n{front}        super().__init__(name)\n"
+        )
+    };
+    let p = Project::new("cache_oracle_statement_in_front");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"no-sleep\"\nscopes = [\"use.run\"]\nforbid = [\"sleep\", \"unknown\"]\nallow-calls = [\"helpers.*\"]\nunresolved = \"report\"\n",
+    )
+    .write("named.py", &named(""))
+    .write(
+        "use.py",
+        "from named import Text\n\n\ndef run() -> None:\n    Text(\"a\")\n",
+    );
+    assert_eq!(reported_files(&p).0, BTreeSet::new());
+    p.write("named.py", &named("        kind = 1\n"));
+    let (files, way) = reported_files(&p);
+    assert_eq!(files, BTreeSet::new());
+    assert!(way.starts_with("warm (1 file "), "{way}");
+    // A call in its place is one: the boundary reads what it does.
+    p.write(
+        "named.py",
+        &named("        import time\n\n        time.sleep(1)\n"),
+    );
+    let (files, way) = reported_files(&p);
+    assert_eq!(Vec::from_iter(files), ["use"], "{way}");
+}
+
 /// Code that becomes the `__main__` block of its module, or is none any more, makes no other fact
 /// of the module: the call below it that raises on input is reported in its own file all the same.
 #[test]
