@@ -964,7 +964,7 @@ fn unknown_above(
     // too many classes or any class may be one), once per class however many callers pass one.
     let mut outside: FxHashMap<&str, Option<bool>> = FxHashMap::default();
     while let Some((callee, obj)) = queue.pop_front() {
-        let callers = allowance.made.callers(cx, &callee);
+        let callers = allowance.made.callers_of(cx, &callee);
         if callers.is_empty() && ends.unknown {
             return true;
         }

@@ -1563,6 +1563,8 @@ const KEPT_FAKES: &str = "from pkg.kept_holder import Holder\n\n\nclass FakeHold
 const KEPT_FAKES_PLAIN: &str = "from pkg.kept_holder import Holder\n\n\nclass FakeHolder(Holder):\n    @property\n    def features(self) -> str:\n        return \"plain\"\n";
 const KEPT_FAKES_SIZE: &str = "from functools import cached_property\n\nfrom pkg.kept_holder import Holder\n\n\nclass FakeHolder(Holder):\n    @cached_property\n    def size(self) -> int:\n        return len(self.raw)\n";
 const KEPT_LAZY: &str = "import functools\n\n\nclass Lazy:\n    def __init__(self, raw: dict[str, str]) -> None:\n        self.raw = raw\n\n    @functools.cached_property\n    def loaded(self) -> bool:\n        self.raw = {\"k\": \"v\"}\n        return True\n\n    @functools.cached_property\n    def features(self) -> str:\n        if self.loaded:\n            return self.raw.get(\"k\", \"\")\n        return self.raw.get(\"k\", \"\")\n";
+const KEPT_SHOW: &str =
+    "from pkg.kept_lazy import Lazy\n\n\ndef show(lazy: Lazy) -> str:\n    return lazy.features\n";
 const KEPT_FORGET: &str = "def forget(obj) -> None:\n    return None\n";
 const KEPT_FORGET_DELETING: &str = "def forget(obj) -> None:\n    del obj.loaded\n";
 const KEPT_READER: &str =
@@ -2528,6 +2530,14 @@ fn steps_kept_values() -> Vec<Step> {
         ("pkg/kept_holder.py", "MUT101"),
         ("pkg/kept_reader.py", "MUT111"),
     ];
+    const LAZY_EXACT: &[(&str, &str)] = &[
+        ("pkg/kept_lazy.py", "MUT101 [exact]"),
+        ("pkg/kept_show.py", "MUT111 [exact]"),
+    ];
+    const LAZY_HEURISTIC: &[(&str, &str)] = &[
+        ("pkg/kept_lazy.py", "MUT101 [heuristic]"),
+        ("pkg/kept_show.py", "MUT111 [heuristic]"),
+    ];
     const STORED: &[(&str, &str)] = &[
         ("pkg/stored_machine.py", "MUT101"),
         ("pkg/stored_poll.py", "MUT111"),
@@ -2618,8 +2628,29 @@ fn steps_kept_values() -> Vec<Step> {
         )
         .present(&[("pkg/kept_lazy.py", "MUT101")]),
         Step::new(
-            "the function stops removing it",
-            vec![save("pkg/kept_forget.py", KEPT_FORGET)],
+            "a third file reads the property that rests on the lazy setup",
+            vec![Action::Create("pkg/kept_show.py", KEPT_SHOW.to_owned())],
+        )
+        .present(LAZY_EXACT),
+        Step::new(
+            "the function stops removing it, with an edit of the file of the lazy setup",
+            vec![
+                save("pkg/kept_forget.py", KEPT_FORGET),
+                save("pkg/kept_lazy.py", &format!("{KEPT_LAZY}# A line.\n")),
+            ],
+        )
+        .present(LAZY_HEURISTIC),
+        Step::new(
+            "the function removes it again",
+            vec![save("pkg/kept_forget.py", KEPT_FORGET_DELETING)],
+        )
+        .present(LAZY_EXACT),
+        Step::new(
+            "it stops again, and the third file is gone",
+            vec![
+                save("pkg/kept_forget.py", KEPT_FORGET),
+                Action::Delete("pkg/kept_show.py"),
+            ],
         )
         .present(&[("pkg/kept_lazy.py", "MUT101")]),
         Step::new(
@@ -11193,11 +11224,11 @@ fn steps_in_place_operators() -> Vec<Step> {
 /// comes from a decorator in another module, and the in-place change from a helper in a third.
 /// The helper then moves the change of the field to a function of its own and back while its
 /// summary stays the same: the call chain of the report ends at the first function whose body
-/// changes the field (`heki_rules::ChainFacts`, as in [`steps_mut110`], for a slot of the
-/// argument). Last, the construction of another frozen class in another module switches the
-/// object it stores in a field between a `MappingProxyType`, which rejects the change, and a
-/// dict (`ModuleDecls::field_values`). A dataclass decorator written as a conditional expression
-/// freezes the class only when it does on every branch.
+/// changes the field (as in [`steps_mut110`], for a slot of the argument). Last, the construction
+/// of another frozen class in another module switches the object it stores in a field between a
+/// `MappingProxyType`, which rejects the change, and a dict (`ModuleDecls::field_values`). A
+/// dataclass decorator written as a conditional expression freezes the class only when it does on
+/// every branch.
 fn steps_mut108() -> Vec<Step> {
     let transform = RECORDS.replace(
         "@dataclass_transform()",
@@ -11304,11 +11335,10 @@ fn steps_mut108() -> Vec<Step> {
 /// `MUT120` (opt-in, enabled in the project's configuration): a helper in another module starts
 /// rebinding a property of a read-only view the caller hands it, then moves the write to a
 /// function of its own and back while its summary stays the same (the chain ends at the first
-/// function whose body rebinds the property, `heki_rules::ChainFacts`), and the view in a third
-/// module gains a setter, which makes it no read-only view. With the helper only reading the
-/// property, the view's `Mapping` property that a second helper changes in place is annotated
-/// `dict` and back: a property annotated with a mutable container hands out one meant to be
-/// changed.
+/// function whose body rebinds the property), and the view in a third module gains a setter, which
+/// makes it no read-only view. With the helper only reading the property, the view's `Mapping`
+/// property that a second helper changes in place is annotated `dict` and back: a property
+/// annotated with a mutable container hands out one meant to be changed.
 fn steps_mut120() -> Vec<Step> {
     let rebinding = |flip: &str| {
         format!(
@@ -12270,7 +12300,8 @@ unresolved = "report"
 }
 
 /// The boundary skips unresolved calls, but a method called on a known argument can
-/// reach a forbidden read. Swapping an argument of an ordinary call needs no such walk.
+/// reach a forbidden read. Swapping an argument in a function the scope does not reach needs no
+/// such walk.
 #[test]
 fn changing_only_the_receiver_of_a_helper_method_rechecks_boundary_callers() {
     let config = r#"[project]
@@ -12283,9 +12314,9 @@ scopes = ["pkg.glue"]
 forbid-reads = ["pkg.model.Knob.level"]
 "#;
     let model = "class Knob:\n    level = 0\n    def get(self):\n        return self.level\n\nclass Other:\n    def get(self):\n        return 0\n";
-    let relay = |arg: &str, other: &str| {
+    let relay = |arg: &str, aside: &str| {
         format!(
-            "from pkg.model import Knob, Other\nfrom pkg.helper import peek, plain\n\ndef relay():\n    n = Knob()\n    o = Other()\n    return peek({arg}) + plain({other})\n"
+            "from pkg.model import Knob, Other\nfrom pkg.helper import peek, plain\n\ndef relay():\n    n = Knob()\n    o = Other()\n    return peek({arg}) + plain(o)\n\ndef aside():\n    return plain({aside}())\n"
         )
     };
     let files = vec![
@@ -12295,7 +12326,7 @@ forbid-reads = ["pkg.model.Knob.level"]
             "pkg/helper.py",
             "def peek(x):\n    return x.get()\n\ndef plain(x):\n    return 0\n".to_owned(),
         ),
-        ("pkg/relay.py", relay("o", "o")),
+        ("pkg/relay.py", relay("o", "Other")),
         (
             "pkg/glue.py",
             "from pkg.relay import relay\n\ndef look():\n    return relay()\n".to_owned(),
@@ -12305,13 +12336,13 @@ forbid-reads = ["pkg.model.Knob.level"]
     let steps = [
         Step::new(
             "pass a Knob to the helper",
-            vec![Action::Save("pkg/relay.py", relay("n", "o"))],
+            vec![Action::Save("pkg/relay.py", relay("n", "Other"))],
         )
         .present(&[("pkg/glue.py", "EFF201")])
         .checks_again(&["pkg/glue.py"]),
         Step::new(
             "pass the other receiver again",
-            vec![Action::Save("pkg/relay.py", relay("o", "o"))],
+            vec![Action::Save("pkg/relay.py", relay("o", "Other"))],
         )
         .absent(&[("pkg/glue.py", "EFF201")])
         .checks_again(&["pkg/glue.py"]),
@@ -12322,8 +12353,8 @@ forbid-reads = ["pkg.model.Knob.level"]
     }
     let first = s.lsp.publications.len();
     let step = Step::new(
-        "change the ordinary argument",
-        vec![Action::Save("pkg/relay.py", relay("o", "n"))],
+        "change the argument in the other function",
+        vec![Action::Save("pkg/relay.py", relay("o", "Knob"))],
     )
     .absent(&[("pkg/glue.py", "EFF201")]);
     let failures = s.run(&step);
@@ -13774,15 +13805,14 @@ fn steps_protocol_reads() -> Vec<Step> {
 /// module that changes it in place. What the helper changes is in its summary, how its
 /// parameter is annotated in its declarations (`FunctionDecl::readonly_params` /
 /// `mutable_params`), and the call chain of a report walks the own summaries and calls of the
-/// functions in other modules down to the first one whose body makes the change
-/// (`heki_rules::ChainFacts`): a helper that moves the change to or from a function it calls
-/// keeps its summary but changes the chain. The callers' annotations change in their own file
-/// only (Early Cutoff); a helper is also reached through a package re-export. A function
-/// returning what a function of another module returns of its parameter hands the caller's
-/// object back as itself when both do (`FunctionDecl::returns_param`, which completing its
-/// module's declarations decides against the other module's): either one copying instead
-/// changes what the caller's call hands back, and so does either function becoming a name the
-/// project binds again (`ProjectDecls::call_rebound`).
+/// functions in other modules down to the first one whose body makes the change: a helper that
+/// moves the change to or from a function it calls keeps its summary but changes the chain. The
+/// callers' annotations change in their own file only (Early Cutoff); a helper is also reached
+/// through a package re-export. A function returning what a function of another module returns of
+/// its parameter hands the caller's object back as itself when both do
+/// (`FunctionDecl::returns_param`, which completing its module's declarations decides against the
+/// other module's): either one copying instead changes what the caller's call hands back, and so
+/// does either function becoming a name the project binds again (`ProjectDecls::call_rebound`).
 fn steps_mut110() -> Vec<Step> {
     let callers_mutable = RO_CALLERS
         .replace("items: Sequence[int]", "items: list[int]")
@@ -15119,10 +15149,9 @@ fn steps_hash_writers() -> Vec<Step> {
 /// (`EffectSummary::return_origins`), also when the wrapper hands it a call's result
 /// (`ReturnOrigins::returned`), a call's constant argument rules out the returns a test of the
 /// parameter keeps from it (`ReturnOrigins::ways`), a store in `self.<attr>` follows the in-place changes
-/// that the methods of its class family make in other modules (`heki_rules::family_readers`), a
-/// removal from a cache leaves its item held while another module fills the cache
-/// (`ProjectDecls::grown_elsewhere`), and a `raise ... from None` follows a helper returning the
-/// caught exception.
+/// that the methods of its class family make in other modules, a removal from a cache leaves its
+/// item held while another module fills the cache (`ProjectDecls::grown_elsewhere`), and a `raise
+/// ... from None` follows a helper returning the caught exception.
 fn steps_mut112() -> Vec<Step> {
     vec![
         Step::new(
@@ -15228,11 +15257,10 @@ fn steps_mut112() -> Vec<Step> {
     ]
 }
 
-/// `MUT111`: the readers of a cached property follow its writers in other modules (the stale
-/// writes of a file, `heki_rules::stale_writes_by_file`): an invalidation added and removed, the
-/// writer moving, and a subclass's override that starts and stops reaching the writer through
-/// `super()`, `super(SafeJournal, self)` or a mixin's `super()` (`safe_headline` is reported only
-/// while one does; `headline` stays).
+/// `MUT111`: the readers of a cached property follow its writers in other modules: an invalidation
+/// added and removed, the writer moving, and a subclass's override that starts and stops reaching
+/// the writer through `super()`, `super(SafeJournal, self)` or a mixin's `super()` (`safe_headline`
+/// is reported only while one does; `headline` stays).
 fn steps_mut111() -> Vec<Step> {
     let moved = JOURNAL.replace(
         "    def refresh",
@@ -15733,8 +15761,8 @@ fn steps_queue_capacity() -> Vec<Step> {
 }
 
 /// `MUT113`: a generator's report follows the methods of its class family in other modules that
-/// change the container it iterates (`heki_rules::family_readers`), where they change it (the
-/// places other files show, `shown_places`), and what its callers in other modules do with it
+/// change the container it iterates, where they change it (the places other files show,
+/// `shown_places`), and what its callers in other modules do with it
 /// (`EffectSummary::result_iterations`, `CallSite::result_held`).
 fn steps_mut113() -> Vec<Step> {
     let moved = SUB_DROP_CHANGING.replace(
@@ -18341,8 +18369,8 @@ fn steps_relocations() -> Vec<Step> {
         )
         .reported("pkg/picked.py", &[(9, "MUT121"), (16, "MUT121")])
         .cutoff(),
-        // A boundary judges an assignment of the property by what its functions do, so the module
-        // that assigns it is checked again.
+        // A boundary judges an assignment of the property by what its functions do. None has the
+        // module that assigns it in its scopes, so no check reads them.
         Step::new(
             "a call of print in the property",
             vec![save(
@@ -18354,13 +18382,13 @@ fn steps_relocations() -> Vec<Step> {
             )],
         )
         .reported("pkg/picked.py", &[(10, "MUT121"), (17, "MUT121")])
-        .propagates(),
+        .contained(),
         Step::new(
             "the class is as it was",
             vec![save("pkg/picked.py", PICKED)],
         )
         .reported("pkg/picked.py", &[(8, "MUT121"), (15, "MUT121")])
-        .propagates(),
+        .contained(),
     ]
 }
 
@@ -23090,10 +23118,9 @@ fn steps_layout_initial_index() -> Vec<Step> {
 
 /// `MUT113`: a module steps by hand, then consumes, a private generator of another module that a
 /// function of a third one returns. The generator's report follows its object through the
-/// function returning it (`heki_rules::family_readers`), while no summary changes; then the
-/// module stops calling that function, which only the calls before the edit lead from to the
-/// generator. Then a helper
-/// a kept generator's method hands its deque to stores an item of it instead of rotating it
+/// function returning it, while no summary changes; then the module stops calling that function,
+/// which only the calls before the edit lead from to the generator. Then a helper a kept
+/// generator's method hands its deque to stores an item of it instead of rotating it
 /// (`IterationFacts::changes_param_containers`), and rotates it again.
 fn steps_forwarded_generator() -> Vec<Step> {
     let stepping = TALLY_LISTED.replace(
@@ -24868,6 +24895,48 @@ fn lsp_diagnostics_equal_a_full_check_when_a_module_loads_before_the_hook() {
         Step::new("the module is gone", vec![Action::Delete("profile.py")])
             .absent(&[("pkg/client.py", "IMP201")]),
     ];
+    run_steps(s, &steps);
+}
+
+/// Two source roots hold the module of a subclass: the methods either of them gives it are read by
+/// the checks of the file of its base (`MUT101`, `MUT107`), the first one it gets included.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_through_a_subclass_in_two_source_roots() {
+    let config = r#"[project]
+name = "t"
+
+[tool.heki]
+src = ["a", "b"]
+
+[tool.heki.lint]
+select = ["MUT101", "MUT107"]
+"#;
+    let hashed = LABELED.replace(
+        "pass",
+        "def __hash__(self):\n        return hash(self.name)",
+    );
+    let files = vec![
+        ("a/pkg/__init__.py", String::new()),
+        ("b/pkg/__init__.py", String::new()),
+        ("a/pkg/named.py", NAMED.to_owned()),
+        ("a/pkg/labeled.py", LABELED.to_owned()),
+        ("b/pkg/labeled.py", LABELED.to_owned()),
+    ];
+    let s = Session::start_with("lsp_oracle_subclass_two_roots", config, files, false);
+    let mut steps = Vec::new();
+    for path in ["a/pkg/labeled.py", "b/pkg/labeled.py"] {
+        steps.extend([
+            Step::new(
+                "a subclass gets a cached property of what its base writes",
+                vec![save(path, LABELED_CACHED)],
+            )
+            .present(&[("a/pkg/named.py", "MUT101")]),
+            Step::new("a hash of it in its place", vec![save(path, &hashed)])
+                .absent(&[("a/pkg/named.py", "MUT101")])
+                .present(&[("a/pkg/named.py", "MUT107")]),
+            Step::new("neither", vec![save(path, LABELED)]).absent(&[("a/pkg/named.py", "MUT107")]),
+        ]);
+    }
     run_steps(s, &steps);
 }
 

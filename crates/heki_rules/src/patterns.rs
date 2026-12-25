@@ -15,7 +15,7 @@ pub(crate) struct ProjectModules(Vec<String>);
 
 impl ProjectModules {
     pub(crate) fn of(index: &ProjectIndex) -> Self {
-        let names = index.files.values().map(|f| &f.module_name);
+        let names = index.files().values().map(|f| &f.module_name);
         let names: BTreeSet<&String> = names.filter(|name| !name.is_empty()).collect();
         Self(names.into_iter().cloned().collect())
     }

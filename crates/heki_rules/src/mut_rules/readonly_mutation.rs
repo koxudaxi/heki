@@ -23,12 +23,10 @@ use heki_diagnostics::{Diagnostic, OpenPremise, OpenRecord, RelatedLocation};
 use heki_effect::Asker;
 use heki_effect::{
     BoundCallee, CallHop, CallSite, CallsByCaller, EffectSummary, FileSummary, FuncKey,
-    FunctionDecl, ParamChange, ProjectIndex, ReadOnlyAttr, ReadOnlyKind, SiteRole, Slot, WriteKind,
+    FunctionDecl, ParamChange, ProjectIndex, ReadOnlyAttr, ReadOnlyKind, Slot, WriteKind,
 };
-use heki_ir::small::{SmallMap, SmallSet};
 use rustc_hash::FxHashSet;
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Write kinds that change an attribute's object in place, which `MUT108` and `MUT120` report
@@ -73,7 +71,7 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     };
     // The checked files the index has, in path order: a check reads no other file here.
     let mut checked: Vec<(&ModuleUnit<'_>, &FileSummary)> = (cx.units.iter())
-        .filter_map(|u| Some((u, cx.index.files.get(&u.input.path)?)))
+        .filter_map(|u| Some((u, cx.index.own_file(&u.input)?)))
         .collect();
     checked.sort_by(|a, b| a.0.input.path.cmp(&b.0.input.path));
     for (unit, file) in checked {
@@ -584,7 +582,7 @@ impl Rule<'_, '_> {
     fn inplace_site(&self, func: &FuncKey, j: u8) -> Option<(&Path, Span)> {
         let index = self.cx.index;
         let path = index.file_of(func)?;
-        let local = index.files.get(path)?.local_functions.get(func)?;
+        let local = index.local_summary(func)?;
         let narrowed = local.narrowed_param_changes.as_deref();
         let sites = narrowed.and_then(|n| n.get(&j));
         let first = sites
@@ -662,8 +660,7 @@ impl Rule<'_, '_> {
 /// changes in place where a type test narrowed it (`EffectSummary::narrowed_param_changes`) is
 /// changed there unchecked, so it counts as neither.
 fn checked_params(index: &ProjectIndex, func: &FuncKey, decl: &FunctionDecl) -> (u64, u64) {
-    let narrowed = (index.file_of(func))
-        .and_then(|path| index.files.get(path)?.local_functions.get(func))
+    let narrowed = (index.local_summary(func))
         .and_then(|local| local.narrowed_param_changes.as_deref())
         .map_or(0, |changes| {
             changes.keys().fold(0u64, |bits, &i| bits | 1u64 << i)
@@ -677,81 +674,4 @@ fn reported_as(ro: &ReadOnlyAttr) -> (&'static str, &'static str) {
         ReadOnlyKind::View => ("MUT120", VIEW_FIX),
         ReadOnlyKind::Frozen | ReadOnlyKind::Declared => ("MUT108", FIX),
     }
-}
-
-/// What the call chains of the reports read of one function besides its final summary: the
-/// parameters its own body changes in place, the slots of them it changes in place, the
-/// attributes of them it rebinds, and its project calls without positions (the language server
-/// re-checks the files whose diagnostics show a call site that moved).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ChainStep {
-    pub own: BTreeSet<u8>,
-    pub slots: SmallMap<u8, SmallSet<Slot>>,
-    pub rebound: BTreeMap<u8, BTreeSet<String>>,
-    pub calls: Vec<CallSite>,
-}
-
-/// [`ChainStep`] of the functions of one file ([`ProjectIndex::param_change_chain`] walks the
-/// functions below the call that hands an object over, in any file).
-pub type ChainFacts = BTreeMap<FuncKey, ChainStep>;
-
-/// The rules whose reports carry the call chains that read [`ChainFacts`]. Only the chains
-/// (related locations) depend on them: whether a call is reported does not.
-pub const CHAIN_RULES: &[&str] = &["MUT108", "MUT110", "MUT120"];
-
-/// [`ChainFacts`] of the functions defined in `path` that a chain can pass through: those whose
-/// final summary changes a parameter, or a slot of one, in place, or rebinds an attribute of
-/// one. A chain ends at the first function whose own body makes the change and walks the calls
-/// of the functions before it, so an edit that moves the change from one function to another,
-/// or changes those calls, changes the chains of the reports above them while every final
-/// summary stays the same.
-pub fn chain_facts(index: &ProjectIndex, path: &Path) -> ChainFacts {
-    let mut out = ChainFacts::new();
-    let Some(file) = index.files.get(path) else {
-        return out;
-    };
-    let rebound = |s: &EffectSummary| -> BTreeMap<u8, BTreeSet<String>> {
-        s.mutated_param_paths
-            .keys()
-            .map(|&j| (j, s.rebound_param_attrs(j).map(str::to_owned).collect()))
-            .filter(|(_, attrs): &(u8, BTreeSet<String>)| !attrs.is_empty())
-            .collect()
-    };
-    for (key, local) in &file.local_functions {
-        let walked = index.file_of(key) == Some(path)
-            && index.summary(key).is_some_and(|s| {
-                s.mutated_param_paths.values().any(|p| p.contains(""))
-                    || s.inplace_param_slots
-                        .values()
-                        .any(|slots| !slots.is_empty())
-                    || s.mutated_param_paths
-                        .keys()
-                        .any(|&j| s.rebound_param_attrs(j).next().is_some())
-            });
-        if walked {
-            let own = local
-                .mutated_param_paths
-                .iter()
-                .filter(|(_, paths)| paths.contains(""))
-                .map(|(j, _)| *j)
-                .collect();
-            let step = ChainStep {
-                own,
-                slots: local.inplace_param_slots.clone(),
-                rebound: rebound(local),
-                calls: Vec::new(),
-            };
-            out.insert(key.clone(), step);
-        }
-    }
-    for site in file
-        .call_sites
-        .iter()
-        .filter(|s| s.role == SiteRole::Call && !s.project_callees().is_empty())
-    {
-        if let Some(step) = out.get_mut(&site.caller) {
-            step.calls.push(site.unplaced());
-        }
-    }
-    out
 }

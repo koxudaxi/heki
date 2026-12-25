@@ -972,12 +972,11 @@ impl ProjectIndex {
                 part.add(class, ways.mro.as_ref(), way.clone());
             }
         }
-        let sites: Vec<(PathBuf, usize)> = (self.file_of(func).into_iter())
-            .flat_map(|path| {
-                (self.files[path].call_sites.iter().enumerate())
-                    .filter(|(_, s)| &s.caller == func && keep(s.span))
-                    .map(move |(i, _)| (path.to_path_buf(), i))
-            })
+        let file = self.file_of(func).and_then(|path| self.code_of(path, func));
+        let sites: Vec<(PathBuf, usize)> = (file.into_iter())
+            .flat_map(|file| (file.call_sites.iter().enumerate()).map(move |(i, s)| (file, i, s)))
+            .filter(|(_, _, s)| &s.caller == func && keep(s.span))
+            .map(|(file, i, _)| (file.path.clone(), i))
             .collect();
         join_sites(self, &sites, &mut part);
         part.catches = Vec::new();
@@ -2121,8 +2120,8 @@ fn one_of_steps<G: FnMut(MustGap) -> ControlFlow<()>>(
     caller_binds: bool,
     steps: &mut Steps<'_, G>,
 ) -> Option<SiteMust> {
-    let members = (sites_of_call(&index.files[path].call_sites, site).iter())
-        .filter_map(|s| Some((s, s.one_of?.at)));
+    let sites = &index.code_of(path, &site.caller)?.call_sites;
+    let members = (sites_of_call(sites, site).iter()).filter_map(|s| Some((s, s.one_of?.at)));
     let mut seen: Vec<u16> = Vec::new();
     let mut out = SiteMust::default();
     for (member, at) in members {

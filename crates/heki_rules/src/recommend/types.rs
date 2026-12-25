@@ -499,7 +499,7 @@ struct Cx<'a> {
 impl Cx<'_> {
     fn facts(&self, key: &FuncKey) -> Option<&AnnotationFacts> {
         let path = self.index.file_of(key)?;
-        let tables = self.index.files.get(path)?.opt_in_tables.as_deref()?;
+        let tables = self.index.files().get(path)?.opt_in_tables.as_deref()?;
         tables.annotation_facts.get(&key.qualname)
     }
 
@@ -551,7 +551,7 @@ pub fn suggest(
             shown,
             tests: &indexed.project.env.cfg.test_files,
             lines: std::cell::RefCell::default(),
-            star_imported: (indexed.index.files.values())
+            star_imported: (indexed.index.files().values())
                 .flat_map(|f| f.decls.star_imports.iter().flatten().cloned())
                 .collect(),
         };
@@ -686,10 +686,10 @@ fn premise_index(p: &Premise) -> usize {
 fn groups(cx: &Cx<'_>, current: &RuleSelection) -> Found {
     let mut left_out = LeftOut::default();
     let mut candidates: Vec<Candidate> = Vec::new();
-    let mut paths: Vec<&PathBuf> = cx.index.files.keys().collect();
+    let mut paths: Vec<&PathBuf> = cx.index.files().keys().collect();
     paths.sort();
     for path in paths {
-        let file = &cx.index.files[path];
+        let file = &cx.index.files()[path];
         let (Some(tables), Some(&parsed)) =
             (file.opt_in_tables.as_deref(), cx.files.get(path.as_path()))
         else {
@@ -1239,10 +1239,10 @@ fn family(cx: &Cx<'_>, class: &str, method: &str) -> (Vec<(String, FuncKey)>, bo
 /// place.
 fn value_uses(cx: &Cx<'_>) -> FxHashMap<FuncKey, (PathBuf, u32)> {
     let mut out: FxHashMap<FuncKey, (PathBuf, u32)> = FxHashMap::default();
-    let mut paths: Vec<&PathBuf> = cx.index.files.keys().collect();
+    let mut paths: Vec<&PathBuf> = cx.index.files().keys().collect();
     paths.sort();
     for path in paths {
-        for site in &cx.index.files[path].reference_sites {
+        for site in &cx.index.files()[path].reference_sites {
             for bc in site.project_callees() {
                 out.entry(bc.callee.clone())
                     .or_insert_with(|| (path.clone(), site.span.start));
@@ -1263,7 +1263,7 @@ impl<'a> Calls<'a> {
     fn of(index: &'a heki_effect::ProjectIndex) -> Self {
         let mut by_caller: FxHashMap<&FuncKey, Vec<&CallSite>> = FxHashMap::default();
         let mut by_callee: FxHashMap<&FuncKey, Vec<(&CallSite, usize)>> = FxHashMap::default();
-        for file in index.files.values() {
+        for file in index.files().values() {
             for site in &file.call_sites {
                 by_caller.entry(&site.caller).or_default().push(site);
                 for (b, bc) in site.project_callees().iter().enumerate() {
@@ -1667,7 +1667,7 @@ fn type_name(
 /// Whether a stub (`.pyi`) of the project declares the function: the type checker reads the
 /// stub, not the edited source.
 fn stub_declares(index: &heki_effect::ProjectIndex, key: &FuncKey) -> bool {
-    index.files.values().any(|f| {
+    index.files().values().any(|f| {
         f.module_name == key.module
             && heki_effect::is_stub(&f.path)
             && f.decls.functions.contains_key(&key.qualname)

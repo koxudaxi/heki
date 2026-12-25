@@ -633,7 +633,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Wa
         .map(|s| s.module_name.as_str())
         .chain(changed_modules.iter().map(String::as_str))
         .collect();
-    let sharing: Vec<PathBuf> = (ws.index().files.values())
+    let sharing: Vec<PathBuf> = (ws.index().files().values())
         .filter(|s| modules.contains(s.module_name.as_str()))
         .map(|s| s.path.clone())
         .collect();
@@ -650,7 +650,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Wa
     for d in &found.withheld {
         by_file.entry(d.path.as_path()).or_default().1.push(d);
     }
-    let mut paths: Vec<&PathBuf> = ws.index().files.keys().collect();
+    let mut paths: Vec<&PathBuf> = ws.index().files().keys().collect();
     paths.sort_unstable();
     let mut kept_files = Vec::with_capacity(paths.len());
     let readers = readers_of(ws.index());

@@ -402,7 +402,7 @@ fn writer_of_chain<'k>(
 /// The project functions by fqn, as the hops of a chain name them.
 pub(crate) fn function_keys(index: &ProjectIndex) -> FxHashMap<String, FuncKey> {
     let mut keys = FxHashMap::default();
-    for file in index.files.values() {
+    for file in index.files().values() {
         for k in file.local_functions.keys() {
             keys.insert(k.fqn(), k.clone());
         }
@@ -812,7 +812,7 @@ pub(crate) fn mut201(
     let rules = &rules[..cx.config.write_owners.len()];
     let keys_by_fqn = (cx.shared_tables().function_keys).get_or_init(|| function_keys(cx.index));
 
-    let mut paths: Vec<_> = cx.index.files.keys().collect();
+    let mut paths: Vec<_> = cx.index.files().keys().collect();
     paths.sort();
     let inside: Vec<Vec<InsideAllowed<'_>>> = rules
         .iter()
@@ -837,7 +837,7 @@ pub(crate) fn mut201(
         accessor_writes: rules.iter().map(|_| AccessorWrites::default()).collect(),
     };
     for path in paths {
-        let file = &cx.index.files[path];
+        let file = &cx.index.files()[path];
         let mut funcs: Vec<_> = file.functions.iter().collect();
         funcs.sort_by(|a, b| a.0.cmp(b.0));
         for (key, s) in funcs {

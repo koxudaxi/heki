@@ -3,11 +3,11 @@
 
 use super::{StaleWrite, private_methods_called_from_init, private_methods_named_in_initializers};
 use crate::{CheckContext, ModuleUnit};
-use heki_effect::{Asker, DeclKeys, FuncKey, ProjectDecls, ProjectIndex};
+use heki_effect::{ClassFamilies, DeclKeys, FuncKey, MethodsByClass, ProjectDecls, ProjectIndex};
 use heki_ir::IrFunction;
-use heki_ir::walk::{Budget, Metered, ReadLog, SharedMemo};
+use heki_ir::walk::{Budget, Metered, SharedMemo};
 use heki_semantic::mangling;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -55,7 +55,7 @@ impl<'a> Method<'a> {
     }
 }
 
-/// Methods by the fqn of the class defining them (nested classes stay separate).
+/// Checked methods by the fqn of the class defining them (nested classes stay separate).
 type ByClass<'a> = BTreeMap<String, Vec<Method<'a>>>;
 
 heki_ir::tally! {
@@ -66,9 +66,8 @@ heki_ir::tally! {
 /// The methods of every indexed file, from the summaries: the checks of one state of the index
 /// share them ([`crate::SharedTables`]).
 pub(crate) struct IndexedMethods<'a> {
-    by_class: ByClass<'a>,
-    /// By class, the classes with methods whose families it is in ([`ClassMethods::family`]).
-    in_family_of: FxHashMap<String, Vec<String>>,
+    by_class: MethodsByClass<Method<'a>>,
+    in_family_of: ClassFamilies,
     families: Families,
 }
 
@@ -96,50 +95,14 @@ impl<'a> IndexedMethods<'a> {
     /// The rules reading them.
     pub(crate) const RULES: [&'static str; 5] = ["MUT101", "MUT107", "MUT111", "MUT112", "MUT113"];
 
-    /// A recording takes none of what this reads of the declarations: a check reads the
-    /// hierarchy of each family it looks at itself, and the one of each class it checks, which
-    /// changes when the class enters or leaves another family.
     pub(crate) fn of(index: &'a ProjectIndex, decls: &ProjectDecls) -> Self {
-        // Two files may define one method (the same module under two source roots): each has its
-        // own definition, as a check of both finds.
-        let mut methods: Vec<(&FuncKey, &Path, &str)> = Vec::new();
-        for (path, file) in &index.files {
-            methods.extend(file.local_functions.iter().filter_map(|(key, s)| {
-                Some((key, path.as_path(), s.owner_class_qualname.as_deref()?))
-            }));
-        }
-        methods.sort();
-        let mut by_class = ByClass::new();
-        for (key, path, owner) in methods {
-            by_class
-                .entry(format!("{}.{owner}", key.module))
-                .or_default()
-                .push(Method::new(key.clone(), path, None));
-        }
-        let (in_family_of, _) = decls.isolated(|| {
-            let mut out: FxHashMap<String, Vec<String>> = FxHashMap::default();
-            for class in by_class.keys() {
-                let (subclasses, ancestors) = relatives(decls, class);
-                for relative in subclasses.into_iter().chain(ancestors) {
-                    out.entry(relative).or_default().push(class.clone());
-                }
-            }
-            out
-        });
+        let by_class = index.methods_by_class(|key, path| Method::new(key.clone(), path, None));
         Self {
+            in_family_of: by_class.families(decls),
             by_class,
-            in_family_of,
             families: Families::default(),
         }
     }
-}
-
-/// The project subclasses of `class`, and its project ancestors, nearest first.
-fn relatives(decls: &ProjectDecls, class: &str) -> (Vec<String>, Vec<String>) {
-    (
-        decls.subclasses_of(class, Asker::Tests),
-        decls.ancestors_of(class),
-    )
 }
 
 /// The methods of the project's classes: from the IR of the checked files, and from the
@@ -191,7 +154,7 @@ impl<'a> ClassMethods<'a> {
             }
         }
         let paths: FxHashSet<&Path> = cx.units.iter().map(|u| u.input.path.as_path()).collect();
-        let others = !(cx.index.files.keys()).all(|path| paths.contains(path.as_path()));
+        let others = !cx.index.is_all_of(&paths);
         let shared = cx.tables.and_then(|tables| tables.methods.as_ref());
         Self {
             checked: Metered::new(checked),
@@ -204,29 +167,11 @@ impl<'a> ClassMethods<'a> {
         }
     }
 
-    /// The methods of every indexed file, with none of them checked.
-    pub(super) fn of_index(index: &'a ProjectIndex, decls: &ProjectDecls) -> Self {
-        Self {
-            checked: Metered::default(),
-            paths: FxHashSet::default(),
-            indexed: Some(Indexed::Own(IndexedMethods::of(index, decls))),
-            own_families: Families::default(),
-        }
-    }
-
-    /// Every class with methods, in order.
-    pub(super) fn all(&self) -> BTreeSet<&str> {
-        let indexed = (self.indexed.iter()).flat_map(|indexed| indexed.get().by_class.keys());
-        (self.checked.keys().chain(indexed))
-            .map(String::as_str)
-            .collect()
-    }
-
     /// The classes with methods whose families may have a checked one, in order.
     pub(super) fn near_checked(&self) -> BTreeSet<&str> {
         let mut out: BTreeSet<&str> = self.checked.keys().map(String::as_str).collect();
         if let Some(indexed) = &self.indexed {
-            let families = |class| indexed.get().in_family_of.get(class).into_iter().flatten();
+            let families = |class: &String| indexed.get().in_family_of.around(class);
             out.extend((self.checked.keys()).flat_map(families).map(String::as_str));
         }
         out
@@ -234,8 +179,8 @@ impl<'a> ClassMethods<'a> {
 
     /// The methods `class` defines.
     pub(super) fn of(&self, class: &str) -> impl Iterator<Item = &Method<'a>> + Clone {
-        let indexed = (self.indexed.as_ref()).and_then(|indexed| indexed.get().by_class.get(class));
-        let others = (indexed.into_iter().flatten()).filter(|m| !self.paths.contains(m.path));
+        let indexed = (self.indexed.as_ref()).map_or(&[][..], |all| all.get().by_class.of(class));
+        let others = (indexed.iter()).filter(|m| !self.paths.contains(m.path));
         self.checked.get(class).into_iter().flatten().chain(others)
     }
 
@@ -250,7 +195,7 @@ impl<'a> ClassMethods<'a> {
     /// reported for does not depend on which other files are checked with it (the language
     /// server checks one).
     pub(super) fn family(&self, decls: &ProjectDecls, class: &str) -> Vec<&Method<'a>> {
-        let (subclasses, ancestors) = relatives(decls, class);
+        let (subclasses, ancestors) = decls.relatives_of(class);
         self.members(class, subclasses.iter().map(String::as_str), &ancestors)
     }
 
@@ -300,7 +245,7 @@ impl<'a> ClassMethods<'a> {
     /// What the family of `class` decides for each of its members.
     pub(super) fn kin(&self, index: &ProjectIndex, decls: &ProjectDecls, class: &str) -> Arc<Kin> {
         (self.families().kin).ask(decls, class.to_owned(), || {
-            let (subclasses, ancestors) = relatives(decls, class);
+            let (subclasses, ancestors) = decls.relatives_of(class);
             let family = self.members(class, subclasses.iter().map(String::as_str), &ancestors);
             Arc::new(Kin {
                 init_called: private_methods_called_from_init(index, &family),

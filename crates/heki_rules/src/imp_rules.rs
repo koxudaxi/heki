@@ -1155,13 +1155,10 @@ impl<'r, 'g> Run<'r, '_, 'g> {
     fn counted_reads(&self, c: usize, m: u32) -> Vec<(&'r str, &'r ExternalAccess, Timing)> {
         let contract = &self.contracts.contracts[c];
         let importer = self.graph.name(ModuleRef::Project(m));
-        let file = self.cx.index.files.get(self.graph.path(m));
-        let mut reads: Vec<(&str, &ExternalAccess, Timing)> = (file.into_iter())
-            .flat_map(|f| &f.external_accesses)
+        let mut reads: Vec<(&str, &ExternalAccess, Timing)> = (self.graph.accesses(m))
             .filter(|(key, _)| key.module == importer)
-            .flat_map(|(key, accesses)| accesses.iter().map(move |a| (key.qualname.as_str(), a)))
-            .filter_map(|(qualname, a)| match a.kind {
-                AccessKind::ModuleRead(timing) => Some((qualname, a, timing)),
+            .filter_map(|(key, a)| match a.kind {
+                AccessKind::ModuleRead(timing) => Some((key.qualname.as_str(), a, timing)),
                 _ => None,
             })
             .filter(|&(_, _, timing)| contract.counts(Answer::Known(timing)))
@@ -1176,12 +1173,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         let graph: &'r ImportGraph<'g> = self.graph;
         Importer {
             name: graph.name(ModuleRef::Project(m)),
-            test: self
-                .cx
-                .index
-                .files
-                .get(graph.path(m))
-                .is_some_and(|f| f.decls.test_module),
+            test: graph.is_test(m),
         }
     }
 

@@ -95,7 +95,7 @@ fn functions_named(
     entry: &WalkEntry,
 ) -> Result<Vec<FuncKey>, RuleConfigError> {
     let matcher = FunctionMatcher::place(entry.function(), "walk-mirrors")?;
-    let found: BTreeSet<&FuncKey> = (index.files.values())
+    let found: BTreeSet<&FuncKey> = (index.files().values())
         .flat_map(|f| f.functions.keys())
         .filter(|k| matcher.matches(k))
         .collect();
@@ -279,7 +279,7 @@ fn ignored(place: &[Step], ignore: &[Vec<String>]) -> bool {
 
 /// The size of the walk facts of the index: the budget of its walks.
 fn walk_units(index: &ProjectIndex) -> usize {
-    let facts = (index.files.values())
+    let facts = (index.files().values())
         .flat_map(|f| f.functions.values())
         .filter_map(|s| s.walks.as_deref());
     facts

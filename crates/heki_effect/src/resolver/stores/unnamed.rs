@@ -271,7 +271,8 @@ mod tests {
             assert!(!changed);
             let (structure, completed) = passes.known(module("tools", &[listed]));
             let changes = passes.restructure([&structure].into_iter());
-            let changes = passes.put_completed([(&structure, &completed)].into_iter(), changes);
+            let (changes, _) =
+                passes.put_completed([(&structure, &completed)].into_iter(), changes);
             let project = passes.completed();
             assert!(project.listing_changed(project.module("pkg").unwrap()));
             assert!(reads.intersects(&changes), "{listed:?}");

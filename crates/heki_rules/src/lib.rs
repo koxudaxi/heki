@@ -52,8 +52,7 @@ pub use contracts::{
     typed_writes,
 };
 pub use eff_rules::{
-    FoldedCount, GuardedView, ROOT_CAUSE_GROUP_THRESHOLD, boundary_reads_outside,
-    boundary_reports_unresolved, fold_root_causes, main_blocks_raise,
+    FoldedCount, GuardedView, ROOT_CAUSE_GROUP_THRESHOLD, fold_root_causes,
     modules_checked_against_options,
 };
 pub use gates::{contract_names, contracts_of, entry_contracts, renamed_entry_targets};
@@ -66,9 +65,8 @@ pub use mut_rules::walk_mirrors::{
     MirrorComparison, MissingPlace, WalkComparison, comparison_of as walk_comparison,
 };
 pub use mut_rules::{
-    AttrHookNote, CHAIN_RULES, ChainFacts, EXAMPLE_RULES, ExampleOwners, SentinelTestKey,
-    StaleWriteKey, attr_hook_notes, chain_facts, deep_copy_files, example_digest, example_digests,
-    family_readers, kept_removals_in, lazy_setup_files, sentinel_tests_in, stale_writes_by_file,
+    AttrHookNote, EXAMPLE_RULES, ExampleOwners, SentinelTestKey, attr_hook_notes, deep_copy_files,
+    example_digest, example_digests, sentinel_tests_in,
 };
 pub use removed::{REMOVED_RULES, Removal, RemovedRule, removed_rule};
 pub use run_texts::{FileText, RunTexts};
@@ -1731,8 +1729,6 @@ pub struct ProjectShared {
     pub(crate) shared_holders: OnceLock<mut_rules::SharedHolders>,
     /// `IMP101`'s groups of modules importing each other.
     pub(crate) cycle_groups: OnceLock<imp_rules::ClosedCycles>,
-    /// The entry points `EFF121` follows exceptions to.
-    pub(crate) entries: shared_tables::OncePerState<eff_rules::Entries>,
 }
 
 impl ProjectShared {
@@ -2031,6 +2027,7 @@ const PROJECT_RULES: &[ProjectRun] = &[
     ProjectRun::Shared(mut_rules::mut205),
     ProjectRun::Shared(mut_rules::mut209),
     ProjectRun::Shared(eff_rules::eff112),
+    ProjectRun::Shared(eff_rules::eff121),
     ProjectRun::Shared(mut_rules::mut201),
     ProjectRun::Shared(mut_rules::mut203),
     ProjectRun::Shared(mut_rules::mut204),
@@ -2188,7 +2185,6 @@ pub fn check_project(
             eff_rules::eff119(&cx, hand_ons, u, &mut d);
         }
         imp_rules::imp105_imp106(&cx, u, &mut d);
-        eff_rules::eff121(&cx, u, &mut d);
         mut_rules::mut106(&cx, u, &mut d);
         mut_rules::mut202(&cx, u, readonly, &mut d);
         mut_rules::mut119(&cx, u, &mut d);
@@ -2243,7 +2239,7 @@ pub fn check_project(
 fn cap_environment_reports(cx: &CheckContext<'_>, reports: &mut [Diagnostic]) {
     let unlocked = &premises::UNLOCKED_LIBRARY_TYPE;
     for d in reports {
-        if premises::of_rule(&d.rule_code).is_empty() || !rests_on_the_environment(cx.index, d) {
+        if premises::of_rule(&d.rule_code).is_empty() || !rests_on_the_environment(cx, d) {
             continue;
         }
         d.certainty = Certainty::Heuristic;
@@ -2261,13 +2257,13 @@ fn cap_environment_reports(cx: &CheckContext<'_>, reports: &mut [Diagnostic]) {
 }
 
 /// Whether the function `d` is reported in rests on declarations of the Python environment.
-fn rests_on_the_environment(index: &ProjectIndex, d: &Diagnostic) -> bool {
-    index.files.get(&d.path).is_some_and(|file| {
+fn rests_on_the_environment(cx: &CheckContext<'_>, d: &Diagnostic) -> bool {
+    cx.unit(&d.path).is_some_and(|unit| {
         let key = FuncKey {
-            module: file.module_name.clone(),
+            module: unit.input.module_name.clone(),
             qualname: d.qualname.clone(),
         };
-        index.summary(&key).is_some_and(|s| s.environment_types)
+        cx.index.summary(&key).is_some_and(|s| s.environment_types)
     })
 }
 
@@ -2486,9 +2482,11 @@ impl<'a> CheckContext<'a> {
         func: &'f FuncKey,
     ) -> impl Iterator<Item = (&'a Path, &'a heki_effect::ExternalAccess)> + use<'a, 'f> {
         let index = self.index;
-        index.file_of(func).into_iter().flat_map(move |path| {
-            let own = index.files[path].external_accesses.get(func);
-            own.into_iter().flatten().map(move |a| (path, a))
+        (index.file_of(func).into_iter()).flat_map(move |path| {
+            index
+                .external_accesses_of(func)
+                .iter()
+                .map(move |a| (path, a))
         })
     }
 
@@ -2498,7 +2496,7 @@ impl<'a> CheckContext<'a> {
     /// is judged against them, so it selects a class body where a pattern naming the class's
     /// module does.
     pub(crate) fn code_keys(&self) -> Vec<&'a FuncKey> {
-        (self.index.files.values())
+        (self.index.files().values())
             .flat_map(|f| {
                 (f.local_functions.keys()).chain(f.class_owners().iter().map(|c| &c.class))
             })
@@ -2509,7 +2507,7 @@ impl<'a> CheckContext<'a> {
     pub fn defined_functions(&self) -> Vec<(&'a FuncKey, &'a EffectSummary)> {
         let mut funcs: Vec<(&FuncKey, &EffectSummary)> = self
             .index
-            .files
+            .files()
             .iter()
             .flat_map(|(path, f)| {
                 f.functions
@@ -2527,7 +2525,7 @@ impl<'a> CheckContext<'a> {
     /// a name, a `return`; `FileSummary::reference_sites`): they have callers heki does not see.
     pub fn escaping_functions(&self) -> FxHashSet<FuncKey> {
         self.index
-            .files
+            .files()
             .values()
             .flat_map(|file| &file.reference_sites)
             .filter(|site| !site.is_read)

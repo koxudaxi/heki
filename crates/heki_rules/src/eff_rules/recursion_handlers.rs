@@ -31,8 +31,8 @@ use heki_effect::handlers::{
     Clause, Takes, class_named, clause_chain, clause_takes, dispatch_blocks, with_exit,
 };
 use heki_effect::{
-    BoundCallee, CallCycle, CallSite, Callee, Facts, FuncKey, Need, ProjectDecls, SiteRole,
-    TypeCtx, Val, call_cycle_parts,
+    BoundCallee, ByFunction, CallCycle, CallSite, Callee, Facts, FuncKey, Need, ProjectDecls,
+    SiteRole, TypeCtx, Val, call_cycle_parts,
 };
 use heki_ir::walk::{Answer, Budget, FnShape, Sparse, Visit, fixpoint, reach};
 use heki_ir::{
@@ -179,7 +179,7 @@ type SitesOfFunctions<'a> = FxHashMap<&'a str, FxHashMap<Span, Vec<&'a CallSite>
 
 fn sites_of_functions<'a>(cx: &CheckContext<'a>, unit: &ModuleUnit<'_>) -> SitesOfFunctions<'a> {
     let mut out = SitesOfFunctions::default();
-    let file = cx.index.files.get(&unit.input.path);
+    let file = cx.index.own_file(&unit.input);
     for site in file.into_iter().flat_map(|f| &f.call_sites) {
         out.entry(site.caller.qualname.as_str())
             .or_default()
@@ -474,7 +474,7 @@ struct Chain<'a> {
 /// decided once for all the chains through it (`None`: its calls reach none).
 #[derive(Default)]
 struct CycleChains<'a> {
-    sites: FxHashMap<&'a Path, FxHashMap<&'a FuncKey, Vec<&'a CallSite>>>,
+    sites: FxHashMap<&'a Path, ByFunction<'a, Vec<&'a CallSite>>>,
     hops: FxHashMap<Step<'a>, Option<Hop<'a>>>,
 }
 
@@ -603,15 +603,17 @@ fn way_needs<'a>(cx: &CheckContext<'a>, (k, part): Step<'a>) -> &'a [Need] {
 /// The call sites of the file at `path`, by caller, indexed the first time a chain enters it.
 fn sites_by_caller<'s, 'a>(
     cx: &CheckContext<'a>,
-    sites: &'s mut FxHashMap<&'a Path, FxHashMap<&'a FuncKey, Vec<&'a CallSite>>>,
+    sites: &'s mut FxHashMap<&'a Path, ByFunction<'a, Vec<&'a CallSite>>>,
     path: &'a Path,
-) -> &'s FxHashMap<&'a FuncKey, Vec<&'a CallSite>> {
+) -> &'s ByFunction<'a, Vec<&'a CallSite>> {
     sites.entry(path).or_insert_with(|| {
-        let mut by_caller: FxHashMap<&'a FuncKey, Vec<&'a CallSite>> = FxHashMap::default();
-        for site in &cx.index.files[path].call_sites {
-            by_caller.entry(&site.caller).or_default().push(site);
-        }
-        by_caller
+        cx.index.facts_in(path, |file| {
+            let mut by_caller: FxHashMap<&'a FuncKey, Vec<&'a CallSite>> = FxHashMap::default();
+            for site in &file.call_sites {
+                by_caller.entry(&site.caller).or_default().push(site);
+            }
+            by_caller
+        })
     })
 }
 

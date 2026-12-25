@@ -145,7 +145,7 @@ impl<'k> HeldLocks<'k> {
         let conditions = Conditions::of(cx.index);
         let (mut calls, mut at) = (Vec::new(), FxHashMap::default());
         let mut returns: FxHashMap<&'k FuncKey, Vec<usize>> = FxHashMap::default();
-        for file in cx.index.files.values() {
+        for file in cx.index.files().values() {
             let sites = file.call_sites.iter();
             for site in sites.filter(|site| made.are_by(cx, &site.caller)) {
                 let caller_is_method = (cx.index.summary(&site.caller))

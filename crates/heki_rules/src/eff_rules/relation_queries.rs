@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 const CODE: &str = "EFF126";
 
 pub(crate) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mut Vec<Diagnostic>) {
-    let file = cx.index.files.get(&unit.input.path);
+    let file = cx.index.own_file(&unit.input);
     let Some(tables) = file.and_then(|f| f.opt_in_tables.as_ref()) else {
         return;
     };

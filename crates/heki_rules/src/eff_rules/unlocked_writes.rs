@@ -243,7 +243,7 @@ impl GuardedView {
     /// (`tests`: the test files its pytest settings name).
     pub fn of(index: &ProjectIndex, decls: &ProjectDecls, root: &Path, tests: &TestFiles) -> Self {
         // Without a write made holding a lock nothing is guarded, and nothing is reported.
-        let writes_locked = (index.files.values())
+        let writes_locked = (index.files().values())
             .flat_map(|file| file.functions.values())
             .any(|s| {
                 s.guarded
@@ -265,7 +265,7 @@ impl GuardedView {
         let mut callees: FxHashMap<&FuncKey, Vec<&FuncKey>> = FxHashMap::default();
         // The states a call making one thread object keeps it in.
         let mut kept: Vec<&StateKey> = Vec::new();
-        for file in index.files.values() {
+        for file in index.files().values() {
             for site in (file.call_sites.iter()).filter(|site| !in_another_process(site)) {
                 let calls = callees.entry(&site.caller).or_default();
                 calls.extend(site.project_callees().iter().map(|bc| &bc.callee));
@@ -313,7 +313,7 @@ impl GuardedView {
         };
         let mut thread_starts: BTreeMap<FuncKey, BTreeSet<heki_ast::Span>> = BTreeMap::new();
         let mut starters: FxHashSet<&FuncKey> = FxHashSet::default();
-        for (key, s) in index.files.values().flat_map(|file| &file.functions) {
+        for (key, s) in index.files().values().flat_map(|file| &file.functions) {
             let own = (s.guarded.iter().flat_map(|g| &g.thread_starts))
                 .filter(|t| t.state.as_ref().is_none_or(holds_thread))
                 .map(|t| t.span);
@@ -326,7 +326,7 @@ impl GuardedView {
         // Index walks expand each function once per run: counted, never limited.
         let steps = Budget::unmetered("heki_rules::eff_rules::unlocked_writes::GuardedView");
         let starts_thread = starts_thread(&callees, &starters, &steps);
-        for file in index.files.values() {
+        for file in index.files().values() {
             for site in (file.call_sites.iter()).filter(|site| !in_another_process(site)) {
                 let after_start = match site.after.as_deref() {
                     None => false,
@@ -367,7 +367,7 @@ impl GuardedView {
             every_call_holds(&callers, &entries, HeldLock::Any, &steps),
         );
         let (mut setup_only, mut entry_held) = (BTreeSet::new(), BTreeSet::new());
-        for file in index.files.values() {
+        for file in index.files().values() {
             for f in file.functions.keys() {
                 steps.take(1);
                 if !is_constructor(f) && setup.answers(f, &setup_callers) {
@@ -378,13 +378,16 @@ impl GuardedView {
                 }
             }
         }
-        let functions = index.files.values().flat_map(|file| file.functions.keys());
+        let functions = index
+            .files()
+            .values()
+            .flat_map(|file| file.functions.keys());
         let built = |f: &FuncKey| is_constructor(f) || setup_only.contains(f);
         let (runs, started_in) =
             started_in(functions, (&starts, &children), &callers, &built, &steps);
         let scopes: FxHashSet<&FuncKey> = started_in.values().collect();
         let mut start_calls: BTreeMap<FuncKey, BTreeSet<heki_ast::Span>> = BTreeMap::new();
-        for site in index.files.values().flat_map(|file| &file.call_sites) {
+        for site in index.files().values().flat_map(|file| &file.call_sites) {
             if site.recv_is_self
                 && (built(&site.caller) || scopes.contains(&site.caller))
                 && (site.project_callees().iter()).any(|bc| starts_thread(&bc.callee))
@@ -397,7 +400,7 @@ impl GuardedView {
             .collect();
         let mut guards: BTreeMap<StateKey, Vec<Guard>> = BTreeMap::new();
         let conditions = Conditions::of(index);
-        for file in index.files.values() {
+        for file in index.files().values() {
             let mut rel_path = None;
             for (key, s) in &file.functions {
                 let Some(facts) = s.guarded.as_ref().filter(|g| !g.locked_writes.is_empty()) else {
@@ -691,7 +694,7 @@ fn holds(
 ) -> BTreeMap<StateKey, Holds> {
     // Each guarded attribute's bindings.
     let mut stored: FxHashMap<&str, Bindings> = FxHashMap::default();
-    for file in index.files.values() {
+    for file in index.files().values() {
         for (key, s) in &file.functions {
             let Some(facts) = s.guarded.as_ref() else {
                 continue;

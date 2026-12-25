@@ -60,7 +60,7 @@ impl SharedHolders {
     pub(crate) fn new(cx: &CheckContext<'_>) -> Self {
         let decls = cx.decls;
         let mut found: BTreeMap<Member, Found> = BTreeMap::new();
-        let sites = (cx.index.files.values()).flat_map(|f| &f.call_sites);
+        let sites = (cx.index.files().values()).flat_map(|f| &f.call_sites);
         for site in sites {
             let (Some(made), CallTarget::Project(callees)) = (&site.constructs, &site.target)
             else {

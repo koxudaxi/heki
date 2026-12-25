@@ -1853,6 +1853,533 @@ fn a_coroutine_is_driven_by_the_calls_of_both_files_of_a_module() {
     }
 }
 
+/// A project in which the reports of one file depend on a function it does not call, and the edit of
+/// that function, which changes no fact of the functions in the file.
+struct ReadElsewhere {
+    /// The rule and the contract that read it.
+    config: &'static str,
+    files: &'static [(&'static str, &'static str)],
+    /// The file edited, with its text after the edit.
+    edited: (&'static str, &'static str),
+    /// The file with the report after the edit.
+    reported: &'static str,
+}
+
+const NAP_AND_WAIT: &str = "import time
+
+
+def nap() -> None:
+    time.sleep(1)
+
+
+def wait() -> None:
+    time.sleep(1)
+";
+const LOADED_BASE: &str = "from functools import cached_property
+
+
+class Base:
+    def __init__(self) -> None:
+        self.rows: list[int] = []
+        self._load()
+
+    def _load(self) -> None:
+        self._decode()
+
+    def _decode(self) -> None:
+        pass
+
+    @cached_property
+    def size(self) -> int:
+        return len(self.rows)
+";
+const SIZED_MODEL: &str = "from functools import cached_property
+
+
+class Model:
+    def __init__(self) -> None:
+        self.rows: list[int] = []
+
+    @cached_property
+    def size(self) -> int:
+        return len(self.rows)
+
+    def _add(self) -> None:
+        self.rows.append(1)
+
+    def add(self) -> None:
+        self._add()
+        self.__dict__.pop(\"size\", None)
+";
+
+const SIZED_BY_PROPERTY: &str = "class Sized:
+    @property
+    def size(self) -> int:
+        return 1
+
+    @size.setter
+    def size(self, value: int) -> None:
+        self.count = value
+";
+
+const NAMED: &str = "class Named:
+    def __init__(self, name):
+        self.name = name
+
+    def rename(self, name):
+        self.name = name
+";
+const LABELED: &str = "from pkg.named import Named
+
+
+class Labeled(Named):
+    pass
+";
+
+/// The same instance attribute behind a cached property (`MUT101`), and a subclass elsewhere that
+/// writes it and one that does not.
+const NAMED_CACHED: &str = "from functools import cached_property
+
+
+class Named:
+    def __init__(self, name):
+        self.name = name
+
+    @cached_property
+    def label(self):
+        return self.name.upper()
+";
+const RENAMED: &str = "from named import Named
+
+
+class Renamed(Named):
+    def rename(self, name):
+        self.name = name
+";
+const RENAMED_SILENT: &str = "from named import Named
+
+
+class Renamed(Named):
+    def rename(self, name):
+        return name
+";
+const TWO_ROOTS: &str = "select = [\"MUT101\"]
+
+[tool.heki]
+src = [\"a\", \"b\"]
+";
+
+const READ_ELSEWHERE: &[ReadElsewhere] = &[
+    // A boundary reaches a call it forbids beside one it allows, two calls below its scope.
+    ReadElsewhere {
+        config: "select = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"no-sleep\"\nscopes = [\"root.run\"]\nforbid = [\"sleep\"]\nallow-calls = [\"helpers.nap\"]\n",
+        files: &[
+            ("helpers.py", NAP_AND_WAIT),
+            (
+                "root.py",
+                "from bridge import bridge\n\n\ndef run() -> None:\n    bridge()\n",
+            ),
+            (
+                "bridge.py",
+                "from mid import relay\n\n\ndef bridge() -> None:\n    relay()\n",
+            ),
+            (
+                "mid.py",
+                "from helpers import nap\n\n\ndef relay() -> None:\n    nap()\n",
+            ),
+        ],
+        edited: (
+            "mid.py",
+            "from helpers import nap, wait\n\n\ndef relay() -> None:\n    nap()\n    wait()\n",
+        ),
+        reported: "root",
+    },
+    // A property a scope assigns starts to change more than its object.
+    ReadElsewhere {
+        config: "select = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"no-state\"\nscopes = [\"use\"]\nforbid = [\"global-state\", \"unknown\"]\nunresolved = \"report\"\n",
+        files: &[
+            ("sized.py", SIZED_BY_PROPERTY),
+            (
+                "use.py",
+                "from sized import Sized\n\n\ndef fill() -> None:\n    it = Sized()\n    it.size = 2\n",
+            ),
+        ],
+        edited: (
+            "sized.py",
+            "class Sized:\n    @property\n    def size(self) -> int:\n        return 1\n\n    @size.setter\n    def size(self, value: int) -> None:\n        global N\n        N = 1\n        self.count = value\n",
+        ),
+        reported: "use",
+    },
+    // A helper above the one that writes no longer runs during the initialization alone.
+    ReadElsewhere {
+        config: "select = [\"MUT101\"]\n",
+        files: &[
+            ("base.py", LOADED_BASE),
+            (
+                "child.py",
+                "from base import Base\n\n\nclass Child(Base):\n    def _decode(self) -> None:\n        self.rows.append(1)\n",
+            ),
+            (
+                "other.py",
+                "from child import Child\n\n\ndef again(it: Child) -> None:\n    pass\n",
+            ),
+        ],
+        edited: (
+            "other.py",
+            "from child import Child\n\n\ndef again(it: Child) -> None:\n    it._load()\n",
+        ),
+        reported: "child",
+    },
+    // A private writer gets a caller that does not remove the kept value.
+    ReadElsewhere {
+        config: "select = [\"MUT111\"]\n",
+        files: &[
+            ("model.py", SIZED_MODEL),
+            (
+                "use.py",
+                "from model import Model\n\n\ndef run(it: Model) -> int:\n    return it.size\n",
+            ),
+            ("other.py", "from model import Model\n"),
+        ],
+        edited: (
+            "other.py",
+            "from model import Model\n\n\ndef again(it: Model) -> None:\n    it._add()\n",
+        ),
+        reported: "use",
+    },
+    // What a property returns becomes a kept list, two calls below it.
+    ReadElsewhere {
+        config: "select = [\"MUT114\"]\n",
+        files: &[
+            (
+                "low.py",
+                "from functools import lru_cache\n\n\n@lru_cache\ndef kept() -> list[int]:\n    return [1]\n",
+            ),
+            (
+                "rows.py",
+                "from low import kept\n\n\ndef rows() -> list[int]:\n    found = kept()\n    found = [2]\n    return found\n",
+            ),
+            (
+                "box.py",
+                "from rows import rows\n\n\nclass Box:\n    @property\n    def held(self) -> list[int]:\n        out = rows()\n        return out\n",
+            ),
+            (
+                "use.py",
+                "from box import Box\n\n\ndef grow(box: Box) -> None:\n    box.held.append(1)\n",
+            ),
+        ],
+        edited: (
+            "rows.py",
+            "from low import kept\n\n\ndef rows() -> list[int]:\n    found = [2]\n    found = kept()\n    return found\n",
+        ),
+        reported: "use",
+    },
+    // A handler between an entry point and the call no longer takes the exception.
+    ReadElsewhere {
+        config: "select = [\"EFF121\"]\n\n[tool.heki.lint.exceptions]\nentries = [\"main.main\"]\n",
+        files: &[
+            (
+                "read.py",
+                "import json\n\n\ndef read(text: str) -> object:\n    return json.loads(text)\n",
+            ),
+            (
+                "mid.py",
+                "from read import read\n\n\ndef relay(text: str) -> None:\n    try:\n        read(text)\n    except ValueError:\n        pass\n",
+            ),
+            (
+                "main.py",
+                "from mid import relay\n\n\ndef main(text: str) -> None:\n    relay(text)\n",
+            ),
+        ],
+        edited: (
+            "mid.py",
+            "from read import read\n\n\ndef relay(text: str) -> None:\n    try:\n        read(text)\n    except TypeError:\n        pass\n",
+        ),
+        reported: "read",
+    },
+    // A function two calls below a loop over the rows of a query reads a relation in the place of
+    // another attribute, which changes no summary.
+    ReadElsewhere {
+        config: "select = [\"EFF126\"]\n",
+        files: &[
+            (
+                "models.py",
+                "from sqlalchemy import Column, ForeignKey, Integer\nfrom sqlalchemy.orm import DeclarativeBase, relationship\n\n\nclass Base(DeclarativeBase):\n    pass\n\n\nclass Bill(Base):\n    __tablename__ = \"bill\"\n    id = Column(Integer, primary_key=True)\n    lines = relationship(\"Line\", lazy=\"select\")\n\n\nclass Line(Base):\n    __tablename__ = \"line\"\n    bill_id = Column(ForeignKey(\"bill.id\"))\n",
+            ),
+            (
+                "root.py",
+                "from sqlalchemy import select\nfrom sqlalchemy.orm import Session\n\nfrom models import Bill\nfrom view import view\n\n\ndef run(session: Session) -> None:\n    for bill in session.scalars(select(Bill)).all():\n        view(bill)\n",
+            ),
+            (
+                "view.py",
+                "from total import total\n\n\ndef view(bill):\n    return total(bill)\n",
+            ),
+            ("total.py", "def total(bill):\n    return len(bill.names)\n"),
+        ],
+        edited: ("total.py", "def total(bill):\n    return len(bill.lines)\n"),
+        reported: "root",
+    },
+    // A function that also calls a generator no longer hands it on.
+    ReadElsewhere {
+        config: "select = [\"EFF119\"]\n",
+        files: &[
+            (
+                "gen.py",
+                "import anyio\n\n\nasync def stream():\n    async with anyio.create_task_group():\n        yield 1\n",
+            ),
+            (
+                "app.py",
+                "from fastapi import Depends\n\nfrom gen import stream\n\n\ndef use():\n    stream()\n    Depends(stream)\n",
+            ),
+        ],
+        edited: (
+            "app.py",
+            "from fastapi import Depends\n\nfrom gen import stream\n\n\ndef use():\n    stream()\n",
+        ),
+        reported: "gen",
+    },
+    // Only one of the `class` statements of the class with the write names the base.
+    ReadElsewhere {
+        config: "select = [\"MUT101\"]\n",
+        files: &[
+            ("named.py", NAMED_CACHED),
+            (
+                "sub.py",
+                "from os import environ\n\nfrom named import Named\n\nif environ.get(\"FAST\"):\n\n    class Renamed(Named):\n        def rename(self, name):\n            return name\n\nelse:\n\n    class Renamed:\n        pass\n",
+            ),
+        ],
+        edited: (
+            "sub.py",
+            "from os import environ\n\nfrom named import Named\n\nif environ.get(\"FAST\"):\n\n    class Renamed(Named):\n        def rename(self, name):\n            self.name = name\n\nelse:\n\n    class Renamed:\n        pass\n",
+        ),
+        reported: "sub",
+    },
+    // The file defining the module of the base holds no class: another one of the module does.
+    ReadElsewhere {
+        config: TWO_ROOTS,
+        files: &[
+            ("a/named.py", NAMED_CACHED),
+            ("b/named.py", ""),
+            ("b/sub.py", RENAMED_SILENT),
+        ],
+        edited: ("b/sub.py", RENAMED),
+        reported: "b/sub",
+    },
+    // That base gets its first method, which changes no declaration of its module.
+    ReadElsewhere {
+        config: TWO_ROOTS,
+        files: &[
+            ("a/named.py", "class Named:\n    pass\n"),
+            ("b/named.py", ""),
+            ("b/sub.py", RENAMED),
+        ],
+        edited: ("a/named.py", NAMED_CACHED),
+        reported: "b/sub",
+    },
+    // The name of the class with the write is bound to another class after it.
+    ReadElsewhere {
+        config: "select = [\"MUT101\"]\n",
+        files: &[
+            ("named.py", NAMED_CACHED),
+            ("other.py", "class Renamed:\n    pass\n"),
+            (
+                "sub.py",
+                "from named import Named\n\n\nclass Renamed(Named):\n    def rename(self, name):\n        return name\n\n\nLocal = Renamed\nfrom other import Renamed\n",
+            ),
+        ],
+        edited: (
+            "sub.py",
+            "from named import Named\n\n\nclass Renamed(Named):\n    def rename(self, name):\n        self.name = name\n\n\nLocal = Renamed\nfrom other import Renamed\n",
+        ),
+        reported: "sub",
+    },
+    // A subclass gets its first method in the file that does not define its module.
+    ReadElsewhere {
+        config: TWO_ROOTS,
+        files: &[
+            ("a/pkg/__init__.py", ""),
+            ("b/pkg/__init__.py", ""),
+            ("a/pkg/named.py", NAMED),
+            ("a/pkg/labeled.py", LABELED),
+            ("b/pkg/labeled.py", LABELED),
+        ],
+        edited: (
+            "a/pkg/labeled.py",
+            "from functools import cached_property\n\nfrom pkg.named import Named\n\n\nclass Labeled(Named):\n    @cached_property\n    def label(self):\n        return self.name.upper()\n",
+        ),
+        reported: "a/pkg/named",
+    },
+    // The same with a hash.
+    ReadElsewhere {
+        config: "select = [\"MUT107\"]\n\n[tool.heki]\nsrc = [\"a\", \"b\"]\n",
+        files: &[
+            ("a/pkg/__init__.py", ""),
+            ("b/pkg/__init__.py", ""),
+            ("a/pkg/named.py", NAMED),
+            ("a/pkg/labeled.py", LABELED),
+            ("b/pkg/labeled.py", LABELED),
+        ],
+        edited: (
+            "a/pkg/labeled.py",
+            "from pkg.named import Named\n\n\nclass Labeled(Named):\n    def __hash__(self):\n        return hash(self.name)\n",
+        ),
+        reported: "a/pkg/named",
+    },
+];
+
+/// A report reads the code of functions its file does not call, who calls them, and what they
+/// return: the file is checked again when one of these changes.
+#[test]
+fn a_file_is_checked_again_when_what_it_read_of_a_function_changes() {
+    for (n, case) in READ_ELSEWHERE.iter().enumerate() {
+        let p = Project::new(&format!("cache_oracle_read_elsewhere_{n}"));
+        let config = format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\n{}",
+            case.config
+        );
+        p.write("pyproject.toml", &config);
+        for (path, text) in case.files {
+            p.write(path, text);
+        }
+        let (path, text) = case.edited;
+        let before = (case.files.iter())
+            .find(|(file, _)| *file == path)
+            .unwrap()
+            .1;
+        assert_eq!(reported_files(&p).0, BTreeSet::new(), "{path}");
+        for (text, reported) in [(text, Some(case.reported)), (before, None)] {
+            p.write(path, text);
+            let (files, way) = reported_files(&p);
+            assert!(way.starts_with("warm"), "{path}: {way}");
+            assert_eq!(Vec::from_iter(files), Vec::from_iter(reported), "{path}");
+        }
+    }
+}
+
+/// Two source roots hold the module of a function that tests a sentinel: the tests of the one that
+/// defines it count, and a report in a third file follows when that file goes and comes back.
+#[test]
+fn a_sentinel_test_counts_when_the_other_file_of_its_module_is_gone() {
+    let given = |sentinel: &str| {
+        format!(
+            "from marked_spec import Spec\nfrom marks import MISSING\n\n\ndef given(spec: Spec) -> bool:\n    return spec.value is not {sentinel}\n"
+        )
+    };
+    let p = Project::new("cache_oracle_sentinel_two_roots");
+    p.write("pyproject.toml", &two_roots("MUT118"))
+        .write("a/marks.py", "MISSING = object()\n")
+        .write("a/marked_spec.py", "from dataclasses import dataclass\n\nfrom marks import MISSING\n\n\n@dataclass\nclass Spec:\n    name: str\n    value: object = MISSING\n")
+        .write("a/copies.py", "import copy\n\nfrom marked_spec import Spec\n\n\ndef isolated(spec: Spec) -> Spec:\n    return copy.deepcopy(spec)\n")
+        .write("a/given.py", &given("MISSING"))
+        .write("b/given.py", &given("None"));
+    assert_eq!(reported_files(&p).0, BTreeSet::new());
+    for _ in 0..2 {
+        std::fs::remove_file(p.dir.join("b/given.py")).unwrap();
+        assert_eq!(Vec::from_iter(reported_files(&p).0), ["a/copies"]);
+        p.write("b/given.py", &given("None"));
+        assert_eq!(reported_files(&p).0, BTreeSet::new());
+    }
+}
+
+/// What another file decides of a report is its tier or its help alone: whether some function
+/// removes the value a lazy setup keeps, and which functions announce a write that their callees
+/// may announce for them. The report is made again all the same.
+#[test]
+fn a_report_gets_the_tier_and_the_help_another_file_decides() {
+    let lazy = "import functools\n\n\nclass Lazy:\n    def __init__(self, raw: dict[str, str]) -> None:\n        self.raw = raw\n\n    @functools.cached_property\n    def loaded(self) -> bool:\n        self.raw = {\"k\": \"v\"}\n        return True\n\n    @functools.cached_property\n    def features(self) -> str:\n        if self.loaded:\n            return self.raw.get(\"k\", \"\")\n        return self.raw.get(\"k\", \"\")\n";
+    let forget = |body: &str| format!("def forget(obj) -> None:\n    {body}\n");
+    let tell = |body: &str| {
+        format!(
+            "from order import Order\n\n\ndef tell(order: Order) -> None:\n    {body}\n    return None\n"
+        )
+    };
+    let p = Project::new("cache_oracle_tier_and_help");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT101\", \"MUT111\", \"MUT208\"]\n\n[[tool.heki.invalidation]]\nname = \"items\"\ntargets = [\"order.Order.items\"]\ninvalidators = [\"order.Order.changed\"]\n",
+    )
+    .write("lazy.py", lazy)
+    .write(
+        "show.py",
+        "from lazy import Lazy\n\n\ndef show(lazy: Lazy) -> str:\n    return lazy.features\n",
+    )
+    .write("forget.py", &forget("del obj.loaded"))
+    .write(
+        "order.py",
+        "class Order:\n    def __init__(self) -> None:\n        self.items: list[int] = []\n\n    def changed(self) -> None:\n        pass\n",
+    )
+    .write("tell.py", &tell("order.changed()"))
+    .write(
+        "add.py",
+        "from order import Order\nfrom tell import tell\n\n\ndef add(order: Order) -> None:\n    order.items = [1]\n    tell(order)\n",
+    )
+    .write(
+        "drop.py",
+        "from order import Order\n\n\ndef drop(order: Order) -> None:\n    order.items = []\n",
+    );
+    let args = ["check", "--heuristic"];
+    let run = || {
+        let ((_, out, _), way) = p.heki_incrementally(&p.dir.join(".heki_cache"), &args);
+        (
+            out.matches(") [error] ").count(),
+            out.contains("examples only: `add.add`"),
+            way,
+        )
+    };
+    let (exact, named, way) = run();
+    assert!(way.starts_with("cold"), "{way}");
+    assert_eq!((exact, named), (2, true));
+    for (path, text, exact, named) in [
+        ("forget.py", forget("return None"), 0, true),
+        ("forget.py", forget("del obj.loaded"), 2, true),
+        (
+            "tell.py",
+            tell("if len(order.items) > 1:\n        order.changed()"),
+            2,
+            false,
+        ),
+        ("tell.py", tell("order.changed()"), 2, true),
+    ] {
+        p.write(path, &text);
+        let (exact_now, named_now, way) = run();
+        assert!(way.starts_with("warm"), "{way}");
+        assert_eq!((exact_now, named_now), (exact, named), "{path}");
+    }
+}
+
+/// A statement that does nothing, put before the others of a method, changes no fact of it: the
+/// file whose boundary read the method is not checked again.
+#[test]
+fn a_statement_in_front_that_does_nothing_checks_no_other_file_again() {
+    let named = |front: &str| {
+        format!(
+            "class Named:\n    def __init__(self, name: str) -> None:\n        self.name = name\n\n\nclass Text(Named):\n    def __init__(self, name: str) -> None:\n{front}        super().__init__(name)\n"
+        )
+    };
+    let p = Project::new("cache_oracle_statement_in_front");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"no-sleep\"\nscopes = [\"use.run\"]\nforbid = [\"sleep\", \"unknown\"]\nallow-calls = [\"helpers.*\"]\nunresolved = \"report\"\n",
+    )
+    .write("named.py", &named(""))
+    .write(
+        "use.py",
+        "from named import Text\n\n\ndef run() -> None:\n    Text(\"a\")\n",
+    );
+    assert_eq!(reported_files(&p).0, BTreeSet::new());
+    p.write("named.py", &named("        kind = 1\n"));
+    let (files, way) = reported_files(&p);
+    assert_eq!(files, BTreeSet::new());
+    assert!(way.starts_with("warm (1 file "), "{way}");
+    // A call in its place is one: the boundary reads what it does.
+    p.write(
+        "named.py",
+        &named("        import time\n\n        time.sleep(1)\n"),
+    );
+    let (files, way) = reported_files(&p);
+    assert_eq!(Vec::from_iter(files), ["use"], "{way}");
+}
+
 /// Code that becomes the `__main__` block of its module, or is none any more, makes no other fact
 /// of the module: the call below it that raises on input is reported in its own file all the same.
 #[test]

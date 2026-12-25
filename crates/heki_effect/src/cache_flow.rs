@@ -27,6 +27,8 @@ use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod points;
+
 /// The `MUT101` facts of one definition of a method that writes a `self` attribute itself,
 /// removes an entry of its own instance's `__dict__` (a read after the removal computes the
 /// value again, which `MUT111` reads), stores one there, or makes a `self` call.
@@ -47,7 +49,7 @@ pub struct SelfAttrWrite {
     pub attr: u32,
     pub span: Span,
     pub block: BlockId,
-    /// The write's instruction index in `block`.
+    /// The write's instruction index in `block`, in a [`CacheFlow`] as its blocks number it.
     pub index: u32,
     /// `setdefault`, or a subscript store of a key an absence test of the same
     /// `self.<attr>` found missing: under `if k not in self.<attr>:`, or of an element of a
@@ -881,7 +883,7 @@ pub(crate) fn derived_from(
 }
 
 /// One block of a method: its normal control flow and the points that invalidate or read a
-/// cached property, by instruction index.
+/// cached property, by instruction index ([`points::number_by_order`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlowBlock {
     pub succs: Vec<BlockId>,
@@ -1089,7 +1091,8 @@ pub(crate) fn cache_flow(
     // flow for the whole run.
     writes.shrink_to_fit();
     let mut blocks = flow_blocks(shape, key, sites, tcx, kept, &own, &mut names);
-    first_raise_of_each_run(&mut blocks, &writes);
+    points::first_raise_of_each_run(&mut blocks, &writes);
+    points::number_by_order(&mut blocks, &mut writes);
     Some(CacheFlow {
         names: names.list,
         writes,
@@ -2894,41 +2897,6 @@ struct RemovalLoop {
     index: usize,
     exit: BlockId,
     stores_back: bool,
-}
-
-/// Keeps of the exception points of each block ([`FlowBlock::raises`]) the first of each run
-/// with no event or write between them.
-fn first_raise_of_each_run(blocks: &mut [FlowBlock], writes: &[SelfAttrWrite]) {
-    if blocks.iter().all(|b| b.raises.len() < 2) {
-        return;
-    }
-    let mut marks: Vec<Vec<u32>> = (blocks.iter())
-        .map(|b| b.events.iter().map(|(i, _)| *i).collect())
-        .collect();
-    for w in writes {
-        if let Some(block) = marks.get_mut(w.block.0 as usize) {
-            block.push(w.index);
-        }
-    }
-    for (block, marks) in blocks.iter_mut().zip(&mut marks) {
-        marks.sort_unstable();
-        // The entry holds at `r` what the points before `r` leave: a new value only when a
-        // point lies between the last kept one and `r`. Both move forward only.
-        let (mut last, mut mark): (Option<u32>, usize) = (None, 0);
-        block.raises.retain(|&r| {
-            let keep = last.is_none_or(|l| {
-                while marks.get(mark).is_some_and(|&m| m < l) {
-                    mark += 1;
-                }
-                marks.get(mark).is_some_and(|&m| m < r)
-            });
-            if keep {
-                last = Some(r);
-            }
-            keep
-        });
-        block.raises.shrink_to_fit();
-    }
 }
 
 /// The name a variable holding a key names: a string literal, a `Final` string constant, or a

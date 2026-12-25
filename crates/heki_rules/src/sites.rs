@@ -3,10 +3,11 @@
 
 use crate::{CheckContext, ModuleUnit};
 use heki_ast::Span;
+pub(crate) use heki_effect::SitesByCaller;
 use heki_effect::resolver::is_overload;
-use heki_effect::{CallSite, FileSummary, FuncKey, ProjectIndex, func_qualname};
+use heki_effect::{CallSite, FuncKey, ProjectIndex, func_qualname};
 use heki_ir::IrFunction;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::path::Path;
@@ -66,7 +67,7 @@ impl<'a> CheckContext<'a> {
             self.index.opt_in_facts().calls_beyond_sites,
             "`opt_in_facts` decides for the rules reading it"
         );
-        let file = self.index.files.get(&unit.input.path);
+        let file = self.index.own_file(&unit.input);
         f.is_class_body
             || is_overload(f)
             || file.is_some_and(|file| file.calls_beyond_sites(func_qualname(f)))
@@ -75,7 +76,7 @@ impl<'a> CheckContext<'a> {
     /// Call sites of `unit` by caller qualname and span.
     pub(crate) fn sites_by_span(&self, unit: &ModuleUnit<'_>) -> SitesBySpan<'a> {
         let mut out = SitesBySpan::default();
-        let file = self.index.files.get(&unit.input.path);
+        let file = self.index.own_file(&unit.input);
         for site in file.into_iter().flat_map(|f| &f.call_sites) {
             out.0
                 .entry(site.caller.qualname.as_str())
@@ -88,19 +89,16 @@ impl<'a> CheckContext<'a> {
     }
 }
 
-/// `caller -> [(defining file, call site)]` (see [`CheckContext::sites_by_caller`]).
-pub(crate) type SitesByCaller<'a> = FxHashMap<&'a FuncKey, Vec<(&'a Path, &'a CallSite)>>;
-
 /// The call sites of every function `index` summarizes, with their file, keyed by caller, from
 /// its defining file and in source order (the IR-free call graph the contract rules walk).
 pub(crate) fn sites_by_caller(index: &ProjectIndex) -> SitesByCaller<'_> {
-    by_caller(index, |file| &file.call_sites)
+    index.sites_by_caller(|file| file.call_sites.iter())
 }
 
 /// The reference sites of every summarized function by caller (`FileSummary::reference_sites`),
 /// as [`sites_by_caller`] keeps the call sites.
 fn reference_sites_by_caller(index: &ProjectIndex) -> SitesByCaller<'_> {
-    by_caller(index, |file| &file.reference_sites)
+    index.sites_by_caller(|file| file.reference_sites.iter())
 }
 
 /// The tables of the call sites and of the reference sites by caller.
@@ -114,14 +112,13 @@ pub(crate) struct SharedSites<'a> {
 
 impl<'a> SharedSites<'a> {
     pub(crate) fn new(index: &'a ProjectIndex) -> Self {
-        let calls = sites_by_caller(index);
-        let mut with_callbacks = by_caller(index, FileSummary::callbacks);
-        for (func, sites) in &mut with_callbacks {
-            sites.extend(calls.get(func).into_iter().flatten());
-            sites.sort_by_key(|(_, s)| s.span);
-        }
+        let with_callbacks = index.sites_by_caller(|file| {
+            let handing: FxHashSet<&FuncKey> = file.callbacks().iter().map(|s| &s.caller).collect();
+            let calls = (file.call_sites.iter()).filter(move |s| handing.contains(&s.caller));
+            file.callbacks().iter().chain(calls)
+        });
         Self {
-            calls,
+            calls: sites_by_caller(index),
             with_callbacks,
             references: reference_sites_by_caller(index),
         }
@@ -140,26 +137,6 @@ impl<'a> SharedSites<'a> {
     pub(crate) fn references(&self, func: &FuncKey) -> &[(&'a Path, &'a CallSite)] {
         self.references.get(func).map_or(&[], Vec::as_slice)
     }
-}
-
-fn by_caller<'a>(
-    index: &'a ProjectIndex,
-    sites: impl Fn(&'a FileSummary) -> &'a [CallSite],
-) -> SitesByCaller<'a> {
-    let mut out = SitesByCaller::default();
-    for (path, file) in &index.files {
-        for site in sites(file) {
-            if index.file_of(&site.caller) == Some(path.as_path()) {
-                out.entry(&site.caller)
-                    .or_default()
-                    .push((path.as_path(), site));
-            }
-        }
-    }
-    for sites in out.values_mut() {
-        sites.sort_by_key(|(_, s)| s.span);
-    }
-    out
 }
 
 impl<'a> CheckContext<'a> {

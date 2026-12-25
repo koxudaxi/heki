@@ -1344,12 +1344,12 @@ mod tests {
         // Exact write facts stay on the canonical MRO and record no subclass dependencies.
         let (_, exact_reads) = project.record(|| project.exact_write_facts("m.Large0", |_| false));
         let (_, open_reads) = project.record(|| project.class_write_facts("m.Large0", |_| false));
-        let sub_key = super::super::key_hash(super::KeyKind::Subclasses, "m.Large0");
-        let child_key = super::super::key_hash(super::KeyKind::ClassFact, "m.Sub0");
-        assert!(!exact_reads.hashes.contains(&sub_key));
-        assert!(!exact_reads.hashes.contains(&child_key));
-        assert!(open_reads.hashes.contains(&sub_key));
-        assert!(open_reads.hashes.contains(&child_key));
+        let sub_key = super::super::DeclKeys::hash_of(super::KeyKind::Subclasses, "m.Large0");
+        let child_key = super::super::DeclKeys::hash_of(super::KeyKind::ClassFact, "m.Sub0");
+        assert!(!exact_reads.hashes().contains(&sub_key));
+        assert!(!exact_reads.hashes().contains(&child_key));
+        assert!(open_reads.hashes().contains(&sub_key));
+        assert!(open_reads.hashes().contains(&child_key));
     }
 
     #[test]

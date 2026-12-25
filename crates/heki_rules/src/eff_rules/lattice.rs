@@ -274,15 +274,8 @@ impl Forbidden {
 }
 
 /// Whether `boundary` reports what it cannot judge in its reach.
-pub fn boundary_reports_unresolved(boundary: &EffectBoundaryRule) -> bool {
+pub(crate) fn boundary_reports_unresolved(boundary: &EffectBoundaryRule) -> bool {
     Forbidden::parse(boundary).is_ok_and(|f| f.unresolved)
-}
-
-/// Whether `boundary` reads what the calls below a scope function reach besides their effects:
-/// the state they change and the calls heki does not know.
-pub fn boundary_reads_outside(boundary: &EffectBoundaryRule) -> bool {
-    Forbidden::parse(boundary)
-        .is_ok_and(|f| f.fact(Fact::GlobalState).is_some() || f.fact(Fact::Unknown).is_some())
 }
 
 /// Whether `boundary` forbids what the token `name` alone would.

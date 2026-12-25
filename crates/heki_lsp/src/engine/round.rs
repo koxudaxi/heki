@@ -1,9 +1,9 @@
 //! Files of the workspace that changed together, put in place together: an edit is the case of
 //! one file, and a round of re-analyses takes all files its edits reach at once.
 
-use super::affected::Views;
 use super::*;
-use heki_effect::{FileNow, ModuleInput, ModuleText, Redeclared};
+use heki_effect::{ClassFamilies, FileNow, IncrementalUpdate, ModuleInput, ModuleText};
+use heki_rules::walks_imports;
 
 /// How many of the files put in place together stay parsed until their summaries are made. The
 /// others are parsed again for each step, so what a round holds does not grow with their number.
@@ -198,10 +198,8 @@ impl Workspace {
     /// judgments over it, [`Self::unjudge_shared`], and the files reporting on imports) is left
     /// to its end.
     ///
-    /// The other files are found by comparing what they read of `files` before and after, and
-    /// following the calls and the class families of the state after. A report that reached a
-    /// changed fact through a call that is gone is found from the caller nearest to it whose
-    /// calls changed: the calls between them stand.
+    /// The other files are those whose latest checks read what the change of `files` changed
+    /// ([`Self::reading`]), and those that read of the whole project what differs after it.
     fn put(
         &mut self,
         files: &[(PathBuf, Found)],
@@ -214,30 +212,32 @@ impl Workspace {
         if files.is_empty() {
             return Default::default();
         }
-        let views = |this: &Self| -> Vec<Views> {
-            (files.par_iter())
-                .map(|(path, _)| this.views(path))
+        let accessors = |this: &Self| -> Vec<AccessorWrites> {
+            let held = |path: &PathBuf| this.index.files().get(path);
+            (files.iter())
+                .map(|(path, _)| AccessorWrites::of(held(path)))
                 .collect()
         };
-        let before = views(self);
+        let before = accessors(self);
         let were_open = self.hand_ons_open();
         let now: Vec<_> = (files.iter())
             .map(|(path, found)| (path.as_path(), found.now(&self.env)))
             .collect();
-        let Redeclared {
-            changed: mut change,
-            files: summaries,
-            restructured,
-        } = self.index.redeclare(
+        let mut redeclared = self.index.redeclare(
             &now,
             &self.env.kb,
             Some(&self.env.soundness_kb),
             &mut self.decls,
         );
+        let asked = ClassFamilies::asked();
+        if self.check_reads.reading(&asked).next().is_some() {
+            let paths: Vec<&Path> = now.iter().map(|(path, _)| *path).collect();
+            redeclared.note_families(&self.index, &paths, &self.decls);
+        }
+        let (mut change, summaries, restructured) = redeclared.into_parts();
         let paths = files.iter().map(|(path, _)| path.clone());
         let update = self.index.update_files(paths.zip(summaries).collect());
-        self.stats.indexed_files = self.index.files.len();
-        let views: Vec<(Views, Views)> = before.into_iter().zip(views(self)).collect();
+        self.stats.indexed_files = self.index.files().len();
         // What the checks of other files read of the project besides its declarations: which
         // files there are, their imports, and what the accessors of properties write.
         let there = |(path, found): &&(PathBuf, Found)| {
@@ -247,10 +247,13 @@ impl Workspace {
         if update.imports_changed || !files.iter().all(there) {
             change.files_changed();
         }
-        for (before, after) in &views {
-            change.extend(before.changed_accessors(after));
+        for (before, after) in before.iter().zip(&accessors(self)) {
+            change.extend(before.changes(after));
         }
-        let mut affected: FxHashSet<PathBuf> = self.note_files(&files).into_iter().collect();
+        let mut affected: FxHashSet<PathBuf> = self
+            .note_files(&files, &update.changed)
+            .into_iter()
+            .collect();
         if were_open != self.hand_ons_open() {
             affected.extend(self.files.keys().cloned());
         }
@@ -274,7 +277,7 @@ impl Workspace {
         } else {
             affected.extend(self.note_import_reports(update.imports_changed));
         }
-        affected.extend(self.affected_by(&update, &change, &views));
+        affected.extend(self.reading(&update, &change));
         // A file whose declarations are gone or unread, or that read the changed ones, is
         // analyzed again. The changed files read the declarations as they are now.
         let mut reanalyzed = self.summaries_reading(&change);
@@ -303,9 +306,36 @@ impl Workspace {
         (affected, changed)
     }
 
-    /// Record what is known of the changed `files`, whose facts the index holds; returns the files
-    /// that affects.
-    fn note_files(&mut self, files: &[&(PathBuf, Found)]) -> Vec<PathBuf> {
+    /// The files whose latest checks read what `update` changed of the functions, or the
+    /// declarations `change`, and those of the functions whose facts changed with it.
+    fn reading(&self, update: &IncrementalUpdate, change: &DeclKeys) -> FxHashSet<PathBuf> {
+        // The functions whose facts changed include the other members of a call cycle through
+        // the file: their own reports (`MUT103` against the snapshot, ...) read them.
+        let mut reading: FxHashSet<PathBuf> = (update.changed.iter())
+            .filter_map(|k| self.index.file_of(k).map(Path::to_path_buf))
+            .collect();
+        for changed in [change, &update.functions] {
+            reading.extend(self.check_reads.reading(changed).cloned());
+        }
+        if update.imports_changed && walks_imports(&self.env.cfg, &self.selection) {
+            reading.extend(self.walking_importers());
+        }
+        reading
+    }
+
+    /// The files of the modules an `import-boundaries` contract walking imports judges.
+    fn walking_importers(&self) -> Vec<PathBuf> {
+        let modules = (self.files.iter()).map(|(path, meta)| (meta.module_name.as_str(), path));
+        heki_rules::walking_importers(&self.env.cfg, modules)
+            .expect("invalid contract options fail `Workspace::load`")
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    /// Record what is known of the changed `files`, whose facts the index holds, and of those of
+    /// the functions `changed` with them; returns the files that affects.
+    fn note_files(&mut self, files: &[&(PathBuf, Found)], changed: &[FuncKey]) -> Vec<PathBuf> {
         let known: Vec<Option<FileMeta>> = (files.par_iter())
             .map(|(path, found)| self.known(path, found))
             .collect();
@@ -333,11 +363,24 @@ impl Workspace {
             }
             examples_moved |= left || before.map_or(0, |b| b.example_digest) != digest;
         }
+        let same_modules = self.defining(&modules);
+        // The examples and the sentinel tests of a file rest on facts another file decides: those
+        // of callees, and which of the files defining one module defines a function.
+        let mut resting: FxHashSet<PathBuf> = FxHashSet::default();
+        if self.example_owners.is_some() || self.selection.is_enabled("MUT118") {
+            let defined = (changed.iter()).filter_map(|func| self.index.file_of(func));
+            resting.extend(defined.map(Path::to_path_buf));
+            resting.extend(same_modules.iter().cloned());
+        }
+        for (path, _) in files {
+            resting.remove(path);
+        }
+        examples_moved |= self.note_examples(&resting);
         // The reports of other files show places of these (call chains their call sites,
         // `MUT113` the container changes of their methods, `EFF112` where their sets take their
         // order): when they move, those diagnostics move with them.
         let mut affected = self.showing(&placed_otherwise);
-        affected.extend(self.defining(&modules));
+        affected.extend(same_modules);
         // The help of a contract report names the allowed functions of every file.
         if examples_moved {
             affected.extend(self.example_reports.iter().cloned());
@@ -346,11 +389,25 @@ impl Workspace {
             let patches = found.text().is_some_and(|text| text.patches_builtins);
             (path.as_path(), patches)
         })));
-        let paths: Vec<&Path> = files.iter().map(|(path, _)| path.as_path()).collect();
-        affected.extend(self.note_stale_writes(&paths));
-        affected.extend(self.note_sentinel_tests(&paths));
-        affected.extend(self.note_kept_removals(&paths));
+        resting.extend(files.iter().map(|(path, _)| path.clone()));
+        affected.extend(self.note_sentinel_tests(&resting));
         affected
+    }
+
+    /// Record what the help of contract reports can name of the files `paths` against the current
+    /// index. Whether it differs.
+    fn note_examples(&mut self, paths: &FxHashSet<PathBuf>) -> bool {
+        let Some(owners) = &self.example_owners else {
+            return false;
+        };
+        let mut moved = false;
+        for path in paths {
+            if let Some(held) = self.files.get_mut(path) {
+                let digest = example_digest(owners, &self.index, path);
+                moved |= std::mem::replace(&mut held.example_digest, digest) != digest;
+            }
+        }
+        moved
     }
 
     /// What is known of the file at `path`, whose facts the index holds; `None` for one that is
@@ -358,7 +415,7 @@ impl Workspace {
     fn known(&self, path: &Path, found: &Found) -> Option<FileMeta> {
         match found {
             Found::Text(text) => {
-                let places = (self.index.files.get(path))
+                let places = (self.index.files().get(path))
                     .map_or_else(no_places, |f| shown_places_digest(f, &text.source));
                 let example_digest = (self.example_owners.as_ref())
                     .map_or(0, |owners| example_digest(owners, &self.index, path));
@@ -382,7 +439,6 @@ impl Workspace {
     /// Forget what the latest check of `path` found: no check of it follows.
     fn forget_check(&mut self, path: &Path) {
         self.shown.remove(path);
-        self.chain_reports.remove(path);
         self.example_reports.remove(path);
         self.withheld.remove(path);
         if let Some(kept) = &mut self.baseline_withheld {

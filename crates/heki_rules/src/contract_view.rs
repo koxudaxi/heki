@@ -1022,7 +1022,7 @@ impl<'a> ProjectCode<'a> {
         let mut keys = cx.code_keys();
         keys.sort_unstable();
         keys.dedup();
-        let class_bodies: FxHashSet<&FuncKey> = (cx.index.files.values())
+        let class_bodies: FxHashSet<&FuncKey> = (cx.index.files().values())
             .flat_map(|f| f.class_owners().iter().map(|c| &c.class))
             .collect();
         let mut by_name: FxHashMap<String, Vec<u32>> = FxHashMap::default();
@@ -1044,7 +1044,7 @@ impl<'a> ProjectCode<'a> {
         let mut modules = FxHashSet::default();
         let mut above = FxHashSet::default();
         let mut inits = FxHashSet::default();
-        for file in cx.index.files.values() {
+        for file in cx.index.files().values() {
             let module = file.module_name.as_str();
             modules.insert(module);
             above.extend(module.match_indices('.').map(|(at, _)| &module[..at]));

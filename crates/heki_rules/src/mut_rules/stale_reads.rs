@@ -68,11 +68,7 @@ fn holding_at_reads<'a>(
     attr: &str,
 ) -> HoldingAtReads {
     let mut out = HoldingAtReads::default();
-    let flows = index
-        .files
-        .get(path)
-        .and_then(|f| f.cache_flows.get(reader));
-    for flow in flows.into_iter().flatten() {
+    for flow in index.cache_flows_in(path, reader) {
         let method = (path, reader);
         let events = CacheEvents::of(index, sites, method, flow, attr, OpenCall::MayInvalidate);
         for (b, block) in flow.blocks.iter().enumerate() {
@@ -243,9 +239,8 @@ impl MethodsRun {
         let calls_next = |pair: &[FuncKey]| {
             self.chains_to_next.contains(&pair[0]) && !self.behind_library.contains(&pair[1])
                 || index.file_of(&pair[0]).is_some_and(|path| {
-                    index.files[path].call_sites.iter().any(|site| {
-                        site.caller == pair[0]
-                            && site.recv_is_self
+                    index.calls_in(path, &pair[0]).any(|site| {
+                        site.recv_is_self
                             && site.project_callees().iter().any(|bc| bc.callee == pair[1])
                     })
                 })
@@ -337,7 +332,7 @@ impl<'r, 's> ReadsOn<'r, 's> {
             None => {
                 let sites = self.sites.get();
                 let called = self.called.get_or_insert_with(|| {
-                    let self_sites = sites.values().flatten().filter(|(_, s)| s.recv_is_self);
+                    let self_sites = sites.every().flatten().filter(|(_, s)| s.recv_is_self);
                     (self_sites.flat_map(|(_, s)| s.project_callees()))
                         .map(|bc| mangling::member_name(&bc.callee.qualname).into_owned())
                         .collect()
@@ -378,10 +373,7 @@ impl<'a> CachedReads<'a> {
             .filter(|unit| cx.enabled("MUT111", unit))
             .flat_map(|unit| {
                 let path = unit.input.path.as_path();
-                cx.index
-                    .files
-                    .get(path)
-                    .into_iter()
+                (cx.index.own_file(&unit.input).into_iter())
                     .flat_map(|file| &file.local_functions)
                     .filter(move |(reader, _)| cx.index.file_of(reader) == Some(path))
                     .flat_map(move |(reader, s)| {

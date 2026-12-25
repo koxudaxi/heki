@@ -87,8 +87,8 @@ dependency and on any read of annotations. `OPT112` and `OPT113` are Advisory re
 
 ## Incremental index and the language server
 
-`heki_effect::ProjectIndex` keeps each file's `FileSummary`, the reverse call graph, and what
-each file's check read of the declarations (interned key ids). It never keeps IR or the
+`heki_effect::ProjectIndex` keeps each file's `FileSummary` and the reverse call graph, and the
+server's `Workspace` what each file's check read (interned key ids). Neither keeps IR or the
 semantic model. A source test in `crates/heki_lsp/src/lib.rs` fails when a field of
 `ProjectIndex`, `FileSummary`, `EffectSummary`, or the server's resident state (`Workspace`,
 `FileMeta`, `State`, `Doc`) names a type that holds IR, a parsed module, or a semantic model
@@ -100,6 +100,13 @@ name in turn.
 - When the file's summaries are equal before and after the edit (Early Cutoff), no other file's
   facts are computed again. Otherwise the callers on the reverse call graph are re-evaluated, and
   so are the files that read a changed declaration.
+- A check notes what it reads of the declarations and of the functions of the index where it reads
+  it (`ProjectDecls::record_check`, `heki_effect::index_reads`): the code of a function, its
+  callers, or its final facts. An update names those it changed (`IncrementalUpdate::functions`),
+  and the files whose latest check read one of them are checked again, so no rule lists what it
+  reads. A check never asks for all files of the index (`ProjectIndex::files` asserts it): what it
+  needs of all of them is found once per state, apart from its record (`ProjectDecls::apart`), and
+  compared across states.
 - When the file's facts are the ones the index held but for where they are in its text (a
   comment, blank lines), `ProjectIndex::update_file` returns how their offsets moved
   (`heki_effect::positions::Relocation`). The callers' summaries that copied those places, and
@@ -112,11 +119,10 @@ name in turn.
   and what the declarations answer differently is told by comparing the state before with the one
   after. A single edit is the case of one file.
 - The files an edit affects are re-analyzed in rounds (`Workspace::refresh_all`), all files of
-  the queue at a time. The rules over the whole index (the owner contracts, `MUT205`, `EFF112`)
-  are judged once at the end of a round. The engine reads the other files whose reports may
-  change. A missing or unreadable file starts another round to remove its old facts and update
-  the files that read them. The engine checks all affected files side by side against the final
-  state.
+  the queue at a time. The rules over the whole index (the owner contracts, `MUT205`, `EFF112`,
+  `EFF121`) are judged once at the end of a round. A missing or unreadable file starts another
+  round to remove its old facts and update the files that read them. The engine checks all
+  affected files side by side against the final state.
 - A check takes the files of one module, and what it finds follows from those files, the index, and
   the declarations. A run that keeps its analysis checks every module by itself, as the engine
   does, so what a rule judges with the whole project is judged once per state of the index,

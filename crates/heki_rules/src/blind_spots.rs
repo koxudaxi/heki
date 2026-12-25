@@ -106,7 +106,7 @@ impl<'i> BlindSpots<'i> {
     /// The blind calls of every function of `index`, in file, function, and source order.
     pub fn of(index: &'i ProjectIndex) -> Self {
         let reach = index.blind_spot_reach();
-        let mut files: Vec<_> = index.files.values().collect();
+        let mut files: Vec<_> = index.files().values().collect();
         files.sort_by(|a, b| a.path.cmp(&b.path));
         let mut packages: BTreeMap<&str, (bool, BTreeMap<&str, UncataloguedSymbol<'_>>)> =
             BTreeMap::new();

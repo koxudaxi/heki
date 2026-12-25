@@ -80,7 +80,7 @@ impl OptInTables {
 
 impl ProjectIndex {
     fn tables_of(&self, func: &FuncKey) -> Option<&OptInTables> {
-        let file = self.files.get(self.func_files.get(func)?)?;
+        let file = self.files.get(self.defined(func)?.1)?;
         file.opt_in_tables.as_deref()
     }
 
