@@ -1935,3 +1935,30 @@ fn mut113_leaves_out_a_change_between_two_stores_of_new_containers() {
     );
     assert_eq!(run_python(&p.dir, "run.py").trim(), "ok RuntimeError");
 }
+
+/// Two source roots that hold the same module and class: each file has its own methods, and gets
+/// the reports in them. A method one file defines twice is reported once at each of its loops.
+#[test]
+fn mut113_reports_in_each_file_that_defines_the_method() {
+    const DROP: &str = "    def _drop(self, name: str) -> None:\n        del self.rows[name]\n";
+    const SHRINK: &str = "    def shrink(self) -> None:\n        for name in self.rows:\n            self._drop(name)\n\n";
+    const HEAD: &str =
+        "class Table:\n    def __init__(self) -> None:\n        self.rows: dict[str, int] = {}\n\n";
+    let p = Project::new("mut113_two_roots");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki]\nsrc = [\"a\", \"b\"]\n",
+    )
+    .write("a/table.py", &format!("{HEAD}{SHRINK}{DROP}"))
+    .write("b/table.py", &format!("{HEAD}{SHRINK}{SHRINK}{DROP}"));
+    let diags = diagnostics(&p, &["--extend-select", "MUT113"]);
+    let at = |path: &str, line: u64| d(path, line, "Table.shrink", "Table.rows");
+    assert_eq!(
+        reports(&diags),
+        vec![
+            at("a/table.py", 7),
+            at("b/table.py", 7),
+            at("b/table.py", 11)
+        ]
+    );
+}

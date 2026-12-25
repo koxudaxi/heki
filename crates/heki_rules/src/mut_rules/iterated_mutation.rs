@@ -72,18 +72,19 @@ pub(super) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     }
     let mut sites: FxHashMap<&Path, SitesBySpan<'_>> = FxHashMap::default();
     let uses = ResultUses::default();
-    let mut reported: FxHashSet<(FuncKey, Span, String)> = FxHashSet::default();
+    // Two files may define one module, each with a method of its own under one key.
+    let mut reported: FxHashSet<(&Path, FuncKey, Span, String)> = FxHashSet::default();
     let classes = ClassMethods::new(cx);
     for class in classes.checked() {
         let family = LazyCell::new(|| {
             let kin = classes.kin(cx.index, cx.decls, class);
             (classes.family(cx.decls, class), kin)
         });
-        let mut visited: FxHashSet<&FuncKey> = FxHashSet::default();
+        let mut visited: FxHashSet<(&Path, &FuncKey)> = FxHashSet::default();
         // A checked file has one method per definition, and its summary covers all of them.
         let checked = classes.of(class).filter_map(|g| {
             let Checked { unit, .. } = g.checked?;
-            let first = visited.insert(&g.key) && cx.enabled("MUT113", unit);
+            let first = visited.insert((g.path, &g.key)) && cx.enabled("MUT113", unit);
             Some((g, unit, local_summary(cx.index, g).filter(|_| first)?))
         });
         for (g, unit, local) in checked {
@@ -93,8 +94,9 @@ pub(super) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
             let mut loop_calls: Vec<Option<LoopCalls<'_>>> = loops.iter().map(|_| None).collect();
             for (attr, container, i) in iterated_in_order(loops) {
                 let it = &loops[i];
-                if it.between.suspends && reported.insert((g.key.clone(), it.span, attr.to_owned()))
-                {
+                let mut first =
+                    |span| reported.insert((g.path, g.key.clone(), span, attr.to_owned()));
+                if it.between.suspends && first(it.span) {
                     let exposure = exposure.get_or_insert_with(|| Exposure::of(cx, &uses, &g.key));
                     let (family, kin) = &*family;
                     let called = &kin.init_called;
@@ -113,7 +115,7 @@ pub(super) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 });
                 for &call in calls.by_attr.get(attr).into_iter().flatten() {
                     let span = it.between.calls[call];
-                    if reported.insert((g.key.clone(), span, attr.to_owned())) {
+                    if first(span) {
                         let changes = &calls.changes[call];
                         report_called(cx, unit, g, it.span, attr, container, span, changes, out);
                     }
