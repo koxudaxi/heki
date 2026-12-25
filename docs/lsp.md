@@ -167,31 +167,27 @@ once (exit code 1), even with an analysis still running.
 | A change to the baseline file, an `include`d file, or the `uv.lock` that [`IMP302`](rules/optional-dependency-at-import-time.md) reads | every file |
 | Closing a document with unsaved changes | the file as it is on the disk (or it leaves the project when it was never saved), any other open documents waiting for their debounce delay when the close arrived, and everything that affects |
 
-On a save, the edit reaches other files only through what it changes:
+The check of a file notes the declarations and the functions of other files it reads. On a save,
+the edit reaches the files whose latest check read something it changes:
 
 | The edit changes | Also re-analyzed |
 | ---------------- | ---------------- |
 | a function's effects, the locks it takes (`EFF109`), the objects it uses one operation at a time (`EFF110`), what it returns in a set's order or writes of its parameters (`EFF112`), whether it reaches a call cycle or reports the error being handled and returns an exit status (`EFF114`), or what the object it returns may be (a new one, its argument, or state it keeps, and for `MUT119`, a new container on every return) | its callers, and the functions of a call cycle through it (their effects change with it) |
 | a declaration that names resolve through: a re-exported class, a new method or base class, a property getter, a subclass, an offloading decorator, a function becoming an `async def` or a plain `def` (`EFF115`), a generator function or a plain one (`EFF116`), whether a decorator runs the function it decorates (`EFF101`), a pydantic model's validators, or whether a function gives batches (`EFF103`) | every file that resolved names through it |
-| a method of a class family | the classes of that family. With `MUT112` selected, every changed method counts: a value stored in `self.<attr>` is reported when a method of the family changes that attribute in place |
-| what a function changes of its own containers, or what it does with the generators it calls (`MUT113`, when selected) | the classes of its family with generators suspending inside an iteration of their containers, and those of the generators it calls |
-| the writes that leave a `@cached_property` stale (`MUT111`, when selected) | the files reading such a property: whether a read is reported depends on every writer of the class family, wherever it is |
+| a function's own code, while its effects stay the same: what it calls or hands on, writes or reads | every file whose latest check read the code of that function: a report whose call chain passes through it, a class of its family, a generator handed to it, an effect boundary with a scope above it |
+| which functions call a function or hand it on | every file whose latest check asked for its callers: whether a private method runs only while its object is made, or a write is always announced, depends on all of them |
 | the states written holding a thread lock, the threads that run each function and the function making every one of those threads, the thread entries with at most one live thread, what each guarded attribute holds (an object its constructor makes, or a class body's), those every call of which holds a lock, or those only construction and the after-fork handlers run, the thread starts of each function (a `start()` of an attribute or a global counts where a function making a thread keeps it there), and the calls on `self` starting a thread in those functions and in the functions making one (`EFF117`, when selected) | every file when the states, their locked writers, the threads that run those writers, or what a guarded attribute holds change. Otherwise the files of the functions that joined or left those sets or whose threads, thread starts or calls starting a thread changed, of the functions an entry runs whose single thread came or went, and of the functions where those threads are made |
 | the cancellation checkpoints a function's awaits reach, or whether a call runs under a shield (`EFF118`, when selected) | the callers of the function, as for any effect, and the files of the functions a changed call reaches: whether every call of a function shields it decides its report |
-| a function generators are handed to | those generators: whether it iterates them decides where their writes and reads are reported |
-| a function's own in-place changes, attribute rebindings, or calls, while its effects stay the same | the files with `MUT108` / `MUT110` / `MUT120` reports above it: a report's call chain ends at the first function whose body makes the change |
 | the position of a call site, also when its bytes stay where they were | the files whose call chains show that call site |
 | the position of a method's own change of a container | the files whose `MUT113` reports show it |
 | the position of an import | the files whose `import-boundaries` chains, `IMP101` cycles, or `IMP102` or `IMP302` chains show it |
 
-Contracts reach further when a function changes its calls:
+The ownership and `invalidation` contracts, `MUT205`, `EFF112`, and `EFF121` are judged over the
+whole project after an edit that changes a fact they may read, and every file whose reports of them
+differ is reported again. A change of imports reaches further:
 
 | Configured | Also re-analyzed | Because |
 | ---------- | ---------------- | ------- |
-| an ownership or `invalidation` contract | every function below it | whether a function only runs inside allowed callers, or whether its callers announce its writes, depends on all callers above it |
-| a contract on calls (`call-owners`, an effect boundary's `forbid-calls`) | every function above it | a call of a target is reported at the callers of the private helper making it, and at the scope functions reaching it |
-| an effect boundary, when the function changes its calls of library APIs, or the calls, module attribute reads, and import probes outside the project that a boundary forbids | every function above it | a boundary may allow one API and forbid another of the same effect, counts every call it reaches, and no summary records an access outside the project |
-| an effect boundary that skips unknown calls, with `EFF201` selected, when a function changes a call that hands an object of a project class to a helper's untyped parameter that the helper uses (it calls a method on it, reads or writes an attribute of it, or hands it on), or to a parameter whose items the helper stores under a key another parameter holds | every function above it | the boundary still judges what the helper does to an object of the class a call hands it, and a store typed with a union of classes counts for each class only under the keys passed beside an object that may be of it, so a caller whose call hands over another class or another key, or no longer hands one over, is reported differently while no summary changes |
 | an `import-boundaries` contract with `reach`, when a file's imports change | every module the contract judges | an importer's report follows the imports of every module its walk reaches, and the walks share one budget |
 | `IMP101` selected, when a file's imports change | the files reporting a cycle before and after the change | which modules import each other, and which import closes a group's cycle, depend on the imports of every module |
 | `IMP102` selected, when a file's imports, or what its body binds and runs between them, change | the files reporting a failing import before and after the change | which import fails, and for which modules imported first, depends on the imports and the order of the module bodies of every module of the cycle |

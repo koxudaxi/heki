@@ -1073,11 +1073,11 @@ mod yield_in_scope;
 use bare_searches::{Later, judge_or_leave};
 pub(crate) use bare_searches::{LeftSearches, judge_left};
 pub use folding::{FoldedCount, ROOT_CAUSE_GROUP_THRESHOLD, fold_root_causes};
+pub(crate) use lattice::boundary_reports_unresolved;
 pub(crate) use lattice::{
     CatalogToken, Fact, Forbidden, OldForbid, forbid_table, forbids, old_forbid,
     validate_boundaries,
 };
-pub use lattice::{boundary_reads_outside, boundary_reports_unresolved};
 use listed_sites::{Listed, ListedWhat, listed_sites};
 pub(crate) use outside::changes_process;
 use param_changes::{ParamHolds, hand_params, handed_state, param_changes};

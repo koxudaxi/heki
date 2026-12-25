@@ -1912,6 +1912,16 @@ class Model:
         self.__dict__.pop(\"size\", None)
 ";
 
+const SIZED_BY_PROPERTY: &str = "class Sized:
+    @property
+    def size(self) -> int:
+        return 1
+
+    @size.setter
+    def size(self, value: int) -> None:
+        self.count = value
+";
+
 const READ_ELSEWHERE: &[ReadElsewhere] = &[
     // A boundary reaches a call it forbids beside one it allows, two calls below its scope.
     ReadElsewhere {
@@ -1936,6 +1946,22 @@ const READ_ELSEWHERE: &[ReadElsewhere] = &[
             "from helpers import nap, wait\n\n\ndef relay() -> None:\n    nap()\n    wait()\n",
         ),
         reported: "root",
+    },
+    // A property a scope assigns starts to change more than its object.
+    ReadElsewhere {
+        config: "select = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"no-state\"\nscopes = [\"use\"]\nforbid = [\"global-state\", \"unknown\"]\nunresolved = \"report\"\n",
+        files: &[
+            ("sized.py", SIZED_BY_PROPERTY),
+            (
+                "use.py",
+                "from sized import Sized\n\n\ndef fill() -> None:\n    it = Sized()\n    it.size = 2\n",
+            ),
+        ],
+        edited: (
+            "sized.py",
+            "class Sized:\n    @property\n    def size(self) -> int:\n        return 1\n\n    @size.setter\n    def size(self, value: int) -> None:\n        global N\n        N = 1\n        self.count = value\n",
+        ),
+        reported: "use",
     },
     // A helper above the one that writes no longer runs during the initialization alone.
     ReadElsewhere {

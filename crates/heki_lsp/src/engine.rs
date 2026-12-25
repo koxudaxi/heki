@@ -4,12 +4,11 @@
 //! `ProjectIndex` (lightweight `FileSummary`s + reverse call graph). IR is built for one file at a
 //! time and dropped as soon as its summary and diagnostics are computed.
 
-use crate::contract_reach::ContractReach;
 use heki_diagnostics::{Diagnostic, RatchetBaseline};
 use heki_effect::positions::Relocation;
 use heki_effect::resolver::{AccessorWrites, DerivedPasses};
 use heki_effect::{
-    CallSite, DeclKeys, DeclPasses, FileSummary, FuncKey, ProjectIndex, ProjectTree, UnreadModule,
+    DeclKeys, DeclPasses, FileSummary, FuncKey, ProjectIndex, ProjectTree, UnreadModule,
     summarize_project_with_reads,
 };
 pub use heki_rules::Selectors;
@@ -463,8 +462,6 @@ pub struct Workspace {
     /// Whether the targets of the project's imports moved since the last `note_import_reports`
     /// ([`ProjectShared::import_targets_differ_from`]).
     import_targets_moved: bool,
-    /// What the configured contracts read across functions (`Workspace::affected_by`).
-    reach: ContractReach,
     /// The files a change reported as affected that were not analyzed since: their facts may
     /// be out of date whatever their text.
     stale: FxHashSet<PathBuf>,
@@ -718,7 +715,6 @@ impl Workspace {
             modules_of(&files),
             opts.tree.unwrap_or(ProjectTree::disk()),
         ));
-        let reach = ContractReach::of(env_cfg, &selection);
         let example_owners = ExampleOwners::new(env_cfg);
         // Every file's text goes before propagation: only the index stays.
         let Project {
@@ -793,7 +789,6 @@ impl Workspace {
                 kept_removals,
                 import_report_files,
                 import_targets_moved: false,
-                reach,
                 stale: FxHashSet::default(),
                 unknown_reads: FxHashSet::default(),
                 allowance_uses: None,
@@ -873,7 +868,6 @@ impl Workspace {
             || DeclPasses::of_passes_derived(modules, &pass1, derived),
             || ProjectIndex::of_propagated(summaries, contracts, typed_writes, opt_in),
         );
-        let reach = ContractReach::of(&env.cfg, &selection);
         let example_owners = ExampleOwners::new(&env.cfg);
         let completed = decls.completed();
         let tables = SideTables::of(&env, &selection, snapshot.as_ref(), &index, completed)?;
@@ -901,7 +895,6 @@ impl Workspace {
             kept_removals: tables.kept_removals,
             import_report_files: tables.import_report_files,
             import_targets_moved: false,
-            reach,
             stale: FxHashSet::default(),
             unknown_reads,
             allowance_uses,
@@ -1303,24 +1296,14 @@ impl Workspace {
         changed
     }
 
-    /// The files of the functions changing in place an attribute named in `attrs`, and of every
-    /// function above them: an effect boundary reaches a change through the helpers its scope
-    /// calls.
+    /// The files whose checks read a function changing in place an attribute named in `attrs`.
     fn changing_in_place(&self, attrs: &std::collections::BTreeSet<String>) -> Vec<PathBuf> {
-        let changes =
-            |s: &heki_effect::EffectSummary| s.typed_field_write_sites.any_in_place_attr(attrs);
-        let mut writers: Vec<&FuncKey> = Vec::new();
-        let mut out: FxHashSet<PathBuf> = FxHashSet::default();
-        for f in self.index.files().values() {
-            for (key, summary) in f.functions.iter().chain(&f.local_functions) {
-                if changes(summary) {
-                    writers.push(key);
-                    out.insert(f.path.clone());
-                }
-            }
-        }
-        out.extend(self.above_files(&writers));
-        out.into_iter().collect()
+        let files = self.index.files().values();
+        let writers = files
+            .flat_map(|file| file.functions.iter().chain(&file.local_functions))
+            .filter(|(_, summary)| summary.typed_field_write_sites.any_in_place_attr(attrs));
+        let writers = DeclKeys::of_functions(writers.map(|(func, _)| func));
+        self.check_reads.reading(&writers).cloned().collect()
     }
 
     /// Diagnostics of `text` as `path` against the current index (the summaries are unchanged).
@@ -1542,7 +1525,6 @@ impl Workspace {
     }
 }
 
-mod affected;
 mod checks;
 mod reload;
 mod round;

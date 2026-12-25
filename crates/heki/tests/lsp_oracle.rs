@@ -18281,8 +18281,8 @@ fn steps_relocations() -> Vec<Step> {
         )
         .reported("pkg/picked.py", &[(9, "MUT121"), (16, "MUT121")])
         .cutoff(),
-        // A boundary judges an assignment of the property by what its functions do, so the module
-        // that assigns it is checked again.
+        // A boundary judges an assignment of the property by what its functions do. None has the
+        // module that assigns it in its scopes, so no check reads them.
         Step::new(
             "a call of print in the property",
             vec![save(
@@ -18294,13 +18294,13 @@ fn steps_relocations() -> Vec<Step> {
             )],
         )
         .reported("pkg/picked.py", &[(10, "MUT121"), (17, "MUT121")])
-        .propagates(),
+        .contained(),
         Step::new(
             "the class is as it was",
             vec![save("pkg/picked.py", PICKED)],
         )
         .reported("pkg/picked.py", &[(8, "MUT121"), (15, "MUT121")])
-        .propagates(),
+        .contained(),
     ]
 }
 

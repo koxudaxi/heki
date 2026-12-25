@@ -61,9 +61,7 @@ pub mod library_types;
 pub mod locks;
 pub mod one_at_a_time;
 mod only_read;
-mod outside_facts;
 mod shared_state;
-pub use outside_facts::OutsideFacts;
 pub use shared_state::{
     CellChange, Given, GivenState, HandedState, Lender, OuterState, SharedState, SharedStateFacts,
 };
@@ -4119,16 +4117,6 @@ impl CallSite {
     /// arguments have the target too, but not the span.
     pub fn of_call(&self) -> (Span, &CallTarget) {
         (self.made_by.unwrap_or(self.span), &self.target)
-    }
-
-    /// The site without its source positions (Early Cutoff compares what callers see of their
-    /// calls without them).
-    pub fn unplaced(&self) -> Self {
-        Self {
-            span: Span { start: 0, end: 0 },
-            made_by: None,
-            ..self.clone()
-        }
     }
 
     /// Whether the targets' bodies run at the call, on the caller's thread: a callable an API

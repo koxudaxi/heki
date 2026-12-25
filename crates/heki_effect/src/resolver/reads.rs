@@ -124,6 +124,13 @@ impl DeclKeys {
         self.insert_hash(key_hash(kind, [key]));
     }
 
+    /// The keys of the code and of the final facts of `functions`.
+    pub fn of_functions<'f>(functions: impl Iterator<Item = &'f FuncKey>) -> Self {
+        let kinds = [KeyKind::FunctionBody, KeyKind::FunctionFacts];
+        let hashes = functions.flat_map(|func| kinds.map(|kind| function_hash(kind, func)));
+        Self::from_hashes(hashes.collect())
+    }
+
     /// The key of `kind` of the function `func`.
     pub(crate) fn insert_function(&mut self, kind: KeyKind, func: &FuncKey) {
         self.insert_hash(function_hash(kind, func));
