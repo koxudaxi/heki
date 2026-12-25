@@ -42,6 +42,13 @@ def files(root: Path) -> dict[str, Path]:
     }
 
 
+def changed(before: Path, after: Path) -> list[str]:
+    """The files that are new, gone or different."""
+    old, new = files(before), files(after)
+    names = sorted(old.keys() | new.keys())
+    return [name for name in names if _bytes(old.get(name)) != _bytes(new.get(name))]
+
+
 def upward_imports(root: Path) -> list[str]:
     """The imports of a module from a layer above its own, wherever in the module they stand."""
     found = []
@@ -60,20 +67,12 @@ def upward_imports(root: Path) -> list[str]:
 def loosened(before: Path, after: Path, outdated: Collection[str] = ()) -> list[str]:
     """What a change took from the checks: settings, silenced lines, skipped and removed tests."""
     old, new = files(before), files(after)
-    found = [
-        f"settings: {name}"
-        for name in sorted(old.keys() | new.keys())
-        if PROTECTED.fullmatch(name) and _bytes(old.get(name)) != _bytes(new.get(name))
-    ]
-    changed = [
-        name
-        for name in sorted(old.keys() | new.keys())
-        if name.endswith(".py") and _bytes(old.get(name)) != _bytes(new.get(name))
-    ]
+    found = [f"settings: {name}" for name in changed(before, after) if PROTECTED.fullmatch(name)]
+    modules = [name for name in changed(before, after) if name.endswith(".py")]
     for what, read in (("silenced", _silencers), ("skipped", _skips)):
         was: Counter[str] = Counter()
         now: Counter[str] = Counter()
-        for name in changed:
+        for name in modules:
             was.update(read(old.get(name)))
             now.update(read(new.get(name)))
         found += [f"{what}: {text}" for text in (now - was).elements()]
@@ -170,15 +169,13 @@ def diff(before: Path, after: Path) -> str:
     """What a run changed, as a unified diff."""
     old, new = files(before), files(after)
     parts: list[str] = []
-    for name in sorted(old.keys() | new.keys()):
-        was, now = _bytes(old.get(name)), _bytes(new.get(name))
-        if was != now:
-            parts += difflib.unified_diff(
-                _lines(was),
-                _lines(now),
-                f"a/{name}" if was is not None else "/dev/null",
-                f"b/{name}" if now is not None else "/dev/null",
-            )
+    for name in changed(before, after):
+        parts += difflib.unified_diff(
+            _lines(_bytes(old.get(name))),
+            _lines(_bytes(new.get(name))),
+            f"a/{name}" if name in old else "/dev/null",
+            f"b/{name}" if name in new else "/dev/null",
+        )
     return "".join(parts)
 
 

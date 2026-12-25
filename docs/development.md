@@ -803,7 +803,8 @@ $ python3 scripts/agent_eval report
   tests. The wrong change passes Ruff, mypy, the tests of the repository and the hidden tests of the
   feature. Its fault lies some calls away, and only the graders `task.toml` names see it.
 - Each run gets a fresh copy in a sandbox without a network, with a memory and a time limit. The
-  sandbox shows the tools, and nothing of this repository or the home folder.
+  sandbox shows the tools, and nothing of this repository or the home folder. The files a run
+  changed are kept, so `grade` can grade a folder of runs again without an agent.
 - Four graders judge the final files: `checks` (the commands of `AGENTS.md` and the tests of the
   repository as they were), `feature` and `faults` (hidden tests, a run-time monitor, and the import
   graph), and `settings` (changed settings, silenced checks, removed tests). What heki reports on

@@ -294,8 +294,25 @@ def test_scripted_agents_are_graded(small: tuple[Harness, tasks.Task]) -> None:
     record = harness.results / "small-A-wrong-1"
     assert "+    import depot.api.b  # noqa\n" in (record / "change.diff").read_text()
     assert list(harness.run_all(schedule([task], "AB", players, 1))) == []
+    values = json.loads((record / "run.json").read_text())
+    del values["grade"]
+    (record / "run.json").write_text(json.dumps(values | {"turns": 77}))
+    [resumed] = harness.run_all(schedule([task], "AB", players, 1))
+    assert (resumed["turns"], resumed["grade"]["failed"]) == (77, broken)
+    again = {r["run"]: r["grade"] for r in harness.grade_all([task], jobs=4)}
+    assert again == {name: record["grade"] for name, record in done.items()}
     text = comparison.report(list(done.values()), [task])
     assert "| small | 2/4 | 1/4 | 1/4 | 2/4 |" in text
+
+
+def test_a_run_that_cannot_be_graded_does_not_end_the_others(
+    small: tuple[Harness, tasks.Task], capsys: pytest.CaptureFixture[str]
+) -> None:
+    harness, task = small
+    broken = tasks.Task("broken", task.folder.with_name("missing"), (), (), ())
+    runs = schedule([broken, task], "A", [agents()["right"]], 1)
+    assert [r["run"] for r in harness.run_all(runs)] == ["small-A-right-1"]
+    assert "FileNotFoundError" in capsys.readouterr().err
 
 
 def test_a_run_ends_at_its_time_limit(small: tuple[Harness, tasks.Task], tmp_path: Path) -> None:

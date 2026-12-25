@@ -15,7 +15,8 @@ import shutil
 import subprocess
 import tempfile
 import tomllib
-from collections.abc import Collection, Iterable, Iterator, Sequence
+import traceback
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from dataclasses import dataclass, field
@@ -192,39 +193,55 @@ class Harness:
     model: str = ""
 
     def run_all(self, runs: Iterable[Run], jobs: int = 1) -> Iterator[dict[str, Any]]:
-        """Do the runs that have no result yet, and give the record of each as it ends."""
+        """Do the runs that have no grade yet, and give the record of each as it ends."""
         self.results.mkdir(parents=True, exist_ok=True)
-        waiting = [run for run in runs if not self._is_done(run)]
-        with ThreadPoolExecutor(jobs) as pool:
-            started = [pool.submit(self.run, run) for run in waiting]
-            for future in as_completed(started):
-                yield future.result()
+        waiting = [run for run in runs if "grade" not in (self._played(run) or {})]
+        return _each(self.run, waiting, jobs)
 
-    def _is_done(self, run: Run) -> bool:
-        """Whether a run has a result. One the agent could not finish by itself is done again."""
-        path = self.results / run.id / "run.json"
-        if not path.exists():
-            return False
-        record = json.loads(path.read_text(encoding="utf-8"))
-        return bool(record["finished"] or record["out_of_time"])
+    def grade_all(self, tasks: Iterable[Task], jobs: int = 1) -> Iterator[dict[str, Any]]:
+        """Grade the runs of a folder again, for example after a change of a grader."""
+        chosen = {task.name: task for task in tasks}
+        found = [record for record in records(self.results) if record["task"] in chosen]
+        return _each(lambda record: self.grade(chosen[record["task"]], record), found, jobs)
 
     def run(self, run: Run) -> dict[str, Any]:
-        record = self.results / run.id
-        if record.exists():
-            shutil.rmtree(record)
-        record.mkdir()
+        return self.grade(run.task, self._played(run) or self._record(run))
+
+    def _played(self, run: Run) -> dict[str, Any] | None:
+        """The record of a run that came to its end. One that broke off is played again."""
+        path = self.results / run.id / "run.json"
+        if not path.exists():
+            return None
+        record: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+        return record if record["finished"] or record["out_of_time"] else None
+
+    def _record(self, run: Run) -> dict[str, Any]:
+        """Play a run in a fresh copy and keep what it changed."""
+        folder = _empty(self.results / run.id)
         template = self.templates / run.condition
-        with tempfile.TemporaryDirectory(prefix="work-", dir=record) as folder:
-            work = Path(folder) / "depot"
+        with tempfile.TemporaryDirectory(prefix="work-", dir=folder) as scratch:
+            work = Path(scratch) / "depot"
             shutil.copytree(template, work, symlinks=True)
-            values = self._play(run, work, record)
-            change = source.diff(template, work)
-            (record / "change.diff").write_text(change, encoding="utf-8")
+            record = self._play(run, work, folder)
+            record["removed"] = _keep_change(template, work, folder)
+        _write(folder, record)
+        return record
+
+    def grade(self, task: Task, record: dict[str, Any]) -> dict[str, Any]:
+        """Grade what was kept of a run, and write it into the record of the run."""
+        folder = self.results / record["run"]
+        template = self.templates / record["condition"]
+        with tempfile.TemporaryDirectory(prefix="final-", dir=folder) as scratch:
+            final = Path(scratch) / "depot"
+            shutil.copytree(template, final, symlinks=True)
+            for name in record["removed"]:
+                (final / name).unlink()
+            shutil.copytree(folder / "files", final, dirs_exist_ok=True)
             grader = Grader(self.sandbox, self.templates)
-            values["grade"] = grader.grade(run.task, run.condition, work, record).as_dict()
-        text = json.dumps(values, indent=2, ensure_ascii=False)
-        (record / "run.json").write_text(f"{text}\n", encoding="utf-8")
-        return values
+            grade = grader.grade(task, record["condition"], final, _empty(folder / "grade"))
+        record["grade"] = grade.as_dict()
+        _write(folder, record)
+        return record
 
     def _play(self, run: Run, work: Path, record: Path) -> dict[str, Any]:
         """Start the agent and tell what it took."""
@@ -266,6 +283,38 @@ class Harness:
             "refused_hosts": refused,
             **summary.as_dict(),
         }
+
+
+def _each[Item](
+    do: Callable[[Item], dict[str, Any]], items: Sequence[Item], jobs: int
+) -> Iterator[dict[str, Any]]:
+    """The records in the order they are ready. One that fails is told and does not end the rest."""
+    with ThreadPoolExecutor(jobs) as pool:
+        for future in as_completed([pool.submit(do, item) for item in items]):
+            try:
+                yield future.result()
+            except Exception:
+                traceback.print_exc()
+
+
+def _keep_change(before: Path, after: Path, folder: Path) -> list[str]:
+    """Keep the changed files and their diff, and tell which files are gone."""
+    (folder / "change.diff").write_text(source.diff(before, after), encoding="utf-8")
+    left = source.files(after)
+    kept = _empty(folder / "files")
+    removed = []
+    for name in source.changed(before, after):
+        if name in left:
+            (kept / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(left[name], kept / name)
+        else:
+            removed.append(name)
+    return removed
+
+
+def _write(folder: Path, record: dict[str, Any]) -> None:
+    text = json.dumps(record, indent=2, ensure_ascii=False)
+    (folder / "run.json").write_text(f"{text}\n", encoding="utf-8")
 
 
 def _script(folder: Path, task: Task) -> Path:

@@ -23,7 +23,8 @@ WANTED_POWER = 0.8
 RUNS = (2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50, 75, 100)
 RATES = ((0.6, 0.3), (0.6, 0.15), (0.4, 0.2), (0.4, 0.1), (0.2, 0.1), (0.2, 0.05), (0.1, 0.02))
 # How far the fault rates of the tasks lie apart: a beta distribution as wide as one after this
-# many observations. With 3 and a mean of 0.4, one task in six is below 0.1 and one above 0.7.
+# many observations. With 3 and a mean of 0.4, one task in eight is below 0.1 and one in seven above
+# 0.7.
 OBSERVATIONS = 3.0
 TASKS_WITH_A_REPORT = 9
 TASKS_WITHOUT = 3

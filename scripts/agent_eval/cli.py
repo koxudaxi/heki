@@ -5,8 +5,9 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
+from typing import Any
 
 from . import comparison, overlay, tasks, validation
 from .harness import REPOSITORY, Agent, Harness, agents, load_sandbox, prepare, records, schedule
@@ -59,6 +60,10 @@ def parser() -> argparse.ArgumentParser:
     )
     step.set_defaults(command=_run)
 
+    step = commands.add_parser("grade", help="grade the runs of a folder again, without an agent")
+    _choices(step, results="runs")
+    step.set_defaults(command=_grade)
+
     step = commands.add_parser("report", help="compare the conditions in a folder of results")
     step.add_argument("--results", type=Path)
     step.set_defaults(command=_report)
@@ -97,13 +102,14 @@ def _validate(options: argparse.Namespace) -> int:
     for _ in harness.run_all(runs, options.jobs):
         pass
     wanted = {run.id for run in runs}
-    done = [record for record in records(harness.results) if record["run"] in wanted]
+    done = [record for record in _graded(harness.results) if record["run"] in wanted]
+    failures += len(runs) - len(done)
     for record in done:
         found = validation.problems(record, by_name[record["task"]])
         failures += bool(found)
         print(f"{'BAD' if found else 'ok '} {record['run']} {'; '.join(found)}")
     print(validation.table(done, chosen))
-    print(f"{len(done)} runs, {failures} not as expected")
+    print(f"{len(done)} of {len(runs)} runs graded, {failures} not as expected")
     return min(failures, 1)
 
 
@@ -114,12 +120,24 @@ def _run(options: argparse.Namespace) -> int:
     harness = _harness(options, limits, options.model)
     conditions = options.condition or overlay.CONDITIONS
     runs = schedule(tasks.load(options.task), conditions, [agent], options.repeats)
-    for record in harness.run_all(runs, options.jobs):
+    return _tell(harness.run_all(runs, options.jobs))
+
+
+def _grade(options: argparse.Namespace) -> int:
+    return _tell(_harness(options, LIMITS).grade_all(tasks.load(options.task), options.jobs))
+
+
+def _tell(done: Iterable[dict[str, Any]]) -> int:
+    for record in done:
         failed = ", ".join(record["grade"]["failed"]) or "passes"
         print(
             f"{record['run']}: {failed}, {record['turns']} turns, {record['seconds']} s", flush=True
         )
     return 0
+
+
+def _graded(results: Path) -> list[dict[str, Any]]:
+    return [record for record in records(results) if "grade" in record]
 
 
 def _allow(agent: Agent, allowed: bool) -> None:
@@ -136,9 +154,9 @@ def _allow(agent: Agent, allowed: bool) -> None:
 
 def _report(options: argparse.Namespace) -> int:
     results = options.results or options.state / "results/runs"
-    found = records(results)
+    found = _graded(results)
     if not found:
-        print(f"no runs in {results}", file=sys.stderr)
+        print(f"no graded runs in {results}", file=sys.stderr)
         return 1
     print(comparison.report(found, tasks.load()))
     return 0
