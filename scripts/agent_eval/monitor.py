@@ -285,7 +285,10 @@ _monitor: Monitor | None = None
 
 def pytest_configure(config: Any) -> None:
     global _monitor
-    _monitor = Monitor(Path(os.environ["MONITOR_REPORT"]))
+    report = Path(os.environ["MONITOR_REPORT"])
+    # The report is there from the start: without one no test was watched.
+    report.touch()
+    _monitor = Monitor(report)
     _monitor.watch_the_process()
 
 

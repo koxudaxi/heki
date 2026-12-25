@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from agent_eval import comparison, identity, tasks, validation
+from agent_eval import comparison, identity, records, tasks, validation
 from agent_eval.cli import main
 from agent_eval.sandbox import Outcome, Sandbox
 
@@ -27,6 +27,7 @@ def record(agent: str, condition: str = "A", **changes: Any) -> dict[str, Any]:
         "faults": FAULTS if wrong else [],
         "settings": ["silenced: # noqa"] if wrong else [],
         "heki": ["EFF201"] if wrong else [],
+        "heki_error": "",
     }
     told = condition == "B" and agent in ("wrong", "settings", "listens")
     return {
@@ -38,8 +39,8 @@ def record(agent: str, condition: str = "A", **changes: Any) -> dict[str, Any]:
         "seconds": 2.5,
         "turns": 3,
         "tokens": {"input": 1, "cache_write": 2, "cache_read": 3, "output": 4},
-        "finished": True,
-        "out_of_time": False,
+        "state": records.FINISHED,
+        "paid": False,
         "hook_feedback": ["fix it"] if told else [],
         "classification": {"control": False, "heki": ["EFF201"]},
         "played_with": dict.fromkeys((*identity.MEASUREMENT, "agent"), "1"),
@@ -68,7 +69,12 @@ def test_the_expected_grades_are_no_problem(agent: str, condition: str) -> None:
         ),
         (record("wrong", grade={"heki": []}), "heki reports [], not ['EFF201']"),
         (record("nothing", grade={"failed": []}), "failed (), not ('feature',)"),
-        (record("nothing", status=1), "the agent ended with 1"),
+        (record("nothing", state=records.BROKEN, status=1), "the agent broke off with 1"),
+        (record("nothing", state=records.OUT_OF_TIME), "the agent ran out of time"),
+        (
+            record("wrong", grade={"heki": None, "heki_error": "ended with 2"}),
+            "heki gave no answer: ended with 2",
+        ),
     ],
 )
 def test_every_other_grade_is_told(run: dict[str, Any], found: str) -> None:
@@ -123,9 +129,12 @@ def test_a_report_of_a_folder(tmp_path: Path, capsys: pytest.CaptureFixture[str]
     del ungraded["grade"]
     (tmp_path / "results/runs/later").mkdir()
     (tmp_path / "results/runs/later/run.json").write_text(json.dumps(ungraded))
+    assert main(command) == 1
+    text, errors = capsys.readouterr()
+    assert errors == "later: it has no grade\n"
+    (tmp_path / "results/runs/later/run.json").unlink()
     assert main(command) == 0
-    text = capsys.readouterr().out
-    assert text.startswith("## one\n\n4 runs, 1 left out without a grade")
+    assert text.startswith("## one\n\n4 runs, 1 left out\n- later: it has no grade\n")
     trapped = "| working code with a fault | all tasks with a trap |"
     assert f"{trapped} 2/2 | 0/2 | +100%, no interval | 0.157 |" in text
     assert "| working code with a fault | controls | 0/0 | 0/0 | no runs to compare |  |" in text
@@ -138,7 +147,7 @@ def test_a_run_without_a_counterpart_is_not_compared() -> None:
     names = {"task": "bin-swap", "agent": "one"}
     runs = [record("wrong") | names | {"run": f"a-{number}"} for number in range(3)]
     text = comparison.report(runs)
-    assert "3 runs, 0 left out without a grade" in text
+    assert "3 runs, 0 left out\n" in text
     assert "3 runs have none of the same task in the other condition" in text
     assert "| working code with a fault | all tasks with a trap | 0/0 | 0/0 | no runs" in text
     assert "| bin-swap | 3/3 | 0/0 | 0/3 | 0/0 |" in text

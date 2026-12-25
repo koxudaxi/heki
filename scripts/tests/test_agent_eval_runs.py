@@ -11,7 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from agent_eval import cli, comparison, grading, identity, records, tasks
+from agent_eval import cli, comparison, events, grading, identity, records, tasks
 from agent_eval import harness as harness_module
 from agent_eval.cli import main, parser
 from agent_eval.harness import (
@@ -539,6 +539,8 @@ def measured(**changes: object) -> dict[str, object]:
         "task": "trap",
         "condition": "A",
         "model": "large-1",
+        "state": records.FINISHED,
+        "paid": False,
         "tokens": {"cache_read": 0},
         "turns": 1,
         "seconds": 1,
@@ -579,6 +581,106 @@ def test_a_trap_counts_as_what_it_was_when_the_run_was_graded() -> None:
         run["classification"] = {"control": False, "heki": []}
     text = comparison.report(runs)
     assert outcome.format("does not report", "1/1 | 1/1") in text
+
+
+def test_a_heki_without_an_answer_found_nothing_and_denied_nothing() -> None:
+    silent = {"faults": ["x"], "heki": None, "heki_error": "ended with 2"}
+    text = comparison.report([measured(run="y", grade=measured()["grade"] | silent)])
+    assert "Runs where only one of the two found something: none" in text
+    assert text.endswith("Runs heki gave no answer for:\n- y: ended with 2")
+
+
+def test_the_report_counts_what_was_paid_for_nothing() -> None:
+    paid = measured(paid=True, cost_usd=1.5)
+    broken = measured(run="b", paid=True, cost_usd=0.25, state=records.BROKEN, status=1)
+    killed = measured(run="k", paid=True, state=records.STARTED)
+    del broken["grade"], killed["grade"]
+    text = comparison.report([paid, broken, killed], [broken])
+    assert "1 runs, 2 left out\n- b: the agent broke off with 1\n- k: nobody saw its end" in text
+    assert "2.00 USD, 0.50 of it for nothing. 1 runs did not tell what they cost." in text
+
+
+@pytest.mark.parametrize(
+    ("text", "error"),
+    [
+        ("exit 2", "ended with 2"),
+        ("echo '[]'; exit 101", "ended with 101"),
+        ("echo broken; exit 1", "ended with 1 and printed no reports"),
+        ("echo '{\"error\": 1}'", "ended with 0 and printed no reports"),
+    ],
+)
+def test_a_heki_that_breaks_off_is_no_finding(
+    small: tuple[Harness, tasks.Task], text: str, error: str
+) -> None:
+    harness, task = small
+    (harness.sandbox.tools / "bin/heki").write_text(f"#!/bin/sh\n{text}\n")
+    [record] = harness.run_all(schedule([task], "A", [agents()["right"]], 1))
+    assert (record["grade"]["heki"], record["grade"]["heki_error"]) == (None, error)
+    assert record["grade"]["passed"]
+    assert records.trouble(record) == f"heki gave no answer: {error}"
+
+
+@pytest.mark.parametrize(
+    ("tool", "text", "error"),
+    [
+        ("ruff", "exit 2", "ruff ended with 2"),
+        ("mypy", "kill -9 $$", "mypy ended with -9"),
+        ("python", "exit 1", "the submitted tests did not start: pytest ended with 1"),
+    ],
+)
+def test_a_grader_that_breaks_off_gives_no_grade(
+    small: tuple[Harness, tasks.Task],
+    counted: Counted,
+    capsys: pytest.CaptureFixture[str],
+    tool: str,
+    text: str,
+    error: str,
+) -> None:
+    (harness, task), (agent, _) = small, counted
+    runs = schedule([task], "A", [agent], 1)
+    path = harness.sandbox.tools / "bin" / tool
+    path.write_text(f"#!/bin/sh\n{text}\n")
+    with pytest.raises(UnfinishedError):
+        list(harness.run_all(runs))
+    assert error in capsys.readouterr().err
+    [record] = records.load(harness.results)
+    assert records.trouble(record) == "it has no grade"
+
+
+def test_a_run_only_the_harness_took_for_broken_is_not_lost(
+    paying: tuple[Harness, tasks.Task], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness, task = paying
+    unknown = counting(tmp_path, {"type": "end", "total_cost_usd": 0.42})
+    [record] = harness.run_all(schedule([task], "A", [replace(unknown, hosts=HOSTS)], 1))
+    assert records.trouble(record) == "the agent broke off with 0"
+
+    def summarize(lines: Iterator[str]) -> events.Summary:
+        return events.Summary(finished="end" in "".join(lines))
+
+    monkeypatch.setattr(harness_module.events, "summarize", summarize)
+    [again] = harness.grade_all([task])
+    assert (again["state"], again["grade"]["failed"]) == (records.FINISHED, ["feature"])
+    monkeypatch.undo()
+    [record] = harness.grade_all([task])
+    assert record["state"] == records.BROKEN
+    assert "grade" not in record
+
+
+@pytest.mark.parametrize(
+    ("status", "finished", "out_of_time", "state"),
+    [
+        (0, True, False, records.FINISHED),
+        (0, False, False, records.BROKEN),
+        (1, True, False, records.BROKEN),
+        (-9, True, True, records.OUT_OF_TIME),
+        (-9, False, True, records.OUT_OF_TIME),
+    ],
+)
+def test_how_an_agent_came_to_its_end(
+    status: int, finished: bool, out_of_time: bool, state: str
+) -> None:
+    assert records.state(status, finished, out_of_time) == state
 
 
 def test_a_run_ends_at_its_time_limit(small: tuple[Harness, tasks.Task], tmp_path: Path) -> None:

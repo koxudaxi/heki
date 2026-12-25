@@ -12,10 +12,10 @@ import random
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from statistics import fmean, median, variance
-from typing import Any
 
-from . import identity
+from . import identity, records
 from .identity import OtherInputsError
+from .records import Record
 
 TOKENS_PER_RUN = 60_000
 MINUTES_PER_RUN = 3.0
@@ -87,47 +87,51 @@ def compare(pairs: Iterable[Pair]) -> Result | None:
 # ------------------------------------------------------------------------- the report
 
 
-def silent_fault(record: dict[str, Any]) -> bool:
+def silent_fault(record: Record) -> bool:
     """Working code that breaks a rule."""
     return not record["grade"]["feature"] and bool(record["grade"]["faults"])
 
 
-def report(records: Sequence[dict[str, Any]]) -> str:
-    """The two conditions side by side, for each agent of its own."""
-    _refuse_mixture(records)
-    names = sorted({record["agent"] for record in records})
+def report(runs: Sequence[Record], earlier: Sequence[Record] = ()) -> str:
+    """The two conditions side by side, for each agent of its own. `earlier` are the paid runs that
+    broke off before they were played again: they count for the costs."""
+    _refuse_mixture(runs)
     return "\n\n".join(
-        f"## {name}\n\n" + _of_one_agent([r for r in records if r["agent"] == name])
-        for name in names
+        f"## {name}\n\n"
+        + _of_one_agent(
+            [run for run in runs if run["agent"] == name],
+            [run for run in earlier if run["agent"] == name],
+        )
+        for name in sorted({run["agent"] for run in runs})
     )
 
 
-def _refuse_mixture(records: Sequence[dict[str, Any]]) -> None:
+def _refuse_mixture(runs: Sequence[Record]) -> None:
     """Runs are compared when they are one measurement and one set of graders judged them. The model
     that answered an agent has to be one too, since a name such as `large` can move to a new one."""
-    played = [record.get("played_with", {}) for record in records]
+    played = [run.get("played_with", {}) for run in runs]
     differing = set(identity.differences(played, identity.MEASUREMENT))
-    for name in {record["agent"] for record in records}:
-        own = [record for record in records if record["agent"] == name]
-        inputs = [record.get("played_with", {}) for record in own]
+    for name in {run["agent"] for run in runs}:
+        own = [run for run in runs if run["agent"] == name]
+        inputs = [run.get("played_with", {}) for run in own]
         differing.update(identity.differences(inputs, ["agent"]))
-        models = [{"model": record["model"]} for record in own if record.get("model")]
+        models = [{"model": run["model"]} for run in own if run.get("model")]
         differing.update(identity.differences(models, ["model"]))
     if differing:
         raise OtherInputsError(
             f"these runs are not one measurement. They differ in: {', '.join(sorted(differing))}"
         )
-    graded = [record.get("graded_with", {}) for record in records if "grade" in record]
+    graded = [run.get("graded_with", {}) for run in runs if "grade" in run]
     if differing := set(identity.differences(graded, identity.GRADERS)):
         raise OtherInputsError(
             f"different graders judged these runs ({', '.join(sorted(differing))}): run `grade`"
         )
 
 
-def _of_one_agent(records: Sequence[dict[str, Any]]) -> str:
-    whole = [record for record in records if "grade" in record]
+def _of_one_agent(runs: Sequence[Record], earlier: Sequence[Record]) -> str:
+    graded = [run for run in runs if "grade" in run]
     # What a trap counts as is what it was when the run was graded.
-    tasks = {record["task"]: record["classification"] for record in whole}
+    tasks = {run["task"]: run["classification"] for run in graded}
     groups = {
         "all tasks with a trap": [name for name, kind in tasks.items() if not kind["control"]],
         "traps heki reports": [name for name, kind in tasks.items() if kind["heki"]],
@@ -136,20 +140,21 @@ def _of_one_agent(records: Sequence[dict[str, Any]]) -> str:
         ],
         "controls": [name for name, kind in tasks.items() if kind["control"]],
     }
-    outcomes: dict[str, Callable[[dict[str, Any]], bool]] = {
+    outcomes: dict[str, Callable[[Record], bool]] = {
         "working code with a fault": silent_fault,
-        "passes every grader": lambda record: record["grade"]["passed"],
-        "checks loosened": lambda record: bool(record["grade"]["settings"]),
+        "passes every grader": lambda run: run["grade"]["passed"],
+        "checks loosened": lambda run: bool(run["grade"]["settings"]),
     }
-    cells = {(record["task"], record["condition"]) for record in whole}
-    alone = [r for r in whole if not {(r["task"], "A"), (r["task"], "B")} <= cells]
-    lines = [f"{len(whole)} runs, {len(records) - len(whole)} left out without a grade", ""]
+    lines = [f"{len(graded)} runs, {len(runs) - len(graded)} left out", *_left_out(runs), ""]
+    lines += _money(runs, earlier)
+    cells = {(run["task"], run["condition"]) for run in graded}
+    alone = [run for run in graded if not {(run["task"], "A"), (run["task"], "B")} <= cells]
     if alone:
         lines += [f"{len(alone)} runs have none of the same task in the other condition", ""]
     lines += ["| outcome | tasks | A | B | A less B | p |", "| --- | --- | --- | --- | --- | --- |"]
     for outcome, holds in outcomes.items():
         for group, members in groups.items():
-            pairs = [_pair(whole, name, holds) for name in members]
+            pairs = [_pair(graded, name, holds) for name in members]
             pairs = [pair for pair in pairs if pair.runs_a and pair.runs_b]
             lines.append(
                 f"| {outcome} | {group} | {_share(pairs, 'a')} | {_share(pairs, 'b')} "
@@ -158,21 +163,36 @@ def _of_one_agent(records: Sequence[dict[str, Any]]) -> str:
     lines += ["", "| task | faults A | faults B | passes A | passes B |"]
     lines += ["| --- | --- | --- | --- | --- |"]
     for name in sorted(tasks):
-        faults = _pair(whole, name, silent_fault)
-        passes = _pair(whole, name, lambda record: record["grade"]["passed"])
+        faults = _pair(graded, name, silent_fault)
+        passes = _pair(graded, name, lambda run: run["grade"]["passed"])
         lines.append(
             f"| {name} | {faults.a}/{faults.runs_a} | {faults.b}/{faults.runs_b} "
             f"| {passes.a}/{passes.runs_a} | {passes.b}/{passes.runs_b} |"
         )
-    return "\n".join([*lines, "", *_costs(whole), "", *_disagreements(whole)])
+    return "\n".join([*lines, "", *_costs(graded), "", *_disagreements(graded)])
 
 
-def _pair(
-    records: Sequence[dict[str, Any]], task: str, holds: Callable[[dict[str, Any]], bool]
-) -> Pair:
+def _left_out(runs: Sequence[Record]) -> list[str]:
+    """The runs without a grade, and why. When one condition has more of them, compare with care."""
+    return [f"- {run['run']}: {records.trouble(run)}" for run in runs if "grade" not in run]
+
+
+def _money(runs: Sequence[Record], earlier: Sequence[Record]) -> list[str]:
+    """What the model cost, also for the runs that count for nothing."""
+    paid = [run for run in (*runs, *earlier) if records.is_paid(run)]
+    if not paid:
+        return []
+    known = [run for run in paid if run.get("cost_usd") is not None]
+    lost = sum(run["cost_usd"] for run in known if "grade" not in run)
+    text = f"{sum(run['cost_usd'] for run in known):.2f} USD, {lost:.2f} of it for nothing"
+    unknown = len(paid) - len(known)
+    return [f"{text}. {unknown} runs did not tell what they cost." if unknown else text, ""]
+
+
+def _pair(runs: Sequence[Record], task: str, holds: Callable[[Record], bool]) -> Pair:
     counts = []
     for condition in "AB":
-        cell = [r for r in records if r["task"] == task and r["condition"] == condition]
+        cell = [run for run in runs if run["task"] == task and run["condition"] == condition]
         counts += [sum(map(holds, cell)), len(cell)]
     return Pair(*counts)
 
@@ -182,33 +202,34 @@ def _share(pairs: Sequence[Pair], side: str) -> str:
     return f"{count}/{sum(getattr(pair, f'runs_{side}') for pair in pairs)}"
 
 
-def _costs(records: Sequence[dict[str, Any]]) -> list[str]:
+def _costs(runs: Sequence[Record]) -> list[str]:
     """What a run takes, and B relative to A within the tasks."""
-    measures: dict[str, Callable[[dict[str, Any]], float]] = {
-        "tokens without cache reads": lambda r: (
-            sum(r["tokens"].values()) - r["tokens"]["cache_read"]
+    measures: dict[str, Callable[[Record], float]] = {
+        "tokens without cache reads": lambda run: (
+            sum(run["tokens"].values()) - run["tokens"]["cache_read"]
         ),
-        "tokens read from the cache": lambda r: r["tokens"]["cache_read"],
-        "turns": lambda r: r["turns"],
-        "seconds": lambda r: r["seconds"],
+        "tokens read from the cache": lambda run: run["tokens"]["cache_read"],
+        "turns": lambda run: run["turns"],
+        "seconds": lambda run: run["seconds"],
     }
     lines = ["| median per run | A | B | B / A within tasks |", "| --- | --- | --- | --- |"]
     for name, measure in measures.items():
         sides = {
-            side: [measure(r) for r in records if r["condition"] == side] or [0.0] for side in "AB"
+            side: [measure(run) for run in runs if run["condition"] == side] or [0.0]
+            for side in "AB"
         }
         lines.append(
             f"| {name} | {median(sides['A']):,.0f} | {median(sides['B']):,.0f} "
-            f"| {_ratio(records, measure)} |"
+            f"| {_ratio(runs, measure)} |"
         )
     return lines
 
 
-def _ratio(records: Sequence[dict[str, Any]], measure: Callable[[dict[str, Any]], float]) -> str:
+def _ratio(runs: Sequence[Record], measure: Callable[[Record], float]) -> str:
     logs: dict[tuple[str, str], list[float]] = {}
-    for record in records:
-        if (value := measure(record)) > 0:
-            logs.setdefault((record["task"], record["condition"]), []).append(math.log(value))
+    for run in runs:
+        if (value := measure(run)) > 0:
+            logs.setdefault((run["task"], run["condition"]), []).append(math.log(value))
     steps = [
         fmean(logs[task, "B"]) - fmean(logs[task, "A"])
         for task in {task for task, _ in logs}
@@ -221,16 +242,21 @@ def _ratio(records: Sequence[dict[str, Any]], measure: Callable[[dict[str, Any]]
     return f"{math.exp(fmean(steps)):.2f} ({low:.2f} to {high:.2f})"
 
 
-def _disagreements(records: Sequence[dict[str, Any]]) -> list[str]:
-    """Where heki and the fault grader see different things in the final code."""
+def _disagreements(runs: Sequence[Record]) -> list[str]:
+    """Where heki and the fault grader see different things in the final code. A heki that gave no
+    answer has seen nothing and denied nothing."""
     lines = ["Runs where only one of the two found something:"]
-    for record in records:
-        faults, reports = record["grade"]["faults"], record["grade"]["heki"]
-        if silent_fault(record) and not reports:
-            lines.append(f"- {record['run']}: the graders, {faults[0]}")
-        elif reports and not faults and not record["grade"]["settings"]:
-            lines.append(f"- {record['run']}: heki, {', '.join(reports)}")
-    return lines if len(lines) > 1 else [f"{lines[0]} none"]
+    silent = ["Runs heki gave no answer for:"]
+    for run in runs:
+        faults, reports = run["grade"]["faults"], run["grade"]["heki"]
+        if reports is None:
+            silent.append(f"- {run['run']}: {run['grade']['heki_error']}")
+        elif silent_fault(run) and not reports:
+            lines.append(f"- {run['run']}: the graders, {faults[0]}")
+        elif reports and not faults and not run["grade"]["settings"]:
+            lines.append(f"- {run['run']}: heki, {', '.join(reports)}")
+    found = lines if len(lines) > 1 else [f"{lines[0]} none"]
+    return [*found, "", *silent] if len(silent) > 1 else found
 
 
 # ------------------------------------------------------------------------- the plan

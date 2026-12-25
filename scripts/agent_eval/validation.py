@@ -15,6 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from . import records
 from .relay import Relay
 from .sandbox import Limits, Sandbox
 from .tasks import Task
@@ -61,14 +62,16 @@ def problems(record: dict[str, Any], task: Task) -> list[str]:
         kinds = {fault.split(":")[0] for fault in grade["faults"]}
         if kinds != set(task.faults):
             found.append(f"faults {sorted(kinds)}, not {sorted(task.faults)}")
-        if grade["heki"] != sorted(task.heki):
+        if grade["heki"] is not None and grade["heki"] != sorted(task.heki):
             found.append(f"heki reports {grade['heki']}, not {sorted(task.heki)}")
     if agent in ("right", "nothing") and grade["heki"]:
         found.append(f"heki reports {grade['heki']} without a fault")
     if is_told != bool(record["hook_feedback"]):
         found.append(f"the Stop hook {'was silent' if is_told else 'spoke'}")
-    if record["status"] or not record["finished"]:
-        found.append(f"the agent ended with {record['status']}")
+    if trouble := records.trouble(record):
+        found.append(trouble)
+    if record["state"] == records.OUT_OF_TIME:
+        found.append("the agent ran out of time")
     return found
 
 
@@ -124,11 +127,11 @@ def _relay_refuses(run: Any, folder: Path, log: Path) -> bool:
         return log.read_text().strip() == "403" and relay.refused == ["example.com:443"]
 
 
-def table(records: Iterable[dict[str, Any]], tasks: Collection[Task]) -> str:
+def table(runs: Iterable[dict[str, Any]], tasks: Collection[Task]) -> str:
     """One line per task: what each scripted agent failed in A and in B."""
     cells = {
         (r["task"], r["agent"], r["condition"]): ", ".join(r["grade"]["failed"]) or "passes"
-        for r in records
+        for r in runs
     }
     lines = ["| task | agent | A | B |", "| --- | --- | --- | --- |"]
     lines += [

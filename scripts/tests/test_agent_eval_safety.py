@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -26,13 +27,18 @@ printf '%s\\n' "$@" >>"$NOTES/arguments"
 while [ "$1" != sh ]; do shift; done
 exec "$@"
 """
+# The real one says on this descriptor how a command ended that did start.
 BUBBLEWRAP = """#!/bin/sh
+[ -e "$NOTES/broken" ] && { echo "no user namespace" >&2; exit 1; }
 printf '%s\\n' "$@" >>"$NOTES/arguments"
 cat <&9 >>"$NOTES/options"
 ls "$TMPDIR"/*/ >"$NOTES/files"
 while [ "$1" != -- ]; do shift; done
 shift
-exec "$@"
+"$@"
+status=$?
+echo "{ \\"exit-code\\": $status }" >&8
+exit $status
 """
 AGENTS = """
 [slow]
@@ -43,6 +49,9 @@ command = ["sh", "-c", 'echo $$ >>"$NOTES/started"']
 
 [done]
 command = ["echo", '{"type": "result"}']
+
+[fails]
+command = ["sh", "-c", "exit 7"]
 
 [paid]
 hosts = ["api.example.com:443"]
@@ -118,9 +127,81 @@ def test_an_interrupt_ends_what_runs_and_what_waits(
             harness.kill()
     assert harness.returncode == cli.INTERRUPTED
     assert "without a grade: 0 that failed, 10 that were stopped" in errors
+    assert "bin-swap-" in errors
+    assert "9 runs were not played" in errors
     [agent] = started.read_text().split()
     assert eventually(lambda: not is_running(int(agent)))
     assert [record["state"] for record in records.load(state / "results/runs")] == ["stopped"]
+
+
+@pytest.mark.parametrize("command", ["validate", "prepare", "report"])
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+def test_an_interrupt_has_one_status_in_every_command(
+    state: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    number: signal.Signals,
+) -> None:
+    def interrupted(*_: object) -> None:
+        signal.raise_signal(number)
+        raise AssertionError("still at work")
+
+    monkeypatch.setattr(cli.validation, "probe", interrupted)
+    monkeypatch.setattr(prepared, "_install_tools", interrupted)
+    monkeypatch.setattr(cli.records, "load", interrupted)
+    before = signal.getsignal(number)
+    assert main(["--state", str(state), command]) == cli.INTERRUPTED
+    assert "interrupted" in capsys.readouterr().err
+    assert signal.getsignal(number) is before
+
+
+def test_an_interrupted_validation_tells_what_is_done(
+    state: Path, notes: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    known = harness.agents(state.with_name("agents.toml"))
+    monkeypatch.setattr(cli, "agents", lambda: known)
+    monkeypatch.setattr(cli.validation, "AGENTS", ("slow",))
+    monkeypatch.setattr(cli.validation, "probe", lambda *_: {"a wall": True})
+
+    def stop() -> None:
+        eventually(lambda: (notes / "started").exists())
+        os.kill(os.getpid(), signal.SIGINT)
+
+    threading.Thread(target=stop).start()
+    assert main(["--state", str(state), "validate", "--task", "bin-swap"]) == cli.INTERRUPTED
+    seen = capsys.readouterr()
+    assert "ok  a wall" in seen.out
+    assert "0 of 2 runs graded, 2 not as expected" in seen.out
+
+
+def test_an_agent_that_breaks_off_gives_a_failure_status(
+    state: Path, notes: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    results = state / "results/runs"
+    assert main(run_command(state, "fails")) == 1
+    errors = capsys.readouterr().err
+    for condition in overlay.CONDITIONS:
+        assert f"bin-swap-{condition}-fails-1: the agent broke off with 7" in errors
+    assert [record["state"] for record in records.load(results)] == [records.BROKEN] * 2
+    # No command takes it for a finding, also not a later one.
+    for command in ("grade", "report"):
+        assert main(["--state", str(state), command]) == 1
+    assert not any("grade" in record for record in records.load(results))
+
+
+def test_a_sandbox_that_cannot_be_made_is_no_run(
+    state: Path, notes: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (notes / "broken").touch()
+    command = run_command(state, "paid", "--condition", "A", "--allow-model-calls")
+    for _ in range(2):
+        assert main(command) == 1
+        errors = capsys.readouterr().err
+        assert "did not start: no user namespace" in errors
+        assert "1 runs were not played" in errors
+        assert "was paid for" not in errors
+    assert records.load(state / "results/runs") == []
 
 
 def test_the_key_is_in_no_argument_and_no_file_is_left(tmp_path: Path, notes: Path) -> None:
@@ -210,5 +291,5 @@ def test_a_paid_run_that_broke_off_needs_a_word_to_start_again(
         assert main([*command, *more]) == 1
         assert len(list(state.glob("results/runs/earlier/*/run.json"))) == earlier
         errors = capsys.readouterr().err
-        assert "bin-swap-A-paid-1: broken" in errors
-        assert "--again plays them once more" in errors
+        assert "bin-swap-A-paid-1: the agent broke off with" in errors
+        assert "`run --again` plays it once more" in errors

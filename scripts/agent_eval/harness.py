@@ -29,7 +29,7 @@ from .identity import MATERIAL, MEASUREMENT, OtherInputsError
 from .prepared import empty
 from .records import Record
 from .relay import Relay
-from .sandbox import Limits, Running, Sandbox, StoppedError
+from .sandbox import Limits, NotStartedError, Running, Sandbox, StoppedError
 from .tasks import FOLDER, Task
 
 HERE = Path(__file__).parent
@@ -106,7 +106,6 @@ class UnfinishedError(Exception):
 
     def __init__(self, failed: int, stopped: int) -> None:
         super().__init__(f"without a grade: {failed} that failed, {stopped} that were stopped")
-        self.stopped = stopped
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,7 +143,8 @@ class Harness:
         return _each(self._run, waiting, jobs, self.sandbox.running)
 
     def grade_all(self, tasks: Iterable[Task], jobs: int = 1) -> Generator[Record]:
-        """Grade the runs of a folder again, for example after a change of a grader."""
+        """Grade the runs of a folder again, for example after a change of a grader. The harness
+        reads their events again too: a run that only it took for a broken one is not lost."""
         there = records.load(self.results)
         played = [record.get("played_with", {}) for record in there]
         if differing := identity.differences([*played, self._material()], MATERIAL):
@@ -153,12 +153,25 @@ class Harness:
                 "can be graded only beside the one they had"
             )
         chosen = {task.name: task for task in tasks}
-        found = [r for r in there if r["task"] in chosen and records.has_result(r)]
+        found = [record for record in there if record["task"] in chosen]
 
         def grade(record: Record) -> Record:
-            return self.grade(chosen[record["task"]], record)
+            self._read_again(record)
+            if records.has_result(record):
+                return self.grade(chosen[record["task"]], record)
+            return record
 
         return _each(grade, found, jobs, self.sandbox.running)
+
+    def _read_again(self, record: Record) -> None:
+        if records.has_result(record) or record["state"] == records.BROKEN:
+            folder = self.results / record["run"]
+            record |= _said(folder)
+            record["state"] = _state(record)
+            if not records.has_result(record):
+                for name in ("grade", "graded_with", "classification"):
+                    record.pop(name, None)
+            records.write(folder, record)
 
     def _allow(self, agent: Agent) -> None:
         if agent.hosts and not self.may_pay:
@@ -271,12 +284,13 @@ class Harness:
             try:
                 record |= self._start(run, work, folder)
             except StoppedError as error:
-                record["state"] = records.STOPPED
                 stopped = error
-            with (folder / "events.jsonl").open(encoding="utf-8", errors="replace") as lines:
-                record |= events.summarize(lines).as_dict()
-            if not stopped:
-                record["state"] = _state(record)
+            except NotStartedError:
+                # No agent did anything, so there is no run and nothing was paid for.
+                (folder / "run.json").unlink()
+                raise
+            record |= _said(folder)
+            record["state"] = records.STOPPED if stopped else _state(record)
             try:
                 record["removed"] = _keep_change(template, work, folder)
             except Exception:
@@ -352,11 +366,14 @@ class Harness:
         }
 
 
+def _said(folder: Path) -> Record:
+    """What the agent told in its events."""
+    with (folder / "events.jsonl").open(encoding="utf-8", errors="replace") as lines:
+        return events.summarize(lines).as_dict()
+
+
 def _state(record: Record) -> str:
-    """How a run came to its end."""
-    if record["out_of_time"]:
-        return records.OUT_OF_TIME
-    return records.FINISHED if record["finished"] else records.BROKEN
+    return records.state(record["status"], record["finished"], record["out_of_time"])
 
 
 def _each[Item](

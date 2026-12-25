@@ -37,10 +37,12 @@ SYSTEM_FILES = (
 )
 # bubblewrap reads its options from a file: they hold the variables of the command, a key among
 # them, and everybody on the machine can read the arguments of a process. The file is gone before
-# the command starts, so that none is left when somebody kills the harness. Afterwards the shell
-# notes how often the kernel ended a process for its memory, which only the group itself knows.
+# the command starts, so that none is left when somebody kills the harness. bubblewrap notes the end
+# of a command that did start, and ends with 1 itself when it could not start one. Afterwards the
+# shell notes how often the kernel ended a process for its memory, which only the group knows.
 INSIDE = (
-    'exec 9<"$1"; rm "$1"; events=$2; shift 2; bwrap --args 9 -- "$@"; status=$?; '
+    'exec 9<"$1"; rm "$1"; ended=$2; events=$3; shift 3; '
+    'bwrap --args 9 --json-status-fd 8 -- "$@" 8>"$ended"; status=$?; '
     'cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.events" >"$events"; exit $status'
 )
 
@@ -62,6 +64,10 @@ class Outcome:
 
 class StoppedError(Exception):
     """The command did not come to its end, or did not start, because everything was stopped."""
+
+
+class NotStartedError(Exception):
+    """The sandbox could not be made, so the command did nothing and its status is not its own."""
 
 
 class Running:
@@ -130,7 +136,7 @@ class Sandbox:
         variables = self._environment(with_heki)
         variables |= {name: _fill(text, places) for name, text in (environment or {}).items()}
         with tempfile.TemporaryDirectory(prefix="depot-") as scratch:
-            events = Path(scratch) / "memory.events"
+            ended, events = Path(scratch) / "ended", Path(scratch) / "memory.events"
             if self.confined:
                 if relay is not None:
                     variables["HTTPS_PROXY"] = f"http://127.0.0.1:{RELAY_PORT}"
@@ -148,13 +154,23 @@ class Sandbox:
                 options = Path(scratch) / "options"
                 options.write_bytes(os.fsencode("\0".join(_walls(work, mounts, seen, variables))))
                 filled = [
-                    *(*_memory(limits), "sh", "-c", INSIDE, "sh", str(options), str(events)),
+                    *(
+                        *_memory(limits),
+                        "sh",
+                        "-c",
+                        INSIDE,
+                        "sh",
+                        *map(str, (options, ended, events)),
+                    ),
                     *filled,
                 ]
                 variables = dict(os.environ)
             started = time.monotonic()
             status, out_of_time = self._wait(filled, work, log, variables, limits.seconds)
             seconds = time.monotonic() - started
+            if self.confined and status == 1 and not _has_ended(ended):
+                errors = log.with_name(f"{log.name}.err").read_text("utf-8", "replace")
+                raise NotStartedError(f"`{command[0]}` did not start: {errors.strip()}")
             return Outcome(status, round(seconds, 2), out_of_time, _killed_for_memory(events))
 
     def _environment(self, with_heki: bool) -> dict[str, str]:
@@ -253,6 +269,10 @@ def _kill(process: subprocess.Popen[bytes]) -> None:
     if process.poll() is None:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGKILL)
+
+
+def _has_ended(ended: Path) -> bool:
+    return ended.exists() and '"exit-code"' in ended.read_text(encoding="utf-8")
 
 
 def _killed_for_memory(events: Path) -> bool:

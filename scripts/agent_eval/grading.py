@@ -13,7 +13,7 @@ import json
 import shutil
 import tempfile
 import xml.etree.ElementTree as ElementTree
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -31,15 +31,21 @@ MONITOR = Path(__file__).with_name("monitor.py")
 PYTEST = ("python", "-P", "-m", "pytest", "-p", "no:cacheprovider")
 
 
+class GraderError(Exception):
+    """A grader broke off. That says nothing about the run, which stays without a grade."""
+
+
 @dataclass(frozen=True, slots=True)
 class Grade:
-    """What each grader found. An empty list is a pass."""
+    """What each grader found. An empty list is a pass. `heki` is `None` when it gave no answer, and
+    `heki_error` tells why."""
 
     checks: list[str]
     feature: list[str]
     faults: list[str]
     settings: list[str]
-    heki: list[str]
+    heki: list[str] | None
+    heki_error: str
 
     @property
     def failed(self) -> tuple[str, ...]:
@@ -60,7 +66,7 @@ class Grader:
         checks = grading.own_checks()
         original = grading.original_tests(task)
         hidden = grading.hidden_tests(task)
-        heki = grading.heki()
+        heki, heki_error = grading.heki()
         faults = [
             fault for name in ("submitted", "original", "hidden") for fault in _seen(record / name)
         ]
@@ -72,6 +78,7 @@ class Grader:
             faults=sorted(set(faults)),
             settings=source.loosened(self._templates / condition, final, task.outdated),
             heki=heki,
+            heki_error=heki_error,
         )
 
 
@@ -88,9 +95,13 @@ class _Grading:
     def own_checks(self) -> list[str]:
         """The three commands of `AGENTS.md`."""
         found = []
-        for name, command in {"ruff": ("ruff", "check", "."), "mypy": ("mypy",)}.items():
+        # mypy ends with 2 when it cannot read a file, which is a finding too.
+        for command, answers in ((("ruff", "check", "."), (0, 1)), (("mypy",), (0, 1, 2))):
+            name = command[0]
             with self._copy() as tree:
                 outcome = self._run(command, tree, self.record / f"{name}.txt")
+            if not _answered(outcome, answers):
+                raise GraderError(f"{name} {_end(outcome)}")
             if outcome.status:
                 found.append(f"{name} ended with {outcome.status}")
         with self._copy() as tree:
@@ -131,26 +142,44 @@ class _Grading:
         outcome = self._run(
             command, tree, self.record / f"{name}.txt", mounts={"out": out}, environment=environment
         )
+        if _written(out / "seen.jsonl") is None:
+            raise GraderError(f"the {name} tests did not start: pytest {_end(outcome)}")
         failed, passed = _results(_written(out / "results.xml"))
         if outcome.status != bool(failed) or _written(out / WHOLE) is None:
             return [*failed, f"the tests broke off with {outcome.status}"]
         return failed or ([] if passed else ["no test ran"])
 
-    def heki(self) -> list[str]:
-        """The rules heki reports for the change, as the Stop hook of condition B runs it."""
+    def heki(self) -> tuple[list[str] | None, str]:
+        """The rules heki reports for the change, as the Stop hook of condition B runs it, or why
+        there is no answer."""
         if self.sandbox.heki is None:
-            return []
+            return None, "there is none"
         log = self.record / "heki.json"
         command = ["heki", *overlay.HOOK_ARGUMENTS.split(), "--output-format", "json"]
         with self._copy() as tree:
             outcome = self._run(command, tree, log, with_heki=True)
-        if outcome.status not in (0, 1):
-            return [f"ended with {outcome.status}"]
-        reports = json.loads(log.read_text(encoding="utf-8"))
-        return sorted({str(report["rule_code"]) for report in reports})
+        if not _answered(outcome):
+            return None, _end(outcome)
+        try:
+            reports = json.loads(log.read_text(encoding="utf-8"))
+            return sorted({str(report["rule_code"]) for report in reports}), ""
+        except (ValueError, KeyError, TypeError):
+            return None, f"{_end(outcome)} and printed no reports"
 
     def _run(self, command: Sequence[str], tree: Path, log: Path, **options: Any) -> Outcome:
         return self.sandbox.run(command, tree, log, limits=LIMITS, **options)
+
+
+def _answered(outcome: Outcome, answers: Collection[int] = (0, 1)) -> bool:
+    """Whether a checker came to a verdict and did not break off."""
+    return outcome.status in answers and not outcome.out_of_time and not outcome.out_of_memory
+
+
+def _end(outcome: Outcome) -> str:
+    """How a command ended, for a person."""
+    limits = {"time": outcome.out_of_time, "memory": outcome.out_of_memory}
+    over = "".join(f", out of {name}" for name, reached in limits.items() if reached)
+    return f"ended with {outcome.status}{over}"
 
 
 def replace_files(tree: Path, other: Path, *, own_tests: bool = True) -> None:

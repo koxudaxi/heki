@@ -8,6 +8,9 @@ stopped      an interrupt ended it
 broken       the agent did not come to an end of its own
 unread       its files could not be taken over and are all in `left`
 finished, out of time    results: the final files are what the agent made of its task
+
+Only a result is graded. Everything else is neither a success nor a finding, and neither is an
+answer heki did not give: `trouble` says so, and a command that meets it fails.
 """
 
 from __future__ import annotations
@@ -26,6 +29,28 @@ Record = dict[str, Any]
 
 def has_result(record: Mapping[str, Any]) -> bool:
     return record["state"] in (FINISHED, OUT_OF_TIME)
+
+
+def state(status: int, finished: bool, out_of_time: bool) -> str:
+    """How an agent came to its end. It has to say that it is done, and to end well."""
+    if out_of_time:
+        return OUT_OF_TIME
+    return FINISHED if finished and status == 0 else BROKEN
+
+
+def trouble(record: Mapping[str, Any]) -> str:
+    """Why a run does not tell all it should. The text is empty when it does."""
+    if not has_result(record):
+        return {
+            STOPPED: "it was stopped",
+            BROKEN: f"the agent broke off with {record.get('status')}",
+            UNREAD: "its files could not be taken over, they are in `left`",
+        }.get(record["state"], "nobody saw its end")
+    if "grade" not in record:
+        return "it has no grade"
+    if record["grade"]["heki"] is None:
+        return f"heki gave no answer: {record['grade']['heki_error']}"
+    return ""
 
 
 def is_paid(record: Mapping[str, Any]) -> bool:

@@ -809,8 +809,13 @@ $ python3.12 scripts/agent_eval report
   sandbox shows the tools, and nothing of this repository or the home folder. The files a run
   changed are kept, so `grade` can grade a folder of runs again without an agent.
 - An interrupt (Ctrl+C, SIGTERM, or a closed terminal) ends the agents that run and starts no
-  other. The same command continues later with the runs that are missing. The exit status is 1 when
-  a run or a grader failed, and 130 after an interrupt.
+  other. The same command continues later with the runs that are missing. The exit status of any
+  command is 130 after an interrupt.
+- A run is graded when its agent came to an end, by itself or at the time limit. One that broke
+  off, was stopped or could not start is no result: every command names it, with the exit status 1,
+  and the report leaves it out and counts what it cost. The same holds for a grader that breaks
+  off, whose run stays without a grade, and for a heki that gives no answer: it has found nothing
+  and denied nothing. `grade` tries both again.
 - Nothing a model was paid for is deleted or started a second time. `run.json` tells from before
   the start that a run is paid. One that was stopped or broke off stays as it is and `run` names
   it: with `--again` it moves to `earlier` and is played once more. One command at a time works in

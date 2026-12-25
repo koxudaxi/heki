@@ -6,16 +6,17 @@ import argparse
 import os
 import signal
 import sys
-from collections.abc import Generator, Iterable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from pathlib import Path
+from types import FrameType
 
 from . import comparison, overlay, records, tasks, validation
 from .harness import Agent, Harness, UnfinishedError, agents, schedule
 from .identity import OtherInputsError
 from .prepared import REPOSITORY, BusyError, alone, is_ready, load_sandbox, prepare
 from .records import Record
-from .sandbox import Limits, Sandbox
+from .sandbox import Limits
 
 LIMITS = Limits()
 # Not in this repository: an agent can find the path of its copy, and nothing should name heki to
@@ -32,10 +33,11 @@ def main(arguments: Sequence[str] | None = None) -> int:
     if getattr(options, "results", None):
         options.results = options.results.resolve()
     try:
-        status: int = options.command(options)
-    except UnfinishedError as error:
-        print(error, file=sys.stderr)
-        return INTERRUPTED if error.stopped else 1
+        with _interrupts(signal.default_int_handler):
+            status: int = options.command(options)
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return INTERRUPTED
     except (OtherInputsError, BusyError) as error:
         print(error, file=sys.stderr)
         return 1
@@ -43,23 +45,37 @@ def main(arguments: Sequence[str] | None = None) -> int:
 
 
 @contextmanager
-def _stopping(sandbox: Sandbox) -> Iterator[None]:
-    """An interrupt ends what runs and what waits. The command then tells what is done."""
-
-    def stop(number: int, _: object) -> None:
-        sandbox.running.stop()
-        print(f"{signal.Signals(number).name}: every run is stopped", file=sys.stderr, flush=True)
-
+def _interrupts(handler: Callable[[int, FrameType | None], None]) -> Iterator[None]:
+    """Have this answer Ctrl+C, SIGTERM and a closed terminal alike."""
     signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
     # `nohup` has a signal ignored, and it stays so.
     before = {n: old for n in signals if (old := signal.getsignal(n)) is not signal.SIG_IGN}
     for number in before:
-        signal.signal(number, stop)
+        signal.signal(number, handler)
     try:
         yield
     finally:
-        for number, handler in before.items():
-            signal.signal(number, handler)
+        for number, old in before.items():
+            signal.signal(number, old)
+
+
+def _take(harness: Harness, done: Generator[Record], show: Callable[[Record], None]) -> int:
+    """Show each record as it is ready. The status is 1 when a run or a grader failed. An interrupt
+    ends what runs and what waits, and then the command can still tell what is done."""
+
+    def stop(number: int, _: object) -> None:
+        harness.sandbox.running.stop()
+        print(f"{signal.Signals(number).name}: every run is stopped", file=sys.stderr, flush=True)
+
+    status = 0
+    with _interrupts(stop), closing(done):
+        try:
+            for record in done:
+                show(record)
+        except UnfinishedError as error:
+            print(error, file=sys.stderr)
+            status = 1
+    return INTERRUPTED if harness.sandbox.running.stopped else status
 
 
 def parser() -> argparse.ArgumentParser:
@@ -146,13 +162,10 @@ def _validate(options: argparse.Namespace) -> int:
             failures += not holds
             print(f"{'ok ' if holds else 'BAD'} {wall}", flush=True)
         runs = schedule(chosen, overlay.CONDITIONS, players, 1)
-        try:
-            with _stopping(harness.sandbox):
-                for _ in harness.run_all(runs, options.jobs):
-                    pass
-        except UnfinishedError as error:
-            print(error, file=sys.stderr)
-    done = [record for run in runs if (record := harness.graded(run))]
+        status = _take(harness, harness.run_all(runs, options.jobs), lambda _: None)
+        done = [record for run in runs if (record := harness.graded(run))]
+        graded = {record["run"] for record in done}
+        _troubles(harness.results, [run.id for run in runs if run.id not in graded])
     failures += len(runs) - len(done)
     by_name = {task.name: task for task in chosen}
     for record in done:
@@ -161,7 +174,7 @@ def _validate(options: argparse.Namespace) -> int:
         print(f"{'BAD' if found else 'ok '} {record['run']} {'; '.join(found)}")
     print(validation.table(done, chosen))
     print(f"{len(done)} of {len(runs)} runs graded, {failures} not as expected")
-    return min(failures, 1)
+    return status or min(failures, 1)
 
 
 def _run(options: argparse.Namespace) -> int:
@@ -174,37 +187,42 @@ def _run(options: argparse.Namespace) -> int:
     conditions = [condition for condition in overlay.CONDITIONS if condition in asked]
     runs = schedule(tasks.load(options.task), conditions, [agent], options.repeats)
     with _harness(options, limits, may_pay=options.allow_model_calls) as harness:
-        status = _tell(harness, harness.run_all(runs, options.jobs, again=options.again))
-    return _left(harness.results, [run.id for run in runs]) or status
+        done = harness.run_all(runs, options.jobs, again=options.again)
+        status = _take(harness, done, _show)
+        troubles = _troubles(harness.results, [run.id for run in runs])
+    return status or min(troubles, 1)
 
 
 def _grade(options: argparse.Namespace) -> int:
+    chosen = tasks.load(options.task)
     with _harness(options, LIMITS) as harness:
-        return _tell(harness, harness.grade_all(tasks.load(options.task), options.jobs))
+        status = _take(harness, harness.grade_all(chosen, options.jobs), _show)
+        names = {task.name for task in chosen}
+        there = [r["run"] for r in records.load(harness.results) if r["task"] in names]
+        troubles = _troubles(harness.results, there)
+    return status or min(troubles, 1)
 
 
-def _tell(harness: Harness, done: Generator[Record]) -> int:
-    with _stopping(harness.sandbox), closing(done):
-        for record in done:
-            if "grade" not in record:
-                print(f"{record['run']}: the agent broke off with {record['status']}", flush=True)
-                continue
-            failed = ", ".join(record["grade"]["failed"]) or "passes"
-            took = f"{record['turns']} turns, {record['seconds']} s"
-            print(f"{record['run']}: {failed}, {took}", flush=True)
-    return 0
+def _show(record: Record) -> None:
+    if "grade" in record:
+        verdict = ", ".join(record["grade"]["failed"]) or "passes"
+        took = f"{record['turns']} turns, {record['seconds']} s"
+        print(f"{record['run']}: {verdict}, {took}", flush=True)
 
 
-def _left(results: Path, runs: Iterable[str]) -> int:
-    """Name the runs that cost money and broke off. `run` left them as they are."""
-    there = {record["run"]: record for record in records.load(results)}
-    found = [there[run] for run in runs if run in there and not records.has_result(there[run])]
-    paid = [record for record in found if records.is_paid(record)]
-    for record in paid:
-        print(f"{record['run']}: {record['state']}", file=sys.stderr)
-    if paid:
-        print("these cost money and are kept: --again plays them once more", file=sys.stderr)
-    return min(len(paid), 1)
+def _troubles(results: Path, runs: Iterable[str]) -> int:
+    """Name the runs that do not tell all they should, and give their number."""
+    runs = list(runs)
+    there = [record for record in records.load(results) if record["run"] in runs]
+    found = [(record, text) for record in there if (text := records.trouble(record))]
+    for record, text in found:
+        print(f"{record['run']}: {text}", file=sys.stderr)
+    if any(records.is_paid(r) and not records.has_result(r) for r, _ in found):
+        print("what was paid for is kept: `run --again` plays it once more", file=sys.stderr)
+    missing = len(runs) - len(there)
+    if missing:
+        print(f"{missing} runs were not played", file=sys.stderr)
+    return len(found) + missing
 
 
 def _agent(name: str, path: Path | None = None) -> Agent:
@@ -234,8 +252,8 @@ def _report(options: argparse.Namespace) -> int:
     if not any("grade" in record for record in found):
         print(f"no graded runs in {results}", file=sys.stderr)
         return 1
-    print(comparison.report(found))
-    return 0
+    print(comparison.report(found, records.load(results / "earlier")))
+    return min(_troubles(results, [record["run"] for record in found]), 1)
 
 
 def _power(options: argparse.Namespace) -> int:
