@@ -14,6 +14,7 @@ version, run `heki baseline upgrade` once
 
 - `heki check` needs less memory. On a generated project of 23,000 lines its peak heap falls from 88 to 58 MiB, and with an ownership contract from 107 to 74 MiB. On django, without a cache, the resident memory falls from 996 to 880 MiB. The reports are the same.
 - `heki check --generate-prompt` with rules selected on the command line names the fix command with that selection, such as `heki check --fix --extend-select OPT101`. `--fix` rewrites only the rules the run selects (#2516).
+- The first check after an edit follows the imports of the project once when an `import-boundaries` contract is declared, not once for each file it checks again. That is a run with the cache, and `--watch` and the language server too. With 4,000 files and one contract with `reach = "import-time"` it takes 0.2 s instead of 2.7 s. The reports are the same (#2600).
 
 ## [0.38.0] - 2026-12-24
 
