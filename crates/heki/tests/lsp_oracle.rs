@@ -21858,9 +21858,9 @@ impl Session {
             #[cfg(unix)]
             Action::Link(rel, target) => {
                 self.apply(&Action::Close(rel));
-                std::fs::remove_file(self.p.dir.join(rel)).unwrap();
+                let there = std::fs::remove_file(self.p.dir.join(rel)).is_ok();
                 std::os::unix::fs::symlink(target, self.p.dir.join(rel)).unwrap();
-                self.watched(rel, 2);
+                self.watched(rel, if there { 2 } else { 1 });
             }
         }
     }
@@ -28867,6 +28867,55 @@ fn a_file_replaced_by_a_link_is_no_longer_the_module_it_was() {
     ];
     let failures: Vec<String> = steps.iter().flat_map(|step| s.run(step)).collect();
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
+/// A link to a file the project finds by itself is that file, not another one: an edit of the file
+/// reaches its callers also when a file of the project became the link, or when the link is new.
+/// Compared by the files with a report: `heki check` names the file by the path it found first.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_file_of_the_project_is_no_second_file() {
+    let quiet = "def wait() -> None:\n    pass\n";
+    let waits = "import time\n\n\ndef wait() -> None:\n    time.sleep(1)\n";
+    let caller =
+        |m: &str| format!("from pkg.{m} import wait\n\n\nasync def run() -> None:\n    wait()\n");
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/first.py", quiet.to_owned()),
+        ("pkg/second.py", quiet.to_owned()),
+        ("pkg/caller.py", caller("first")),
+        ("pkg/other.py", caller("second")),
+    ];
+    let config = "[project]\nname = \"t\"\n";
+    let mut s = Session::start_with("lsp_oracle_link_held", config, files, false);
+    let save = |text: &str| Action::Save("pkg/first.py", text.to_owned());
+    let link = |rel| Action::Link(rel, "first.py");
+    let again = Action::Create("pkg/second.py", waits.to_owned());
+    let steps: [(Vec<Action>, &[&str]); 5] = [
+        (vec![link("pkg/second.py")], &[]),
+        (vec![save(waits)], &["pkg/caller.py"]),
+        (vec![link("pkg/third.py"), save(quiet)], &[]),
+        (vec![save(waits)], &["pkg/caller.py"]),
+        (
+            vec![Action::Delete("pkg/second.py"), again],
+            &["pkg/caller.py", "pkg/other.py"],
+        ),
+    ];
+    let waiting = |reports: BTreeMap<String, Vec<Diag>>| -> Vec<String> {
+        let waits = |diags: &[Diag]| diags.iter().any(|d| d.is_labeled("EFF101"));
+        let files = reports.into_iter().filter(|(_, diags)| waits(diags));
+        files.map(|(file, _)| file).collect()
+    };
+    // The links come when the server has the files.
+    s.lsp.settle();
+    for (n, (actions, expected)) in steps.iter().enumerate() {
+        actions.iter().for_each(|action| s.apply(action));
+        s.lsp.settle();
+        assert_eq!(waiting(cli(&s.p)), *expected, "heki check, step {n}");
+        let shown = published(&s.lsp, &s.root);
+        assert_eq!(waiting(shown), *expected, "the server, step {n}");
+    }
     s.lsp.stop(true);
 }
 

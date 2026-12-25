@@ -2155,9 +2155,11 @@ impl Workspace {
             self.stats.last_structure_changed = false;
             return EditOutcome {
                 diagnostics: self.check(&parsed, texts),
-                affected: Vec::new(),
                 ..EditOutcome::default()
             };
+        }
+        if self.links_to_held(path) {
+            return self.leave_link(path, texts);
         }
         let (outcome, update) = self.analyze(path, text, texts);
         if let Some(update) = update {

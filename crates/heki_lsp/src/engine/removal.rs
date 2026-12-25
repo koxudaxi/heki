@@ -30,6 +30,31 @@ impl Workspace {
         (held.module_name != module).then(|| self.replace_file(path, None, in_round, texts))
     }
 
+    /// Whether `path` leads to a file the workspace has under another path: `heki check` finds each
+    /// file once, whatever leads to it.
+    pub(super) fn links_to_held(&self, path: &Path) -> bool {
+        let root = &self.env.root;
+        let file = rel_posix(path, root);
+        // The path of the file itself ends with its place in the project, however the root is
+        // written.
+        !path.ends_with(&file) && {
+            let module = unread_module(path, root, &self.env.layout).module_name;
+            (self.files.iter())
+                .filter(|&(held, meta)| held != path && meta.module_name == module)
+                .any(|(held, _)| rel_posix(held, root) == file)
+        }
+    }
+
+    /// Take the link at `path` for what it is, no file of its own: the module it was is gone.
+    pub(super) fn leave_link(&mut self, path: &Path, texts: &RunTexts<'_>) -> EditOutcome {
+        let mut affected = self.remove(path, texts);
+        affected.retain(|file| file != path);
+        EditOutcome {
+            affected,
+            ..EditOutcome::default()
+        }
+    }
+
     /// Take the facts of `path` out of the index, leaving the module heki could not read in
     /// their place (`unread`) or nothing, and return the files that affects. `in_round` as
     /// for [`Self::summarize`].
