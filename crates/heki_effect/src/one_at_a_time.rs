@@ -11,7 +11,7 @@
 use crate::callgraph;
 use crate::locks::ObjRef;
 use crate::resolver::{TypeCtx, Val};
-use crate::{BoundCallee, CallHop, CallSite, FuncKey, SharedChain};
+use crate::{BoundCallee, CallHop, CallSite, FuncKey, SharedChain, SharedHop};
 use heki_ast::Span;
 use heki_ir::small::SmallMap;
 use heki_ir::{InstKind, VarId};
@@ -19,7 +19,7 @@ use heki_kb::OneAtATime;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 /// One object a function uses one operation at a time (`EffectSummary::exclusive`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,7 +88,7 @@ pub(crate) fn through_call(
     bc: &BoundCallee,
     obj: &ObjRef,
     u: &ExclusiveUse,
-    lead: &[Arc<CallHop>],
+    lead: &[SharedHop],
     rewrite: bool,
 ) -> Option<(ObjRef, ExclusiveUse)> {
     if site.locks.exclusive() || site.runner.on_worker() {
@@ -151,6 +151,6 @@ pub(crate) fn own_use(
     ExclusiveUse {
         method,
         kind,
-        chain: vec![Arc::new(hop)],
+        chain: vec![SharedHop::from(hop)],
     }
 }

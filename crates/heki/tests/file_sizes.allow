@@ -9,12 +9,12 @@ crates/heki_diagnostics/src/lib.rs 4124
 crates/heki_diagnostics/src/suppression/directives.rs 2042
 crates/heki_effect/src/attempts.rs 2039
 crates/heki_effect/src/cache_flow.rs 3149
-crates/heki_effect/src/callgraph.rs 4404
+crates/heki_effect/src/callgraph.rs 4401
 crates/heki_effect/src/dispatch.rs 2255
 crates/heki_effect/src/guards.rs 4612
 crates/heki_effect/src/imports.rs 2098
 crates/heki_effect/src/infer.rs 5847
-crates/heki_effect/src/lib.rs 5596
+crates/heki_effect/src/lib.rs 5561
 crates/heki_effect/src/order_flow.rs 3221
 crates/heki_effect/src/readonly.rs 2561
 crates/heki_effect/src/resolver.rs 25228

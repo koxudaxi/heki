@@ -515,7 +515,7 @@ fn private_callees_hand_write_sites_to_callers_public_ones_keep_them() {
     let index = project(&[("hands.py", HANDS_PY)]);
     let sites = |q: &str| -> Vec<(WriteKind, Vec<String>)> {
         let s = &summary(&index, "hands", q).typed_field_write_sites;
-        let ch = |c: &[std::sync::Arc<CallHop>]| c.iter().map(|h| h.callee.clone()).collect();
+        let ch = |c: &[SharedHop]| c.iter().map(|h| h.callee.clone()).collect();
         let own = s.own.iter().map(|t| (t.kind, ch(&t.via_chain)));
         let del = s.delegated.iter().map(|t| (t.kind, ch(&t.via_chain)));
         own.chain(del).collect()
@@ -574,7 +574,7 @@ fn a_write_handed_around_a_cycle_of_private_helpers_stays_with_its_writer() {
     let index = project(&[("cycle.py", CYCLE_PY)]);
     let chains = |q: &str| -> Vec<Vec<String>> {
         let s = &summary(&index, "cycle", q).typed_field_write_sites;
-        let ch = |c: &[std::sync::Arc<CallHop>]| c.iter().map(|h| h.callee.clone()).collect();
+        let ch = |c: &[SharedHop]| c.iter().map(|h| h.callee.clone()).collect();
         let own = s.own.iter().map(|t| ch(&t.via_chain));
         let del = s.delegated.iter().map(|t| ch(&t.via_chain));
         own.chain(del).collect()

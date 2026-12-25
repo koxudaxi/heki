@@ -9,8 +9,9 @@
 use super::{Through, bound_params, extend_chain, indirect_writes, is_fqn_of, may_keep_at_call};
 use crate::guarded::{self, LockKey, StateKey};
 use crate::{
-    BoundCallee, CallHop, CallSite, EffectSummary, EntryKey, Facts, FuncKey, NewArg, ProjectIndex,
-    SharedChain, SiteRole, TypedFieldWrite, TypedFieldWriteSite, WriteKind, zero_hop_spans,
+    BoundCallee, CallSite, EffectSummary, EntryKey, Facts, FuncKey, NewArg, ProjectIndex,
+    SharedChain, SharedHop, SiteRole, TypedFieldWrite, TypedFieldWriteSite, WriteKind,
+    zero_hop_spans,
 };
 use heki_ast::{Place, Span};
 use heki_ir::small::SmallSet;
@@ -476,12 +477,7 @@ impl OwnTemplates {
         }
     }
 
-    fn via_chain_escapes(
-        &self,
-        chain: &[Arc<CallHop>],
-        prefix_len: usize,
-        kind: WriteKind,
-    ) -> bool {
+    fn via_chain_escapes(&self, chain: &[SharedHop], prefix_len: usize, kind: WriteKind) -> bool {
         if self.escaping.is_empty() {
             return false;
         }
@@ -1214,7 +1210,7 @@ fn join_construction(a: &NewArg, b: &NewArg) -> NewArg {
 }
 
 /// Earliest source-order chain comparison: `(path, span, callee, caller)` per hop.
-pub fn chain_cmp(a: &[Arc<CallHop>], b: &[Arc<CallHop>]) -> Ordering {
+pub fn chain_cmp(a: &[SharedHop], b: &[SharedHop]) -> Ordering {
     for (ha, hb) in a.iter().zip(b.iter()) {
         let ord = (&ha.path, ha.span, &ha.callee, &ha.caller)
             .cmp(&(&hb.path, hb.span, &hb.callee, &hb.caller));
@@ -1225,7 +1221,7 @@ pub fn chain_cmp(a: &[Arc<CallHop>], b: &[Arc<CallHop>]) -> Ordering {
     a.len().cmp(&b.len())
 }
 
-fn prefer_chain(incoming: &[Arc<CallHop>], existing: &[Arc<CallHop>]) -> bool {
+fn prefer_chain(incoming: &[SharedHop], existing: &[SharedHop]) -> bool {
     incoming
         .len()
         .cmp(&existing.len())
@@ -1381,7 +1377,7 @@ pub(super) fn transfer_typed_writes(
     callee: &EffectSummary,
     facts: &EffectSummary,
     from: Facts,
-    lead: &[Arc<CallHop>],
+    lead: &[SharedHop],
     rewrite: bool,
     here: Option<&super::Resolver<'_>>,
     contexts: u64,

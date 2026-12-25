@@ -21,9 +21,9 @@ use crate::{
     CallTests, CellChange, ClassLine, Delivery, EffectSummary, Facts, FileSummary, FuncKey,
     GuardTest, InputGuard, Keep, KeptBy, LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom,
     NewKind, Origins, PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ParamCall, ParamChange, Prior,
-    ProjectIndex, ProtectedReturn, ReturnsHolding, ReturnsNew, Runner, SharedChain, SharedState,
-    SiteRole, Slot, ThroughDecorators, TypedFieldWriteSite, UnresolvedWriteSite, WayFact,
-    WriteKind, cache_flow, readonly,
+    ProjectIndex, ProtectedReturn, ReturnsHolding, ReturnsNew, Runner, SharedChain, SharedHop,
+    SharedState, SiteRole, Slot, ThroughDecorators, TypedFieldWriteSite, UnresolvedWriteSite,
+    WayFact, WriteKind, cache_flow, readonly,
 };
 use heki_ast::Span;
 use heki_ir::small::{SmallMap, SmallSet};
@@ -925,7 +925,7 @@ fn imports_through_calls(
             .filter(|(_, callee)| body_runs_on_stack(site, callee))
             .filter_map(|(bc, callee)| Some((bc, callee.imported.as_deref()?)));
         for (bc, theirs) in callees {
-            let hop = Arc::new(site_hop(site, path, bc.callee.fqn()));
+            let hop = SharedHop::from(site_hop(site, path, bc.callee.fqn()));
             imported.join_call((&bc.callee, theirs), &hop, |p| bc.passed_key(p));
         }
     }
@@ -1096,7 +1096,7 @@ fn join_sites(index: &ProjectIndex, sites: &[(PathBuf, usize)], may: &mut crate:
             .filter_map(|(bc, callee)| Some((bc, callee, callee.raises.as_deref()?)));
         for (bc, callee, raised) in callees {
             if body_runs_on_stack(site, callee) {
-                let hop = Arc::new(site_hop(site, path, bc.callee.fqn()));
+                let hop = SharedHop::from(site_hop(site, path, bc.callee.fqn()));
                 may.join_call(site.span, raised, &hop);
             }
         }
@@ -1858,7 +1858,7 @@ fn must_through_calls(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut 
 pub struct MustTarget<'s> {
     pub bc: &'s BoundCallee,
     pub facts: &'s EffectSummary,
-    pub lead: Vec<Arc<CallHop>>,
+    pub lead: Vec<SharedHop>,
     /// [`rewrites`] of the callee's chains.
     pub rewrite: bool,
 }
@@ -2185,9 +2185,9 @@ fn target_steps<G: FnMut(MustGap) -> ControlFlow<()>>(
                 return None;
             }
             (!steps.open).then(|| {
-                let hop = Arc::new(site_hop(site, path, symbol.clone()));
+                let hop = SharedHop::from(site_hop(site, path, symbol.clone()));
                 SiteMust {
-                    chain: vec![Arc::clone(&hop)],
+                    chain: vec![hop.clone()],
                     witnesses: vec![hop],
                     needs: Vec::new(),
                 }
@@ -2251,15 +2251,16 @@ fn target_steps<G: FnMut(MustGap) -> ControlFlow<()>>(
                 };
                 for end in ends {
                     if !out.witnesses.contains(end) {
-                        out.witnesses.push(Arc::clone(end));
+                        out.witnesses.push(end.clone());
                     }
                 }
                 if out.chain.is_empty() || chain.len() + 1 < out.chain.len() {
                     // The callee's hops are shared, not copied: a chain through every caller up
                     // a call chain adds one hop per caller.
-                    out.chain = std::iter::once(Arc::new(site_hop(site, path, bc.callee.fqn())))
-                        .chain(chain.iter().cloned())
-                        .collect();
+                    out.chain =
+                        std::iter::once(SharedHop::from(site_hop(site, path, bc.callee.fqn())))
+                            .chain(chain.iter().cloned())
+                            .collect();
                 }
             }
             if !steps.open && out.chain.is_empty() && steps.stops_at(MustGap::NeverReturns) {
@@ -2731,7 +2732,7 @@ fn return_flow_edge(
         return;
     }
     let fqn = bc.callee.fqn();
-    let hop = Arc::new(CallHop {
+    let hop = SharedHop::from(CallHop {
         caller: caller.clone(),
         callee: fqn.clone(),
         span: site.span,
@@ -3116,7 +3117,7 @@ fn transfer(
     t: &mut EffectSummary,
     local: &EffectSummary,
     edge: &Edge<'_>,
-    lead: &[Arc<CallHop>],
+    lead: &[SharedHop],
     rewrite: bool,
 ) {
     let Edge {
@@ -3559,9 +3560,9 @@ pub(crate) enum Arrival<T> {
     Provided(Vec<(Vec<Need>, T)>),
 }
 
-impl<'f> Arrival<&'f [Arc<CallHop>]> {
+impl<'f> Arrival<&'f [SharedHop]> {
     /// The callee's shortest chain to the effect, `None` when it does not arrive.
-    pub(crate) fn tail(&self) -> Option<&'f [Arc<CallHop>]> {
+    pub(crate) fn tail(&self) -> Option<&'f [SharedHop]> {
         match self {
             Self::Never => None,
             Self::Always(tail) => Some(tail),
@@ -3589,7 +3590,7 @@ pub(crate) fn arrival<'f>(
     e: ExecEffectKind,
     site: &CallSite,
     bc: &BoundCallee,
-) -> Arrival<&'f [Arc<CallHop>]> {
+) -> Arrival<&'f [SharedHop]> {
     let unconditional =
         (!facts.only_provided(WayFact::Exec(e))).then(|| witness::chosen(facts, e, site, bc));
     let ways = facts
@@ -3840,8 +3841,8 @@ fn add_provided_effect(
     t: &mut EffectSummary,
     e: ExecEffectKind,
     had: bool,
-    arrival: &Arrival<&[Arc<CallHop>]>,
-    lead: &[Arc<CallHop>],
+    arrival: &Arrival<&[SharedHop]>,
+    lead: &[SharedHop],
     rewrite: bool,
 ) -> KeptChain {
     let fact = WayFact::Exec(e);
@@ -3917,7 +3918,7 @@ pub(crate) struct IndirectWrite<'a> {
 impl IndirectWrite<'_> {
     /// The calls down to the write: `lead` for a write through the callee, none for the
     /// caller's own.
-    pub fn via_chain(&self, lead: &[Arc<CallHop>]) -> SharedChain {
+    pub fn via_chain(&self, lead: &[SharedHop]) -> SharedChain {
         if self.kind.through_helper() {
             lead.to_vec()
         } else {
@@ -3966,7 +3967,7 @@ pub(crate) fn indirect_writes<'a>(
     bc: &'a BoundCallee,
     callee: &EffectSummary,
     facts: &'a EffectSummary,
-    lead: &[Arc<CallHop>],
+    lead: &[SharedHop],
 ) -> Vec<IndirectWrite<'a>> {
     let mut out = Vec::new();
     for (&param, paths) in &facts.mutated_param_paths {
@@ -4251,10 +4252,10 @@ pub(crate) fn lead_hops(
     via: Option<&FuncKey>,
 ) -> SharedChain {
     match via {
-        None => vec![Arc::new(site_hop(site, path, callee.fqn()))],
+        None => vec![SharedHop::from(site_hop(site, path, callee.fqn()))],
         Some(p) => vec![
-            Arc::new(site_hop(site, path, p.fqn())),
-            Arc::new(CallHop {
+            SharedHop::from(site_hop(site, path, p.fqn())),
+            SharedHop::from(CallHop {
                 caller: p.clone(),
                 callee: callee.fqn(),
                 span: site.span,
@@ -4273,11 +4274,7 @@ pub(crate) fn rewrites(callee: &EffectSummary, from: Facts) -> bool {
 
 /// `lead` followed by `chain`. With `rewrite`, the last lead hop reaches the callee of the
 /// chain's first hop directly, which it replaces.
-pub(crate) fn extend_chain(
-    lead: &[Arc<CallHop>],
-    chain: &[Arc<CallHop>],
-    rewrite: bool,
-) -> SharedChain {
+pub(crate) fn extend_chain(lead: &[SharedHop], chain: &[SharedHop], rewrite: bool) -> SharedChain {
     let mut out = Vec::with_capacity(lead.len() + chain.len());
     out.extend_from_slice(lead);
     match chain.split_first() {
@@ -4285,7 +4282,7 @@ pub(crate) fn extend_chain(
             if let Some(last) = out.last_mut()
                 && last.callee != first.callee
             {
-                Arc::make_mut(last).callee.clone_from(&first.callee);
+                last.make_mut().callee.clone_from(&first.callee);
             }
             out.extend_from_slice(rest);
         }

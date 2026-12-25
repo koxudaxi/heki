@@ -31,6 +31,7 @@ use crate::ownership::Live;
 use crate::resolver::{TypeCtx, Val};
 use crate::{
     BoundCallee, CallHop, CallSite, EffectGuards, EffectSummary, FuncKey, InputGuard, SharedChain,
+    SharedHop,
 };
 use crate::{callgraph, owned_chain};
 use heki_ast::Span;
@@ -326,7 +327,7 @@ pub(crate) fn through_call(
     bc: &BoundCallee,
     lock: &ObjRef,
     acq: &LockAcquire,
-    lead: &[Arc<CallHop>],
+    lead: &[SharedHop],
     rewrite: bool,
     own_writes: &SmallMap<u8, SmallSet<String>>,
     capacities: &crate::capacity::ParamCapacities,
@@ -1156,7 +1157,7 @@ pub(crate) fn own_acquisition(
     };
     LockAcquire {
         class,
-        chain: vec![Arc::new(hop)],
+        chain: vec![SharedHop::from(hop)],
         guards: EffectGuards {
             once_per: None,
             forced: crate::MayGiven::default(),

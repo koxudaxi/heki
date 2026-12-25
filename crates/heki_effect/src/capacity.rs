@@ -1050,7 +1050,7 @@ impl ParamCapacities {
                 let had = !s.direct_exec_effects.insert(e);
                 guards::add_occurrence(&mut s.exec_guards, e, had, &w.guards);
                 let needs = crate::witness::needs_of(&w.guards.inputs);
-                s.add_way(e, needs, w.cleanup, vec![Arc::new(w.hop.clone())], false);
+                s.add_way(e, needs, w.cleanup, vec![w.hop.clone().into()], false);
             }
         }
     }

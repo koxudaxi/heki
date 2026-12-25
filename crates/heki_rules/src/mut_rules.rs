@@ -22,10 +22,10 @@ use heki_effect::{
     CallLeaves, CallSite, CallTarget, CallbackBinding, Callee, ContractClass, ContractSharing,
     Delivery, ELEMENTS_PATH, EffectSummary, EntryStep, ExternalAccess, Facts, FlowSteps, FuncKey,
     Hold, Holds, ITEMS_ATTR, NameEnds, ObjectTarget, ProjectDecls, ProjectIndex,
-    PropagatedFieldWrite, ResultCache, ReturnStep, SelfAttrWrite, Shared, SiteRole, TypeCtx,
-    TypedFieldReadSite, TypedFieldWriteSite, Unresolved, UnresolvedWriteSite, Val, WriteHook,
-    WriteKind, at_block_starts, attr_writes, container_call_receiver, initializes_own_self,
-    is_initializer, self_attr_writes,
+    PropagatedFieldWrite, ResultCache, ReturnStep, SelfAttrWrite, Shared, SharedHop, SiteRole,
+    TypeCtx, TypedFieldReadSite, TypedFieldWriteSite, Unresolved, UnresolvedWriteSite, Val,
+    WriteHook, WriteKind, at_block_starts, attr_writes, container_call_receiver,
+    initializes_own_self, is_initializer, self_attr_writes,
 };
 use heki_env::modes::{
     self, ATTRIBUTION, FRESH_OBJECTS, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER, UNRESOLVED,
@@ -1975,7 +1975,7 @@ pub(crate) struct WriteSiteView<'a> {
     pub(crate) key: Option<&'a str>,
     pub(crate) passed: bool,
     pub(crate) obj: ObjectTarget,
-    pub(crate) via_chain: &'a [Arc<CallHop>],
+    pub(crate) via_chain: &'a [SharedHop],
 }
 
 impl<'a> WriteSiteView<'a> {

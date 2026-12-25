@@ -22,8 +22,8 @@ fn origin(writer: &str, path: &str, start: u32) -> OriginSite {
     }
 }
 
-fn hop(caller: &str, callee: &str, path: &str, start: u32) -> Arc<CallHop> {
-    Arc::new(CallHop {
+fn hop(caller: &str, callee: &str, path: &str, start: u32) -> SharedHop {
+    SharedHop::from(crate::CallHop {
         caller: FuncKey {
             module: "m".to_owned(),
             qualname: caller.to_owned(),

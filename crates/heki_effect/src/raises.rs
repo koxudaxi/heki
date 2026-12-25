@@ -35,7 +35,7 @@ use crate::exc_classes::mro_takes;
 use crate::handlers::{
     Clause, Takes, classes_named, clause_chain, type_expression, type_expression_inst, with_exit,
 };
-use crate::{CallHop, ProjectDecls, SharedChain, TypeCtx};
+use crate::{ProjectDecls, SharedChain, SharedHop, TypeCtx};
 use heki_ast::Span;
 use heki_ir::small::SmallMap;
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, Visit, reach};
@@ -456,7 +456,7 @@ impl MayRaise {
 
     /// Add what a call at `span` running a function that may raise `callee` lets through the
     /// call's clauses, with `hop` put before each way's chain.
-    pub fn join_call(&mut self, span: Span, callee: &MayRaise, hop: &Arc<CallHop>) {
+    pub fn join_call(&mut self, span: Span, callee: &MayRaise, hop: &SharedHop) {
         self.open |= callee.open;
         let levels = self.catches_at(span);
         for (class, ways) in &callee.classes {

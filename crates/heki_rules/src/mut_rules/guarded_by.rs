@@ -10,7 +10,7 @@ use heki_ast::Span;
 use heki_effect::guarded::{self, Conditions, LockKey, LockedAccess, StateKey};
 use heki_effect::{
     ArgOrigin, Asker, BoundCallee, CallHop, CallSite, FuncKey, ProjectDecls, PropagatedFieldWrite,
-    PropagatedLock, SiteRole, TypedFieldReadSite, TypedFieldWriteSite,
+    PropagatedLock, SharedHop, SiteRole, TypedFieldReadSite, TypedFieldWriteSite,
 };
 use heki_env::HekiConfig;
 use heki_ir::walk::Budget;
@@ -237,7 +237,7 @@ impl<'k> HeldLocks<'k> {
         lock: &LockSpec,
         (key, writer): (&FuncKey, Option<&FuncKey>),
         (span, own_self): (Option<Span>, bool),
-        chain: &[std::sync::Arc<CallHop>],
+        chain: &[SharedHop],
     ) -> bool {
         let class = writer.and_then(guarded::defining_class);
         let named = |l: &LockKey| self.conditions.lock_of(cx.decls, class.as_deref(), l);
