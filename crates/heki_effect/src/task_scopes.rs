@@ -338,7 +338,7 @@ pub struct HandOn<'a> {
 }
 
 /// The references handing each project function on ([`ProjectIndex::hand_ons`]).
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct HandedOn<'a> {
     by_function: FxHashMap<&'a FuncKey, Vec<HandOn<'a>>>,
     /// A module's references passed their budget: any function may be handed on there.

@@ -36,9 +36,10 @@ mod run_texts;
 pub mod selection;
 mod selector;
 mod severity;
+mod shared_tables;
+pub use shared_tables::SharedTables;
 mod sites;
-pub use sites::SharedSites;
-pub(crate) use sites::{SitesByCaller, sites_by_caller};
+pub(crate) use sites::{CallerSites, SharedSites, SitesByCaller, sites_by_caller};
 pub mod snapshot;
 mod unchecked;
 mod unit;
@@ -1659,8 +1660,8 @@ pub struct CheckExtras<'a> {
     pub allowance_uses: Option<&'a AllowanceUses>,
     /// Shared whole-index judgments across per-file checks against one index.
     pub project_shared: Option<&'a ProjectShared>,
-    /// Call sites of the index by caller, built once for parallel file checks.
-    pub sites: Option<&'a SharedSites<'a>>,
+    /// Tables over the whole index, built once for the file checks against one index.
+    pub tables: Option<&'a SharedTables<'a>>,
     /// Shared lazy must-fact explainer across files checked against one index.
     pub must_explainer: Option<&'a heki_effect::MustExplainer<'a>>,
 }
@@ -1716,8 +1717,8 @@ pub(crate) struct CheckContext<'a> {
     /// [`CheckExtras::project_shared`], or this check's own; `None` in a context over the
     /// declarations alone, which runs no rule.
     shared: Option<&'a ProjectShared>,
-    /// [`CheckExtras::sites`].
-    sites: Option<&'a SharedSites<'a>>,
+    /// [`CheckExtras::tables`].
+    tables: Option<&'a SharedTables<'a>>,
     pub(crate) table_selections: selector::TableSelections,
     /// [`CheckExtras::covered`].
     covered: Option<&'a (dyn Fn(&str) -> bool + Sync)>,
@@ -2152,7 +2153,7 @@ fn check_context<'a>(
         runtime: extras.runtime,
         allowance_uses: extras.allowance_uses,
         shared: Some(shared),
-        sites: extras.sites,
+        tables: extras.tables,
         table_selections: Default::default(),
         covered: extras.covered,
     }
@@ -2249,9 +2250,7 @@ pub fn check_project(
         ReadLog::replay(cx.decls, Arc::clone(reads));
         view
     });
-    // The references handing project functions on, by function: one pass over the index per
-    // check, read by `EFF119` per generator function.
-    let hand_ons = (cx.selection.is_enabled("EFF119")).then(|| cx.index.hand_ons());
+    let hand_ons = (cx.selection.is_enabled("EFF119")).then(|| cx.hand_ons());
     // The entry points `EFF121` follows exceptions to: one pass over the index per check.
     let entries = (cx.selection.is_enabled("EFF121")).then(|| eff_rules::Entries::of(&cx));
     let check_unit = |u: &ModuleUnit<'_>| {
@@ -2470,7 +2469,7 @@ impl<'a> CheckContext<'a> {
             runtime: config.runtime_profile(),
             allowance_uses: None,
             shared: None,
-            sites: None,
+            tables: None,
             table_selections: Default::default(),
             covered: None,
         }

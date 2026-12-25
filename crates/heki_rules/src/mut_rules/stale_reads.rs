@@ -11,7 +11,7 @@
 //! the function reported; the functions calling it are not.
 
 use super::{CacheEvents, OpenCall, StaleWrite};
-use crate::{CheckContext, ModuleUnit, SitesByCaller};
+use crate::{CallerSites, CheckContext, ModuleUnit};
 use heki_ast::{Place, Span};
 use heki_diagnostics::{Diagnostic, FoldKey};
 use heki_effect::Asker;
@@ -62,7 +62,7 @@ type HoldingAtReads = FxHashMap<Span, Holds>;
 /// the read.
 fn holding_at_reads<'a>(
     index: &'a ProjectIndex,
-    sites: &std::cell::OnceCell<SitesByCaller<'a>>,
+    sites: &CallerSites<'a>,
     path: &Path,
     reader: &FuncKey,
     attr: &str,
@@ -307,7 +307,7 @@ pub(super) fn classes_running(
 /// some `self` call or property read names decide what a walk finds, so one walk serves every
 /// class whose such classes agree (the leaf subclasses of one base, each defining other methods).
 struct ReadsOn<'r, 's> {
-    sites: &'r std::cell::OnceCell<SitesByCaller<'s>>,
+    sites: &'r CallerSites<'s>,
     /// The names of the project definitions `self` calls and property reads may run.
     called: Option<FxHashSet<String>>,
     by_class: FxHashMap<(&'r FuncKey, &'r str), usize>,
@@ -316,7 +316,7 @@ struct ReadsOn<'r, 's> {
 }
 
 impl<'r, 's> ReadsOn<'r, 's> {
-    fn new(sites: &'r std::cell::OnceCell<SitesByCaller<'s>>) -> Self {
+    fn new(sites: &'r CallerSites<'s>) -> Self {
         Self {
             sites,
             called: None,
@@ -335,7 +335,7 @@ impl<'r, 's> ReadsOn<'r, 's> {
         let at = match self.by_class.get(&(getter, class)) {
             Some(&at) => at,
             None => {
-                let sites = self.sites.get_or_init(|| crate::sites_by_caller(cx.index));
+                let sites = self.sites.get();
                 let called = self.called.get_or_insert_with(|| {
                     let self_sites = sites.values().flatten().filter(|(_, s)| s.recv_is_self);
                     (self_sites.flat_map(|(_, s)| s.project_callees()))
@@ -370,10 +370,7 @@ pub(super) struct CachedReads<'a> {
 }
 
 impl<'a> CachedReads<'a> {
-    pub(super) fn of(
-        cx: &CheckContext<'a>,
-        by_caller: &std::cell::OnceCell<SitesByCaller<'a>>,
-    ) -> Self {
+    pub(super) fn of(cx: &CheckContext<'a>, by_caller: &CallerSites<'a>) -> Self {
         let mut out = Self::default();
         let sites = cx
             .units
@@ -560,7 +557,7 @@ impl<'a> CachedReads<'a> {
         &self,
         cx: &CheckContext<'s>,
         stale: &FxHashMap<&FuncKey, Vec<StaleWrite<'_, '_>>>,
-        sites: &std::cell::OnceCell<SitesByCaller<'s>>,
+        sites: &CallerSites<'s>,
         out: &mut Vec<Diagnostic>,
     ) {
         /// A write can reach several reads. Keep its rank and property for the first

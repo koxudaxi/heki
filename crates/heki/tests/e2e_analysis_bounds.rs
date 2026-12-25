@@ -20850,6 +20850,50 @@ fn files_changed_together_share_what_is_derived_from_all_modules() {
     assert!(diags.is_empty(), "{diags:?}");
 }
 
+/// What a rule takes from every file (the methods of the classes, the calls by caller, the
+/// references handing functions on, the `__main__` blocks) is read once per state of the project:
+/// a run that checks every file by itself, with every rule and a contract of each kind over
+/// accesses, reads each file a number of times.
+#[test]
+fn checks_of_single_files_share_what_the_rules_take_from_every_file() {
+    let classes = |n: usize| {
+        let p = classes_and_subclasses(n);
+        p.write("pyproject.toml", EVERY_RULE_AND_CONTRACTS)
+            .write("app/m1.py", "");
+        p
+    };
+    let diags = past_budgets(1_024, &[], classes, after_a_forbidden_import_counted);
+    assert!(diags.is_empty(), "{diags:?}");
+}
+
+/// Every rule, and contracts over the classes `Base0` and `Derived0` ([`class_and_subclass`]).
+const EVERY_RULE_AND_CONTRACTS: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["ALL"]
+
+[[tool.heki.write-owners]]
+name = "rows"
+targets = ["app.base0.Base0.rows"]
+allowed-writers = ["app.base0.Base0.__init__"]
+
+[[tool.heki.read-owners]]
+name = "rows-read"
+targets = ["app.base0.Base0.rows"]
+allowed-readers = ["app.base0.Base0.*"]
+
+[[tool.heki.call-owners]]
+name = "pulls"
+targets = ["app.base0.Base0.pull"]
+allowed-callers = ["app.derived0.Derived0.push"]
+
+[[tool.heki.effect-boundaries]]
+name = "pure"
+scopes = ["app.derived0.Derived0.push"]
+forbid = ["blocking-net"]
+"#;
+
 /// The inline suppression comments of a file are judged in one sweep over its functions, and
 /// the definitions a range reaches once per allow table: in a module of 5,000 functions, each
 /// below a module-level range and holding a linter comment, the table adds a fraction of the

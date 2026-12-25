@@ -491,19 +491,19 @@ impl Workspace {
         // A file checked again that does not parse (it stays a module heki knows nothing
         // about) has its syntax error for a report, as when a re-analysis finds it so.
         let this = &*self;
-        let sites = this.shared_sites();
+        let tables = this.shared_tables();
         let explainer = heki_effect::MustExplainer::new(&this.index);
         let check = |(path, text): (PathBuf, String)| {
             let checked = this.parse(&path, &text).map(|parsed| {
                 (
-                    this.checked(&parsed, texts, (sites.as_ref(), Some(&explainer))),
+                    this.checked(&parsed, texts, (Some(&tables), Some(&explainer))),
                     parsed.analysis.ir.functions.len(),
                 )
             });
             (path, checked)
         };
         let checked: Vec<_> = unchecked.into_par_iter().map(check).collect();
-        drop((explainer, sites));
+        drop((explainer, tables));
         for (path, checked) in checked {
             let (diagnostics, withheld, functions) = match checked {
                 Ok((checked, functions)) => {

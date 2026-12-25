@@ -21,7 +21,7 @@ use heki_rules::project::{
 use heki_rules::{
     CHAIN_RULES, ChainFacts, CheckExtras, EXAMPLE_RULES, ExampleOwners, FoldedCount, ModuleUnit,
     ProjectLayout, ProjectShared, RuleSelection, RunTexts, SNAPSHOT_FILE, SNAPSHOT_RULES,
-    SelectionError, SentinelTestKey, SharedSites, SnapshotError, StaleWriteKey, SummarySnapshot,
+    SelectionError, SentinelTestKey, SharedTables, SnapshotError, StaleWriteKey, SummarySnapshot,
     chain_facts, check_project, circular_failure_files, deep_copy_files, dependency_report_files,
     development_import_files, directories_asked, example_digest, example_digests, family_readers,
     import_cycle_files, kept_removals_in, lazy_setup_files, placed_report_files, sentinel_tests_in,
@@ -773,7 +773,7 @@ impl Workspace {
             runtime: env.runtime,
             allowance_uses: None,
             project_shared: Some(&project_shared),
-            sites: None,
+            tables: None,
             must_explainer: None,
         };
         check_project(&[], &env.cfg, &env.kb, &index, &selection, &extras)
@@ -1222,20 +1222,20 @@ impl Workspace {
         self.take_check(&parsed.path, checked).0
     }
 
-    /// Parallel-safe check of `parsed` against the current state, sharing `sites` / `explainer`.
+    /// Parallel-safe check of `parsed` against the current state, sharing `tables` / `explainer`.
     fn checked(
         &self,
         parsed: &ParsedFile,
         texts: &RunTexts<'_>,
-        (sites, must_explainer): (
-            Option<&SharedSites<'_>>,
+        (tables, must_explainer): (
+            Option<&SharedTables<'_>>,
             Option<&heki_effect::MustExplainer<'_>>,
         ),
     ) -> Checked {
         let unit = parsed.unit();
         self.judge_shared(std::slice::from_ref(&unit), texts);
         let extras = CheckExtras {
-            sites,
+            tables,
             must_explainer,
             ..self.check_extras(texts)
         };
@@ -1337,15 +1337,15 @@ impl Workspace {
             runtime: self.env.runtime,
             allowance_uses: self.allowance_uses.as_ref(),
             project_shared: Some(&self.project_shared),
-            sites: None,
+            tables: None,
             must_explainer: None,
         }
     }
 
-    /// The site tables the checks of many files against the current index share, built once
-    /// for them ([`SharedSites::of`]).
-    fn shared_sites(&self) -> Option<SharedSites<'_>> {
-        SharedSites::of(&self.index, &self.env.cfg, &self.selection)
+    /// What the checks of many files against the current index share, built once for them.
+    fn shared_tables(&self) -> SharedTables<'_> {
+        let decls = self.decls.completed();
+        SharedTables::of(&self.index, decls, &self.env.cfg, &self.selection)
     }
 
     /// Judge the rules over the whole index for its current state, once, before the checks take
@@ -1680,32 +1680,31 @@ impl Workspace {
         // First check judges whole-index rules; remaining files run in parallel batches.
         let batch = 2 * rayon::current_num_threads();
         let (first, rest) = paths.split_at(paths.len().min(1));
+        let tables = self.shared_tables();
+        let mut checked = Vec::with_capacity(paths.len());
         for files in std::iter::once(first).chain(rest.chunks(batch)) {
-            let sites = self.shared_sites();
             let explainer = heki_effect::MustExplainer::new(&self.index);
-            let checked: Vec<_> = (files.par_iter())
-                .map(|path| {
-                    let text =
-                        heki_ast::read_source(path).map_err(|e| FileError::unreadable(path, &e))?;
-                    let f = self.parse(path, &text)?;
-                    Ok::<_, FileError>((
-                        self.checked(&f, texts, (sites.as_ref(), Some(&explainer))),
-                        f.path,
-                    ))
-                })
-                .collect();
-            drop((explainer, sites));
-            for checked in checked {
-                match checked {
-                    Ok((checked, path)) => {
-                        let (d, _) = self.take_check(&path, checked);
-                        out.insert(path, d);
-                    }
-                    Err(e) if e.kind.is_report() => {
-                        out.insert(e.path.clone(), self.file_report(&e));
-                    }
-                    Err(e) => errors.push(e),
+            checked.par_extend(files.par_iter().map(|path| {
+                let text =
+                    heki_ast::read_source(path).map_err(|e| FileError::unreadable(path, &e))?;
+                let f = self.parse(path, &text)?;
+                Ok::<_, FileError>((
+                    self.checked(&f, texts, (Some(&tables), Some(&explainer))),
+                    f.path,
+                ))
+            }));
+        }
+        drop(tables);
+        for checked in checked {
+            match checked {
+                Ok((checked, path)) => {
+                    let (d, _) = self.take_check(&path, checked);
+                    out.insert(path, d);
                 }
+                Err(e) if e.kind.is_report() => {
+                    out.insert(e.path.clone(), self.file_report(&e));
+                }
+                Err(e) => errors.push(e),
             }
         }
         (out, errors)

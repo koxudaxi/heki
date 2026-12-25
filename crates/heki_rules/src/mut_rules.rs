@@ -6,9 +6,9 @@ use crate::contract_view::sites::Noting;
 use crate::premises::{self, OpenCause, Told};
 use crate::selector::{FunctionSelector, attribute_target, selected_by_entry, selected_functions};
 use crate::{
-    CheckContext, DottedPattern, FnSites, GLOB_CHARACTERS, ModuleUnit, RuleConfigError,
-    SitesByCaller, SitesBySpan, def_spellings, has_glob_syntax, last_name, module_of,
-    qualname_spellings, split_last_dot,
+    CallerSites, CheckContext, DottedPattern, FnSites, GLOB_CHARACTERS, ModuleUnit,
+    RuleConfigError, SitesByCaller, SitesBySpan, def_spellings, has_glob_syntax, last_name,
+    module_of, qualname_spellings, split_last_dot,
 };
 use heki_ast::Span;
 use heki_ast::text;
@@ -69,49 +69,6 @@ const INIT_METHODS: &[&str] = &[
     "_setup",
 ];
 
-/// A method of a project class. Its summaries and `MUT101` facts are in the index; a method of
-/// a checked file also carries its IR, one per definition (only checked methods are reported).
-struct Method<'a> {
-    key: FuncKey,
-    /// [`Self::name`].
-    name: String,
-    /// The file defining it.
-    path: &'a Path,
-    checked: Option<Checked<'a>>,
-}
-
-/// A method of a checked file: its unit and IR.
-#[derive(Clone, Copy)]
-struct Checked<'a> {
-    unit: &'a ModuleUnit<'a>,
-    f: &'a IrFunction,
-}
-
-impl<'a> Method<'a> {
-    fn new(key: FuncKey, path: &'a Path, checked: Option<Checked<'a>>) -> Self {
-        let name = mangling::member_name(&key.qualname).into_owned();
-        Self {
-            key,
-            name,
-            path,
-            checked,
-        }
-    }
-
-    /// The name its class holds the method under: the last component of its qualname,
-    /// mangled for a private name (`_Parser__run` of `Parser.__run`), which no method of
-    /// another class overrides.
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// The fqn of the class defining the method.
-    fn class(&self) -> String {
-        let owner = self.key.qualname.rsplit_once('.').map_or("", |(c, _)| c);
-        format!("{}.{owner}", self.key.module)
-    }
-}
-
 /// The instances `m` runs on are of a class with a metaclass other than `type` / `abc.ABCMeta`
 /// ([`ProjectDecls::has_custom_metaclass`]): writing their attributes may run a descriptor the
 /// metaclass installed (one that invalidates a cached property, say), which heki does not see,
@@ -125,76 +82,6 @@ fn writes_may_run_descriptors(decls: &ProjectDecls, m: &Method<'_>) -> bool {
 /// its reports to its callers.
 pub(crate) fn is_private(name: &str) -> bool {
     heki_effect::delegates_to_callers(name)
-}
-
-/// The methods of every project class, keyed by owner class fqn (nested classes stay
-/// separate): from the IR of the checked files, and from the summaries of the other indexed
-/// files.
-struct ClassMethods<'a> {
-    by_class: BTreeMap<String, Vec<Method<'a>>>,
-}
-
-impl<'a> ClassMethods<'a> {
-    fn new(units: &'a [ModuleUnit<'a>], index: &'a ProjectIndex) -> Self {
-        let mut by_class: BTreeMap<String, Vec<Method<'a>>> = BTreeMap::new();
-        for unit in units {
-            for f in &unit.input.ir.functions {
-                if f.is_class_body || f.is_module_body {
-                    continue;
-                }
-                let Some(owner) = &f.owner_class_qualname else {
-                    continue;
-                };
-                by_class
-                    .entry(format!("{}.{owner}", unit.input.module_name))
-                    .or_default()
-                    .push(Method::new(
-                        CheckContext::key(unit, f),
-                        &unit.input.path,
-                        Some(Checked { unit, f }),
-                    ));
-            }
-        }
-        let checked: FxHashSet<&Path> = units.iter().map(|u| u.input.path.as_path()).collect();
-        let mut others: Vec<(&FuncKey, &Path, &str)> = Vec::new();
-        for (path, file) in &index.files {
-            if checked.contains(path.as_path()) {
-                continue;
-            }
-            others.extend(file.local_functions.iter().filter_map(|(key, s)| {
-                let owner = s.owner_class_qualname.as_deref()?;
-                (index.file_of(key) == Some(path.as_path())).then_some((key, path.as_path(), owner))
-            }));
-        }
-        others.sort();
-        for (key, path, owner) in others {
-            by_class
-                .entry(format!("{}.{owner}", key.module))
-                .or_default()
-                .push(Method::new(key.clone(), path, None));
-        }
-        Self { by_class }
-    }
-
-    /// The family of `class`: its own methods, those of every project subclass, and the methods
-    /// it inherits from its project ancestors that no class before them in the MRO overrides
-    /// (they run on its instances too). A family spans modules: what a checked method is
-    /// reported for does not depend on which other files are checked with it (the language
-    /// server checks one).
-    fn family(&self, decls: &ProjectDecls, class: &str) -> Vec<&Method<'a>> {
-        let methods = self.by_class.get(class).into_iter().flatten();
-        let mut family: Vec<&Method<'a>> = methods.clone().collect();
-        for sub in decls.subclasses_of(class, Asker::Tests) {
-            family.extend(self.by_class.get(&sub).into_iter().flatten());
-        }
-        let mut defined: FxHashSet<&str> = methods.map(Method::name).collect();
-        for ancestor in decls.ancestors_of(class) {
-            let inherited = self.by_class.get(&ancestor).into_iter().flatten();
-            family.extend(inherited.clone().filter(|m| !defined.contains(m.name())));
-            defined.extend(inherited.map(Method::name));
-        }
-        family
-    }
 }
 
 /// Whether the code `writer` is in may hold an instance of `class` (in `module`) or of a
@@ -215,16 +102,17 @@ fn writer_holds(decls: &ProjectDecls, class: &str, module: &str, writer: &Method
 /// `self`.
 fn for_each_class_family<'a>(
     cx: &CheckContext<'a>,
-    mut visit: impl FnMut(&[Method<'a>], &[&Method<'a>], &FxHashSet<FuncKey>),
+    mut visit: impl FnMut(&[&Method<'a>], &[&Method<'a>], &FxHashSet<FuncKey>),
 ) {
-    let classes = ClassMethods::new(cx.units, cx.index);
-    for (class, methods) in &classes.by_class {
+    let classes = ClassMethods::new(cx);
+    for class in classes.near_checked() {
         let family = classes.family(cx.decls, class);
         if family.iter().all(|m| m.checked.is_none()) {
             continue;
         }
         let init_called = private_methods_called_from_init(cx.index, &family);
-        visit(methods, &family, &init_called);
+        let methods: Vec<&Method<'_>> = classes.of(class).collect();
+        visit(&methods, &family, &init_called);
     }
 }
 
@@ -305,14 +193,14 @@ fn stale_writes<'m, 'a>(
     index: &'a ProjectIndex,
     decls: &ProjectDecls,
     kb: &EffectiveEcosystemKb,
-    methods: &'m [Method<'a>],
+    methods: &[&'m Method<'a>],
     family: &[&'m Method<'a>],
     init_called: &FxHashSet<FuncKey>,
-    sites: &std::cell::OnceCell<SitesByCaller<'a>>,
+    sites: &CallerSites<'a>,
     writers: impl Fn(&Method<'_>) -> bool,
     mut found: impl FnMut(StaleWrite<'m, 'a>),
 ) {
-    for p in methods {
+    for &p in methods {
         let Some(ps) = index.summary(&p.key) else {
             continue;
         };
@@ -412,7 +300,7 @@ fn stale_writes<'m, 'a>(
                 // finds, not one of a class outside the receiver's line (a class attribute
                 // `model = None` on the receiver hides a `model` property of a sibling class).
                 let on_instances = read_on_instances.get_or_init(|| {
-                    let sites = sites.get_or_init(|| crate::sites_by_caller(index));
+                    let sites = sites.get();
                     reads_by_receiver
                         .entry(receiver.clone())
                         .or_insert_with_key(|r| reads_on_instances(index, decls, sites, &p.key, r))
@@ -546,8 +434,8 @@ pub(crate) fn mut101_mut111(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     if !report_writes && !report_reads {
         return;
     }
-    let classes = ClassMethods::new(cx.units, cx.index);
-    let sites = std::cell::OnceCell::new();
+    let classes = ClassMethods::new(cx);
+    let sites = CallerSites::of(cx);
     let reads = if report_reads {
         stale_reads::CachedReads::of(cx, &sites)
     } else {
@@ -556,7 +444,10 @@ pub(crate) fn mut101_mut111(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     let read_classes = reads.property_classes();
     let mut seen = FxHashSet::default();
     let mut stale: FxHashMap<&FuncKey, Vec<StaleWrite<'_, '_>>> = FxHashMap::default();
-    for (class, methods) in &classes.by_class {
+    let mut read_or_checked = classes.near_checked();
+    read_or_checked.extend(read_classes.iter().map(String::as_str));
+    for class in read_or_checked {
+        let methods: Vec<&Method<'_>> = classes.of(class).collect();
         let family = classes.family(cx.decls, class);
         let reported = report_writes && family.iter().any(|m| m.checked.is_some());
         let read = read_classes.contains(class);
@@ -569,7 +460,7 @@ pub(crate) fn mut101_mut111(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
             cx.index,
             cx.decls,
             cx.kb,
-            methods,
+            &methods,
             &family,
             &init_called,
             &sites,
@@ -651,21 +542,22 @@ pub fn stale_writes_by_file(
     kb: &EffectiveEcosystemKb,
     wanted: impl Fn(&Path) -> bool,
 ) -> FxHashMap<PathBuf, BTreeSet<StaleWriteKey>> {
-    let classes = ClassMethods::new(&[], index);
-    let sites = std::cell::OnceCell::new();
+    let classes = ClassMethods::of_index(index, decls);
+    let sites = CallerSites::of_index(index);
     let mut out: FxHashMap<PathBuf, BTreeSet<StaleWriteKey>> = FxHashMap::default();
-    for (class, methods) in &classes.by_class {
+    for class in classes.all() {
         let family = classes.family(decls, class);
         if !family.iter().any(|m| wanted(m.path)) {
             continue;
         }
+        let methods: Vec<&Method<'_>> = classes.of(class).collect();
         let init_called = private_methods_called_from_init(index, &family);
         let writers = |m: &Method<'_>| wanted(m.path);
         stale_writes(
             index,
             decls,
             kb,
-            methods,
+            &methods,
             &family,
             &init_called,
             &sites,
@@ -772,7 +664,7 @@ impl CacheEvents {
     /// `self` call).
     fn of<'a>(
         index: &'a ProjectIndex,
-        sites: &std::cell::OnceCell<SitesByCaller<'a>>,
+        sites: &CallerSites<'a>,
         (path, method): (&Path, &FuncKey),
         flow: &CacheFlow,
         prop: &str,
@@ -782,7 +674,7 @@ impl CacheEvents {
         let calls_made = (flow.blocks.iter().flat_map(|b| &b.events))
             .any(|(_, event)| matches!(event, CacheEvent::SelfCall(_) | CacheEvent::Calls(_)));
         let mut calls: FxHashMap<Span, CallLeaves> = FxHashMap::default();
-        let own_sites = (calls_made.then(|| sites.get_or_init(|| crate::sites_by_caller(index))))
+        let own_sites = (calls_made.then(|| sites.get()))
             .and_then(|sites| sites.get(method))
             .into_iter()
             .flatten()
@@ -989,7 +881,7 @@ impl CacheEvents {
 /// write of such a callee leaves that value stale when the caller returns.
 fn called_holding_recomputed<'a>(
     index: &'a ProjectIndex,
-    sites: &std::cell::OnceCell<SitesByCaller<'a>>,
+    sites: &CallerSites<'a>,
     caller: &FuncKey,
     prop: &str,
 ) -> FxHashSet<&'a FuncKey> {
@@ -1008,12 +900,8 @@ fn called_holding_recomputed<'a>(
                 spans.extend(events.calls_holding_recomputed(flow, b));
             }
         }
-        let own_sites = (sites
-            .get_or_init(|| crate::sites_by_caller(index))
-            .get(caller))
-        .into_iter()
-        .flatten()
-        .filter(|(p, site)| *p == path && site.recv_is_self && spans.contains(&site.span));
+        let own_sites = (sites.get().get(caller).into_iter().flatten())
+            .filter(|(p, site)| *p == path && site.recv_is_self && spans.contains(&site.span));
         (own_sites.flat_map(|(_, site)| site.project_callees().iter().map(|bc| &bc.callee)))
             .collect()
     };
@@ -1175,6 +1063,7 @@ fn private_methods_called_from_init(
 }
 
 mod allowed_examples;
+mod class_methods;
 mod guarded_by;
 mod held_by_callers;
 mod kept_values;
@@ -1185,6 +1074,8 @@ mod unset_restores;
 
 use allowed_examples::{AllowedExamples, contract_help, place_functions, placed_functions};
 pub use allowed_examples::{EXAMPLE_RULES, ExampleOwners, example_digest, example_digests};
+pub(crate) use class_methods::IndexedMethods;
+use class_methods::{Checked, ClassMethods, Method};
 use guarded_by::{HeldLocks, LockSpec};
 pub(crate) use guarded_by::{guards_reads, guards_writes};
 pub(crate) use held_by_callers::{CALLER_DEPTH, HeldLock, LockedCall, every_call_holds};

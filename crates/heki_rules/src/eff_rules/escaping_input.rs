@@ -21,8 +21,9 @@ use crate::{CheckContext, ModuleUnit};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::raises::{MayRaise, OriginKind, RaiseWay};
-use heki_effect::{CallHop, FuncKey, code_kind};
+use heki_effect::{CallHop, FuncKey, ProjectIndex, code_kind};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// An entry point of the program: an exception nothing takes ends the program there.
 pub(crate) struct Entry {
@@ -54,8 +55,36 @@ fn entry_key(cx: &CheckContext<'_>, name: &str) -> Option<FuncKey> {
         .find(|k| cx.index.summary(k).is_some())
 }
 
+/// The `__main__` blocks of the project, which the checks of a state share.
+pub(crate) struct MainBlocks(Vec<Arc<Entry>>);
+
+impl MainBlocks {
+    pub(crate) fn of(index: &ProjectIndex) -> Self {
+        let mut entries = Vec::new();
+        for file in index.files.values() {
+            let guards = file.main_guards();
+            if !guards.is_empty() {
+                let key = FuncKey {
+                    module: file.module_name.clone(),
+                    qualname: "<module>".to_owned(),
+                };
+                let inside =
+                    |s: Span| (guards.iter()).any(|g| g.start <= s.start && s.end <= g.end);
+                let part = (index.summary(&key).and_then(|s| s.raises.as_deref()))
+                    .map(|whole| index.raises_of_part(&key, whole, inside));
+                entries.push(Arc::new(Entry {
+                    key,
+                    named: format!("the `__main__` block of `{}`", file.module_name),
+                    raised: Raised::Part(part),
+                }));
+            }
+        }
+        Self(entries)
+    }
+}
+
 /// Every entry point of the project, built once per check.
-pub(crate) struct Entries(Vec<Entry>);
+pub(crate) struct Entries(Vec<Arc<Entry>>);
 
 impl Entries {
     pub(crate) fn of(cx: &CheckContext<'_>) -> Self {
@@ -65,39 +94,25 @@ impl Entries {
             if let Some(object) = &point.object
                 && let Some(key) = entry_key(cx, &format!("{}.{object}", point.module))
             {
-                entries.push(Entry {
+                entries.push(Arc::new(Entry {
                     key,
                     named: format!("the script `{}`", point.name),
                     raised: Raised::Summary,
-                });
+                }));
             }
         }
         for name in &cx.config.lint.exceptions.entries {
             if let Some(key) = entry_key(cx, name.trim()) {
-                entries.push(Entry {
+                entries.push(Arc::new(Entry {
                     key,
                     named: format!("the entry `{name}`"),
                     raised: Raised::Summary,
-                });
+                }));
             }
         }
-        for file in cx.index.files.values() {
-            let guards = file.main_guards();
-            if !guards.is_empty() {
-                let key = FuncKey {
-                    module: file.module_name.clone(),
-                    qualname: "<module>".to_owned(),
-                };
-                let inside =
-                    |s: Span| (guards.iter()).any(|g| g.start <= s.start && s.end <= g.end);
-                let part = (cx.index.summary(&key).and_then(|s| s.raises.as_deref()))
-                    .map(|whole| cx.index.raises_of_part(&key, whole, inside));
-                entries.push(Entry {
-                    key,
-                    named: format!("the `__main__` block of `{}`", file.module_name),
-                    raised: Raised::Part(part),
-                });
-            }
+        match cx.tables.and_then(|tables| tables.main_blocks.as_ref()) {
+            Some(shared) => entries.extend(shared.0.iter().cloned()),
+            None => entries.extend(MainBlocks::of(cx.index).0),
         }
         entries.sort_by(|a, b| a.named.cmp(&b.named));
         Self(entries)

@@ -64,7 +64,7 @@ pub(crate) fn mut112(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
         cx.index.opt_in_facts().return_origins,
         "`opt_in_facts` decides for MUT112"
     );
-    let classes = ClassMethods::new(cx.units, cx.index);
+    let classes = ClassMethods::new(cx);
     let check_unit = |unit: &ModuleUnit<'_>| {
         let mut d = Vec::new();
         if cx.enabled("MUT112", unit) {

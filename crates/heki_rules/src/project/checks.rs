@@ -85,7 +85,7 @@ impl Indexed {
             runtime: env.runtime,
             allowance_uses,
             project_shared,
-            sites: None,
+            tables: None,
             must_explainer: None,
         };
         run(&extras)

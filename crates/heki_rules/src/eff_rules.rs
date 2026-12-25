@@ -1069,7 +1069,7 @@ mod unretained_task;
 mod unshielded_cleanup;
 mod yield_in_scope;
 
-pub(crate) use escaping_input::Entries;
+pub(crate) use escaping_input::{Entries, MainBlocks};
 pub use folding::{FoldedCount, ROOT_CAUSE_GROUP_THRESHOLD, fold_root_causes};
 pub(crate) use lattice::{
     CatalogToken, Fact, Forbidden, OldForbid, forbid_table, forbids, old_forbid,
@@ -1177,7 +1177,7 @@ pub(crate) fn eff118(
 
 /// `EFF119` (opt-in, heuristic until certified): a `yield` of a plain generator while a cancel
 /// scope of the running task is open.
-/// `hand_ons`: [`heki_effect::ProjectIndex::hand_ons`], built once per check.
+/// `hand_ons`: [`heki_effect::ProjectIndex::hand_ons`].
 pub(crate) fn eff119(
     cx: &CheckContext<'_>,
     hand_ons: &heki_effect::task_scopes::HandedOn<'_>,
