@@ -17,6 +17,7 @@ use heki_lsp::engine::{RefreshLimit, Restored, RestoredCheck, RestoredFile, Sour
 use heki_rules::allowance_uses::AllowanceUses;
 use heki_rules::project::{
     Facts, FileError, IndexFacts, ParsedFile, ProjectEnv, ProjectSources, parse_source,
+    unread_module,
 };
 use heki_rules::recommend::source_roots::{Searched, missed_line};
 use heki_rules::selection::RuleSelection;
@@ -333,6 +334,8 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Wa
     let mut pass1: FxHashMap<String, Arc<ModuleDecls>> = FxHashMap::default();
     // The module names of the files that changed since, as their entries name them.
     let mut changed_modules: FxHashSet<String> = FxHashSet::default();
+    // The files that are another module now: a link in their place leads to another file.
+    let mut other_modules: Vec<PathBuf> = Vec::new();
     let mut before: FxHashMap<PathBuf, Before> = FxHashMap::default();
     let mut stored_checks: BTreeMap<PathBuf, (Vec<Diagnostic>, Vec<Diagnostic>)> = BTreeMap::new();
     let mut files = Vec::with_capacity(entries.len());
@@ -362,6 +365,10 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Wa
         let unchanged = !queued_set.contains(path.as_path());
         if !unchanged {
             changed_modules.insert(summary.module_name.clone());
+            let now = unread_module(&path, &env.root, &env.layout).module_name;
+            if now != summary.module_name {
+                other_modules.push(path.clone());
+            }
         }
         let check = parsed.then(|| {
             let (diags, withheld) = (stored.diags.into_owned(), stored.withheld.into_owned());
@@ -438,6 +445,10 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Wa
         None if unread_now.contains(path) => Source::Unreadable(std::io::Error::other("unread")),
         None => Source::Gone,
     };
+    // The engine replaces the facts of a path and keeps the module it was, which is gone here.
+    for path in &other_modules {
+        queued.extend(ws.remove(path, &run_texts));
+    }
     let outcomes = ws.refresh_all(queued, &source_of, &run_texts);
     if ws.refresh_exceeded() {
         return Err("the change reaches too many files".into());

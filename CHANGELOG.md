@@ -19,7 +19,7 @@ version, run `heki baseline upgrade` once
 
 ### Fixed
 
-- When a file becomes a symbolic link to another file, the module it was is gone for a run with the cache and for the language server too. Before, they kept its classes, and with them the reports of contracts on those classes in the files that import it. The language server also took a new link to a file of the project for a second file, and could then miss the reports that an edit of the file brings.
+- When a file becomes a symbolic link to another file, the module it was is gone for a run with the cache too. Before, such a run kept its classes, and with them the reports of contracts on those classes in the files that import it.
 - When two files define one module, as `foo.py` beside `foo/__init__.py`, an edit that only moved lines in one of them could take a contract report of the two files away, in a run with the cache and in the language server. The next check without the cache showed it.
 - In a large project with an `import-boundaries` contract that has `reach`, the first run after an edit added 1.3 GB to the cache for 6,500 files. That is more than the cache may hold, so the next run analyzed the whole project again. It adds 41 MB now.
 

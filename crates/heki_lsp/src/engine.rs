@@ -2155,11 +2155,9 @@ impl Workspace {
             self.stats.last_structure_changed = false;
             return EditOutcome {
                 diagnostics: self.check(&parsed, texts),
+                affected: Vec::new(),
                 ..EditOutcome::default()
             };
-        }
-        if self.links_to_held(path) {
-            return self.leave_link(path, texts);
         }
         let (outcome, update) = self.analyze(path, text, texts);
         if let Some(update) = update {
@@ -2177,12 +2175,10 @@ impl Workspace {
         !self.stale.contains(path) && self.took(path, text)
     }
 
-    /// Whether the latest analysis of `path` read `text` as the module it is now, the text its
-    /// facts in the index come from.
+    /// Whether the latest analysis of `path` read `text`, the text its facts in the index come
+    /// from.
     pub fn took(&self, path: &Path, text: &str) -> bool {
-        let module = || unread_module(path, &self.env.root, &self.env.layout).module_name;
-        (self.files.get(path))
-            .is_some_and(|m| m.text_digest == Some(text_digest(text)) && m.module_name == module())
+        self.files.get(path).and_then(|m| m.text_digest) == Some(text_digest(text))
     }
 
     /// Re-analyze a file an edit of another file affects (its callees, the declarations it
@@ -2264,8 +2260,6 @@ impl Workspace {
         in_round: bool,
         texts: &RunTexts<'_>,
     ) -> (Affected, Reanalyzed) {
-        let left = self.leave_module(&parsed.path, &parsed.module_name, in_round, texts);
-        let summary = summary.filter(|_| left.is_none());
         let callers_before = self.caller_view(&parsed.path);
         let chains_before = chain_facts(&self.index, &parsed.path);
         let ecosystem_before = self.ecosystem_view(&parsed.path);
@@ -2297,7 +2291,6 @@ impl Workspace {
             affected.extend(self.example_reports.iter().cloned());
         }
         let mut reanalyzed = self.summaries_reading(&summarized.change);
-        reanalyzed.extend(left.into_iter().flatten());
         reanalyzed.remove(&parsed.path);
         affected.remove(&parsed.path);
         let mut rechecked: Vec<PathBuf> = (affected.into_iter())
@@ -2580,6 +2573,101 @@ impl Workspace {
         (asked.into_iter()).filter_map(move |(name, dir)| reported(&name).then_some(dir))
     }
 
+    /// Drop a deleted file; returns the files it affects.
+    pub fn remove(&mut self, path: &Path, texts: &RunTexts<'_>) -> Vec<PathBuf> {
+        self.replace_file(path, None, false, texts)
+    }
+
+    /// Keep a file of the project that heki cannot read or parse as a module it knows nothing
+    /// about, as `heki check` does: a name under it resolves to nothing, not to the catalog.
+    /// Returns the files it affects.
+    pub fn unreadable(&mut self, path: &Path, texts: &RunTexts<'_>) -> Vec<PathBuf> {
+        let module = unread_module(path, &self.env.root, &self.env.layout);
+        self.replace_file(path, Some(module), false, texts)
+    }
+
+    /// Take the facts of `path` out of the index, leaving the module heki could not read in
+    /// their place (`unread`) or nothing, and return the files that affects. `in_round` as
+    /// for [`Self::summarize`].
+    fn replace_file(
+        &mut self,
+        path: &Path,
+        unread: Option<UnreadModule>,
+        in_round: bool,
+        texts: &RunTexts<'_>,
+    ) -> Vec<PathBuf> {
+        self.shown.remove(path);
+        self.chain_reports.remove(path);
+        self.example_reports.remove(path);
+        self.withheld.remove(path);
+        if let Some(kept) = &mut self.baseline_withheld {
+            kept.remove(path);
+        }
+        self.check_reads.remove(path);
+        self.check_failures.remove(path);
+        self.unknown_reads.remove(path);
+        let named_examples = self.files.get(path).is_some_and(|m| m.example_digest != 0);
+        let module_name = match &unread {
+            Some(m) => {
+                let meta = FileMeta {
+                    module_name: m.module_name.clone(),
+                    shown_places: Some(no_places()),
+                    example_digest: 0,
+                    text_digest: None,
+                };
+                self.files.insert(path.to_path_buf(), meta);
+                m.module_name.clone()
+            }
+            None => match self.files.remove(path) {
+                Some(meta) => meta.module_name,
+                None => return Vec::new(),
+            },
+        };
+        let callers_before = self.caller_view(path);
+        let chains_before = chain_facts(&self.index, path);
+        let ecosystem_before = self.ecosystem_view(path);
+        let update = match &unread {
+            Some(m) => self.index.update_file(FileSummary::unread(m)),
+            None => self.index.remove_file(path),
+        };
+        let mut change = match self.index.module_decls(&module_name) {
+            Some(owner) => self.decls.replace(owner),
+            None => self.decls.remove(&module_name),
+        };
+        change.files_changed();
+        let shared_changed = if in_round {
+            self.unjudge_shared();
+            Vec::new()
+        } else {
+            self.rejudge_shared(&[], texts)
+        };
+        self.stats.indexed_files = self.index.files.len();
+        let mut affected = self.affected_by(
+            &update,
+            &change,
+            (&callers_before, &CallerView::new()),
+            (&chains_before, &ChainFacts::new()),
+            (&ecosystem_before, &EcosystemView::new()),
+        );
+        // The file's declarations are gone or unread: the summaries reading them are analyzed
+        // again, with the other files affected.
+        affected.extend(self.summaries_reading(&change));
+        affected.extend(shared_changed);
+        affected.extend(self.note_builtins(path, false));
+        affected.extend(self.note_stale_writes(path));
+        affected.extend(self.note_sentinel_tests(path));
+        affected.extend(self.note_kept_removals(path));
+        affected.extend(self.note_import_reports(update.imports_changed));
+        if named_examples {
+            affected.extend(self.example_reports.iter().cloned());
+        }
+        let mut v: Vec<PathBuf> = affected.into_iter().collect();
+        v.sort();
+        self.stale.remove(path);
+        self.stale.extend(v.iter().cloned());
+        v
+    }
+
     /// Diagnostics of every indexed file, read from the disk, and the errors of those that can
     /// no longer be read (a file that does not parse or decode has its report among the
     /// diagnostics).
@@ -2627,7 +2715,6 @@ impl Workspace {
 
 mod check_reads;
 mod reload;
-mod removal;
 
 pub use check_reads::KeptReads;
 use check_reads::{CheckReads, KeySet};

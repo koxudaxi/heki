@@ -2326,10 +2326,6 @@ enum Action {
     Open(&'static str, String),
     /// As many empty modules (`m0.py`, `m1.py`, ...) in a package, announced together.
     Modules(&'static str, usize),
-    /// Close the document, put a symbolic link to the target in the place of the file, and
-    /// announce the change.
-    #[cfg(unix)]
-    Link(&'static str, &'static str),
 }
 
 struct Step {
@@ -21855,13 +21851,6 @@ impl Session {
                     json!({"changes": changes}),
                 );
             }
-            #[cfg(unix)]
-            Action::Link(rel, target) => {
-                self.apply(&Action::Close(rel));
-                let there = std::fs::remove_file(self.p.dir.join(rel)).is_ok();
-                std::os::unix::fs::symlink(target, self.p.dir.join(rel)).unwrap();
-                self.watched(rel, if there { 2 } else { 1 });
-            }
         }
     }
 
@@ -22121,8 +22110,6 @@ impl Session {
                 | Action::Write(rel, _)
                 | Action::Open(rel, _)
                 | Action::Modules(rel, _) => self.uri(rel),
-                #[cfg(unix)]
-                Action::Link(rel, _) => self.uri(rel),
                 Action::Configure(_) => self.uri("pyproject.toml"),
             })
             .collect();
@@ -28829,93 +28816,6 @@ def run(m: Model, flag: bool) -> None:
         failures.extend(s.run(step));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
-    s.lsp.stop(true);
-}
-
-/// A file that becomes a link is the module of the file it leads to, and the module it was is
-/// gone, also when both hold the same text. Discovery finds the other file by the link alone,
-/// since it is in a hidden folder.
-#[cfg(unix)]
-#[test]
-fn a_file_replaced_by_a_link_is_no_longer_the_module_it_was() {
-    let waits = "import time\n\n\ndef wait() -> None:\n    time.sleep(1)\n";
-    let caller = "from pkg.waits import wait\n\n\nasync def run() -> None:\n    wait()\n";
-    let files = vec![
-        ("pkg/__init__.py", String::new()),
-        ("pkg/waits.py", waits.to_owned()),
-        ("pkg/caller.py", caller.to_owned()),
-        (".shared/waits.py", waits.to_owned()),
-        (".shared/other.py", format!("{waits}# Another file.\n")),
-    ];
-    let config = "[project]\nname = \"t\"\n";
-    let mut s = Session::start_with("lsp_oracle_link", config, files, false);
-    let link = |target| vec![Action::Link("pkg/waits.py", target)];
-    let steps = [
-        Step::new("the caller waits", Vec::new()).present(&[("pkg/caller.py", "EFF101")]),
-        Step::new("a link to the same text", link("../.shared/waits.py"))
-            .absent(&[("pkg/caller.py", "EFF101")]),
-        Step::new(
-            "a file again",
-            vec![
-                Action::Delete("pkg/waits.py"),
-                Action::Create("pkg/waits.py", waits.to_owned()),
-            ],
-        )
-        .present(&[("pkg/caller.py", "EFF101")]),
-        Step::new("a link to another text", link("../.shared/other.py"))
-            .absent(&[("pkg/caller.py", "EFF101")]),
-    ];
-    let failures: Vec<String> = steps.iter().flat_map(|step| s.run(step)).collect();
-    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
-    s.lsp.stop(true);
-}
-
-/// A link to a file the project finds by itself is that file, not another one: an edit of the file
-/// reaches its callers also when a file of the project became the link, or when the link is new.
-/// Compared by the files with a report: `heki check` names the file by the path it found first.
-#[cfg(unix)]
-#[test]
-fn a_link_to_a_file_of_the_project_is_no_second_file() {
-    let quiet = "def wait() -> None:\n    pass\n";
-    let waits = "import time\n\n\ndef wait() -> None:\n    time.sleep(1)\n";
-    let caller =
-        |m: &str| format!("from pkg.{m} import wait\n\n\nasync def run() -> None:\n    wait()\n");
-    let files = vec![
-        ("pkg/__init__.py", String::new()),
-        ("pkg/first.py", quiet.to_owned()),
-        ("pkg/second.py", quiet.to_owned()),
-        ("pkg/caller.py", caller("first")),
-        ("pkg/other.py", caller("second")),
-    ];
-    let config = "[project]\nname = \"t\"\n";
-    let mut s = Session::start_with("lsp_oracle_link_held", config, files, false);
-    let save = |text: &str| Action::Save("pkg/first.py", text.to_owned());
-    let link = |rel| Action::Link(rel, "first.py");
-    let again = Action::Create("pkg/second.py", waits.to_owned());
-    let steps: [(Vec<Action>, &[&str]); 5] = [
-        (vec![link("pkg/second.py")], &[]),
-        (vec![save(waits)], &["pkg/caller.py"]),
-        (vec![link("pkg/third.py"), save(quiet)], &[]),
-        (vec![save(waits)], &["pkg/caller.py"]),
-        (
-            vec![Action::Delete("pkg/second.py"), again],
-            &["pkg/caller.py", "pkg/other.py"],
-        ),
-    ];
-    let waiting = |reports: BTreeMap<String, Vec<Diag>>| -> Vec<String> {
-        let waits = |diags: &[Diag]| diags.iter().any(|d| d.is_labeled("EFF101"));
-        let files = reports.into_iter().filter(|(_, diags)| waits(diags));
-        files.map(|(file, _)| file).collect()
-    };
-    // The links come when the server has the files.
-    s.lsp.settle();
-    for (n, (actions, expected)) in steps.iter().enumerate() {
-        actions.iter().for_each(|action| s.apply(action));
-        s.lsp.settle();
-        assert_eq!(waiting(cli(&s.p)), *expected, "heki check, step {n}");
-        let shown = published(&s.lsp, &s.root);
-        assert_eq!(waiting(shown), *expected, "the server, step {n}");
-    }
     s.lsp.stop(true);
 }
 

@@ -128,7 +128,7 @@ enum Edit {
     Bytes(&'static str, &'static [u8]),
     Remove(&'static str),
     Rename(&'static str, &'static str),
-    /// The file is a symbolic link to the target now.
+    /// A symbolic link to the target is at the path now, in the place of its file if it had one.
     #[cfg(unix)]
     Link(&'static str, &'static str),
 }
@@ -173,7 +173,7 @@ fn apply(p: &Project, edit: &Edit) {
         Edit::Rename(from, to) => std::fs::rename(p.dir.join(from), p.dir.join(to)).unwrap(),
         #[cfg(unix)]
         Edit::Link(rel, target) => {
-            std::fs::remove_file(p.dir.join(rel)).unwrap();
+            _ = std::fs::remove_file(p.dir.join(rel));
             std::os::unix::fs::symlink(target, p.dir.join(rel)).unwrap();
         }
     }
@@ -626,6 +626,58 @@ fn a_file_replaced_by_a_link_is_no_longer_the_module_it_was() {
             step("its file is there once more", file_again(), Way::Warm(read)),
         ],
     );
+}
+
+/// A link to a file of the project is that file: when another file with the same text becomes the
+/// link, and when an edit goes through it, the callers of the file are judged by its text.
+#[cfg(unix)]
+#[test]
+fn an_edit_reaches_the_callers_of_a_file_that_links_lead_to() {
+    let returning = "def wait() -> None:\n    pass\n";
+    let sleeping = "import time\n\n\ndef wait() -> None:\n    time.sleep(1)\n";
+    let shapes = [
+        ("pkg/first.py", "pkg/second.py", "first.py", "pkg.first"),
+        ("helper.py", "sub/helper.py", "../helper.py", "helper"),
+    ];
+    for (n, (file, link, target, module)) in shapes.into_iter().enumerate() {
+        let caller =
+            format!("from {module} import wait\n\n\nasync def run() -> None:\n    wait()\n");
+        let p = Project::new(&format!("cache_oracle_linked_{n}"));
+        p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+            .write(file, sleeping)
+            .write(link, sleeping)
+            .write("caller.py", &caller);
+        run_steps(
+            &p,
+            &[
+                step(
+                    "the other file is a link to it",
+                    vec![Edit::Link(link, target)],
+                    Way::Warm(&[]),
+                ),
+                step(
+                    "an edit of the file",
+                    vec![write(file, returning)],
+                    Way::Warm(&["caller.py"]),
+                ),
+                step(
+                    "an edit through the link",
+                    vec![write(link, sleeping)],
+                    Way::Warm(&["caller.py"]),
+                ),
+                step(
+                    "an edit through a new link that leaves the file broken",
+                    vec![Edit::Link("zlink.py", file), write("zlink.py", "def (:\n")],
+                    Way::Warm(&["caller.py"]),
+                ),
+                step(
+                    "the link is a file of its own again",
+                    vec![Edit::Remove(link), write(link, returning)],
+                    Way::Warm(&[]),
+                ),
+            ],
+        );
+    }
 }
 
 /// Under a contract that follows the imports of the project, the check of each file reads what
