@@ -225,7 +225,14 @@ fn edited_settings(old: &HekiConfig, new: &HekiConfig) -> Vec<String> {
 fn shipped(cfg: &HekiConfig) -> impl PartialEq {
     let build = cfg.build.clone().filter(|build| build.declares);
     let of = cfg.declared.clone().unwrap_or_default();
-    (build, of.packages, of.packages_find, of.py_modules)
+    (
+        build,
+        of.packages,
+        of.package_dirs,
+        of.packages_find,
+        of.py_modules,
+        of.lists_modules,
+    )
 }
 
 /// The pattern by which the ignore file with the text `now` may leave out a file that it does not

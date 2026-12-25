@@ -29,6 +29,8 @@ The claims, as the rule pages state them:
   attribute of the instance (itself or in the calls it made on it), the write rebinds the
   attribute with a plain store or changes its object in place, and the value is still in the
   instance when the writing method returns normally.
+- `MUT106`: the loop of the second pass gets no item, or, where the previous iteration of a loop
+  around it made the first pass, none after its first run in each entry of that loop.
 - `MUT110`: whenever the named line runs during the reported call, reached through the calls the
   report shows, it changes the caller's object in place.
 - `MUT111`: the object whose cached property the function reads gets the property from its
@@ -450,6 +452,42 @@ def check_data101(claim, runs, sources=None):
                     "after": last[1:],
                     "reallocations": [_brief(f) for f in reallocs],
                 },
+            )
+    return result
+
+
+# ---------------------------------------------------------------------------------------------
+# MUT106
+# ---------------------------------------------------------------------------------------------
+def check_mut106(claim, runs, sources=None):
+    result = Result(claim)
+    for run in valid_runs(runs):
+        ends = _of(run["events"], "exhaust", claim["loop"])
+        items = _of(run["events"], "iter", claim["loop"])
+        repeats = _of(run["events"], "iter", claim["repeated_by"]) if "repeated_by" in claim else []
+
+        def repeated_in(event):
+            """The entry of the loop repeating the pass that `event` is in: each may begin with an
+            iterator of its own."""
+            return next((r[3] for r in repeats if r[2] == event[2] and r[4] < event[4] <= r[5]), None)
+
+        first_run = {}
+        for event in ends + items:
+            key = (event[2], repeated_in(event))
+            first_run[key] = min(event[3], first_run.get(key, event[3]))
+
+        def second(event):
+            return "repeated_by" not in claim or event[3] > first_run[event[2], repeated_in(event)]
+
+        result.checked += len({(e[2], e[3]) for e in ends + items if second(e)})
+        got = [e for e in items if second(e)]
+        if got:
+            result.refute(
+                "got-items",
+                "Single-pass / Full first pass / On every path / Every iteration / Nothing else taken: "
+                "the second pass got items",
+                run,
+                {"items": len(got)},
             )
     return result
 
@@ -1071,6 +1109,7 @@ CHECKERS = {
     "EFF116": check_eff116,
     "DATA101": check_data101,
     "MUT101": check_mut101,
+    "MUT106": check_mut106,
     "MUT110": check_mut110,
     "MUT111": check_mut111,
     "MUT114": check_mut114,

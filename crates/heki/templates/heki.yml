@@ -1,0 +1,9 @@
+name: heki
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  heki:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7

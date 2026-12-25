@@ -1355,6 +1355,155 @@ def eff116(sc, strip):
 
 
 # ---------------------------------------------------------------------------------------------
+# MUT106: an iterator passed over twice, from the entry
+# ---------------------------------------------------------------------------------------------
+def _starts_again(sc):
+    """A class whose instances give items again after each end, as a file does after `seek(0)`."""
+    klass = sc.name("Again")
+    step = ["self.at += 1", *block("if self.at % 3 == 0:", ["raise StopIteration"]), "return self.at"]
+    sc.define(
+        block(
+            f"class {klass}:",
+            block("def __init__(self):", ["self.at = 0"])
+            + block("def __iter__(self):", ["return self"])
+            + block("def __next__(self):", step),
+        )
+    )
+    return klass
+
+
+def _stops_as_text(sc):
+    """A class whose instances raise `StopIteration` where `str`, `bool` or `==` calls a method of
+    them."""
+    klass = sc.name("Stops")
+    stop = ["raise StopIteration"]
+    methods = ["__str__(self)", "__bool__(self)", "__eq__(self, other)"]
+    sc.define(block(f"class {klass}:", [line for m in methods for line in block(f"def {m}:", stop)]))
+    return klass
+
+
+def _made_iterator(sc, strip):
+    """The expression making the iterator, and the annotation and value of the entry's `items`."""
+    given = [3, 1, 2]
+    if strip == "Single-pass":
+        klass = _starts_again(sc)
+        made = {"$obj": [f"{sc.main_module}:{klass}", [], {}]}
+        way = sc.pick(["annotated", "wrapped", "subclass", "itself", "item", "called", "compared"])
+        if way == "item":
+            return f"{sc.pick(['map(str', 'filter(None'])}, [{_stops_as_text(sc)}(), 5])", "list[int]", given
+        if way == "called":
+            return f"iter({klass}(), *())", "list[int]", given
+        if way == "compared":
+            return f"iter(iter([{_stops_as_text(sc)}(), 5]).__next__, None)", "list[int]", given
+        if way == "annotated":
+            sc.imports("from collections.abc import Iterator")
+            return "items", "Iterator[int]", made
+        if way == "wrapped":
+            sc.imports("from collections.abc import Iterable")
+            wrapped = sc.pick(["map(str, items)", "enumerate(items)", "zip(items)", "iter(items)", "filter(None, items)"])
+            return wrapped, "Iterable[int]", made
+        if way == "itself":
+            return f"map(str, {klass}())", "list[int]", given
+        own = sc.name("Own")
+        sc.define(block(f"class {own}(list):", block("def __iter__(self):", [f"return {klass}()"])))
+        return "iter(items)", "list[int]", {"$obj": [f"{sc.main_module}:{own}", [given], {}]}
+    if strip == "Every implementation":
+        sc.imports("from collections.abc import Iterator")
+        klass, again, other = sc.name("Impl"), _starts_again(sc), sc.name("Other")
+        sc.define(block(f"class {klass}:", block("def rows(self) -> Iterator[int]:", ["yield 1"])))
+        sc.define(block(f"class {other}({klass}):", block("def rows(self):", [f"return {again}()"])))
+        return "items.rows()", klass, {"$obj": [f"{sc.main_module}:{other}", [], {}]}
+    if sc.chance(0.3):
+        rows = sc.name("rows")
+        sc.define(block(f"def {rows}(xs):", block("for x in xs:", ["yield x"])))
+        return f"{rows}(items)", "list[int]", given
+    made = ["(x for x in items)", "iter(items)", "map(str, range(4))", "filter(None, range(4))", "enumerate(items)"]
+    made += ["reversed(items)", "zip(items, range(2))", "zip(items, strict=True)", "enumerate(items, 1)"]
+    return sc.pick(made), "list[int]", given
+
+
+def _first_pass(sc, strip):
+    """The statements of the first pass."""
+    whole = sc.pick(
+        [
+            block("for x in it:", ["out.append(x)"]),
+            ["out.append(list(it))"],
+            ["out.append([1 for _ in it])"],
+            ["out.append(sorted(it, key=str))"],
+            ["out.append(set(enumerate(it)))"],
+            ["out.append(frozenset(it))"],
+            ["out.append(max(it, key=str))"],
+            ["out.append(tuple(zip(it)))"],
+            ["out.extend(it)"],
+        ]
+    )
+    if strip == "Full first pass":
+        way = sc.pick(["break", "none", "stops", "shortest", "found", "item", "closed"])
+        if way == "found":
+            return ["it = iter([3, 1, 2])", "out.append({3}.intersection(it))"]
+        if way == "item":
+            return [f"it = iter([{_stops_as_text(sc)}(), 5])", "out.append(list(map(str, it)))"]
+        if way == "closed":
+            return ["g = (x for x in it)", "g.close()", "out.append(list(g))"]
+        if way == "break":
+            return block("for x in it:", ["break"])
+        if way == "none":
+            sc.imports("import heapq")
+            return ["out.append(heapq.nlargest(0, it))"]
+        if way == "stops":
+            stops = sc.name("stops")
+            sc.define(block(f"def {stops}(x):", ["raise StopIteration"]))
+            return [f"out.append(list(map({stops}, it)))"]
+        return ["out.append(list(zip([], it)))"]
+    if strip == "On every path":
+        way = sc.pick(["branch", "loop", "handler", "helper", "returned"])
+        if way == "returned":
+            return block("try:", ["values = []"]) + block("except Exception:", [*whole, "return 0"])
+        if way == "branch":
+            return block("if flag:", whole)
+        if way == "loop":
+            return block("for _ in range(n):", [*whole, "break"])
+        if way == "handler":
+            return block("try:", block("for x in it:", ["int(text)"])) + block("except ValueError:", ["pass"])
+        may = sc.name("may")
+        sc.define(block(f"def {may}(it, flag):", block("if flag:", block("for _ in it:", ["pass"]))))
+        return [f"{may}(it, flag)"]
+    return whole
+
+
+def mut106(sc, strip):
+    sc.dispatch = None
+    made, annotation, value = _made_iterator(sc, strip)
+    second = "it"
+    if strip == "Nothing else taken":
+        sc.imports("import itertools")
+        others = ["itertools.chain(it, [n])", "itertools.zip_longest(it, [n])", "list(itertools.chain([n], it))"]
+        second = sc.pick([*others, "{4}.union(it)", "dict(it, key=4)", "sum(it, start=[4])"])
+    elif sc.chance(0.4):
+        alone = ["list(it)", "enumerate(it, 1)", "enumerate(it, start=1)", "sorted(it, key=str)"]
+        second = sc.pick([*alone, "tuple(it)", "frozenset(it)", "zip(it)"])
+    again = block(f"for y in {second}:", ["out.append(y)"])
+    repeats = strip == "Every iteration" or (strip in (None, "Single-pass") and sc.chance(0.4))
+    if repeats:
+        skip = []
+        if strip == "Every iteration":
+            skip = block(sc.pick(["if k == 0:", "if flag or k == 0:"]), ["continue"])
+        body = block("for k in range(3):", skip + again)
+        if strip is None and sc.chance(0.4):
+            body = block("for _ in range(2):", [f"it = {made}", *body])
+    elif strip == "On every path" and sc.chance(0.2):
+        bound = block("try:", block("if flag:", ["it = iter([3])", "return 0"]))
+        body = _first_pass(sc, None) + bound + block("finally:", again)
+    elif strip == "On every path" and sc.chance(0.2):
+        body = block("try:", block("for x in it:", ["int(text)"])) + block("finally:", again)
+    else:
+        body = _first_pass(sc, strip) + again
+    entry = sc.name("report")
+    sc.define(block(f"def {entry}(items: {annotation}, {sc.params}):", [f"it = {made}", "out = []", *body, "return len(out)"]))
+    _add_inputs(sc, entry, lambda k: [value])
+
+
+# ---------------------------------------------------------------------------------------------
 # IMP102, IMP104 and IMP201: whole projects, run by an import in a fresh interpreter (`import_runs.py`)
 # ---------------------------------------------------------------------------------------------
 class ImportProgram:
@@ -1426,7 +1575,7 @@ IMP102_WAYS = {
     "Not bound yet": ["defined-first", "branch-bound", "star", "getattr", "globals", "global-function"],
     "Not bound elsewhere": ["attribute", "setattr"],
     "Nothing else loads the cycle": ["unseen", "unseen-handled", "loader-function"],
-    "Installed names": ["example-tree", "unnamed"],
+    "Installed names": ["example-tree", "unnamed", "left-out"],
     "Spelled names": ["relative-only", "test-module", "short-name", "second-directory"],
     "No dynamic loading": ["sys-modules", "sys-modules-update"],
 }
@@ -1465,6 +1614,8 @@ def imp102(rng, strip):
         pkg, src = "examples.demo", ""
     elif way == "unnamed":
         project, src = "toolkit", ""
+    elif way == "left-out":
+        pkg = "app.core"
     elif way == "test-module":
         pkg = "tests"
     elif way == "second-directory":
@@ -1475,6 +1626,9 @@ def imp102(rng, strip):
     files = {}
     if not application:
         files["pyproject.toml"] = _project_table(project, ("setuptools>=61", "setuptools.build_meta") if rng.random() < 0.5 else None)
+    if way == "left-out":
+        # The settings name the package, not the subpackage the ring is in.
+        files["pyproject.toml"] += '\n[tool.setuptools]\npackages = ["app"]\n'
     for depth in range(1, len(pkg.split(".")) + 1):
         package = "/".join(filter(None, [src, *pkg.split(".")[:depth]]))
         files[f"{package}/__init__.py"] = ""
@@ -1802,6 +1956,7 @@ BUILDERS = {
     "EFF116": eff116,
     "DATA101": data101,
     "MUT101": mut101,
+    "MUT106": mut106,
     "MUT110": mut110,
     "MUT111": mut111,
     "MUT114": mut114,
@@ -1834,6 +1989,14 @@ STRIPS = {
         "Every implementation",
         "Plain write",
         "Kept to the return",
+    ],
+    "MUT106": [
+        "Single-pass",
+        "Full first pass",
+        "On every path",
+        "Every iteration",
+        "Nothing else taken",
+        "Every implementation",
     ],
     "MUT110": ["Read-only parameter", "Passed as itself", "Changed at the line"],
     "MUT111": [
@@ -1871,10 +2034,14 @@ STRIPS = {
 
 RELEVANCE = {("MUT114", "Keyed"), ("OPT113", "Steps through inputs")}
 
-# The exact rules whose heuristic reports record the premises they leave open
+# The rules whose reports all stay heuristic until their certification. The reports with no open
+# premise are the claims.
+CAPPED_RULES = frozenset({"MUT106"})
+
+# The rules whose heuristic reports record the premises they leave open
 # (`heki dump-open-premises`). With a premise stripped, such a report has to name it among them.
 OPEN_PREMISE_RULES = frozenset(
-    {"EFF101", "EFF105", "EFF102", "EFF103", "DATA101", "MUT110", "MUT114", *OPT_PATTERNS, "OPT113", *IMPORT_BUILDERS}
+    {"EFF101", "EFF105", "EFF102", "EFF103", "DATA101", "MUT106", "MUT110", "MUT114", *OPT_PATTERNS, "OPT113", *IMPORT_BUILDERS}
 )
 
 

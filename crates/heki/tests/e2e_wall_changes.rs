@@ -385,7 +385,17 @@ fn every_other_setting_is_refused_by_its_key() {
         r.edit(&[("pyproject.toml", &text)]);
         r.refuses(&[edit]);
     }
+    // Where setuptools takes a module from decides which file of the name it ships.
+    let from = |dir: &str| {
+        let settings =
+            "[tool.setuptools]\npy-modules = [\"run\"]\npackage-dir = { \"\" = \"DIR\" }";
+        with(&settings.replace("DIR", dir))
+    };
+    r.edit(&[("pyproject.toml", &from("src"))]).commit("ship");
+    r.edit(&[("pyproject.toml", &from("."))]);
+    r.refuses(&[ships]);
     // The rest of the project's metadata checks nothing.
+    r.edit(&[("pyproject.toml", project)]).commit("plain");
     let bumped = project.replace("\"1\"", "\"2\"") + "dependencies = [\"attrs\"]\n";
     r.edit(&[("pyproject.toml", &bumped)]);
     r.passes();

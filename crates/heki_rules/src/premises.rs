@@ -20,7 +20,7 @@
 //!   separate yet, and says so, rather than guessing one of them. The rules recording causes so
 //!   far are `EFF101`, `EFF105`, `EFF102`, `EFF103`, `IMP102`, `IMP104`, `IMP107`, `IMP302`, the
 //!   eight `OPT` rewrites (a cause of "Rewrite proven safe" per proof obligation,
-//!   [`OBLIGATION_CAUSES`]), `OPT113`, `DATA101`, `MUT110`, and `MUT114`.
+//!   [`OBLIGATION_CAUSES`]), `OPT113`, `DATA101`, `MUT106`, `MUT110`, and `MUT114`.
 //! - The exact tier of a size-dependent `OPT` rewrite and of `OPT113` also asks for a
 //!   [`Condition`] that is no premise: "Trip count open" (Safety × Profitability:
 //!   the claim holds over a loop the code counts, the change does not pay off there). A
@@ -29,8 +29,10 @@
 //!   the claims, and the oracle's strips stay as they are.
 
 mod conditions;
+mod consumption;
 mod imp_boundaries;
 pub use conditions::*;
+pub use consumption::*;
 pub use imp_boundaries::{
     ALLOWED_SUBMODULE, BREAKS_THE_CONTRACT, CONDITIONAL_IMPORT, IMPORT_BY_NAME, JUDGED_IMPORTER,
     MODULE_LOADED, MODULE_READ, NO_ONE_FILE, OUTSIDE_THE_PROJECT, PACKAGE_OR_SUBMODULE,
@@ -1297,7 +1299,7 @@ pub const LAZY_NOT_HIDDEN: Premise = Premise {
 
 pub const PACKAGE_CODE: Premise = Premise {
     name: "Package code",
-    states: "the module of the import is code of a package the project distributes: in a package setuptools finds by `[tool.setuptools.packages.find]` or a module of its `py-modules`, else below a source root of a src layout, or in a top-level package named like the project (`[project] name`) or by the build backend's settings, in a project whose packaging metadata says it is a distribution",
+    states: "the module of the import is code of a package the project distributes: in a package setuptools finds by `[tool.setuptools.packages.find]` or a module of its `py-modules`, else in a package the build backend's settings name, or without such a setting below a source root of a src layout or in a top-level package named like the project (`[project] name`), in a project whose packaging metadata says it is a distribution",
     decided_in: &[
         "heki_effect::resolver::ModuleLayout::detect_in",
         "heki_effect::code_kind::code_kind",
@@ -1323,7 +1325,7 @@ pub const DEVELOPMENT_CODE: Premise = Premise {
 pub const UNREAD_BUILD: OpenCause = OpenCause {
     id: "unread-build",
     premise: &DEVELOPMENT_CODE,
-    states: "a build backend or a setting heki does not read decides the files the distribution ships, and may ship the module imported: a backend other than setuptools, Hatch, uv and Flit, Hatch's `include`, `only-include`, `force-include`, `sources` or `artifacts`, `[tool.setuptools] package-dir`, uv's `purelib` or `platlib` data, or a `setup.cfg` that configures setuptools",
+    states: "a build backend or a setting heki does not read decides the files the distribution ships, and may ship the module imported or leave out the one importing it: a backend other than setuptools, Hatch, uv and Flit, a `setup.cfg` that configures setuptools, a directory other than heki's source root for the modules (`[tool.setuptools] package-dir`, uv's `module-root`, the paths of Hatch's `packages`), several source roots, or a setting that may add files to the wheel, rename them or take them out (such as Hatch's `force-include` or uv's `wheel-exclude`)",
     closer: Closer::None,
 };
 
@@ -1426,14 +1428,14 @@ pub const TEST_MODULE: OpenCause = OpenCause {
 
 pub const INSTALLED_NAMES: Premise = Premise {
     name: "Installed names",
-    states: "in a project whose packaging metadata says it is a distribution, every module of the chain and every module the report names is code of a package the project distributes, so heki's module names are the names an installation gives them: below a source root of a src layout, or in a top-level package named like the project (`[project] name`) or by the build backend's settings",
+    states: "in a project whose packaging metadata says it is a distribution, every module of the chain and every module the report names is code of a package the project distributes, so heki's module names are the names an installation gives them: in a package or module the build backend's settings name, or without such a setting below a source root of a src layout or in a top-level package named like the project (`[project] name`), and the build is one heki reads",
     decided_in: &["heki_effect::code_kind::code_kind"],
 };
 
 pub const NOT_INSTALLED_NAMES: OpenCause = OpenCause {
     id: "not-package-code",
     premise: &INSTALLED_NAMES,
-    states: "a module of the chain or one the report names is no package code heki can tell: test data, an example, a script, or code of a project whose packages heki finds named nowhere",
+    states: "a module of the chain or one the report names is no package code heki can tell: test data, an example, a script, a module the build leaves out, code of a project whose packages heki finds named nowhere, or any code of a project whose build heki does not read, which may leave modules out or rename them (another backend, a `setup.py`, a `setup.cfg` that configures setuptools, or a setting that may add files to the wheel, rename them or take them out)",
     closer: Closer::None,
 };
 
@@ -1657,6 +1659,10 @@ pub const ALL: &[&Premise] = &[
     &RUNS_ON_WINDOWS,
     &GENERATOR_FUNCTION,
     &NEVER_ITERATED,
+    &SINGLE_PASS,
+    &FULL_FIRST_PASS,
+    &ON_EVERY_PATH,
+    &NOTHING_ELSE_TAKEN,
     &PLAIN_GENERATOR,
     &SCOPE_HELD,
     &HOLDS_ACROSS_ITS_YIELD,
@@ -1767,6 +1773,10 @@ pub const CAUSES: &[&OpenCause] = &[
     &ADVANCING_RUNS_CODE,
     &COLLECTION_MAY_CHANGE,
     &KEYS_MAY_CHANGE,
+    &MAY_GIVE_ITEMS_AGAIN,
+    &MAY_END_EARLY,
+    &NOT_ON_EVERY_PATH,
+    &TAKES_OTHER_ITEMS,
     &UNKNOWN_DECORATOR,
     &HANDED_ON,
     &BOUND_TWICE,
@@ -1869,6 +1879,14 @@ pub fn of_rule(code: &str) -> &'static [&'static Premise] {
             &CHANGED_AT_THE_LINE,
         ],
         "MUT101" => MUT101_CLAIM,
+        "MUT106" => &[
+            &SINGLE_PASS,
+            &FULL_FIRST_PASS,
+            &ON_EVERY_PATH,
+            &EVERY_ITERATION,
+            &NOTHING_ELSE_TAKEN,
+            &EVERY_IMPLEMENTATION,
+        ],
         "MUT111" => &[
             &CACHED_PROPERTY,
             &READS_ON_EVERY_PATH,

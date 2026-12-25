@@ -12716,9 +12716,32 @@ fn steps_one_function_rules() -> Vec<Step> {
         let absent: &'static [(&str, &str)] = Vec::leak(vec![(file, code)]);
         steps.push(Step::new(code, vec![save(file, fixed)]).absent(absent));
     }
+    let two_passes = "from pkg.pass_take import take\n\n\ndef report(rows: list[int]) -> tuple[list[int], list[int]]:\n    it = iter(rows)\n    return list(it), take(it)\n";
+    let reported: &[(&str, &str)] = &[("pkg/two_passes.py", "MUT106")];
+    steps.push(
+        Step::new(
+            "the second pass is a library call another module names",
+            vec![
+                Action::Create("pkg/pass_take.py", "take = list\n".to_owned()),
+                Action::Create("pkg/two_passes.py", two_passes.to_owned()),
+            ],
+        )
+        .present(reported),
+    );
+    steps.push(
+        Step::new(
+            "the function it calls is one of the project, so the message of the pass changes",
+            vec![save(
+                "pkg/pass_take.py",
+                "def take(rows):\n    return list(rows)\n",
+            )],
+        )
+        .present(reported),
+    );
     let mut restored: Vec<Action> = ONE_FUNCTION_RULES
         .map(|(file, ..)| Action::Delete(file))
         .into();
+    restored.extend(["pkg/pass_take.py", "pkg/two_passes.py"].map(Action::Delete));
     restored.push(Action::Configure(CONFIG.to_owned()));
     steps.push(Step::new(
         "the files and the selection are restored",
@@ -25545,9 +25568,9 @@ fn lsp_diagnostics_equal_a_full_check_through_edits_of_a_module_many_import() {
 
 /// The re-analyses an edit queues, side by side or one at a time, publish the same: the server
 /// on one thread and twice on four gives the same diagnostics after each step, the files the
-/// edit affects in the same order, and the edited module as often. The edited module's place
-/// among them is not compared: its delayed change is analyzed when its debounce ends, before or
-/// after the save's analysis of what it affects, whichever the time between the two
+/// edit affects in the same order, and the edited module. Its place among them and how often it is
+/// published are not compared: its delayed change is analyzed when its debounce ends, before or
+/// after the save's analysis of what it affects, or with it, whichever the time between the two
 /// notifications makes it (docs/lsp.md, "When the server re-analyzes").
 #[test]
 fn edits_of_a_module_many_import_publish_the_same_on_one_thread_and_on_four() {
@@ -25567,7 +25590,7 @@ fn edits_of_a_module_many_import_publish_the_same_on_one_thread_and_on_four() {
                 .partition(|file| file == FAN_BASE);
             published_after.push((
                 step.name,
-                edited.len(),
+                !edited.is_empty(),
                 affected,
                 published(&s.lsp, &s.root),
             ));

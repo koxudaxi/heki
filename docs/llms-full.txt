@@ -464,7 +464,7 @@ handler.py:4:5: EFF101 [error] `handler` runs the waiting call `time.sleep` on t
 No wall is enabled: the imports of sample-service show no package that only the top of the project uses, none that the rest builds on, no private modules that stay inside their packages, and no test package the program leaves alone. Declare the walls you intend: https://heki.koxudaxi.dev/adoption/#a-layered-application
 heki recommend found 1 fine-grained contract candidate(s): run `heki recommend --all` to inspect them.
 heki recommend found 1 exact type suggestion group(s): `heki recommend --focus types --diff | git apply` adds the annotations (heki init changes no Python file).
-Give heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to them.
+Files that should have an owner in .github/CODEOWNERS, so that a maintainer reviews every change: heki.toml, heki-baseline.toml
 
 Next: `heki check`, and `heki recommend` for what else fits the project.
 ```
@@ -486,14 +486,14 @@ It reports nothing on the code as it is, and a change that breaks it fails `heki
 table's `message` as the help. Each is a decision once you keep it, so delete a table you do not
 want, and move a kept one only in a reviewed change.
 
-`heki init` asks up to five questions, analyzes the project as `heki check` and
+`heki init` asks a few questions, analyzes the project as `heki check` and
 [`heki recommend`](https://heki.koxudaxi.dev/getting-started/#ask-what-fits-the-project) do (on a terminal, a spinner names what it analyzes
 when that takes more than a second), and writes:
 
 - `heki.toml`, or a `[tool.heki]` table at the end of `pyproject.toml`, with `target-version`
   from `requires-python` and `[lint]` setting `inline-suppressions`. When the run enables contracts
-  or sets up coding agents (`--contracts high` or `all`, `--agents-md`, `--skill`, or yes to one of
-  those questions), that is `{ deny = "all" }`: a new suppression comment of any tool fails
+  or sets up coding agents (`--contracts high` or `all`, `--agents-md`, `--skill`, `--hook`, or yes to
+  one of those questions), that is `{ deny = "all" }`: a new suppression comment of any tool fails
   `heki check`, a `# type: ignore` or a `# noqa: E501` as well as a `# heki: ignore[...]`
   ([Denying inline suppressions](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions)). Otherwise it is
   `"report"`, which looks only at the comments that suppress heki rules (`# heki: ignore[...]`, a
@@ -532,6 +532,12 @@ when that takes more than a second), and writes:
   `CLAUDE.md` (a new `AGENTS.md` when there is neither) between `<!-- heki:begin -->` and `<!-- heki:end -->`, so
   that a second run does not add it again. A `CLAUDE.md` with an `@AGENTS.md` line reads the
   section there.
+- With `--hook claude-code`, the [Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code) that runs
+  `heki check` when Claude Code is about to end its turn, and its entry in `.claude/settings.json`,
+  which keeps everything else it holds. A settings file heki cannot add the entry to is left as it
+  is: the run writes the other files, prints the entry to add, and exits with 2.
+- With `--ci github`, the [workflow](https://heki.koxudaxi.dev/adoption/#continuous-integration) that checks pull requests,
+  `.github/workflows/heki.yml` at the top of the repository.
 
 Without `--contracts`, the last question asks whether to enable those contracts, and Enter keeps
 them commented out:
@@ -549,25 +555,42 @@ says what heki looked for.
 
 `heki init` runs and imports no project code and changes no Python file: when `heki recommend` finds
 exact type suggestions, the summary names `heki recommend --focus types --diff`, which prints
-them as a patch. A file it would replace (a heki configuration, `heki-baseline.toml`, an
-installed skill, a heki section) stops it with exit code 2, before it writes anything, unless
-`--force` is given. `--dry-run` prints the text files, the baseline included, as diffs and writes nothing, so `git apply` of its output gives a project where `heki check` passes.
+them as a patch. A file it would replace (a heki configuration, `heki-baseline.toml`, another
+version of the skill, the workflow or the hook script) stops it with exit code 2, before it writes anything, unless
+`--force` is given. `--dry-run` prints the text files, the baseline included, as diffs and writes nothing, so `git apply` of its output
+does what the run would do, apart from the skill. A patch says of the script only that it can be run,
+so it may let more users read and run it than `heki init` would. In a project it sets up new,
+`heki check` passes afterwards. A project that had a configuration keeps it and the reports it had.
+The workflow, the hook script and `.claude/settings.json` are written through no link, since Git
+records no file behind one. A link at one of them, or at a folder on the way to it, stops the run with
+exit code 2 before it writes anything, also with `--force`.
+
+`--agent`, `--ci` and `--hook` also add their files to a project that has a heki configuration. It
+stays as it is, with its baseline, and nothing is analyzed: `heki init --ci github` in such a
+project writes the workflow alone. `--force` then replaces a workflow or a script that differs, never the
+configuration, unless an option on it (`--config`, `--contracts`, `--baseline`, ...) is given too.
 
 An option answers each question, and `--yes` takes the default answer of the others: the contracts
-stay commented out unless `--contracts high` is given. The coding agents are set up with `--yes`
-only as `--skill` and `--agents-md` say:
+stay commented out unless `--contracts high` is given. The coding agents and the workflow are set up
+with `--yes` only as `--skill`, `--agents-md`, `--hook` and `--ci` say. `--agent` sets up everything
+at once. In a project without a configuration it stands for `--yes --contracts high --agents-md
+--skill claude-code --hook claude-code --ci github`, and `--agent codex` for the same with the skill
+for Codex and no hook. In a project with one, only `--agent` leaves it as it is: the `--contracts high`
+of the long form asks for a new configuration, which needs `--force`:
 
 ```console
+$ heki init --agent
 $ heki init --yes --contracts high
 $ heki init --yes --dry-run
 $ heki init --yes --agents-md --skill claude-code
 $ heki init --config pyproject.toml --no-recommend --no-baseline
+$ heki init --ci github --hook claude-code
 ```
 
 When the standard input is not a terminal, as in CI or a coding agent's shell, a question no
 option answers stops the run at once with exit code 2. Its help names the command for a coding
-agent's shell, the options of the run with `--yes --agents-md --skill claude-code` (`--skill codex`
-for Codex), as the default answers set up no agent. The [CLI reference](https://heki.koxudaxi.dev/cli-reference/#heki-init) lists the
+agent's shell, the options of the run with `--agent claude-code` (`--agent codex` for Codex), as the
+default answers set up no agent. The [CLI reference](https://heki.koxudaxi.dev/cli-reference/#heki-init) lists the
 options.
 
 For completion and checking of `heki.toml` in an editor that reads JSON Schema, put
@@ -848,11 +871,11 @@ package.
 Commit the workflow of [Continuous integration](https://heki.koxudaxi.dev/adoption/#continuous-integration). It needs no configuration,
 and old findings do not fail it.
 
-To keep the walls the code has today too, run `heki init`. Its baseline of today's findings lets the
-pre-commit hook pass on them:
+To keep the walls the code has today too, run `heki init`, which writes the workflow with them
+(`--ci github`). Its baseline of today's findings lets the pre-commit hook pass on them:
 
 ```console
-$ uvx heki==0.38.0 init --contracts high
+$ uvx heki==0.38.0 init --contracts high --ci github
 ```
 
 Look over `heki.toml`, then commit the files `heki init` wrote with the hook:
@@ -868,7 +891,8 @@ repos:
 
 The hook fails on new exact errors and on a change that breaks a wall. The workflow looks at the
 changed code, so it passes a wall crossing that a change causes in an import it leaves alone. The
-action with `since: none` checks the whole project and catches it.
+action with `since: none` checks the whole project and catches it: with a baseline, the workflow
+`heki init` writes has that step too.
 
 ### An async web or database service
 
@@ -1025,9 +1049,9 @@ forbid-imports = ["app.web.*"]
   or a type checker's comment hides is no heki report, so review such a comment that moved in the
   diff. `CODEOWNERS` covers the
   contract and baseline files, and so the comments the walls allow.
-- For Claude Code, add the [Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code): it runs
-  `heki check`, with the baseline `heki.toml` names, when the agent is about to end its turn,
-  and sends a failing report back to it.
+- For Claude Code, add the [Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code) with
+  `heki init --hook claude-code`: it runs `heki check`, with the baseline `heki.toml` names, when
+  the agent is about to end its turn, and sends a failing report back to it.
 
 [Contracts](https://heki.koxudaxi.dev/contracts/) has every key, and
 [Coding Agents](https://heki.koxudaxi.dev/coding-agents/#architecture-rules-with-agents) the instructions for the agent.
@@ -1609,7 +1633,8 @@ that touch them only: a stale entry elsewhere is left to a run over the whole pr
 
 ## Continuous integration
 
-Start with this workflow. It fails a pull request only on what it adds, so it needs no baseline:
+Start with this workflow. It fails a pull request only on what it adds, so it needs no baseline.
+`heki init --ci github` writes it, and leaves a configuration that is there as it is:
 
 === "GitHub Action"
 
@@ -1631,6 +1656,29 @@ Start with this workflow. It fails a pull request only on what it adds, so it ne
     another). On `push`, and with `since: none`, it checks the whole project, so a project without a
     baseline runs it on `pull_request` only.
 
+=== "With a baseline"
+
+    ```yaml
+    # .github/workflows/heki.yml
+    name: heki
+    on: pull_request
+    permissions:
+      contents: read
+    jobs:
+      heki:
+        runs-on: ubuntu-latest
+        steps:
+          - uses: actions/checkout@v7
+          - uses: koxudaxi/heki@v0.38.0   # what the pull request adds
+          - uses: koxudaxi/heki@v0.38.0   # the whole project, with its baseline
+            with:
+              since: none
+    ```
+
+    `heki init --ci github` writes this one when the configuration names a
+    [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines). The second step finds what the first leaves out: a report of
+    today that is not in the baseline, wherever it is.
+
 === "Without the action"
 
     ```yaml
@@ -1644,6 +1692,12 @@ Start with this workflow. It fails a pull request only on what it adds, so it ne
             env:
               BASE: ${{ github.base_ref }}
     ```
+
+GitHub reads workflows only at the top of a repository. In a folder of a monorepo with a
+`pyproject.toml` or `heki.toml` of its own, `heki init --ci github` writes the file there and gives
+each step the folder (`working-directory: "services/api"`). The path in the diff of `--dry-run` is
+then an absolute one, which `git apply` does not take. For a second folder, add steps of the
+same form to that file: `heki init` writes over a workflow that differs only with `--force`.
 
 The other setups:
 
@@ -2553,10 +2607,12 @@ what one function does, so an agent does not read its callees to find out. The
 [Agent Skill](https://heki.koxudaxi.dev/coding-agents/#agent-skill-experimental) tells an agent what that check asks of a finished change.
 `uvx heki check` runs the default rules with no configuration, and `uvx heki init --contracts high`
 then writes the walls the code already keeps into `heki.toml`. In a coding agent's shell, which
-has no terminal for its questions, the command is
-`uvx heki init --yes --contracts high --agents-md --skill claude-code` (`--skill codex` for
-Codex): it also writes the heki section of `AGENTS.md` and installs the skill. To make the walls
-binding for agents, with CI, a Stop hook, and the skill, follow
+has no terminal for its questions, the command is `uvx heki init --agent claude-code`
+(`--agent codex` for Codex): it also writes the heki section of `AGENTS.md`, installs the skill,
+and adds the [workflow for pull requests](https://heki.koxudaxi.dev/adoption/#continuous-integration) and, for Claude Code,
+the [Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code). In a project that has a heki configuration, it leaves
+that as it is and adds the rest. To make the walls binding for agents, with owners and a
+comparison of what a pull request hides, follow
 [the whole setup, end to end](https://heki.koxudaxi.dev/coding-agents/#the-whole-setup-end-to-end).
 
 ## Analyze the project, not one file
@@ -3125,12 +3181,28 @@ working: on findings that fail the run (exit code 1) and on a run that could not
 configuration error (exit code 2). It does so once per stop: `stop_hook_active` in the hook input is
 `true` while Claude Code continues because of a stop hook.
 
-Its second line has the arguments. Give the hook the check your CI job runs:
+```console
+$ heki init --hook claude-code
+```
 
-- `check --since origin/main --locked-config` for the
-  [workflow for pull requests](https://heki.koxudaxi.dev/adoption/#continuous-integration), which needs no baseline (`main`
-  stands for your default branch)
-- `check` for a job that checks the whole project with a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines)
+writes the script to `.claude/hooks/heki-stop.sh` and registers it in `.claude/settings.json`, whose
+other keys and hooks stay as they are. A second run changes nothing, and neither does the first when a
+command of the `Stop` list runs this script already, by its path in the project or below
+`$CLAUDE_PROJECT_DIR`. A project that has a heki configuration keeps it, and one that has none gets
+one ([`heki init`](https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init)). Commit both files, so that every
+clone has the hook. From Windows, add the script with `git add --chmod=+x .claude/hooks/heki-stop.sh`,
+so that it can be run in the other clones.
+
+The second line of the script has the arguments:
+
+- `check --since origin/main --locked-config` shows what the change adds, as the
+  [workflow for pull requests](https://heki.koxudaxi.dev/adoption/#continuous-integration) does, with the
+  [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) when `origin/main` has one. In place of
+  `origin/main`, `heki init` writes the branch `origin/HEAD` names. A clone without `origin/HEAD` gets
+  its `origin/main` or `origin/master`. The workflow compares with the base of the pull request, so the
+  two differ for a pull request into another branch.
+- `check` checks the whole project. `heki init` writes it where the clone has none of these branches,
+  and says so. `heki init --force --hook claude-code` writes the other once it has.
 
 With [`--locked-config`](https://heki.koxudaxi.dev/adoption/#a-change-that-edits-its-own-check) the hook reads `heki.toml`, the
 baseline and the ignore files as `origin/main` has them, so an agent that loosens one gains nothing.
@@ -3164,24 +3236,38 @@ printf '%s\n' "$report" >&2
 exit 2   # sent to the agent
 ```
 
-Save it as `.claude/hooks/heki-stop.sh`, make it executable with `chmod +x .claude/hooks/heki-stop.sh`, and
-register it in `.claude/settings.json`.
+To set it up by hand, save it as `.claude/hooks/heki-stop.sh`, make it executable with
+`chmod +x .claude/hooks/heki-stop.sh`, and register it in `.claude/settings.json`.
 Claude Code runs a hook in the session's current directory, which is a subdirectory after the agent has run
-`cd`. The registration and the script therefore both go through `CLAUDE_PROJECT_DIR`, the project root, so that
-the hook is found and `heki check` runs on the whole project:
+`cd`. The registration and the script therefore both go through `CLAUDE_PROJECT_DIR`, the folder Claude Code
+was started in, so that the hook is found and `heki check` runs on the whole project:
 
 ```json
 {
   "hooks": {
-    "Stop": [{ "hooks": [{ "type": "command", "command": "\"${CLAUDE_PROJECT_DIR}\"/.claude/hooks/heki-stop.sh" }] }]
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PROJECT_DIR}\"/.claude/hooks/heki-stop.sh"
+          }
+        ]
+      }
+    ]
   }
 }
 ```
 
+Claude Code reads `.claude/settings.json` only from that folder. In a monorepo, `heki init` writes both files into
+the folder that has the `heki.toml` or `pyproject.toml`: start Claude Code there.
+
 ### The whole setup, end to end
 
 One pull request adds the walls, and every later pull request, from a person or an agent, runs
-against them. Replace `app` with your package.
+against them. Replace `app` with your package. `uvx heki init --agent` alone does steps 1, 3, 6 and 7
+with the walls the code keeps today, and writes a
+[smaller workflow](https://heki.koxudaxi.dev/adoption/#continuous-integration) than step 5.
 
 1. Run the default rules, then let `heki init` write `heki.toml` with the walls the code already
    keeps. The baseline waits for step 3, when every wall is in:
@@ -3314,15 +3400,18 @@ against them. Replace `app` with your package.
     The base checkout sits next to the project (`../base`), not inside it, so that heki does not
     analyze it too.
 
-6. For Claude Code, add the [Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code) with the arguments `check`, as
-   in the first step of the workflow, and register it in `.claude/settings.json`: the agent then sees
-   a failing report before it ends its turn.
+6. For Claude Code, add the [Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code), which runs the check of the
+   second step of the workflow. The agent then sees a failing report before it ends its turn:
+
+    ```console
+    $ uvx heki init --hook claude-code
+    ```
 
 7. Install the [skill](https://heki.koxudaxi.dev/coding-agents/#install-the-skill) (experimental) and commit it, so that every clone has it, and put the
    three lines of [Architecture rules with agents](https://heki.koxudaxi.dev/coding-agents/#architecture-rules-with-agents) in `AGENTS.md`
    or `CLAUDE.md`. `heki init` in step 1 does both when you answer `y` to its question on coding
-   agents, and so does `uvx heki init --yes --contracts high --agents-md --skill claude-code`
-   (`--skill codex` for Codex) in a shell without a terminal. Without it:
+   agents, and so does `uvx heki init --agent claude-code` (`--agent codex` for Codex) in a shell
+   without a terminal. Without it:
 
     ```console
     $ uvx heki skill install --agent claude-code
@@ -4025,6 +4114,8 @@ def summarize(lines: list[str]) -> tuple[int, list[str]]:
 
 heki reports: `rows` is a single-pass iterator already consumed at line 3, so this pass sees no items. Build a list when the value is read more than once.
 
+Each report records the premises it leaves open. The report above leaves none: a generator expression gives nothing after its end, and `sum` always takes all of it first. A first pass under an `if`, a pass that may stop early, and an iterator over an object that may give its items again, such as a file, are open. `heki dump-open-premises --select MUT106` lists them. A second pass that takes other items too, such as `chain(rows, more)`, is reported as getting "no items from it".
+
 ### A generator that is never iterated
 
 Calling a generator function only creates the generator. Its body runs when something iterates it. `EFF116` reports a call whose generator is dropped: a statement, a value only tested for truth, a function handed to a thread, an `atexit` handler, or a `filter` predicate. Tier: exact, default, a warning. Its heuristic reports, where a call may run another implementation, appear with `--heuristic` ([`EFF116`](https://heki.koxudaxi.dev/rules/generator-never-iterated/)).
@@ -4664,7 +4755,7 @@ This output is from heki 0.9.0. The full format adds the source line and a `help
 
 heki names an import only after one search of the import graph without it finds the cycle gone, and only a change that takes it out of what the rule counts: `lazy` from Python 3.15 on, where Python allows the keyword, and neither change for a class of imports `cycle-edges` counts. It names no import whose name code running while its module loads may read: the module body with its class bodies, decorators, defaults, bases, and the annotations the target version evaluates in place or a decorator or base class reads as it defines the class or function (`@dataclass`, `NamedTuple` as a base the class names itself, `TypedDict`, the `register` of a `singledispatch` function: one its `def` makes, not one an assignment binds, such as `show = singledispatch(f)`; a decorator called on a module global that holds an instance of a library class, as `@web.get("/")` after `web = FastAPI()`, is that class's method unless a function around the decorator binds the name itself, and one the catalog says reads the annotations only when the registered function is used, as Typer's `@app.command()`, reads them, and only may, where such code calls the object the decorator was called on, also through a module global bound to it, or hands it to a call, as `typer.main.get_command(app)` or `app.add_typer(users)`), the annotations of a function of the module such code hands first to a library function the catalog says reads the annotations of what it is passed, as `typer.run(main)`, `typing.get_type_hints(main)` or `inspect.signature(main)`, which may read them, the module's functions these call or apply as decorators, and its `__all__`. Moved into a function, such an import leaves that read unbound, and made `lazy`, it loads at the read, still while the module loads. Nor is the move offered for an import whose name an annotation outside the module's functions names (a parameter or return of a function or method, a class field, a module variable, also in a string or under `from __future__ import annotations`): something may evaluate such an annotation from the module's globals at any time, after the module has loaded too, as `typing.get_type_hints` does or a Typer application running a command, so moved into the function, the import leaves it unbound, while made `lazy`, it loads there. The annotations of a function nested in another one see that function's names and hold nothing back. Nor does it name one whose name another project module takes while that module loads: by `from m import name`, a star import of the module (for a public name), an attribute read off the module object (`import m`, then `m.name`), or the module object passed anywhere else (for any name, private ones too), also through a package that re-exports the name. A later statement of the module rebinding the name takes the import out of this only when no code runs between them (no other import, no call), so that no other module can see the import's binding. Moved, the import leaves the module without the name, so the move is offered only while no other module reads it at all. A read in a function leaves `lazy`, which loads at that read. Otherwise the help names the general ways out: import the name inside the function that uses it, import the module and read the name where it is used, or bind the name before the import of the cycle. `IMP302` names the one import every chain from the package to the reported module goes through, and `IMP201` with `reach = "import-time"` the one every chain to the forbidden module goes through, each checked the same way.
 
-A report claims the failure only from premises heki can establish, and `heki dump-open-premises` lists the ones a report leaves open ([`IMP102`](https://heki.koxudaxi.dev/rules/circular-import-failure/) lists them all). What the report rests on depends on the project. In a distribution (a `pyproject.toml` with a `[build-system]` or `[project]` table, a `setup.py`, or a `setup.cfg` that configures setuptools), every module the report names is package code, where heki's module names are the ones an installation gives, and the check for dynamic loading starts from the package's modules. A module outside the package leaves "Installed names" open (`not-package-code`). A project without packaging metadata is an application, and its own imports give the names. An absolute import of a module of a top-level package somewhere in the project's files (`from app.models import User`, also in a script, a test, or a function) works only when the directory heki derives the name from is on `sys.path`, so the modules of that package have heki's names. A module no such import fixes, or one another import of the project reaches under a second name (`import utils` in a script inside `app/`, beside `app/utils.py`), leaves "Spelled names" open (`not-spelled`), and so does a test module (`test-module`), which a test runner may import under a name of its own. The check for dynamic loading then starts from the modules those imports fix, since a script nothing imports runs only when it is run itself. In both kinds of project the rule stays heuristic, experimental, and opt-in until a review of its reports certifies the claim.
+A report claims the failure only from premises heki can establish, and `heki dump-open-premises` lists the ones a report leaves open ([`IMP102`](https://heki.koxudaxi.dev/rules/circular-import-failure/) lists them all). What the report rests on depends on the project. In a distribution (a `pyproject.toml` with a `[build-system]` or `[project]` table, a `setup.py`, or a `setup.cfg` that configures setuptools), every module the report names is package code, where heki's module names are the ones an installation gives, and the check for dynamic loading starts from the package's modules. A module outside the package, or one the build leaves out, leaves "Installed names" open (`not-package-code`). A project without packaging metadata is an application, and its own imports give the names. An absolute import of a module of a top-level package somewhere in the project's files (`from app.models import User`, also in a script, a test, or a function) works only when the directory heki derives the name from is on `sys.path`, so the modules of that package have heki's names. A module no such import fixes, or one another import of the project reaches under a second name (`import utils` in a script inside `app/`, beside `app/utils.py`), leaves "Spelled names" open (`not-spelled`), and so does a test module (`test-module`), which a test runner may import under a name of its own. The check for dynamic loading then starts from the modules those imports fix, since a script nothing imports runs only when it is run itself. In both kinds of project the rule stays heuristic, experimental, and opt-in until a review of its reports certifies the claim.
 
 ## 📦 What package code loads while it loads
 
@@ -4701,7 +4792,7 @@ pkg/fixtures.py:1:19: IMP302 [warning, heuristic] `<module>` imports `faker` whi
 Checked 5 file(s) (6 function(s)) with 13 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, slow code in loops, and imports: no errors, 2 warning(s) (2 heuristic).
 ```
 
-`IMP104` leaves out an import under `if __name__ == "__main__":`, which runs only when the module runs as a script, and gives no report in a project with a `setup.py` at its root, which may ship any file and which heki does not read. With `[tool.setuptools.packages.find]`, the packages it finds are the package code (`where`, `include`, `exclude` and `namespaces` as setuptools reads them), so `tests/` is package code when setuptools ships it, and every other module is development code. `[tool.setuptools] py-modules` adds its modules. An import that importing the package module runs on every load (in the module body, on every path, not lazy) leaves no premise of its claim open when heki reads the build: setuptools, Hatch, uv or Flit, without a setting that adds files to the wheel or renames them, and no code the package may run loads modules dynamically or switches imports to lazy ones (`sys.set_lazy_imports`, `sys.set_lazy_imports_filter`), as for `IMP102`. The claims of these rules and of `IMP102` assume that the interpreter runs without `-X lazy_imports=all` or `PYTHON_LAZY_IMPORTS=all`. A project without packaging metadata (no `[build-system]` or `[project]` table, `setup.py` or `setup.cfg` for setuptools) leaves "Package code" open, and another backend or such a setting leaves "Development code" open. One in a function, a lazy import (also one `__lazy_modules__` lists in code for a version before 3.15, which may run lazily or not), or one on a branch stays heuristic for that reason. The message of one on a branch (or in a class body) says it "may run" while the module loads. A function import says when it runs and a lazy one at its first use.
+`IMP104` leaves out an import under `if __name__ == "__main__":`, which runs only when the module runs as a script, and gives no report in a project with a `setup.py` at its root, which may ship any file and which heki does not read. With `[tool.setuptools.packages.find]`, the packages it finds are the package code (`where`, `include`, `exclude` and `namespaces` as setuptools reads them), so `tests/` is package code when setuptools ships it, and every other module is development code. `[tool.setuptools] py-modules` adds its modules, each with the `__init__.py` of the package that holds it. Only the settings of the backend that `[build-system]` names count. Without `packages.find`, a module that the build leaves out is not package code, also below `src/`: one in no package or module the settings name, or in Hatch, uv and Flit without such a setting one outside the package named like the project. An import that importing the package module runs on every load (in the module body, on every path, not lazy) leaves no premise of its claim open when heki reads the build: setuptools, Hatch, uv or Flit, without a setting that adds files to the wheel, renames them or takes them out, and no code the package may run loads modules dynamically or switches imports to lazy ones (`sys.set_lazy_imports`, `sys.set_lazy_imports_filter`), as for `IMP102`. The claims of these rules and of `IMP102` assume that the interpreter runs without `-X lazy_imports=all` or `PYTHON_LAZY_IMPORTS=all`. A project without packaging metadata (no `[build-system]` or `[project]` table, `setup.py` or `setup.cfg` for setuptools) leaves "Package code" open, and another backend or such a setting leaves "Development code" open. One in a function, a lazy import (also one `__lazy_modules__` lists in code for a version before 3.15, which may run lazily or not), or one on a branch stays heuristic for that reason. The message of one on a branch (or in a class body) says it "may run" while the module loads. A function import says when it runs and a lazy one at its first use.
 
 heki matches a module to its distribution by name (`PyYAML` provides `yaml`, `Pillow` provides `PIL`). For any other module, `module-distributions` in `[tool.heki.imports]` says which distribution provides it.
 
@@ -12330,7 +12421,7 @@ Commands:
   assumptions    List Assumption A1 hazards (`eval`, `exec`, `locals()`, frame introspection, functions too large to model) in a project
   inspect        Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, the functions it calls, its callers, reports, and contracts)
   recommend      Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it changes no file of the project)
-  init           Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, or on request the contracts the code keeps with high confidence enabled, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
+  init           Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, or on request the contracts the code keeps with high confidence enabled, a Ratchet baseline, the coding agents' skill, instructions and Stop hook, and the workflow for pull requests, from a few questions or the options
   library-types  The Python environment library types are read from (`[tool.heki.library-types]`)
   baseline       Work on the Ratchet baseline
   skill          Experimental: install heki's Agent Skill where a coding agent reads skills
@@ -13037,13 +13128,18 @@ Output for programs:
 ## `heki init`
 
 ```text
-Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, or on request the contracts the code keeps with high confidence enabled, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
+Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, or on request the contracts the code keeps with high confidence enabled, a Ratchet baseline, the coding agents' skill, instructions and Stop hook, and the workflow for pull requests, from a few questions or the options
 
 Usage: heki init [OPTIONS]
 
 Options:
   -y, --yes
-          Take the default answer of every question the options leave open, without asking: `heki.toml` and a baseline when `heki check` reports something, the contracts commented out, and the coding agents only as `--skill` and `--agents-md` say
+          Take the default answer of every question the options leave open, without asking: `heki.toml` and a baseline when `heki check` reports something, the contracts commented out, and the coding agents and the workflow only as `--skill`, `--agents-md`, `--hook` and `--ci` say
+
+      --agent [<AGENT>]
+          Set up everything for a coding agent at once, without a question: `--yes --contracts high --agents-md --ci github`, the skill, and for Claude Code (the agent when none is named) the Stop hook. Another `--contracts` beside it is kept
+          
+          [possible values: claude-code, codex]
 
       --config <FILE>
           Where the configuration goes: `heki.toml`, or the `[tool.heki]` table of `pyproject.toml` (the default when the project has that table)
@@ -13078,11 +13174,21 @@ Options:
       --agents-md
           Add a heki section to `AGENTS.md` and `CLAUDE.md`, those the project has (a `CLAUDE.md` with an `@AGENTS.md` line reads that file already), or to a new `AGENTS.md`. A new suppression comment then fails `heki check`, as with `--contracts high`
 
+      --ci <SERVICE>
+          Write the workflow that checks what a pull request adds, `.github/workflows/heki.yml` at the top of the repository, and with a baseline the whole project too
+          
+          [possible values: github]
+
+      --hook <AGENT>
+          Write a Stop hook, `.claude/hooks/heki-stop.sh`, and register it in `.claude/settings.json`, which keeps the rest: when the agent is about to end its turn, it checks what the change adds to the default branch of `origin`, with the settings of that branch. A new suppression comment then fails `heki check`, as with `--contracts high`
+          
+          [possible values: claude-code]
+
       --dry-run
           Print the files it would write, the text ones as diffs, and write nothing
 
       --force
-          Replace a heki configuration (`heki.toml`, `.heki.toml`, the `[tool.heki]` table), a baseline, a skill, or a heki section that is there already
+          Replace a heki configuration (`heki.toml`, `.heki.toml`, the `[tool.heki]` table), a baseline, a skill, a heki section, a workflow, or a hook script that is there already. With `--agent`, `--ci` or `--hook`, a configuration and its baseline stay, unless an option on them (`--config`, `--contracts`, `--baseline`, ...) is given too
 
       --color <WHEN>
           When to color the summary and the diffs of `--dry-run`, as `heki check --color` decides it: `auto` colors each stream on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere), `always`, or `never`
@@ -13105,7 +13211,7 @@ Documentation:
 
 Exit codes:
   0  the files are written, or with `--dry-run` shown
-  2  a heki configuration, a baseline, or a skill is there already (pass `--force`), a question is left open while the standard input is not a terminal (pass `--yes`), or a file cannot be read or written
+  2  a heki configuration, a baseline, or another skill, workflow or hook script is there already (pass `--force`), a question is left open while the standard input is not a terminal (pass `--yes`), or a file cannot be read or written
 
 Examples:
   heki init
@@ -13114,8 +13220,10 @@ Examples:
       the same, with at most 3 contracts the code keeps today enabled, import walls first, so that `heki check` fails on a change that breaks one
   heki init --yes --dry-run
       show what the default answers would write, and write nothing
-  heki init --yes --skill claude-code --agents-md
-      the default answers, the Agent Skill for Claude Code, and a heki section in AGENTS.md
+  heki init --agent
+      everything for Claude Code at once: the contracts, the skill, a section in AGENTS.md, the Stop hook, and the workflow for pull requests
+  heki init --ci github --hook claude-code
+      the workflow and the Stop hook, beside a configuration that is there
 ```
 
 ## `heki baseline upgrade`
@@ -14077,7 +14185,7 @@ causes come from the steps of the decision that made the report heuristic, each 
 on its own along the reported chain and loop, so they cannot disagree with its tier.
 [`heki recommend --all`](https://heki.koxudaxi.dev/recommend/) counts the heuristic reports by these causes; no output format of
 `heki check` and nothing in the language server shows them. The heuristic reports of `EFF101`,
-`EFF103`, the eight `OPT` rewrite rules, `OPT113`, `DATA101`, `MUT110`, and `MUT114` record them. A proven size-dependent `OPT` rewrite, or an `OPT113` join whose premises all hold, over
+`EFF103`, the eight `OPT` rewrite rules, `OPT113`, `DATA101`, `MUT106`, `MUT110`, and `MUT114` record them. A proven size-dependent `OPT` rewrite, or an `OPT113` join whose premises all hold, over
 a loop the data does not size is heuristic for a condition of the exact tier that is no premise,
 "Trip count open" (the claim holds, but the change pays off only over a loop the data sizes): the
 code fixes the loop at more than 16 trips or caps it, or, for a rewrite, the loop's items are not
@@ -15491,6 +15599,9 @@ claim.
 - A truthiness test of a loader's value read as absent: 1,924 functions in 199 packages, none of 25 judged
   harmful; JSON booleans are read as flags on purpose. The declared form is the opt-in
   [`DATA103`](https://heki.koxudaxi.dev/rules/json-falsy-as-absent/).
+- A shared container a getter returns, changed by its caller: 374 sites in 57 packages, 1.6 % harmful; most
+  are setters, caches, and registries handed out to be changed. The declared form is a `readonly-returns`
+  contract ([`MUT202`](https://heki.koxudaxi.dev/rules/readonly-return-mutation/)).
 
 ## How a rule gets into heki
 

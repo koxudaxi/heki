@@ -179,6 +179,14 @@ fn constructor_args<T: Copy + PartialEq>(symbol: &str, args: &[T]) -> Option<Wra
     })
 }
 
+/// Whether the iterator a call of `symbol` with `args` returns gives nothing after its end, whatever
+/// it iterates. The others ask their input again there: `map(f, file)`, after `file.seek(0)`.
+pub fn ends_for_good(symbol: &str, args: &[VarId]) -> bool {
+    matches!(symbol, "heapq.merge" | "itertools.zip_longest")
+        || symbol.starts_with("itertools.chain")
+        || constructor_args(symbol, args).is_some_and(|w| w.eager)
+}
+
 /// The arguments a full consumer iterates to exhaustion (`list(it)`, `sum(it)`, ...).
 fn consumer_args<T: Copy>(symbol: &str, args: &[T]) -> Vec<T> {
     let Some(&(_, how)) = FULL_CONSUMERS.iter().find(|c| c.0 == symbol) else {

@@ -853,6 +853,9 @@ claim.
 - A truthiness test of a loader's value read as absent: 1,924 functions in 199 packages, none of 25 judged
   harmful; JSON booleans are read as flags on purpose. The declared form is the opt-in
   [`DATA103`](rules/json-falsy-as-absent.md).
+- A shared container a getter returns, changed by its caller: 374 sites in 57 packages, 1.6 % harmful; most
+  are setters, caches, and registries handed out to be changed. The declared form is a `readonly-returns`
+  contract ([`MUT202`](rules/readonly-return-mutation.md)).
 
 ## How a rule gets into heki
 

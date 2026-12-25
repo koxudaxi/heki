@@ -20,6 +20,7 @@ EXACT_RULES = (
     "EFF116",
     "DATA101",
     "MUT101",
+    "MUT106",
     "MUT110",
     "MUT111",
     "MUT114",
@@ -523,6 +524,29 @@ class Planner:
         self._site(claim, pos)
         claim["loop"] = self._loop(claim, source, loop, capture=[target])
         return True
+
+    def _mut106(self, claim, source, pos, report):
+        """The second pass is what a `for` loop or a comprehension iterates: the iterator itself,
+        or a call taking its items (`for x in sorted(it):`)."""
+        for node in source.ancestors(pos):
+            clauses = [node] if isinstance(node, (ast.For, ast.AsyncFor)) else getattr(node, "generators", [])
+            for clause in clauses:
+                if _node_pos(clause.iter) == list(pos):
+                    if "previous iteration" in report["message"]:
+                        repeating = self._mut106_repeating(source, pos, report)
+                        if repeating is None:
+                            return False
+                        claim["repeated_by"] = self._loop(claim, source, repeating, suffix="r")
+                    claim["loop"] = self._loop(claim, source, node if clause is node else (clause, node))
+                    return True
+        return False
+
+    def _mut106_repeating(self, source, pos, report):
+        """The `for` loop repeating the pass, by the line the message names; the entries of a `while`
+        are not recorded."""
+        line = re.search(r"previous iteration of the loop at line (\d+)", report["message"])
+        loops = [loop for loop in _enclosing_loops(source, pos) if isinstance(loop, ast.For)]
+        return next((loop for loop in loops if line and loop.lineno == int(line[1])), None)
 
     def _mut110(self, claim, source, pos, report):
         related = report.get("related", [])

@@ -689,7 +689,7 @@ fn run_git(repo_root: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn git_output(dir: &Path, args: &[&str]) -> Result<std::process::Output> {
+pub(crate) fn git_output(dir: &Path, args: &[&str]) -> Result<std::process::Output> {
     // A diff refreshes the index file unless it is told not to.
     let reads_only = ["-c", "diff.autoRefreshIndex=false", "-C"];
     let mut git = Command::new("git");
