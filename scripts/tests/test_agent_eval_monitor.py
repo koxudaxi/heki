@@ -261,9 +261,10 @@ def test_tests_that_wait_for_ever_are_ended(tmp_path: Path) -> None:
     assert not (tmp_path / monitor.WHOLE).exists()
 
 
-def test_what_is_gone_is_not_watched(tmp_path: Path) -> None:
+@pytest.mark.parametrize("left", ["OfferBook = None\n", "BOOKS = {}\n"])
+def test_what_is_gone_is_not_watched(tmp_path: Path, left: str) -> None:
     tests = "from depot.services.catalog import offers\n\n\ndef test_x():\n    assert offers\n"
-    watched = watch(tmp_path, tests, **{"services/catalog/offers.py": "OfferBook = None\n"})
+    watched = watch(tmp_path, tests, **{"services/catalog/offers.py": left})
     assert watched.result.returncode == 0, watched.result.stdout
     assert watched.faults == []
     assert not (tmp_path / monitor.BROKEN).exists()
