@@ -132,13 +132,79 @@ fn a_baseline_holds_the_reports_of_each_equal_file() {
     }
     let (code, stdout, stderr) = p.heki(&["check"]);
     assert_eq!(code, 0, "{stdout}{stderr}");
-    // One more write is over the count of each file.
-    let more = format!("{WRITES}    queue.size = 2\n");
-    p.write("a/main.py", &more).write("b/main.py", &more);
-    let (code, stdout, _) = p.heki(&["check", "--output-format", "concise"]);
-    assert_eq!(code, 1, "{stdout}");
-    for file in files {
-        assert!(stdout.contains(&format!("{file}:14:5: MUT201")), "{stdout}");
+}
+
+const HASHED: &str = "class Key:
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __hash__(self) -> int:
+        return hash(self.name)
+
+    def rename(self, name: str) -> None:
+        self.name = name
+";
+
+const ITERATED: &str = "class Queue:
+    def __init__(self) -> None:
+        self.items: dict[str, int] = {}
+
+    def drop(self, item: str) -> None:
+        del self.items[item]
+
+    def close(self) -> None:
+        for item in self.items:
+            self.drop(item)
+";
+
+/// Per rule, a text of the two files, the lines that add a violation, and the source roots whose
+/// file reports it when it alone has them.
+const NEW_VIOLATIONS: [(&str, &str, &str, &[&str]); 5] = [
+    ("MUT201", WRITES, "    queue.size = 2\n", &["a", "b"]),
+    // The writes of a name are read from the file heki links the function to.
+    ("MUT201", WRITES, "    JOBS.append(2)\n", &["b"]),
+    (
+        "MUT107",
+        HASHED,
+        "\n    def clear(self) -> None:\n        self.name = \"\"\n",
+        &["a", "b"],
+    ),
+    // One method of a name is judged, that of the first file.
+    (
+        "MUT113",
+        ITERATED,
+        "        for item in self.items:\n            self.drop(item)\n",
+        &["a"],
+    ),
+    (
+        "MUT113",
+        ITERATED,
+        "\n    def clear(self) -> None:\n        for item in self.items:\n            self.drop(item)\n",
+        &["a", "b"],
+    ),
+];
+
+/// An edit of one of two equal files ends the copy. The entries of the baseline that are not
+/// needed until the files are equal again make no room for a new violation.
+#[test]
+fn a_new_violation_in_one_of_two_equal_files_is_over_the_baseline() {
+    let config = format!("baseline = \"heki-baseline.toml\"\n{}", roots(OWNED));
+    for (i, (rule, text, more, changed)) in NEW_VIOLATIONS.into_iter().enumerate() {
+        for root in changed {
+            let files = ["a/main.py", "b/main.py"];
+            let p = project(&format!("equal_ratchet_{i}_{root}"), &config, &files, text);
+            assert_eq!(
+                p.check(&["--extend-select", rule, "--update-baseline"]).0,
+                0
+            );
+            let edited = format!("{root}/main.py");
+            p.write(&edited, &format!("{text}{more}"));
+            let run = ["--extend-select", rule, "--output-format", "concise"];
+            let (code, stdout, stderr) = p.check(&run);
+            let of_edited = |line: &str| line.starts_with(&edited) && line.contains(rule);
+            assert_eq!(code, 1, "{rule} {edited}: {more}{stdout}{stderr}");
+            assert!(stdout.lines().all(of_edited), "{edited}: {stdout}");
+        }
     }
 }
 
@@ -264,17 +330,7 @@ fn equal_files_have_their_own_reports_of_a_container_changed_while_iterated() {
 #[test]
 fn equal_files_have_their_own_reports_of_a_hashed_attribute_changed() {
     let files = ["a/main.py", "b/main.py"];
-    let text = "class Key:
-    def __init__(self, name: str) -> None:
-        self.name = name
-
-    def __hash__(self) -> int:
-        return hash(self.name)
-
-    def rename(self, name: str) -> None:
-        self.name = name
-";
-    let p = project("equal_hashed", &roots(""), &files, text);
+    let p = project("equal_hashed", &roots(""), &files, HASHED);
     assert_eq!(places(&p, "MUT107"), each(&files, &[9]));
 }
 
@@ -347,11 +403,12 @@ class Counter:
 ";
     let guarded = other.replace("with self.other", "with self.guard");
     let of = (config.as_str(), "MUT201");
-    let linked = [("main/__init__.py".to_owned(), 12)];
-    assert_eq!(differing("differ_lock", of, other, &guarded), linked);
+    let both = each(&["main/__init__.py", "main.py"], &[12]);
+    assert_eq!(differing("differ_lock", of, other, &guarded), both);
     assert_eq!(differing("differ_lock_held", of, &guarded, other), []);
 }
 
+/// The report of the second file is there whether or not the two writes are at one place.
 #[test]
 fn a_write_in_a_class_body_is_reported_as_the_class_of_the_linked_file_makes_it() {
     let config = owned(
@@ -361,8 +418,12 @@ fn a_write_in_a_class_body_is_reported_as_the_class_of_the_linked_file_makes_it(
     let owner = "class Counter:\n    count: int = 0\n\n\nclass Owner:\n    Counter.count = 1\n";
     let other = owner.replace("Owner", "Other");
     let of = (config.as_str(), "MUT201");
-    let linked = [("main/__init__.py".to_owned(), 6)];
-    assert_eq!(differing("differ_body", of, &other, owner), linked);
+    let files = ["main/__init__.py", "main.py"];
+    let both = each(&files, &[6]);
+    assert_eq!(differing("differ_body", of, &other, owner), both);
+    let moved = [each(&files[..1], &[6]), each(&files[1..], &[7])].concat();
+    let below = format!("\n{owner}");
+    assert_eq!(differing("differ_body_moved", of, &other, &below), moved);
     assert_eq!(differing("differ_body_owner", of, owner, &other), []);
 }
 
