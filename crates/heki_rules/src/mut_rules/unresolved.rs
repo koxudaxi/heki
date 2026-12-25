@@ -955,18 +955,13 @@ fn unknown_above(
     // too many classes or any class may be one), once per class however many callers pass one.
     let mut outside: FxHashMap<&str, Option<bool>> = FxHashMap::default();
     while let Some((callee, obj)) = queue.pop_front() {
-        let Some(callers) = cx
-            .index
-            .reverse_call_graph
-            .get(&callee)
-            .filter(|c| !c.is_empty())
-        else {
-            if ends.unknown {
-                return true;
-            }
-            continue;
-        };
-        let mut callers: Vec<&FuncKey> = callers.iter().collect();
+        let callers = cx.index.reverse_call_graph.get(&callee);
+        let (mut callers, tests): (Vec<&FuncKey>, Vec<&FuncKey>) = (callers.into_iter().flatten())
+            .partition(|by| allowance.call_counts(cx.decls, &callee, by));
+        allowed_on_paths.extend(tests);
+        if callers.is_empty() && ends.unknown {
+            return true;
+        }
         callers.sort();
         for caller in callers {
             for (_, site) in sites.get(caller).into_iter().flatten() {

@@ -1181,6 +1181,7 @@ mod kept_values;
 mod lost_changes;
 mod sentinel_copies;
 mod stale_reads;
+mod test_callers;
 mod unset_restores;
 
 use allowed_examples::{AllowedExamples, contract_help, place_functions, placed_functions};
@@ -3778,13 +3779,14 @@ impl Delegations {
     /// body lead up to (itself included) has a caller leaving the recursion. A caller leaves it
     /// when it is public, when it only hands the accesses to what it returns, or when no call
     /// runs it. Every function the walk passes gets its answer: those leading up to a function
-    /// with such a caller delegate, the others do not.
+    /// with such a caller delegate, the others do not. `counts`: [`Allowance::call_counts`].
     fn delegates(
         &self,
         index: &ProjectIndex,
         sites: &SitesByCaller<'_>,
         key: &FuncKey,
         handover: Handover,
+        counts: impl Fn(&FuncKey, &FuncKey) -> bool,
     ) -> bool {
         if !is_private(&key.qualname) {
             return false;
@@ -3800,7 +3802,7 @@ impl Delegations {
         let callers_running = |func: &FuncKey| {
             index.summary(func).map_or_else(Vec::new, |s| {
                 let mut callers = callers_of(index, sites, func, s.body_facts());
-                callers.retain(|c| handover.hands_over(c));
+                callers.retain(|c| handover.hands_over(c) && counts(func, c.caller));
                 callers
             })
         };
@@ -3964,7 +3966,6 @@ fn callers_of<'a>(
                     // A call in a class statement the module body runs is the class's.
                     caller: index.owner_at(&site.caller, site.span),
                     path,
-
                     site,
                     bc,
                     into,
@@ -4036,16 +4037,8 @@ fn runs_inside_allowed(
     func: &FuncKey,
     obj: impl Into<ObjectTarget>,
 ) -> bool {
-    let first = FirstCallers::All;
-    walk_callers(
-        cx,
-        sites,
-        allowance,
-        family,
-        (func, obj.into(), first),
-        false,
-    )
-    .is_none()
+    let start = (func, obj.into(), FirstCallers::All);
+    walk_callers(cx, sites, allowance, family, start, false).is_none()
 }
 
 /// The answers of [`judged_outside_allowed`] for the accesses of one contract to one family of
@@ -4230,7 +4223,11 @@ fn walk_callers(
         if let Some(first) = first.take() {
             callers.retain(|c| first.follows(c));
         }
-        if callers.is_empty() {
+        let tests = allowance.take_tests(cx.decls, func, &mut callers);
+        // Test code that only allowed tests call says no more of `func` than they do.
+        let in_tests = !tests.is_empty() && cx.decls.asker_of(&callee) == Asker::Tests;
+        allowed_on_paths.extend(tests);
+        if callers.is_empty() && !in_tests {
             // A function without project callers, outside every allowed context.
             let found = outside.get_or_insert_default();
             // A path whose functions only hand the object back runs it outside the project:
@@ -8080,9 +8077,9 @@ pub(crate) fn mut203<'c>(
         return Ok(());
     }
     let sites = cx.sites_by_caller();
-    // Whether a private function hands its accesses up is asked once per run, whichever access
-    // asks it: the walks up a chain of private callers pass each caller once.
-    let delegations = Delegations::default();
+    // Whether a private function hands its accesses up is asked once per contract, whichever
+    // access asks it: the walks up a chain of private callers pass each caller once.
+    let delegations: Vec<_> = rules.iter().map(|_| Delegations::default()).collect();
     let read_targets = ReadTargets::new(&rules);
     let held_locks = std::cell::OnceCell::new();
     let locks = || held_locks.get_or_init(|| HeldLocks::new(cx));
@@ -8123,7 +8120,7 @@ pub(crate) fn mut203<'c>(
                 let walk = || {
                     delegated_reports(
                         cx,
-                        (&sites, &delegations),
+                        (&sites, &delegations[contract]),
                         (&rule.allowance, &t.classes),
                         (owner, read.obj_params, read.obj_params),
                         inside,
@@ -8168,7 +8165,7 @@ pub(crate) fn mut203<'c>(
                     let walk = || {
                         delegated_reports(
                             cx,
-                            (&sites, &delegations),
+                            (&sites, &delegations[contract]),
                             (&rule.allowance, &t.classes),
                             (owner, 0, 0),
                             inside,
@@ -8384,7 +8381,11 @@ pub(crate) fn delegated_reports<'k>(
     // A function handed on as a value has callers heki does not see: it keeps the accesses it
     // runs, as a function without callers does.
     let escapes = allowance.escapes(func);
-    if escapes || !delegations.delegates(cx.index, sites, func, Handover::ByImplementation) {
+    let delegates = |func: &FuncKey| {
+        let counts = |callee: &_, caller: &_| allowance.call_counts(cx.decls, callee, caller);
+        delegations.delegates(cx.index, sites, func, Handover::ByImplementation, counts)
+    };
+    if escapes || !delegates(func) {
         if !in_scope || allowance.owns(cx, func, family, (obj, looked_up)) {
             return Vec::new();
         }
@@ -8487,8 +8488,7 @@ pub(crate) fn delegated_reports<'k>(
                 || allowance.in_scope(c.caller)
                 || c.via.is_some_and(|p| allowance.in_scope(p));
             let escapes = allowance.escapes(c.caller);
-            let delegating = !escapes
-                && delegations.delegates(cx.index, sites, c.caller, Handover::ByImplementation);
+            let delegating = !escapes && delegates(c.caller);
             if escapes {
                 if in_scope && !allowance.owns(cx, c.caller, family, caller_objs) {
                     out.push(report_at(&states, i, c.caller, hops, Entering::default()));

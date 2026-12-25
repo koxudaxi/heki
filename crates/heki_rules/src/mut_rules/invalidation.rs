@@ -8,6 +8,7 @@
 //! announced either), and a function every caller path of which announces the change after
 //! calling it (invalidation in bulk by a caller) is not reported.
 
+use super::test_callers::is_tested_by;
 use super::{Accessed, MergedReports, is_private, place_functions};
 use crate::allowance_uses::{AllowanceUses, EntryMarks};
 use crate::contracts::{ConfigContracts, InvalidationNames};
@@ -265,8 +266,9 @@ fn reported_names(contract: &str, target: &str, class: &str, attr: &str) -> (Str
 /// distant caller). The walk goes breadth first over the written object as each function sees
 /// it (where it comes from, and the parameters it may be), like `MUT201`'s allowed-context walk:
 /// a function without project callers ends a path unannounced, and paths that only cycle
-/// announce nothing. Once every path is announced, the entries are marked that make an exempt
-/// writer of each exempt caller a path ends in unannounced.
+/// announce nothing. A test announces nothing for a function outside the test modules, which
+/// without other callers has none. Once every path is announced, the entries are marked that make
+/// an exempt writer of each exempt caller a path ends in unannounced.
 fn announced_by_callers<'i>(
     cx: &CheckContext<'i>,
     (sites, covers): (&SitesByCaller<'i>, &CoveredAfter<'i>),
@@ -282,11 +284,9 @@ fn announced_by_callers<'i>(
     visited.insert(start);
     let mut announced = false;
     while let Some((callee, reach, obj_params)) = queue.pop_front() {
-        let Some(callers) = cx
-            .index
-            .reverse_call_graph
-            .get(&callee)
-            .filter(|c| !c.is_empty())
+        let by_test = |caller: &FuncKey| is_tested_by(cx.decls, &callee, caller);
+        let Some(callers) = (cx.index.reverse_call_graph.get(&callee))
+            .filter(|callers| !callers.iter().all(by_test))
         else {
             return false;
         };
@@ -320,7 +320,7 @@ fn announced_by_callers<'i>(
                         builds_written_object(is_initializer(caller), caller_reach, caller_obj);
                     let covered = covers.after_call(path, site, known_by(reach), bit) != 0;
                     if builds || covered {
-                        announced = true;
+                        announced |= !by_test(caller);
                     } else if exempt_caller {
                         calls_announce = false;
                     } else if visited.insert((caller.clone(), caller_reach, caller_obj)) {
@@ -329,7 +329,7 @@ fn announced_by_callers<'i>(
                 }
             }
             if exempt_caller {
-                announced = true;
+                announced |= !by_test(caller);
                 if !(calls_announce && runs) {
                     exempt_callers.push(caller);
                 }

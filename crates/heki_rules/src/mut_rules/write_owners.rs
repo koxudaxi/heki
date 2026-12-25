@@ -122,7 +122,7 @@ fn written_member_view(
 /// namespace names), judged where they are made and at outermost non-private callers.
 fn named_writes<'c>(
     cx: &CheckContext<'c>,
-    (sites, delegations): (&SitesByCaller<'_>, &Delegations),
+    (sites, delegations): (&SitesByCaller<'_>, &[Delegations]),
     (rules, inside): (&[OwnerRule], &mut [Vec<InsideAllowed<'c>>]),
     key: &'c FuncKey,
     reports: &mut MergedReports<'c, usize>,
@@ -139,7 +139,8 @@ fn named_writes<'c>(
                 let owner = cx.index.owner_at(key, a.span);
                 let walk = || {
                     let family = (&rule.allowance, &t.classes);
-                    delegated_reports(cx, (sites, delegations), family, (owner, 0, 0), inside)
+                    let calls = (sites, &delegations[contract]);
+                    delegated_reports(cx, calls, family, (owner, 0, 0), inside)
                 };
                 let lock = rule.allowance.guarded_by();
                 let add = |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
@@ -420,14 +421,16 @@ pub(crate) fn write_holder_chain<'k>(
     (index.owner_at(key, span), span)
 }
 
-/// Whether `func` keeps the accesses its code makes (and those its private callees hand it).
+/// Whether `func` keeps the accesses its code makes (and those its private callees hand it),
+/// by the calls that count ([`Delegations::delegates`]).
 pub(crate) fn keeps_accesses(
     index: &ProjectIndex,
     sites: &SitesByCaller<'_>,
     func: &FuncKey,
     delegations: &Delegations,
+    counts: impl Fn(&FuncKey, &FuncKey) -> bool,
 ) -> bool {
-    !delegations.delegates(index, sites, func, Handover::Every)
+    !delegations.delegates(index, sites, func, Handover::Every, counts)
 }
 
 /// The functions below the one holding a write on `via_chain`, outermost first.
@@ -497,7 +500,8 @@ struct JudgeState<'c> {
     inside_shared: Vec<Vec<InsideAllowed<'c>>>,
     no_family: FxHashSet<String>,
     held_locks: std::cell::OnceCell<HeldLocks<'c>>,
-    delegations: Delegations,
+    /// By contract.
+    delegations: Vec<Delegations>,
     reports: MergedReports<'c, usize>,
     /// Cached `SiteGroup` per `(Arc::as_ptr(origins), access, member)` so 650 callers sharing
     /// one `Arc<Vec<OriginSite>>` reuse one group in O(1).
@@ -670,9 +674,10 @@ impl<'c> JudgeState<'c> {
                 }
                 let sites: &SitesByCaller<'_> =
                     self.sites.get_or_insert_with(|| cx.sites_by_caller());
+                let counts = |callee: &_, by: &_| rule.allowance.call_counts(cx.decls, callee, by);
                 let keeps = |k: &FuncKey| {
                     rule.allowance.escapes(k)
-                        || keeps_accesses(cx.index, sites, k, &self.delegations)
+                        || keeps_accesses(cx.index, sites, k, &self.delegations[r], counts)
                 };
                 let writer = writer_of_chain(self.keys_by_fqn, key, view.via_chain);
                 let held = match source {
@@ -833,7 +838,7 @@ pub(crate) fn mut201(
         inside,
         no_family: FxHashSet::default(),
         held_locks: std::cell::OnceCell::new(),
-        delegations: Delegations::default(),
+        delegations: rules.iter().map(|_| Delegations::default()).collect(),
         reports: MergedReports::default(),
         origin_groups: FxHashMap::default(),
         seen_unguarded: FxHashSet::default(),

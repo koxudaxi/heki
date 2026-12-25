@@ -1171,8 +1171,8 @@ pub(crate) fn mut204<'c>(
         return Ok(());
     }
     let sites = cx.sites_by_caller();
-    // Asked once per run, as `mut203` does.
-    let delegations = Delegations::default();
+    // Asked once per contract, as `mut203` does.
+    let delegations: Vec<_> = rules.iter().map(|_| Delegations::default()).collect();
     let references = cx.reference_sites_by_caller();
     let mut callers: Vec<&FuncKey> = sites.keys().chain(references.keys()).copied().collect();
     callers.sort();
@@ -1219,7 +1219,7 @@ pub(crate) fn mut204<'c>(
                     let walk = || {
                         delegated_reports(
                             cx,
-                            (&sites, &delegations),
+                            (&sites, &delegations[c]),
                             (&allowance, &family),
                             (owner, obj, looked_up),
                             inside,
@@ -1299,7 +1299,7 @@ pub(crate) fn mut204<'c>(
                 let walk = || {
                     delegated_reports(
                         cx,
-                        (&sites, &delegations),
+                        (&sites, &delegations[c]),
                         (&allowance, &no_family),
                         (owner, 0, 0),
                         inside,

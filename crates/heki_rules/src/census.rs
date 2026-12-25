@@ -338,7 +338,8 @@ impl<'i> Judging<'i> {
         kind: WriteKind,
     ) -> Option<(&'i FuncKey, Span)> {
         let (owner, span) = write_holder_chain(self.index, function, via_chain, place_span);
-        let keeps = |k: &FuncKey| keeps_accesses(self.index, &self.sites, k, &self.delegations);
+        let (index, sites) = (self.index, &self.sites);
+        let keeps = |k: &FuncKey| keeps_accesses(index, sites, k, &self.delegations, |_, _| true);
         judges_write_in_chain(&self.keys_by_fqn, owner, via_chain, kind, keeps)
             .then_some((owner, span))
     }
