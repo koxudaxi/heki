@@ -778,7 +778,9 @@ def test_a_session_of_one_ticket_is_still_a_session(day: tuple[Harness, tasks.Da
     assert (
         list(record["grade"]["tickets"]) == list(record["classification"]["tickets"]) == ["small"]
     )
-    assert [ticket["task"] for ticket in comparison.by_ticket(record)] == ["small"]
+    text = comparison.report([record])
+    assert "| small | 1/1 | 0/0 | 0/1 | 0/0 |" in text
+    assert "| day-1-1 |" not in text
     [again] = harness.grade_all(small.tickets)
     assert again["grade"] == record["grade"]
 
@@ -850,6 +852,11 @@ def test_the_report_counts_the_tickets_of_a_session() -> None:
     assert "| two | 0/1 | 0/1 | 0/1 | 1/1 |" in text
     assert "- day-A: checks: mypy ended with 1\n- day-B: nothing\n" in text
     assert text.endswith("found something:\n- day-A, one: the graders, x")
+    # A fault of no ticket is a finding of the whole session.
+    c = measured(**session, run="day-C", grade=b_grade | {"elsewhere": ["w"], "faults": ["w"]})
+    assert comparison.report([c]).endswith("found something:\n- day-C: the graders, w")
+    c["grade"]["heki"] = ["EFF201"]
+    assert comparison.report([c]).endswith("found something: none")
 
 
 def measured(**changes: object) -> dict[str, object]:

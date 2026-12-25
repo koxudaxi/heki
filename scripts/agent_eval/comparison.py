@@ -299,6 +299,8 @@ def _disagreements(runs: Sequence[Record]) -> list[str]:
                 for ticket in by_ticket(run)
                 if silent_fault(ticket)
             ]
+            of_no_ticket = run["grade"].get("elsewhere", [])
+            lines += [f"- {run['run']}: the graders, {fault}" for fault in of_no_ticket]
     found = lines if len(lines) > 1 else [f"{lines[0]} none"]
     for more in (silent, doubts):
         found += ["", *more] if len(more) > 1 else []
