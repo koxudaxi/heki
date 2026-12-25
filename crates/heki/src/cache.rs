@@ -17,7 +17,8 @@ use heki_kb::{EnvironmentReads, EnvironmentRows};
 use heki_lsp::engine::KeptReads;
 use heki_rules::allowance_uses::{Unchecked, UnusedAllowance};
 use heki_rules::project::{
-    CatalogInputs, FileError, FileErrorKind, Indexed, ProjectEnv, ProjectOptions, ProjectSources,
+    CatalogInputs, FileError, FileErrorKind, Indexed, ProjectEnv, ProjectFile, ProjectOptions,
+    ProjectSources,
 };
 use heki_rules::selection::{RuleSelection, Selectors};
 use heki_rules::unmatched::UnmatchedEntry;
@@ -28,6 +29,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::hash::Hash as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -239,7 +241,6 @@ impl<'a> Loaded<'a> {
     /// settings, not the globs built from them.
     fn key(&self) -> Vec<u8> {
         use std::fmt::Write;
-        use std::hash::Hash;
         let Self {
             src_places,
             sources,
@@ -365,6 +366,26 @@ fn digest_of(parts: &[Vec<u8>]) -> blake3::Hash {
     hasher.finalize()
 }
 
+/// The digest of an analyzed file: its path, module, and content, and how its imports may name the
+/// root.
+fn file_digest(file: &ProjectFile<()>, root_package: &blake3::Hash) -> blake3::Hash {
+    // Equal paths write the same, however each is spelled: on Windows, Git separates the
+    // directories of a file the disk no longer has by `/`.
+    let mut path = Hashing::default();
+    file.path.hash(&mut path);
+    let mut digest = blake3::Hasher::new();
+    digest.update(path.digest().as_bytes());
+    for part in [&file.rel, &file.module_name, &file.source] {
+        digest
+            .update(&(part.len() as u64).to_le_bytes())
+            .update(part.as_bytes());
+    }
+    digest
+        .update(&[u8::from(file.is_package)])
+        .update(root_package.as_bytes());
+    digest.finalize()
+}
+
 impl Key {
     /// The key of what `command` makes of the analysis of `project` with `selection` and
     /// `snapshot`, comparing with `baseline`, for a command line with the analysis arguments
@@ -392,20 +413,7 @@ impl Key {
         let root_package = blake3::hash(root_package.as_bytes());
         let digests = || -> Vec<blake3::Hash> {
             (project.files.par_iter())
-                .map(|f| {
-                    let mut file = blake3::Hasher::new();
-                    for part in [
-                        f.path.as_os_str().as_encoded_bytes(),
-                        f.rel.as_bytes(),
-                        f.module_name.as_bytes(),
-                        f.source.as_bytes(),
-                    ] {
-                        file.update(&(part.len() as u64).to_le_bytes()).update(part);
-                    }
-                    file.update(&[u8::from(f.is_package)])
-                        .update(root_package.as_bytes());
-                    file.finalize()
-                })
+                .map(|f| file_digest(f, &root_package))
                 .collect()
         };
         let ((run, analysis), digests) = rayon::join(run, digests);
@@ -1795,6 +1803,28 @@ mod tests {
             }
         }
         failures
+    }
+
+    /// A file has one digest however its path is spelled, and another at another path.
+    #[test]
+    fn a_file_has_one_digest_for_equal_paths() {
+        let digest = |path: &str| {
+            let file = ProjectFile {
+                path: PathBuf::from(path),
+                rel: "pkg/store.py".to_owned(),
+                module_name: "pkg.store".to_owned(),
+                is_package: false,
+                root_package: None,
+                test_module: false,
+                source: String::new(),
+                analysis: (),
+            };
+            file_digest(&file, &blake3::hash(b""))
+        };
+        assert_eq!(digest("top/pkg/store.py"), digest("top/pkg//store.py"));
+        #[cfg(windows)]
+        assert_eq!(digest("top/pkg/store.py"), digest(r"top\pkg\store.py"));
+        assert_ne!(digest("top/pkg/store.py"), digest("link/pkg/store.py"));
     }
 
     /// Every key of the configuration, set to two values in turn, gives two keys: a key added to
