@@ -166,10 +166,10 @@ fn report<'c>(
         for (s, why) in &doubled {
             // `list(e)` twice with `e = enumerate(rows)`: report `e`, not also `rows`.
             let inner = (doubled.iter()).any(|(o, _)| o != s && flow.expand(&[*o]).contains(s));
-            let Some(name) = name_of(f, flow, *s).filter(|_| !inner) else {
-                continue;
-            };
-            let Some((first, open)) = certainty.first_and_open(c2, *s, why) else {
+            let named = name_of(f, flow, *s).filter(|_| !inner);
+            let Some((name, (first, open))) =
+                named.and_then(|name| Some((name, certainty.first_and_open(c2, *s, why)?)))
+            else {
                 continue;
             };
             let line = |span: Span| cx.line(&unit.input.path, span);
