@@ -25,7 +25,7 @@ command = ["python", "{script}/scripted.py", "nothing", "{script}"]
 script = true
 command = ["python", "{script}/scripted.py", "listens", "{script}"]
 
-# Not tried yet: a run of it costs money. The key is a variable of the agent, so it can read it.
+# No test starts this one, since a run costs money. The agent can read its key, a variable of its own.
 [claude-code]
 hosts = ["api.anthropic.com:443"]
 environment = ["ANTHROPIC_API_KEY"]
