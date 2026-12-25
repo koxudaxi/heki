@@ -82,8 +82,6 @@ The rule reports the write itself, once per method and attribute. It does not re
   in `__hash__` or a `self.helper()` it calls), which other methods reset, and a stored hash
   value (`self._hash`, `self._hashcode`) that a deserialization hook recomputes.
 
-Two files that define one module with equal text each have their own reports.
-
 ## What a report states
 
 A report states that a method other than the initializers rebinds or changes in place, with a

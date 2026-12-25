@@ -72,25 +72,24 @@ pub(super) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     }
     let mut sites: FxHashMap<&Path, SitesBySpan<'_>> = FxHashMap::default();
     let uses = ResultUses::default();
-    let mut reported: FxHashSet<(Option<&Path>, FuncKey, Span, String)> = FxHashSet::default();
+    let mut reported: FxHashSet<(FuncKey, Span, String)> = FxHashSet::default();
     for_each_class_family(cx, |methods, family, init_called| {
-        let mut visited: FxHashSet<(Option<&Path>, &FuncKey)> = FxHashSet::default();
+        let mut visited: FxHashSet<&FuncKey> = FxHashSet::default();
         // A checked file has one method per definition, and its summary covers all of them.
         let checked = methods.iter().filter_map(|g| {
             let Checked { unit, .. } = g.checked?;
-            let copy = cx.index.copy_of_linked(&g.key, g.path);
-            let first = visited.insert((copy, &g.key)) && cx.enabled("MUT113", unit);
-            Some((g, unit, copy, local_summary(cx.index, g).filter(|_| first)?))
+            let first = visited.insert(&g.key) && cx.enabled("MUT113", unit);
+            Some((g, unit, local_summary(cx.index, g).filter(|_| first)?))
         });
-        for (g, unit, copy, local) in checked {
+        for (g, unit, local) in checked {
             let mut exposure: Option<Exposure<'_>> = None;
             let loops = &local.iteration_facts().container_iterations;
             let suspending = suspending_attrs(loops);
             let mut loop_calls: Vec<Option<LoopCalls<'_>>> = loops.iter().map(|_| None).collect();
             for (attr, container, i) in iterated_in_order(loops) {
                 let it = &loops[i];
-                let place = |span| (copy, g.key.clone(), span, attr.to_owned());
-                if it.between.suspends && reported.insert(place(it.span)) {
+                if it.between.suspends && reported.insert((g.key.clone(), it.span, attr.to_owned()))
+                {
                     let exposure = exposure.get_or_insert_with(|| Exposure::of(cx, &uses, &g.key));
                     let changing =
                         changing_methods(cx, g, attr, container, family, init_called, exposure);
@@ -107,7 +106,7 @@ pub(super) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 });
                 for &call in calls.by_attr.get(attr).into_iter().flatten() {
                     let span = it.between.calls[call];
-                    if reported.insert(place(span)) {
+                    if reported.insert((g.key.clone(), span, attr.to_owned())) {
                         let changes = &calls.changes[call];
                         report_called(cx, unit, g, it.span, attr, container, span, changes, out);
                     }
@@ -486,7 +485,7 @@ struct Changing<'a> {
 
 /// The methods of `family` that change the container `self.<attr>` holds (`container`) and can
 /// run while the generator `g` is suspended iterating it (`exposure`): the class's own methods
-/// first. A place of a copy of `g`'s file is shown in `g`'s file.
+/// first.
 fn changing_methods<'m, 'a: 'm>(
     cx: &CheckContext<'a>,
     g: &Method<'a>,
@@ -502,10 +501,6 @@ fn changing_methods<'m, 'a: 'm>(
             .and_then(|s| s.iteration_facts().changes_self_containers.get(attr))
             .is_some_and(|c| container.broken_by(*c))
     };
-    let shown = |path: &'a Path| match cx.index.same_code(g.path, path) {
-        true => g.path,
-        false => path,
-    };
     let mut out: Vec<Changing<'m>> = Vec::new();
     let mut seen: FxHashSet<&FuncKey> = FxHashSet::default();
     for m in family {
@@ -517,7 +512,7 @@ fn changing_methods<'m, 'a: 'm>(
         if seen.insert(&m.key) {
             let place = change_site(cx, m, attr, container).map(|span| {
                 (
-                    shown(m.path),
+                    m.path,
                     span,
                     format!("`{}` changes `self.{attr}`", m.key.qualname),
                 )
@@ -540,7 +535,7 @@ fn changing_methods<'m, 'a: 'm>(
                 );
                 out.push(Changing {
                     key: &m.key,
-                    place: Some((shown(path), site.span, message)),
+                    place: Some((path, site.span, message)),
                 });
             }
         }

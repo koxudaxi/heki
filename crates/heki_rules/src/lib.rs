@@ -1945,8 +1945,8 @@ impl ProjectShared {
     /// the index of this state but for where they are in its text (`relocation`): its reports
     /// with their places in the file moved, the parsed contracts and the tables every check
     /// reads made again over `index`, as [`Self::restored`] makes them. None when it was not
-    /// judged, a rule's configuration is invalid, a report holds an offset of the file that
-    /// `relocation` does not, or another file has its module (the edit may have made it a copy).
+    /// judged, a rule's configuration is invalid, or a report holds an offset of the file that
+    /// `relocation` does not.
     #[allow(clippy::too_many_arguments)] // `Self::restored`'s, and what moves.
     pub fn relocate(
         &self,
@@ -1966,8 +1966,9 @@ impl ProjectShared {
             }
             Some(by_file)
         };
-        let kept = self.kept.get().filter(|_| !index.shares_module(path))?;
-        let reports = (kept.reports.iter()).map(moved).collect::<Option<_>>()?;
+        let reports = (self.kept.get()?.reports.iter())
+            .map(moved)
+            .collect::<Option<_>>()?;
         Self::restored(reports, config, kb, index, selection, extras)
     }
 

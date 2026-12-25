@@ -141,13 +141,18 @@ impl<'n> Noting<'n> {
         })
     }
 
-    /// Note that `d` stands for `sites`, which the rule numbers `set`.
+    /// Note that `d` stands for `sites`, which the rule numbers `set`. They are `apart` where the
+    /// index links their function to another file, which has its own sites at their places.
     pub(crate) fn note_sites_of(
         &mut self,
-        set: usize,
+        (set, apart): (usize, bool),
         d: &Diagnostic,
         sites: impl FnOnce() -> BTreeSet<SiteId>,
     ) {
+        if apart {
+            let here = |(by, at)| (format!("{}:{by}", d.path.display()), at);
+            return self.note_report(d, Arc::new(sites().into_iter().map(here).collect()));
+        }
         let sites = self.sets.entry(set).or_insert_with(|| Arc::new(sites()));
         let sites = Arc::clone(sites);
         self.note_report(d, sites);

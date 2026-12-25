@@ -119,8 +119,7 @@ fn written_member_view(
 }
 
 /// The `MUT201` reports of writes by name `key` makes (names outside the project and module
-/// namespace names), judged where they are made and at outermost non-private callers, which run
-/// the linked file's `key` and not a copy's.
+/// namespace names), judged where they are made and at outermost non-private callers.
 fn named_writes<'c>(
     cx: &CheckContext<'c>,
     (sites, delegations): (&SitesByCaller<'_>, &Delegations),
@@ -144,13 +143,10 @@ fn named_writes<'c>(
                 };
                 let lock = rule.allowance.guarded_by();
                 let add = |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
-                    let runs = reports.copy.is_none() || r.chain.is_empty();
-                    if !runs
-                        || lock.is_some_and(|lock| {
-                            let locks = held_locks.get_or_init(|| HeldLocks::new(cx));
-                            locks.holds_named(cx, lock, (key, a.span), (&r.func, &r.chain))
-                        })
-                    {
+                    if lock.is_some_and(|lock| {
+                        let locks = held_locks.get_or_init(|| HeldLocks::new(cx));
+                        locks.holds_named(cx, lock, (key, a.span), (&r.func, &r.chain))
+                    }) {
                         return;
                     }
                     let quoted = format!("`{named}`");
@@ -849,7 +845,6 @@ pub(crate) fn mut201(
         let mut funcs: Vec<_> = file.functions.iter().collect();
         funcs.sort_by(|a, b| a.0.cmp(b.0));
         for (key, s) in funcs {
-            state.reports.copy = cx.index.copy_of_linked(key, path);
             let own_protocols = if names_protocols {
                 protocols_written_through_own(cx, &s.typed_field_write_sites.own)
             } else {

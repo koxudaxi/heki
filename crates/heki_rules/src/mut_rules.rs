@@ -4765,12 +4765,8 @@ type ReportPlace<'u> = (FuncKey, Span, &'u Path);
 /// for the rules that name one target per report. A site names what it reaches as every report
 /// of its place finds it ([`ReportKey::JOINS_KEYS`]), and each name counts the sites of the
 /// place, so the reports of contracts written apart key and count a site as one contract does.
-#[derive(Default)]
 pub(crate) struct MergedReports<'u, K = String> {
     reports: BTreeMap<(ReportPlace<'u>, K, String), MergedReport>,
-    /// The copy the reports added now are in ([`ProjectIndex::copy_of_linked`]), whose functions
-    /// no call the index links runs.
-    pub(crate) copy: Option<&'u Path>,
     /// The sites of each group of accesses reported at the same places ([`AccessGroups`]), each
     /// with what its accesses reach, the members as the code names them ([`Diagnostic::reached`]).
     groups: Vec<BTreeMap<SiteId, BTreeSet<Reaching>>>,
@@ -4796,6 +4792,15 @@ impl ReportKey for usize {
 /// tells apart.
 impl ReportKey for String {
     const JOINS_KEYS: bool = false;
+}
+
+impl<K> Default for MergedReports<'_, K> {
+    fn default() -> Self {
+        Self {
+            reports: BTreeMap::new(),
+            groups: Vec::new(),
+        }
+    }
 }
 
 /// What one report of [`MergedReports`] names: the configured `target` text, the member it
@@ -4898,16 +4903,12 @@ impl<'u, K: ReportKey> MergedReports<'u, K> {
         chain: impl FnOnce() -> Vec<CallHop>,
         entering: &Entering,
     ) {
-        let place = (func.clone(), span, self.copy.unwrap_or(file));
         let report = self
             .reports
-            .entry((place, key, name.target.to_owned()))
+            .entry(((func.clone(), span, file), key, name.target.to_owned()))
             .or_insert_with(|| MergedReport {
                 message: message().into(),
-                entering: match self.copy {
-                    None => entering.clone(),
-                    Some(_) => Entering::default(),
-                },
+                entering: entering.clone(),
                 rank: name.rank,
                 named: name.named.to_owned(),
                 also: BTreeSet::new(),
@@ -5158,7 +5159,9 @@ impl<'u, K: ReportKey> MergedReports<'u, K> {
                 d.allowed_examples = allowed;
                 d.reached = reached;
                 if let Some(noting) = &mut noting {
-                    noting.note_sites_of(set, d, || self.sites_of(&merged));
+                    let linked = cx.index.file_of_owner(func);
+                    let apart = r.chain.is_empty() && linked.is_some_and(|file| file != *path);
+                    noting.note_sites_of((set, apart), d, || self.sites_of(&merged));
                 }
             }
         }
@@ -7364,8 +7367,7 @@ pub(crate) fn mut107(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                     let Some((_, write)) = first else {
                         continue;
                     };
-                    let copy = cx.index.copy_of_linked(&m.key, m.path);
-                    if !seen.insert((copy, m.key.clone(), attr.to_string())) {
+                    if !seen.insert((m.key.clone(), attr.to_string())) {
                         continue;
                     }
                     let class_qualname = hs.owner_class_qualname.as_deref().unwrap_or_default();

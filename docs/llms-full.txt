@@ -5205,11 +5205,10 @@ count as writes:
   comes before it hands it on and writes its own attribute alone.
 
 Two files can define one module, such as `main.py` in two folders of `src`, or `foo.py` beside
-`foo/__init__.py`: when their texts are equal, a write is reported in each of them, with a
-baseline entry for each, and one that a private helper makes only in the file whose functions
-heki follows calls into (the package before the module, else the last path). When the texts
-differ, heki looks the functions up in that file alone, so a report in the other file can be
-missing or wrong.
+`foo/__init__.py`. A write of an attribute is reported in each of them, with a baseline entry for
+each. heki looks functions up in one of the two alone (the package before the module, else the
+last path), so a write of a module's name is reported in that file only, and a report in the other
+one can be missing or wrong.
 
 These are allowed without an entry:
 

@@ -301,11 +301,6 @@ followed: the constructor a `@dataclass` generates, an attribute bound to an ent
 a parameter (`self.data = data[key]`, `dict(data)`), and a container handed on by a second
 construction.
 
-When two files define one module with equal text (`main.py` in two folders of `src`, `foo.py`
-beside `foo/__init__.py`), a write is reported in each file, with a baseline entry for each. One
-that a private helper makes is reported once
-([What `write-owners` reports](../contracts/ownership.md#what-write-owners-reports)).
-
 The help starts with the contract's `message` and then names up to three allowed writers that
 write the member the report names themselves: public functions and methods an `allowed-writers`
 pattern names (with `forbidden-writers`, every function outside them), by fully qualified name

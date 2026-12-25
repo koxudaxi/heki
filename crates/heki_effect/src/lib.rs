@@ -35,7 +35,6 @@ pub use paths::with_paths;
 mod construction;
 pub mod consumption;
 mod contracts;
-mod copies;
 pub(crate) mod decorators;
 pub use decorators::ThroughDecorators;
 mod edited;
