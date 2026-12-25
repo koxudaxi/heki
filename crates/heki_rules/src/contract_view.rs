@@ -24,7 +24,7 @@ use heki_diagnostics::{
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
 use heki_env::{
     AttributeEntry, ClassEntry, EntryPlace, FunctionEntry, HekiConfig, ImportBoundaryRule,
-    ImportExclusion,
+    ImportExclusion, TESTS,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
@@ -750,7 +750,16 @@ fn contract_report(
     }
     let mut entries = Vec::new();
     for (mut list, code_list) in keys {
-        if let Some(named) = code_list.filter(|_| columns.covered) {
+        if let Some(mut named) = code_list.filter(|_| columns.covered) {
+            // `<tests>` also chooses the calls the contract is judged by, which no other entry
+            // does for it.
+            for (tests, _) in named
+                .iter_mut()
+                .zip(&list)
+                .filter(|(_, e)| e.entry == TESTS)
+            {
+                tests.clear();
+            }
             for (covered, by) in covered(&named) {
                 list[covered].covered_by = Some(list[by].entry.clone());
             }

@@ -6,12 +6,13 @@
 //! its callers by the walk `MUT203` uses (`delegated_reports`), so no summary carries call
 //! facts.
 
+use super::call_views::{CallViews, Made};
 use super::{
     AccessGroups, Accessed, Allowance, AllowanceKeys, ContractClasses, DelegatedReport,
-    Delegations, FunctionMatcher, InsideAllowed, MemberPattern, MergedReports, Named, Overrides,
-    References, Sites, UnresolvedMode, allows_own_receiver, attribution, binds_receiver,
-    counts_references, delegated_reports, escaping_for, implemented_within, initializes_itself,
-    matched_name, named_protocols, placed_functions, project_classes, targets_call_each_other,
+    FunctionMatcher, InsideAllowed, MemberPattern, MergedReports, Named, Overrides, References,
+    Sites, UnresolvedMode, allows_own_receiver, attribution, binds_receiver, counts_references,
+    delegated_reports, escaping_for, implemented_within, initializes_itself, matched_name,
+    named_protocols, placed_functions, project_classes, targets_call_each_other,
 };
 use crate::allowance_uses::AllowanceUses;
 use crate::allowance_uses::par;
@@ -1170,9 +1171,8 @@ pub(crate) fn mut204<'c>(
     if !calls {
         return Ok(());
     }
-    let sites = cx.sites_by_caller();
-    // Asked once per run, as `mut203` does.
-    let delegations = Delegations::default();
+    let views = CallViews::default();
+    let (sites, _) = views.calls(cx, Made::Anywhere);
     let references = cx.reference_sites_by_caller();
     let mut callers: Vec<&FuncKey> = sites.keys().chain(references.keys()).copied().collect();
     callers.sort();
@@ -1219,7 +1219,7 @@ pub(crate) fn mut204<'c>(
                     let walk = || {
                         delegated_reports(
                             cx,
-                            (&sites, &delegations),
+                            views.calls(cx, allowance.made),
                             (&allowance, &family),
                             (owner, obj, looked_up),
                             inside,
@@ -1299,7 +1299,7 @@ pub(crate) fn mut204<'c>(
                 let walk = || {
                     delegated_reports(
                         cx,
-                        (&sites, &delegations),
+                        views.calls(cx, allowance.made),
                         (&allowance, &no_family),
                         (owner, 0, 0),
                         inside,
@@ -1337,7 +1337,7 @@ pub(crate) fn mut204<'c>(
                     examples.add((&c, name), key, path);
                 }
             }
-            for &(_, site) in calls_of(&sites, &references, key) {
+            for &(_, site) in calls_of(sites, &references, key) {
                 for (c, groups) in contracts.called(cx.decls, site) {
                     let rule = &rules[c];
                     if placed.binary_search(&c).is_err() {

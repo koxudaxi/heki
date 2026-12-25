@@ -759,6 +759,19 @@ impl FunctionEntry {
             Self::Table(_) => None,
         }
     }
+
+    /// Whether the entry is [`TESTS`].
+    pub fn names_the_tests(&self) -> bool {
+        matches!(self, Self::Table(table) if table.tests)
+    }
+
+    /// Leave no code in the list `allowed`. One with [`TESTS`] keeps the entry, naming nobody: it
+    /// also says which calls the contract is judged by.
+    pub fn allow_nobody(allowed: &mut Vec<Self>) {
+        let tests = allowed.iter().any(Self::names_the_tests);
+        allowed.clear();
+        allowed.extend(tests.then(|| Self::Table(Box::new(FunctionTable::no_tests()))));
+    }
 }
 
 impl From<&str> for FunctionEntry {
@@ -878,6 +891,15 @@ impl FunctionTable {
             tests: true,
             text: TESTS.to_owned(),
             ..Self::default()
+        }
+    }
+
+    /// [`Self::tests`] leaving out all it selects.
+    fn no_tests() -> Self {
+        Self {
+            exclude: vec![TESTS.into()],
+            text: format!("{TESTS} without {TESTS}"),
+            ..Self::tests()
         }
     }
 

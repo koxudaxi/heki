@@ -8,6 +8,7 @@
 //! announced either), and a function every caller path of which announces the change after
 //! calling it (invalidation in bulk by a caller) is not reported.
 
+use super::call_views::Made;
 use super::{Accessed, MergedReports, is_private, place_functions};
 use crate::allowance_uses::{AllowanceUses, EntryMarks};
 use crate::contracts::{ConfigContracts, InvalidationNames};
@@ -207,6 +208,8 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
 /// the key (`unused-allowances`).
 struct Exemption<'n> {
     names: &'n InvalidationNames,
+    /// The calls that announce a change for the function they call.
+    made: Made,
     writers: EntryMarks,
 }
 
@@ -227,6 +230,7 @@ fn exemptions<'n>(cx: &CheckContext<'_>, names: &'n ConfigContracts) -> Vec<Exem
     (names.invalidations.iter().enumerate())
         .map(|(c, names)| Exemption {
             names,
+            made: Made::of(&cx.config.invalidation[c].allowed_writers),
             writers: AllowanceUses::marks(cx.allowance_uses, "invalidation", c, "allowed-writers"),
         })
         .collect()
@@ -292,17 +296,11 @@ fn announced_by_callers<'i>(
     visited.insert(start);
     let mut announced = false;
     while let Some((callee, reach, obj_params)) = queue.pop_front() {
-        let Some(callers) = cx
-            .index
-            .reverse_call_graph
-            .get(&callee)
-            .filter(|c| !c.is_empty())
-        else {
+        let callers = exempt.made.callers(cx, &callee);
+        if callers.is_empty() {
             return false;
-        };
+        }
         let callee_summary = cx.index.summary(&callee);
-        let mut callers: Vec<&FuncKey> = callers.iter().collect();
-        callers.sort();
         for caller in callers {
             let exempt_caller = exempt.exempts_writer(cx, caller);
             // An exempt caller ends its paths. Its exemption allowed the write only where one

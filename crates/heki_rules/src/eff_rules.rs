@@ -2391,7 +2391,7 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
         };
         // Accesses on a helper's parameter are judged through the classes its callers pass
         // under every `unresolved` setting, and they ask which names a glob may name.
-        let members = members.get_or_init(|| ClassMembers::new(cx.index));
+        let members = members.get_or_init(|| ClassMembers::new(cx.index, |_| true));
         contract.glob_names = contract.glob_names_of(members, cx.decls);
         Ok(ParsedBoundary {
             contract: Arc::new(contract),
