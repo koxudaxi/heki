@@ -534,8 +534,19 @@ class Planner:
                 if _node_pos(clause.iter) == list(pos):
                     loop = node if clause is node else (clause, node)
                     claim["loop"] = self._loop(claim, source, loop)
-                    claim["repeats"] = "previous iteration" in report["message"]
-                    return True
+                    if "previous iteration" not in report["message"]:
+                        return True
+                    return self._mut106_repeats(claim, source, pos, report)
+        return False
+
+    def _mut106_repeats(self, claim, source, pos, report):
+        """The `for` loop repeating the pass, by the line the message names; the entries of a `while`
+        are not recorded."""
+        line = re.search(r"previous iteration of the loop at line (\d+)", report["message"])
+        for loop in _enclosing_loops(source, pos):
+            if line and isinstance(loop, ast.For) and loop.lineno == int(line[1]):
+                claim["repeated_by"] = self._loop(claim, source, loop, suffix="r")
+                return True
         return False
 
     def _mut110(self, claim, source, pos, report):

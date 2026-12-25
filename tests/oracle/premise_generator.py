@@ -1372,13 +1372,25 @@ def _starts_again(sc):
     return klass
 
 
+def _stops_as_text(sc):
+    """A class whose instances raise `StopIteration` where `str` or `bool` calls a method of them."""
+    klass = sc.name("Stops")
+    stop = ["raise StopIteration"]
+    sc.define(block(f"class {klass}:", block("def __str__(self):", stop) + block("def __bool__(self):", stop)))
+    return klass
+
+
 def _made_iterator(sc, strip):
     """The expression making the iterator, and the annotation and value of the entry's `items`."""
     given = [3, 1, 2]
     if strip == "Single-pass":
         klass = _starts_again(sc)
         made = {"$obj": [f"{sc.main_module}:{klass}", [], {}]}
-        way = sc.pick(["annotated", "wrapped", "subclass", "itself"])
+        way = sc.pick(["annotated", "wrapped", "subclass", "itself", "item", "called"])
+        if way == "item":
+            return f"{sc.pick(['map(str', 'filter(None'])}, [{_stops_as_text(sc)}(), 5])", "list[int]", given
+        if way == "called":
+            return f"iter({klass}(), *())", "list[int]", given
         if way == "annotated":
             sc.imports("from collections.abc import Iterator")
             return "items", "Iterator[int]", made
@@ -1401,7 +1413,8 @@ def _made_iterator(sc, strip):
         rows = sc.name("rows")
         sc.define(block(f"def {rows}(xs):", block("for x in xs:", ["yield x"])))
         return f"{rows}(items)", "list[int]", given
-    made = ["(x for x in items)", "iter(items)", "map(str, items)", "enumerate(items)", "reversed(items)"]
+    made = ["(x for x in items)", "iter(items)", "map(str, range(4))", "filter(None, range(4))", "enumerate(items)"]
+    made += ["reversed(items)", "zip(items, range(2))", "zip(items, strict=True)", "iter([3, 4, 5].pop, 3)"]
     return sc.pick(made), "list[int]", given
 
 
@@ -1413,11 +1426,19 @@ def _first_pass(sc, strip):
             ["out.append(list(it))"],
             ["out.append(sum(1 for _ in it))"],
             ["out.append(sorted(it, key=str))"],
-            ["out.append(set(map(str, it)))"],
+            ["out.append(set(enumerate(it)))"],
+            ["out.append(frozenset(it))"],
+            ["out.append(max(it, key=str))"],
+            ["out.append(tuple(zip(it)))"],
+            ["out.extend(it)"],
         ]
     )
     if strip == "Full first pass":
-        way = sc.pick(["break", "none", "stops", "shortest"])
+        way = sc.pick(["break", "none", "stops", "shortest", "found", "item"])
+        if way == "found":
+            return ["it = iter([3, 1, 2])", "out.append({3}.intersection(it))"]
+        if way == "item":
+            return [f"it = iter([{_stops_as_text(sc)}(), 5])", "out.append(list(map(str, it)))"]
         if way == "break":
             return block("for x in it:", ["break"])
         if way == "none":
@@ -1429,7 +1450,9 @@ def _first_pass(sc, strip):
             return [f"out.append(list(map({stops}, it)))"]
         return ["out.append(list(zip([], it)))"]
     if strip == "On every path":
-        way = sc.pick(["branch", "loop", "handler", "helper"])
+        way = sc.pick(["branch", "loop", "handler", "helper", "returned"])
+        if way == "returned":
+            return block("try:", ["values = []"]) + block("except Exception:", [*whole, "return 0"])
         if way == "branch":
             return block("if flag:", whole)
         if way == "loop":
@@ -1448,9 +1471,10 @@ def mut106(sc, strip):
     second = "it"
     if strip == "Nothing else taken":
         sc.imports("import itertools")
-        second = sc.pick(["itertools.chain(it, [n])", "itertools.zip_longest(it, [n])", "list(itertools.chain([n], it))"])
+        others = ["itertools.chain(it, [n])", "itertools.zip_longest(it, [n])", "list(itertools.chain([n], it))"]
+        second = sc.pick([*others, "{4}.union(it)", "dict(it, key=4)", "sum(it, start=[4])"])
     elif sc.chance(0.4):
-        second = sc.pick(["list(it)", "enumerate(it)", "sorted(it, key=str)", "tuple(it)"])
+        second = sc.pick(["list(it)", "enumerate(it, start=1)", "sorted(it, key=str)", "tuple(it)", "frozenset(it)", "zip(it)"])
     again = block(f"for y in {second}:", ["out.append(y)"])
     repeats = strip == "Every iteration" or (strip in (None, "Single-pass") and sc.chance(0.4))
     if repeats:
@@ -1458,6 +1482,8 @@ def mut106(sc, strip):
         if strip == "Every iteration":
             skip = block(sc.pick(["if k == 0:", "if flag or k == 0:"]), ["continue"])
         body = block("for k in range(3):", skip + again)
+        if strip is None and sc.chance(0.4):
+            body = block("for _ in range(2):", [f"it = {made}", *body])
     elif strip == "On every path" and sc.chance(0.2):
         body = block("try:", block("for x in it:", ["int(text)"])) + block("finally:", again)
     else:

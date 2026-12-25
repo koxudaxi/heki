@@ -30,7 +30,7 @@ The claims, as the rule pages state them:
   attribute with a plain store or changes its object in place, and the value is still in the
   instance when the writing method returns normally.
 - `MUT106`: the loop of the second pass gets no item, or, where the previous iteration of a loop
-  around it made the first pass, none after its first run in that loop's function call.
+  around it made the first pass, none after its first run in each entry of that loop.
 - `MUT110`: whenever the named line runs during the reported call, reached through the calls the
   report shows, it changes the caller's object in place.
 - `MUT111`: the object whose cached property the function reads gets the property from its
@@ -464,12 +464,20 @@ def check_mut106(claim, runs, sources=None):
     for run in valid_runs(runs):
         ends = _of(run["events"], "exhaust", claim["loop"])
         items = _of(run["events"], "iter", claim["loop"])
+        repeats = _of(run["events"], "iter", claim["repeated_by"]) if "repeated_by" in claim else []
+
+        def repeated_in(event):
+            """The entry of the loop repeating the pass that `event` is in: each may begin with an
+            iterator of its own."""
+            return next((r[3] for r in repeats if r[2] == event[2] and r[4] < event[4] <= r[5]), None)
+
         first_run = {}
-        for _tag, _loop, act, entry, *_rest in ends + items:
-            first_run[act] = min(entry, first_run.get(act, entry))
+        for event in ends + items:
+            key = (event[2], repeated_in(event))
+            first_run[key] = min(event[3], first_run.get(key, event[3]))
 
         def second(event):
-            return not claim["repeats"] or event[3] > first_run[event[2]]
+            return "repeated_by" not in claim or event[3] > first_run[event[2], repeated_in(event)]
 
         result.checked += len({(e[2], e[3]) for e in ends + items if second(e)})
         got = [e for e in items if second(e)]

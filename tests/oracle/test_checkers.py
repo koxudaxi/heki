@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -151,15 +153,18 @@ class Eff116(unittest.TestCase):
 
 class Mut106(unittest.TestCase):
     def check(self, repeats, *events):
-        claim = {"id": "k0", "rule": "MUT106", "loop": "L0", "repeats": repeats}
+        claim = {"id": "k0", "rule": "MUT106", "loop": "L0", **({"repeated_by": "L0r"} if repeats else {})}
         result = checkers.check(claim, [run(*events)])
         return result["checked"], [r["kind"] for r in result["refutations"]]
 
     def item(self, entry):
         return ["iter", "L0", 1, entry, 4, 5, True, {}, {}, {}, [], 3]
 
-    def end(self, entry):
-        return ["exhaust", "L0", 1, entry, 6]
+    def end(self, entry, seq=6):
+        return ["exhaust", "L0", 1, entry, seq]
+
+    def batch(self, entry, start, end):
+        return ["iter", "L0r", 1, entry, start, end, True, {}, {}, {}, [], start]
 
     def test_a_second_pass_without_items_confirms(self):
         self.assertEqual(self.check(False, self.end(1)), (1, []))
@@ -172,6 +177,30 @@ class Mut106(unittest.TestCase):
 
     def test_an_item_in_a_later_run_refutes(self):
         self.assertEqual(self.check(True, self.end(1), self.item(2), self.end(2)), (1, ["got-items"]))
+
+    def test_the_first_run_in_each_entry_of_the_repeating_loop_may_get_items(self):
+        first = [self.end(1, 2), self.batch(1, 1, 3)]
+        self.assertEqual(self.check(True, *first, self.item(2), self.batch(2, 3, 7)), (0, []))
+        self.assertEqual(self.check(True, *first, self.item(2), self.batch(1, 3, 7)), (1, ["got-items"]))
+
+    def test_the_loop_the_message_names_is_recorded(self):
+        import ast
+
+        import plan
+
+        text = "for b in xs:\n    it = iter(b)\n    for k in b:\n        for x in it:\n            print(x)\n"
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "m.py"), "w", encoding="utf-8") as f:
+                f.write(text)
+            source = plan.Source(root, "m.py")
+        pos = plan._node_pos(ast.parse(text).body[0].body[1].body[0].iter)
+        for line, planned in ((3, True), (7, False)):
+            planner = plan.Planner.__new__(plan.Planner)
+            planner.plan = {"loops": []}
+            claim = {"id": "k0", "path": "m.py"}
+            message = f"consumed by the previous iteration of the loop at line {line}, so"
+            self.assertEqual(planner._mut106(claim, source, pos, {"message": message}), planned)
+            self.assertEqual([loop["for_line"] for loop in planner.plan["loops"]], [4, 3][: 1 + planned])
 
 
 class AwaitedCalls(unittest.TestCase):
@@ -1389,6 +1418,24 @@ class ImportPrograms(unittest.TestCase):
 
 class Minimizing(unittest.TestCase):
     """A refutation that stands on how the program was built keeps its program text."""
+
+    def test_a_program_is_minimized_with_the_open_premises_it_was_refuted_with(self):
+        import argparse
+
+        import minimize
+        import run_oracle
+
+        args = argparse.Namespace(heki="heki", python="python", run_timeout=1, open_premises=True)
+        args.minimize_per_group, args.minimize_budget = 1, 1
+        used = []
+        with tempfile.TemporaryDirectory() as args.out:
+            folder = os.path.join(args.out, "refutations/x", "seed-1")
+            os.makedirs(folder)
+            with open(os.path.join(folder, "finding.json"), "w", encoding="utf-8") as f:
+                f.write("{}")
+            with mock.patch.object(minimize, "minimize", lambda _folder, _finding, tools, *_rest: used.append(tools)):
+                run_oracle.minimize_groups({"groups": {"refutations/x": {"seeds": [1]}}}, args)
+        self.assertEqual([tools.open_premises for tools in used], [True])
 
     files = {
         "app/__init__.py": "",
