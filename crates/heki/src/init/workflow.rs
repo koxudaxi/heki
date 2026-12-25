@@ -1,7 +1,7 @@
 //! The workflow `heki init --ci github` writes, the one of "Continuous integration" in
 //! `docs/adoption.md`.
 
-use super::Plan;
+use super::{Plan, place};
 use anyhow::Result;
 use heki_rules::project::{rel_posix, working_tree_top_of};
 use std::path::{Path, PathBuf};
@@ -38,5 +38,5 @@ pub(super) fn add(plan: &mut Plan, has_baseline: bool, force: bool) -> Result<()
     };
     let text = include_str!("../../templates/heki.yml").to_owned() + &steps;
     plan.has_workflow = true;
-    plan.add_file(top.join(FILE), text, force)
+    plan.add_file(place(&top, FILE)?, text, force)
 }

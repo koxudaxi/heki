@@ -173,8 +173,12 @@ says what heki looked for.
 exact type suggestions, the summary names `heki recommend --focus types --diff`, which prints
 them as a patch. A file it would replace (a heki configuration, `heki-baseline.toml`, another
 version of the skill, the workflow or the hook script) stops it with exit code 2, before it writes anything, unless
-`--force` is given. `--dry-run` prints the text files, the baseline included, as diffs and writes nothing, so `git apply` of its output gives a project where `heki check` passes
-(a patch leaves out that the hook script is executable).
+`--force` is given. `--dry-run` prints the text files, the baseline included, as diffs and writes nothing, so `git apply` of its output
+does what the run would do, apart from the skill. In a project it sets up new, `heki check` passes
+afterwards. A project that had a configuration keeps it and the reports it had.
+The workflow, the hook script and `.claude/settings.json` are not written through a link that leads
+out of the project (for the workflow, out of the repository) or to nothing. The run then stops with
+exit code 2 before it writes anything, also with `--force`, and names the link and where it leads.
 
 `--agent`, `--ci` and `--hook` also add their files to a project that has a heki configuration. It
 stays as it is, with its baseline, and nothing is analyzed: `heki init --ci github` in such a
@@ -184,8 +188,10 @@ configuration, unless an option on it (`--config`, `--contracts`, `--baseline`, 
 An option answers each question, and `--yes` takes the default answer of the others: the contracts
 stay commented out unless `--contracts high` is given. The coding agents and the workflow are set up
 with `--yes` only as `--skill`, `--agents-md`, `--hook` and `--ci` say. `--agent` sets up everything
-at once: it stands for `--yes --contracts high --agents-md --skill claude-code --hook claude-code
---ci github`, and `--agent codex` for the same with the skill for Codex and no hook:
+at once. In a project without a configuration it stands for `--yes --contracts high --agents-md
+--skill claude-code --hook claude-code --ci github`, and `--agent codex` for the same with the skill
+for Codex and no hook. In a project with one, only `--agent` leaves it as it is: the `--contracts high`
+of the long form asks for a new configuration, which needs `--force`:
 
 ```console
 $ heki init --agent

@@ -458,7 +458,8 @@ $ heki init --hook claude-code
 ```
 
 writes the script to `.claude/hooks/heki-stop.sh` and registers it in `.claude/settings.json`, whose
-other keys and hooks stay as they are. A second run changes nothing. A project that has a heki
+other keys and hooks stay as they are. A second run changes nothing, and neither does the first when a
+command of the `Stop` list runs the script already. A project that has a heki
 configuration keeps it, and one that has none gets one
 ([`heki init`](getting-started.md#set-up-a-repository-heki-init)). Commit both files, so that every
 clone has the hook. From Windows, add the script with `git add --chmod=+x .claude/hooks/heki-stop.sh`,
@@ -468,9 +469,11 @@ The second line of the script has the arguments:
 
 - `check --since origin/main --locked-config` shows what the change adds, as the
   [workflow for pull requests](adoption.md#continuous-integration) does, with the
-  [baseline](adoption.md#ratchet-baselines) when `origin/main` has one. `heki init` writes the default
-  branch of `origin` in place of `main`.
-- `check` checks the whole project. `heki init` writes it where `origin` has no default branch yet,
+  [baseline](adoption.md#ratchet-baselines) when `origin/main` has one. In place of
+  `origin/main`, `heki init` writes the branch `origin/HEAD` names. A clone without `origin/HEAD` gets
+  its `origin/main` or `origin/master`. The workflow compares with the base of the pull request, so the
+  two differ for a pull request into another branch.
+- `check` checks the whole project. `heki init` writes it where the clone has none of these branches,
   and says so. `heki init --force --hook claude-code` writes the other once it has.
 
 With [`--locked-config`](adoption.md#a-change-that-edits-its-own-check) the hook reads `heki.toml`, the

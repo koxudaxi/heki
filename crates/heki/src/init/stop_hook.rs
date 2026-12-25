@@ -1,14 +1,16 @@
 //! The Stop hook `heki init --hook claude-code` writes, the one of "A Stop hook for Claude Code" in
 //! `docs/coding-agents.md`: a script, and its entry in the settings of the project.
 
-use super::{Plan, TextFile, read_text, workflow};
-use crate::check::shown_path;
+use super::{Plan, TextFile, place, read_text, workflow};
+use crate::check::{shown_bytes, shown_path, shown_text};
 use crate::since::git_output;
 use anyhow::Result;
+use heki_diagnostics::{Stylesheet, unified_diff};
 use heki_env::{Docs, Problem};
 use heki_rules::recommend::option_arg;
-use serde_json::value::RawValue;
+use serde_json::value::{RawValue, Value};
 use std::collections::BTreeMap;
+use std::iter;
 use std::path::Path;
 
 const SCRIPT_FILE: &str = ".claude/hooks/heki-stop.sh";
@@ -34,10 +36,10 @@ pub(super) fn add(plan: &mut Plan, force: bool) -> Result<()> {
     let script = include_str!("../../templates/heki-stop.sh")
         .replace("{version}", env!("CARGO_PKG_VERSION"))
         .replace("{arguments}", &arguments);
-    let path = plan.root.join(SCRIPT_FILE);
+    let path = place(&plan.root, SCRIPT_FILE)?;
     plan.script = Some(path.clone());
     plan.add_file(path, script, force)?;
-    let path = plan.root.join(SETTINGS_FILE);
+    let path = place(&plan.root, SETTINGS_FILE)?;
     if !path.exists() {
         return plan.add_file(path, SETTINGS.to_owned(), force);
     }
@@ -54,26 +56,49 @@ pub(super) fn add(plan: &mut Plan, force: bool) -> Result<()> {
     Ok(())
 }
 
+/// The diff of the script `f`, with the header `git apply` takes the permission to run it from. Text
+/// that stays has no diff: Git would read the next file's header as a part of one on the mode alone.
+pub(super) fn script_diff(f: &TextFile, styles: &Stylesheet) -> Vec<u8> {
+    let old = f.old.as_deref().unwrap_or_default();
+    let diff = unified_diff(&shown_bytes(&f.path), old, &f.new, styles);
+    if diff.is_empty() || heki_ast::may_run(&f.path) {
+        return diff;
+    }
+    let (modes, replaced) = match f.old {
+        Some(_) => ("old mode 100644\nnew mode 100755\n", 0),
+        None => ("new file mode 100755\n--- /dev/null\n", 1),
+    };
+    let name = shown_text(&f.path);
+    let header = format!("diff --git a/{name} b/{name}\n{modes}");
+    let lines = diff.split_inclusive(|byte| *byte == b'\n').skip(replaced);
+    let parts: Vec<&[u8]> = iter::once(header.as_bytes()).chain(lines).collect();
+    parts.concat()
+}
+
 /// The default branch of `origin` as this clone knows it (`origin/main`): the one the remote
 /// names, else its `main` or `master`.
 fn default_branch(root: &Path) -> Option<String> {
-    // Git lists the refs by name, `HEAD` first, which alone stands for another ref.
-    let args = [
-        "for-each-ref",
-        "--count=1",
-        "--format=%(symref:short) %(refname:short)",
-        "refs/remotes/origin/HEAD",
-        "refs/remotes/origin/main",
-        "refs/remotes/origin/master",
-    ];
+    let names = ["HEAD", "main", "master"].map(|name| format!("refs/remotes/origin/{name}"));
+    let format =
+        "--format=%(refname) %(if)%(symref)%(then)%(symref:short)%(else)%(refname:short)%(end)";
+    let args = ["for-each-ref", format, &names[0], &names[1], &names[2]];
     let refs = String::from_utf8(git_output(root, &args).ok()?.stdout).ok()?;
-    refs.split_whitespace().next().map(str::to_owned)
+    // Git lists the refs by name, `HEAD` first, and those below each name too (`origin/main/x`).
+    let mut found = refs.lines().filter_map(|line| line.split_once(' '));
+    let (_, branch) = found.find(|(name, _)| names.iter().any(|exact| exact == name))?;
+    Some(branch.to_owned())
 }
 
 /// The lines of [`SETTINGS`] that go into an object or a list `level` levels deep in it.
 fn entry(level: usize) -> Vec<&'static str> {
     let lines: Vec<&str> = SETTINGS.lines().collect();
     lines[level..lines.len() - level].to_vec()
+}
+
+/// Whether a word of the shell command `command` is a path of the script.
+fn runs_script(command: &str) -> bool {
+    let mut words = command.split(|c: char| c.is_whitespace() || "\"';&|()".contains(c));
+    words.any(|word| Path::new(word).ends_with(SCRIPT_FILE))
 }
 
 /// The settings `text` with the entry at the end of the innermost of `hooks.Stop`, `hooks` and
@@ -87,8 +112,12 @@ fn with_entry(text: &str) -> serde_json::Result<Option<String>> {
         (around, level) = (value.get(), level + 1);
     }
     if level == 3 {
-        serde_json::from_str::<Vec<&RawValue>>(around)?;
-        if around.contains(SCRIPT_FILE) {
+        let groups: Vec<Value> = serde_json::from_str(around)?;
+        let mut hooks = groups
+            .iter()
+            .filter_map(|it| it["hooks"].as_array())
+            .flatten();
+        if hooks.any(|hook| hook["command"].as_str().is_some_and(runs_script)) {
             return Ok(None);
         }
     }

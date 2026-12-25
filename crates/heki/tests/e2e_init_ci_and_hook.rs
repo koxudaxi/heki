@@ -226,15 +226,197 @@ fn a_file_that_differs_is_replaced_only_with_force() {
         let summary = init(&p, &[&args[1..], &["--force"]].concat());
         assert!(summary.contains(&format!("\nUpdated {rel}\n")), "{summary}");
         assert_ne!(p.read(rel), "ours\n");
-        // Git checked the file out with the line endings of Windows: the same text.
-        p.write(rel, &p.read(rel).replace('\n', "\r\n"));
+        // Git checked the file out with the line endings of Windows: the same text for GitHub, and
+        // for a shell a script whose first line names no program.
+        let written = p.read(rel);
+        p.write(rel, &written.replace('\n', "\r\n"));
         let before = files(&p.dir);
+        if rel == SCRIPT {
+            let (code, _, stderr) = p.heki(&[&["init"], options].concat());
+            assert_eq!(code, 2, "{stderr}");
+            assert_eq!(files(&p.dir), before);
+            init(&p, &[options, &["--force"]].concat());
+            assert_eq!(p.read(rel), written);
+            continue;
+        }
         let summary = init(&p, options);
         assert!(
             summary.contains(&format!("\n{rel} is up to date\n")),
             "{summary}"
         );
         assert_eq!(files(&p.dir), before);
+    }
+}
+
+/// `heki init` writes into the project alone: a file it would write through a link to another
+/// place stops the run before it writes anything, and is named with that place.
+#[cfg(unix)]
+#[test]
+fn a_link_out_of_the_project_is_not_written_through() {
+    let link = |to: &Path, at: &Path| {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(to, at).unwrap();
+    };
+    // The place linked, the file `heki init` would write through it, and whether it is a folder.
+    for (at, file, is_folder) in [
+        (SETTINGS, SETTINGS, false),
+        (SCRIPT, SCRIPT, false),
+        (WORKFLOW, WORKFLOW, false),
+        (".claude/hooks", SCRIPT, true),
+        (".claude", SCRIPT, true),
+        (".github/workflows", WORKFLOW, true),
+        (".github", WORKFLOW, true),
+    ] {
+        let outside = fresh_dir("init_checks_outside").canonicalize().unwrap();
+        let target = if is_folder {
+            outside.clone()
+        } else {
+            outside.join("shared")
+        };
+        // Settings there take the entry without `--force`, so only the link can stop the run.
+        std::fs::write(outside.join("shared"), "{}\n").unwrap();
+        let p = cloned("init_checks_links");
+        link(&target, &p.dir.join(at));
+        for options in [&[][..], &["--force"], &["--dry-run"]] {
+            let args = [&["init", "--yes", "--no-recommend"], &BOTH[..], options].concat();
+            let (code, _, stderr) = p.heki(&args);
+            assert_eq!(code, 2, "{at}: {stderr}");
+            assert_eq!(
+                stderr,
+                format!(
+                    "error: {file}: the link {at} leads to {}, where `heki init` does not write\n  = help: put a file or a folder of its own in place of the link\n  = docs: https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init\n",
+                    target.display()
+                )
+            );
+            assert!(!p.dir.join("heki.toml").exists());
+            assert_eq!(files(&outside).len(), 1, "{at}");
+            assert_eq!(
+                std::fs::read_to_string(outside.join("shared")).unwrap(),
+                "{}\n"
+            );
+        }
+    }
+
+    // A link to nothing: the file may be meant for the place it names.
+    let p = cloned("init_checks_dangling");
+    link(Path::new("missing.json"), &p.dir.join(SETTINGS));
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--hook", "claude-code"]);
+    assert!(
+        code == 2 && stderr.contains("the link .claude/settings.json leads to missing.json, where"),
+        "{stderr}"
+    );
+
+    // A link that stays in the project is written through and stays a link.
+    let p = cloned("init_checks_links_inside");
+    p.write("shared/settings.json", "{}\n");
+    p.write("heki.toml", "");
+    link(Path::new("shared"), &p.dir.join(".claude"));
+    init(&p, &BOTH[2..]);
+    assert!(p.dir.join(".claude").is_symlink());
+    assert_eq!(p.read("shared/settings.json"), page_settings());
+    assert_eq!(p.read("shared/hooks/heki-stop.sh"), page_script());
+
+    // The workflow of a monorepo folder may be anywhere in the repository, and nowhere else.
+    let top = cloned("init_checks_links_monorepo");
+    top.write("ci/keep", "").write("api/heki.toml", "");
+    link(Path::new("ci"), &top.dir.join(".github"));
+    let api = Project {
+        dir: top.dir.join("api"),
+    };
+    init(&api, &BOTH[..2]);
+    assert!(top.dir.join("ci/workflows/heki.yml").is_file());
+    link(&top.dir.join("ci"), &api.dir.join(".claude"));
+    let (code, _, stderr) = api.heki(&["init", "--hook", "claude-code"]);
+    assert!(
+        code == 2 && stderr.contains("the link .claude leads to "),
+        "{stderr}"
+    );
+}
+
+/// The script can be run before Claude Code is told to run it, so a write that fails later leaves
+/// a hook that works. The permissions people gave the script stay.
+#[cfg(unix)]
+#[test]
+fn the_script_can_be_run_once_it_is_registered() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = cloned("init_checks_executable");
+    let script = p.dir.join(SCRIPT);
+    let mode = || script.metadata().unwrap().permissions().mode() & 0o777;
+    let change = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&script, mode).unwrap();
+    };
+    p.write("heki.toml", "").write(".github", "a file");
+    let (code, _, stderr) = p.heki(&[&["init"], &BOTH[..]].concat());
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.starts_with(&format!("error: {WORKFLOW}: cannot write the file: ")),
+        "{stderr}"
+    );
+    assert!(p.dir.join(SETTINGS).exists());
+    assert_eq!(mode(), 0o755);
+
+    let hook = |options: &[&str], result: &str| {
+        let summary = init(&p, &[&BOTH[2..], options].concat());
+        assert!(summary.contains(result), "{summary}");
+    };
+    let kept = format!("{SCRIPT} is up to date\n");
+    let updated = format!("Updated {SCRIPT}\n");
+    for (before, options, result, after) in [
+        // It can be run already.
+        (0o700, &[][..], &kept, 0o700),
+        (0o744, &["--force"], &kept, 0o744),
+        // It cannot: whoever may read it may run it, and nobody else.
+        (0o600, &[], &updated, 0o700),
+        (0o640, &[], &updated, 0o750),
+    ] {
+        change(before);
+        hook(options, result);
+        assert_eq!(mode(), after, "{before:o}");
+    }
+    p.write(SCRIPT, "ours\n");
+    change(0o700);
+    hook(&["--force"], &updated);
+    assert_eq!(mode(), 0o700);
+}
+
+/// The hook is registered when a command of the `Stop` list runs the script, however JSON writes
+/// it, and not when the text only looks like it.
+#[test]
+fn a_stop_hook_is_found_by_the_command_it_runs() {
+    let p = cloned("init_checks_registered");
+    p.write("heki.toml", "");
+    let settings = |command: &str| {
+        let hook = format!("{{ \"type\": \"command\", \"command\": {command} }}");
+        format!("{{ \"hooks\": {{ \"Stop\": [{{ \"hooks\": [{hook}] }}] }} }}\n")
+    };
+    for command in [
+        r#""\"${CLAUDE_PROJECT_DIR}\"/.claude/hooks/heki-stop.sh""#,
+        r#""\"${CLAUDE_PROJECT_DIR}\"\/.claude\/hooks\/heki-stop.sh""#,
+        r#""sh '.claude/hooks/heki-stop.s\u0068'""#,
+        r#""cd \"$CLAUDE_PROJECT_DIR\"&&.claude/hooks/heki-stop.sh;true""#,
+    ] {
+        let old = settings(command);
+        assert_eq!(registered(&p, &old), old);
+    }
+    for command in [
+        r#""\"${CLAUDE_PROJECT_DIR}\"/.claude/hooks/heki-stop.sh.local""#,
+        r#""\"${CLAUDE_PROJECT_DIR}\"/old.claude/hooks/heki-stop.sh""#,
+        r#""", "statusMessage": ".claude/hooks/heki-stop.sh""#,
+        "1",
+    ] {
+        let new = registered(&p, &settings(command));
+        assert_eq!(
+            new.matches("\"/.claude/hooks/heki-stop.sh\"").count(),
+            1,
+            "{new}"
+        );
+        assert_eq!(registered(&p, &new), new);
+    }
+    // Entries that hold no hooks are no reason to stop.
+    for stop in ["[1]", "[{}]", "[{ \"hooks\": 1 }]"] {
+        let new = registered(&p, &format!("{{ \"hooks\": {{ \"Stop\": {stop} }} }}"));
+        assert!(new.contains(SCRIPT), "{new}");
     }
 }
 
@@ -258,12 +440,70 @@ fn a_dry_run_shows_the_files_and_writes_none() {
     git(&p.dir, &["apply", "init.patch"]);
     std::fs::remove_file(p.dir.join("init.patch")).unwrap();
     let patched = files(&p.dir);
+    #[cfg(unix)]
+    assert!(can_run(&p.dir.join(SCRIPT)));
     for rel in ["heki.toml", SCRIPT, WORKFLOW] {
         std::fs::remove_file(p.dir.join(rel)).unwrap();
     }
     p.write(SETTINGS, "{\n  \"model\": \"opus\"\n}\n");
     init(&p, &args[1..]);
     assert_eq!(files(&p.dir), patched);
+}
+
+#[cfg(unix)]
+fn can_run(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    file.metadata().unwrap().permissions().mode() & 0o100 != 0
+}
+
+/// The patch lets the script be run where it was not, and says nothing of the mode where it was.
+#[cfg(unix)]
+#[test]
+fn the_patch_of_a_dry_run_makes_the_script_executable() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = cloned("init_checks_patched_script");
+    let args = [
+        &["init", "--yes", "--no-recommend", "--force", "--dry-run"],
+        &BOTH[..],
+    ]
+    .concat();
+    for (old, mode, has_modes) in [("ours\n", 0o600, true), ("ours\n", 0o700, false)] {
+        p.write(SCRIPT, old);
+        std::fs::set_permissions(p.dir.join(SCRIPT), PermissionsExt::from_mode(mode)).unwrap();
+        let (code, patch, stderr) = p.heki(&args);
+        assert_eq!(code, 0, "{stderr}");
+        let modes = "\nold mode 100644\nnew mode 100755\n";
+        assert_eq!(patch.contains(modes), has_modes, "{patch}");
+        let applied = fresh_dir("init_checks_applied");
+        std::fs::create_dir_all(applied.join(".claude/hooks")).unwrap();
+        std::fs::copy(p.dir.join(SCRIPT), applied.join(SCRIPT)).unwrap();
+        std::fs::write(applied.join("init.patch"), &patch).unwrap();
+        git(&applied, &["apply", "init.patch"]);
+        assert!(can_run(&applied.join(SCRIPT)), "{patch}");
+        assert_eq!(
+            std::fs::read_to_string(applied.join(SCRIPT)).unwrap(),
+            page_script()
+        );
+        assert!(applied.join(WORKFLOW).exists());
+    }
+    // The text is right and only the permission is missing: the summary names the script, and the
+    // patch of the other files stays one Git can read.
+    init(
+        &p,
+        &BOTH[2..]
+            .iter()
+            .copied()
+            .chain(["--force", "--yes"])
+            .collect::<Vec<_>>(),
+    );
+    std::fs::set_permissions(p.dir.join(SCRIPT), PermissionsExt::from_mode(0o600)).unwrap();
+    let (code, patch, stderr) = p.heki(&[&["init", "--dry-run"], &BOTH[..]].concat());
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.starts_with(&format!("Would update {SCRIPT}\n")),
+        "{stderr}"
+    );
+    assert!(patch.starts_with(&format!("--- a/{WORKFLOW}\n")), "{patch}");
 }
 
 /// What `heki init --hook claude-code` makes of the settings `old`.
@@ -440,6 +680,11 @@ fn the_hook_compares_with_the_default_branch() {
     git(&p.dir, &["update-ref", &origin("master"), "HEAD"]);
     let compares = |with: &str| format!("set -- check --since {with} --locked-config");
     assert_eq!(arguments(&p).0, compares("origin/master"));
+    // A branch below `main` is another branch.
+    let below = origin("main/test");
+    git(&p.dir, &["update-ref", &below, "HEAD"]);
+    assert_eq!(arguments(&p).0, compares("origin/master"));
+    git(&p.dir, &["update-ref", "-d", &below]);
     git(&p.dir, &["update-ref", &origin("main"), "HEAD"]);
     let (line, summary) = arguments(&p);
     assert_eq!(line, compares("origin/main"));
@@ -487,6 +732,23 @@ fn a_folder_of_a_monorepo_gets_its_workflow_at_the_top() {
         summary.starts_with(&format!("Created {SCRIPT}\nCreated {SETTINGS}\nCreated "))
             && summary.contains(&format!("/{WORKFLOW}\nheki.toml stays as it is\n"))
             && summary.contains("\nClaude Code reads the settings of the folder it is started in: start it in services/api #1 for the Stop hook to run.\n"),
+        "{summary}"
+    );
+    // GitHub reads the code owners at the top, where the files have the path from there.
+    let owned = "services/api #1/heki.toml, services/api #1/.claude/ and .github/workflows/";
+    assert!(
+        summary.contains(&format!("\nGive {owned} an owner in CODEOWNERS")),
+        "{summary}"
+    );
+    api.write("CODEOWNERS", "heki.toml .claude/ .github/workflows/ @api\n");
+    assert!(init(&api, &BOTH).contains(&format!("\nGive {owned} an owner")));
+    top.write(
+        ".github/CODEOWNERS",
+        "/services/ @team\n/.github/workflows/ @team\n",
+    );
+    let summary = init(&api, &BOTH);
+    assert!(
+        summary.contains("\nAdd services/api #1/heki.toml and services/api #1/.claude/ to "),
         "{summary}"
     );
     assert_eq!(api.read(SETTINGS), page_settings());

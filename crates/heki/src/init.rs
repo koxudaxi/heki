@@ -29,7 +29,8 @@ use heki_diagnostics::{
 use heki_env::discovery::configurations;
 use heki_env::{ConfigLayout, Docs, Problem, RequiresPython, RequiresPythonFit, Severity};
 use heki_rules::project::{
-    Facts, FileError, INLINE_SUPPRESSION, Indexed, Project, ProjectOptions, find_root, rel_posix,
+    Facts, FileError, INLINE_SUPPRESSION, Indexed, Project, ProjectOptions, canonical, find_root,
+    rel_posix,
 };
 use heki_rules::recommend::contracts::{ContractKind, MAX_BLOCKS_SHOWN};
 use heki_rules::recommend::import_walls::{self, ImportWalls, WallForm};
@@ -38,7 +39,7 @@ use heki_rules::{RuleSelection, Selectors};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::io::{BufRead as _, IsTerminal as _};
+use std::io::{BufRead as _, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -220,12 +221,15 @@ impl Plan {
     /// with `force`.
     fn add_file(&mut self, path: PathBuf, new: String, force: bool) -> Result<()> {
         let old = path.exists().then(|| read_text(&path)).transpose()?;
-        // Git may check a file out with other line endings than it was written with.
-        if (old.as_ref()).is_some_and(|old| old.replace("\r\n", "\n") == new) {
+        let is_script = self.script.as_ref() == Some(&path);
+        // Git may check a file out with other line endings, with which a script does not run.
+        let same = |old: &String| *old == new || !is_script && old.replace("\r\n", "\n") == new;
+        if !old.as_ref().is_some_and(same) {
+            refuse_replacing(&path, force)?;
+        } else if !is_script || heki_ast::may_run(&path) {
             self.kept.push((path, "is up to date"));
             return Ok(());
         }
-        refuse_replacing(&path, force)?;
         self.texts.push(TextFile { path, old, new });
         Ok(())
     }
@@ -498,6 +502,10 @@ fn write(plan: &Plan, dry_run: bool, color: ColorChoice) -> Result<()> {
     if dry_run {
         let styles = stdout_styles(color);
         for f in &plan.texts {
+            if plan.script.as_ref() == Some(&f.path) {
+                std::io::stdout().write_all(&stop_hook::script_diff(f, &styles))?;
+                continue;
+            }
             let old = f.old.as_deref().unwrap_or_default();
             print_diff(&shown_bytes(&f.path), old, &f.new, &styles)?;
         }
@@ -514,17 +522,10 @@ fn write(plan: &Plan, dry_run: bool, color: ColorChoice) -> Result<()> {
     // The baseline goes first: the configuration names it, and `heki check` fails on a named
     // baseline it cannot load.
     if let Some(baseline) = &plan.baseline {
-        write_text(&baseline.path, &baseline.text)?;
+        write_text(&baseline.path, &baseline.text, false)?;
     }
     for f in &plan.texts {
-        write_text(&f.path, &f.new)?;
-    }
-    #[cfg(unix)]
-    if let Some(script) = &plan.script {
-        // A new file may not be run.
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        let shown = shown_path(script);
-        std::fs::set_permissions(script, mode).map_err(|e| failure::unwritable(&shown, &e))?;
+        write_text(&f.path, &f.new, plan.script.as_ref() == Some(&f.path))?;
     }
     for destination in &plan.skills {
         skill::write(destination).map_err(|e| {
@@ -606,13 +607,20 @@ fn summarize(plan: &Plan, args: &InitArgs, styles: &Stylesheet) {
             args,
         ));
     }
-    let mut owned = vec![plan.file];
+    let (top, folder) = workflow::repository(&plan.root);
+    let folder = if folder.is_empty() {
+        folder
+    } else {
+        folder + "/"
+    };
+    let mut owned = vec![format!("{folder}{}", plan.file)];
     if plan.baseline.is_some() {
-        owned.push(BASELINE_FILE);
+        owned.push(format!("{folder}{BASELINE_FILE}"));
     }
-    owned.extend(plan.script.is_some().then_some(".claude/"));
-    owned.extend(plan.has_workflow.then_some(".github/workflows/"));
-    lines.push(codeowners_line(&plan.root, &owned));
+    owned.extend((plan.script.as_ref()).map(|_| format!("{folder}.claude/")));
+    owned.extend(plan.has_workflow.then(|| ".github/workflows/".to_owned()));
+    let owned: Vec<&str> = owned.iter().map(String::as_str).collect();
+    lines.push(codeowners_line(&top, &owned));
     let notes = lines.iter().map(|line| styles.code_spans(line)).collect();
     let recorded = plan.baseline.as_ref().map_or_else(Vec::new, |baseline| {
         recorded_lines(baseline, plan.denies_comments, &verbs, styles)
@@ -723,15 +731,37 @@ struct TextFile {
     new: String,
 }
 
-fn write_text(path: &Path, text: &str) -> Result<()> {
+fn write_text(path: &Path, text: &str, is_script: bool) -> Result<()> {
     std::fs::create_dir_all(path.parent().unwrap_or(path))
-        .and_then(|()| heki_ast::write_atomically(path, text.as_bytes()))
+        .and_then(|()| heki_ast::save(path, text.as_bytes(), is_script))
         .map_err(|e| failure::unwritable(&shown_path(path), &e))?;
     Ok(())
 }
 
 fn read_text(path: &Path) -> Result<String> {
     Ok(std::fs::read_to_string(path).map_err(|e| FileError::unreadable(path, &e))?)
+}
+
+/// The file `rel` below `top`. No link on the way may lead out of `top`, where the file belongs to
+/// others, or to nothing.
+fn place(top: &Path, rel: &str) -> Result<PathBuf> {
+    let (path, inside) = (top.join(rel), canonical(top)?);
+    let leads_out = |at: &&Path| {
+        at.is_symlink() && !canonical(at).is_ok_and(|target| target.starts_with(&inside))
+    };
+    let mut below_top = path.ancestors().take_while(|at| *at != top);
+    let Some(link) = below_top.find(leads_out) else {
+        return Ok(path);
+    };
+    let target = shown_text(&canonical(link).or_else(|_| link.read_link())?);
+    let link = shown_text(link);
+    Err(Problem::new(format!(
+        "the link {link} leads to {target}, where `heki init` does not write"
+    ))
+    .at_file(&shown_path(&path))
+    .help("put a file or a folder of its own in place of the link")
+    .docs(Docs::Init)
+    .into())
 }
 
 /// `path` may be written only with `--force` when it is there already.
@@ -1671,20 +1701,16 @@ fn advice_lines(
     lines
 }
 
-/// The line on giving the heki files `owned` (relative to the root) an owner: the code owners
-/// file of the project when it has one and does not name them yet.
-fn codeowners_line(root: &Path, owned: &[&str]) -> String {
+/// The line on giving the heki files `owned` (relative to the top of the repository) an owner: the
+/// code owners file there when it has one and does not name them yet.
+fn codeowners_line(top: &Path, owned: &[&str]) -> String {
     let them = if owned.len() == 1 { "it" } else { "them" };
     let and = |names: &[&str]| match names.split_last() {
         Some((last, first)) if !first.is_empty() => format!("{} and {last}", first.join(", ")),
         _ => names.concat(),
     };
     let reason = format!("so that a maintainer reviews every change to {them}");
-    let Some(path) = CODEOWNERS
-        .iter()
-        .map(|n| root.join(n))
-        .find(|p| p.is_file())
-    else {
+    let Some(path) = CODEOWNERS.iter().map(|n| top.join(n)).find(|p| p.is_file()) else {
         return format!(
             "Give {} an owner in CODEOWNERS (.github/CODEOWNERS), {reason}.",
             and(owned)
