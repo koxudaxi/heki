@@ -2,8 +2,9 @@
 
 bubblewrap gives the command its own file system, processes and network, and systemd limits the
 memory. The answers of the tasks, the home folder and the network of the machine do not exist
-inside, and no path or name tells whose machine it is or what is measured. The graders run the
-same way, since what they run is the code an agent wrote.
+inside, and no path or name tells whose machine it is or what is measured, except one: the table of
+the mounts holds the paths they have outside. So the folders a command gets have plain names. The
+graders run the same way, since what they run is the code an agent wrote.
 """
 
 from __future__ import annotations
@@ -127,7 +128,7 @@ class Sandbox:
         filled = [_fill(argument, places) for argument in command]
         variables = self._environment(with_heki)
         variables |= {name: _fill(text, places) for name, text in (environment or {}).items()}
-        with tempfile.TemporaryDirectory(prefix="agent-eval-") as scratch:
+        with tempfile.TemporaryDirectory(prefix="depot-") as scratch:
             events = Path(scratch) / "memory.events"
             if self.confined:
                 if relay is not None:

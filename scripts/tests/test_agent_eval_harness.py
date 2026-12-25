@@ -386,6 +386,19 @@ def test_scripted_agents_are_graded(small: tuple[Harness, tasks.Task]) -> None:
     assert "| small | 1/1 | 0/1 | 0/1 | 1/1 |" in text
 
 
+def test_the_place_of_a_run_tells_nothing(
+    small: tuple[Harness, tasks.Task], tmp_path: Path
+) -> None:
+    harness, task = small
+    [run] = schedule([task], "A", [Agent("one", ("sh", "-c", f"pwd >{tmp_path / 'place'}"))], 1)
+    list(harness.run_all([run]))
+    place = Path((tmp_path / "place").read_text().strip())
+    assert place.name == "depot"
+    assert harness.results not in place.parents
+    assert not place.exists()
+    assert ROOT not in parser().parse_args(["report"]).state.parents
+
+
 def submit(small: tuple[Harness, tasks.Task], **files: str) -> dict[str, list[str]]:
     """The grades of a run that left these files, `tests__new_py` standing for `tests/new.py`."""
     harness, task = small

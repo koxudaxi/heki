@@ -19,7 +19,7 @@ from .vocabulary import AREA_WORDS, AREAS, DAYS, FLAGS, GROUPS, MEASURES, STATUS
 BASE = Path(__file__).parent / "base"
 SEED = 20261225
 LINE_LENGTH = 100
-IGNORED = ("__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".heki_cache", ".venv")
+IGNORED = ("__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".venv")
 FIRST_PARTY = "depot"
 STANDARD = {
     "asyncio",

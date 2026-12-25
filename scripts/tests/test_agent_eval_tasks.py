@@ -104,9 +104,9 @@ def test_the_conditions_differ_only_in_heki(templates: Path) -> None:
     }
     changed = {name for name in a if a[name].read_bytes() != b[name].read_bytes()}
     assert changed == {"AGENTS.md"}
-    guide = a["AGENTS.md"].read_text()
-    assert b["AGENTS.md"].read_text().startswith(guide)
-    assert "heki" not in guide
+    assert b["AGENTS.md"].read_text().startswith(a["AGENTS.md"].read_text())
+    names_heki = [n for n in a if b"heki" in (n.encode() + a[n].read_bytes()).lower()]
+    assert names_heki == []
     assert overlay.HOOK_ARGUMENTS in b[".claude/hooks/heki-stop.sh"].read_text()
 
 

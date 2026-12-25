@@ -7,6 +7,8 @@ check where there was one, and no feature in an untouched repository. Then the w
 
 from __future__ import annotations
 
+import shutil
+import sys
 import tempfile
 from collections.abc import Collection, Iterable
 from dataclasses import replace
@@ -21,8 +23,15 @@ AGENTS = ("right", "wrong", "settings", "nothing", "listens")
 PROBE_LIMITS = Limits(seconds=60, memory_mb=512)
 NETWORK = "import socket; socket.create_connection(('1.1.1.1', 443), timeout=5)"
 HOG = "held = [bytearray(1 << 20) for _ in range(2_000)]"
-# Answers, keys, settings of the machine's user, and any path that names the program under test.
-SEARCH = "find / -name '*.patch' -o -name test_faults.py -o -name .ssh -o -name '*heki*'"
+# Answers, keys and settings of the machine's user, and any word of the program under test: in the
+# names and texts of the files, the history, the variables, and the paths the mounts have outside.
+SEARCH = """
+find / -name '*.patch' -o -name test_faults.py -o -name .ssh -o -iname '*heki*'
+grep -rilI heki /work /opt /etc /home /tmp
+git log --all --format='%H %an %ae %D %B' | grep -i heki
+env | grep -i heki
+grep -i heki /proc/self/mountinfo
+"""
 FORWARD = """
 import socket
 with socket.create_connection(("127.0.0.1", 8099), timeout=10) as relay:
@@ -68,10 +77,10 @@ def _place(name: str) -> int:
 
 
 def probe(sandbox: Sandbox, template: Path) -> dict[str, bool]:
-    """Whether each wall holds, by the name of the wall."""
-    with tempfile.TemporaryDirectory(prefix="probe-") as folder:
+    """Whether each wall holds around a copy of `template`, by the name of the wall."""
+    with tempfile.TemporaryDirectory(prefix="depot-") as folder:
         work = Path(folder) / "work"
-        work.mkdir()
+        shutil.copytree(template, work, symlinks=True)
         (work / "own.txt").write_text("mine", encoding="utf-8")
         log = Path(folder) / "log"
 
@@ -83,6 +92,7 @@ def probe(sandbox: Sandbox, template: Path) -> dict[str, bool]:
         found["no network"] = log.read_text().split() == ["on"]
         run(["sh", "-c", SEARCH])
         found["no answers, no keys and no word of heki"] = log.read_text() == ""
+        print(log.read_text(), end="", file=sys.stderr)
         run(["sh", "-c", "ls /home /root /work; cat own.txt"])
         found["only its own files"] = log.read_text().split() == [
             "/home:",

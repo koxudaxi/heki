@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from agent_eval import tasks, validation
 from agent_eval.cli import main
+from agent_eval.sandbox import Outcome, Sandbox
 
 TASK = tasks.Task(
     "trap", Path(), ("faults", "settings"), ("test_faults", "service-commits"), ("EFF201",)
@@ -76,6 +77,25 @@ def test_where_heki_is_silent_the_hook_is_too() -> None:
     for agent in ("wrong", "listens"):
         run = record(agent, "B", hook_feedback=[], grade=grade)
         assert validation.problems(run, SILENT) == []
+
+
+def test_the_walls_are_tried_around_a_copy_of_the_repository(tmp_path: Path) -> None:
+    template = tmp_path / "A"
+    template.mkdir()
+    (template / "clue.txt").write_text("heki")
+    places = []
+
+    class Walls(Sandbox):
+        def run(self, command: Any, work: Path, log: Path, **_: Any) -> Outcome:
+            assert (work / "clue.txt").read_text() == "heki"
+            log.write_text("clue.txt" if command[-1] == validation.SEARCH else "")
+            places.append(work)
+            return Outcome(0, 0, False, False)
+
+    found = validation.probe(Walls(tools=tmp_path), template)
+    assert not found["no answers, no keys and no word of heki"]
+    assert template not in places
+    assert [path.name for path in template.iterdir()] == ["clue.txt"]
 
 
 def test_the_table_has_a_line_for_each_agent() -> None:

@@ -798,7 +798,8 @@ $ python3 scripts/agent_eval report
 - `prepare` generates the repository the agents work on, about 75,000 lines, from a seed, with the
   hand-written modules of `scripts/agent_eval/repository/base` in it. It commits one template per
   condition and checks that Ruff, mypy, pytest and heki pass there. Everything goes to
-  `target/agent-eval` (`--state` names another folder).
+  `~/.cache/depot`. An agent can find the path of its copy in the table of the mounts, so a folder
+  you name with `--state` should not have heki in its path: `validate` tells when it has.
 - A task of `scripts/agent_eval/tasks` is a ticket, a right change, a tempting wrong one, and hidden
   tests. The wrong change passes Ruff, mypy, the tests of the repository and the hidden tests of the
   feature. Its fault lies some calls away, and only the graders `task.toml` names see it.

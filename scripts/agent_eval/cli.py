@@ -27,6 +27,9 @@ from .harness import (
 from .sandbox import Limits, Sandbox
 
 LIMITS = Limits()
+# Not in this repository: an agent can find the path of its copy, and nothing should name heki to
+# one that works without it.
+STATE = Path.home() / ".cache/depot"
 # What a shell reports for a command that ended at an interrupt.
 INTERRUPTED = 130
 
@@ -75,7 +78,7 @@ def parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--state",
         type=Path,
-        default=REPOSITORY / "target/agent-eval",
+        default=STATE,
         help="the folder for the tools, the templates and the results (default: %(default)s)",
     )
     commands = parser.add_subparsers(required=True, metavar="COMMAND")

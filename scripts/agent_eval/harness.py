@@ -3,6 +3,7 @@
 STATE/tools           a Python of its own with Ruff, mypy, pytest and SQLAlchemy
 STATE/heki/heki       the heki under test
 STATE/templates/A, B  the repository as every run finds it
+STATE/work            the copies in which agents work, each as long as its run
 RESULTS/<run>/        run.json, events.jsonl, change.diff and the output of the graders
 """
 
@@ -308,7 +309,10 @@ class Harness:
         """Play a run in a fresh copy and keep what it changed."""
         folder = _empty(self.results / run.id)
         template = self.templates / run.condition
-        with tempfile.TemporaryDirectory(prefix="work-", dir=folder) as scratch:
+        # An agent can find this path. Below the folder of the run it would name the condition.
+        place = self.templates.with_name("work")
+        place.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=place) as scratch:
             work = Path(scratch) / "depot"
             shutil.copytree(template, work, symlinks=True)
             inputs = self._inputs(run)
@@ -343,7 +347,7 @@ class Harness:
         log = record / "events.jsonl"
         command = [run.task.prompt if word == "{prompt}" else word for word in agent.command]
         with ExitStack() as stack:
-            folder = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="agent-")))
+            folder = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="depot-")))
             mounts = {"script": _script(folder, run.task)} if agent.script else {}
             relay = None
             if agent.hosts:
