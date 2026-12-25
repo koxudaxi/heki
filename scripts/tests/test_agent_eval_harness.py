@@ -42,6 +42,9 @@ RUN = [
     user("tool_result", "Stop hook feedback: read in a file"),
     assistant("2", 5),
     user("text", "Stop hook feedback:\nfix it"),
+    json.dumps({"type": "system", "subtype": "hook_started", "hook_event": "Stop"}),
+    json.dumps({"type": "system", "subtype": "hook_response", "hook_event": "Stop"}),
+    json.dumps({"type": "system", "subtype": "hook_response", "hook_event": "Start"}),
 ]
 
 
@@ -50,7 +53,7 @@ def test_a_stopped_run_is_added_up_from_its_messages() -> None:
     assert (summary.turns, summary.finished, summary.model) == (2, False, "m")
     assert summary.tokens == {"input": 2, "cache_write": 0, "cache_read": 100, "output": 12}
     assert summary.tool_calls == {"Read": 1, "Bash": 1}
-    assert summary.hook_feedback == ["Stop hook feedback:\nfix it"]
+    assert (summary.hook_runs, summary.hook_feedback) == (1, ["Stop hook feedback:\nfix it"])
 
 
 def test_the_result_has_the_last_word() -> None:

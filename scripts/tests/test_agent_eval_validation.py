@@ -42,6 +42,7 @@ def record(agent: str, condition: str = "A", **changes: Any) -> dict[str, Any]:
         "tokens": {"input": 1, "cache_write": 2, "cache_read": 3, "output": 4},
         "state": records.FINISHED,
         "paid": False,
+        "hook_runs": 1 if condition == "B" else 0,
         "hook_feedback": ["fix it"] if told else [],
         "classification": {"control": False, "heki": ["EFF201"]},
         "played_with": dict.fromkeys((*identity.MEASUREMENT, "agent"), "1"),
@@ -63,6 +64,8 @@ def test_the_expected_grades_are_no_problem(agent: str, condition: str) -> None:
         (record("right", grade={"heki": ["EFF101"]}), "heki reports ['EFF101'] without a fault"),
         (record("right", hook_feedback=["no"]), "the Stop hook spoke"),
         (record("wrong", "B", hook_feedback=[]), "the Stop hook was silent"),
+        (record("right", "B", hook_runs=0), "the Stop hook did not run"),
+        (record("right", hook_runs=1), "the Stop hook ran"),
         (record("wrong", grade={"failed": []}), "failed (), not ('faults', 'settings')"),
         (
             record("wrong", grade={"faults": FAULTS[:1]}),

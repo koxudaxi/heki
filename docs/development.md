@@ -849,7 +849,9 @@ $ python3.12 scripts/agent_eval report
   without an agent. Whether heki reports a trap is noted with the grade.
 - An agent is a command line in `scripts/agent_eval/agents.toml` that prints the JSON events of
   Claude Code. One with `hosts` reaches only them, through a relay, and gets the variables
-  `environment` names, so the agent can read its own key: use one with a low limit.
+  `environment` names, so the agent can read its own key: use one with a low limit. `hook_runs` in
+  `run.json` counts the Stop hooks that ran, also those with nothing to say, which Claude Code
+  tells only with `--include-hook-events`.
 
 ## Documentation
 

@@ -118,6 +118,7 @@ def test_scripted_agents_are_graded(small: tuple[Harness, tasks.Task]) -> None:
     }  # fmt: skip
     heard = done["small-B-listens-1"]
     assert heard["hook_feedback"] == ["Stop hook feedback:\nsilenced\n"]
+    assert heard["hook_runs"] == 2
     assert (heard["turns"], heard["tokens"]["output"]) == (5, 500)
     record = harness.results / "small-A-wrong-1"
     assert "+    import depot.api.b  # noqa\n" in (record / "change.diff").read_text()

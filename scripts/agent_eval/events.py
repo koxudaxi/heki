@@ -1,8 +1,9 @@
 """Reads the stream of JSON events an agent prints, one event on each line.
 
 The format is the one of Claude Code (`--output-format stream-json`): `assistant` events with the
-usage of their message, `user` events with what tools and hooks answered, and one `result` at the
-end. An agent with another format needs a few lines that translate it.
+usage of their message, `user` events with what tools and hooks answered, one `result` at the end,
+and with `--include-hook-events` a `system` event for each hook that ran. An agent with another
+format needs a few lines that translate it.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ class Summary:
     turns: int = 0
     tokens: dict[str, int] = field(default_factory=dict)
     tool_calls: dict[str, int] = field(default_factory=dict)
+    hook_runs: int = 0
     hook_feedback: list[str] = field(default_factory=list)
     model: str = ""
     cost_usd: float | None = None
@@ -49,6 +51,9 @@ def summarize(lines: Iterable[str]) -> Summary:
         match event.get("type"):
             case "system" if event.get("subtype") == "init":
                 summary.model = str(event.get("model") or "")
+            case "system" if event.get("subtype") == "hook_response":
+                # A hook with nothing to say leaves no other trace.
+                summary.hook_runs += event.get("hook_event") == "Stop"
             case "assistant":
                 # A message comes in several events, each with the same id and the usage so far.
                 usage[str(message.get("id") or len(usage))] = message.get("usage") or {}

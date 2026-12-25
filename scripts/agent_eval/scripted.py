@@ -87,6 +87,7 @@ class Agent:
                 text=True,
                 check=False,
             )
+            self._say("system", subtype="hook_response", hook_event="Stop")
             if result.returncode == 2:
                 heard.append(result.stderr)
         return "\n".join(heard)
