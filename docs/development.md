@@ -28,13 +28,16 @@ $ cargo fmt --all -- --check
 - `lsp_oracle.rs` and `cache_oracle.rs` run each step's `heki check` with the cache the earlier
   steps left, which restores their analysis and analyzes again what the step changed, and the
   test fails unless it prints the bytes of a run with no cache. `HEKI_CACHE_TRACE=1` makes a run
-  name on stderr the way it took (`hit`, `warm`, or `cold` with the reason), and
+  name on stderr the way it took (`hit`, `warm`, or `cold` with the reason), and on a line of its
+  own the way to the base of `--since` (`base hit`, `base warm`, or `base cold`), and
   `HEKI_CACHE_REFRESH_LIMIT` sets how many files a restored run may analyze again before it
   analyzes the whole project (`none`: no limit). Both are for tests and measurements only.
 - `e2e_since_histories.rs` generates small Git histories and compares the reports of
   `heki check --since` with those of two full checks, one of the new files and one of a checkout of
-  the base: every report the base did not have, in any file. `HEKI_SINCE_HISTORIES=0..1000` runs that range of histories: run some hundreds after a
-  change to discovery, the module layout or baseline keys.
+  the base: every report the base did not have, in any file. It runs each `--since` with the cache
+  as well, with and without a limit on the files analyzed again, and the output must stay the same.
+  `HEKI_SINCE_HISTORIES=0..1000` runs that range of histories: run some hundreds after a
+  change to discovery, the module layout, baseline keys, or what the cache keeps.
 
 ### Coverage
 
@@ -603,8 +606,8 @@ more and keeps the least of the three times, the way the references are timed. A
 past 2 s has a limit of its own in the script (`Family.limit_seconds`), just above what it took.
 `heki check --walk-steps <path>` (hidden)
 writes the steps each owner's walks took per function as JSON, and the entries each metered table
-handed out as the steps of an owner named after the table: the gate also fails when an
-owner's steps grow more than
+handed out as the steps of an owner named after the table (of the whole analysis with `--no-cache`, else
+of what the run analyzed again): the gate also fails when an owner's steps grow more than
 2.5 times from half the size to the full size, or when a budget is spent on a shape like real code.
 `KNOWN_OVER` in the script lists the shapes known to cost more, and only shrinks: a listed shape
 runs only through `heki check` (not the `--watch` engine), with a short timeout, and fails the gate
@@ -727,7 +730,8 @@ of two thousand asked at once (made to pass the budget the walks share), three h
 each importing every other, a package importing two thousand submodules, two thousand reads of
 a lazy name bound on two branches, each after a branch, and five hundred lazy names each bound
 on two branches and read after five hundred branches (made to pass the budget the walks to the
-bindings share), for `heki baseline upgrade`, thousands of entries of an older baseline each
+bindings share), an edit of one of a thousand modules that import one module under
+`import-boundaries` contracts, checked from a kept analysis, for `heki baseline upgrade`, thousands of entries of an older baseline each
 taking the key of the one report of its function, for the declarations, forty layers of
 dependency groups each including both groups of the next layer, thousands of `str` enums beside as
 many functions adding two strings, and thousands of protocols beside as many classes, one of which

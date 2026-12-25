@@ -1830,13 +1830,37 @@ fn a_module_the_build_leaves_out_is_open() {
             "[tool.setuptools]\npackage-dir = { \"\" = \"src\" }\npy-modules = [\"acme.sub.x\"]",
             "OPPDO",
         ),
-        // `package-dir` takes the package from another directory.
+        // An empty list says that nothing ships.
+        (setuptools, "[tool.setuptools]\npackages = []", "OOODO"),
+        (setuptools, "[tool.setuptools]\npy-modules = []", "OOODO"),
+        // The path of a module.
+        (
+            hatch,
+            "[tool.hatch.build.targets.wheel]\npackages = [\"src/helper.py\"]",
+            "OOODP",
+        ),
+        // A directory heki names no modules from, and a setting heki does not read, may ship what
+        // the others do not name.
         (
             setuptools,
             "[tool.setuptools]\npackages = [\"acme\"]\npackage-dir = { acme = \"lib/acme\" }",
-            "OOODO",
+            "PPPTP",
         ),
-        // A setting heki does not read may ship what the others do not name.
+        (
+            setuptools,
+            "[tool.setuptools]\npackage-dir = { \"\" = \"lib\" }",
+            "PPPTP",
+        ),
+        (
+            uv,
+            "[tool.uv.build-backend]\nmodule-root = \"lib\"",
+            "PPPTP",
+        ),
+        (
+            uv,
+            "[tool.uv.build-backend]\nmodule-root = \"src\"",
+            "PPPTO",
+        ),
         (
             hatch,
             "[tool.hatch.build.targets.wheel]\npackages = [\"src/acme\"]\nforce-include = { lib = \"helper\" }",

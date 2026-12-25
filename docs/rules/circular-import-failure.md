@@ -96,8 +96,8 @@ Its premises:
   derives from their directories, and no installation has a module the build leaves out. A
   build that heki does not read may leave a module out or rename it, so it leaves the premise
   open: a backend other than setuptools, Hatch, uv and Flit, a root `setup.py`, a `setup.cfg` that
-  configures setuptools, or a setting of Hatch or uv that adds files to the wheel, renames them or
-  takes them out ([`IMP104`](development-code-import.md) lists them).
+  configures setuptools, or a setting that may add files to the wheel, rename them or take them
+  out ([`IMP104`](development-code-import.md) says which).
 - **Spelled names**: in a project without packaging metadata (an application), every module of
   the chain, the module of the statement, `M`, and every module the report names is no test
   module, and the project's own imports fix its name. An absolute import somewhere in the

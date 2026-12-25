@@ -11,6 +11,7 @@
 mod common;
 
 use common::{Project, heki_command, output, packs};
+use std::path::Path;
 
 const CONFIG: &str = "[project]
 name = \"t\"
@@ -127,6 +128,9 @@ enum Edit {
     Bytes(&'static str, &'static [u8]),
     Remove(&'static str),
     Rename(&'static str, &'static str),
+    /// A symbolic link to the target is at the path now, in the place of its file if it had one.
+    #[cfg(unix)]
+    Link(&'static str, &'static str),
 }
 
 /// The way the cached run takes after a step.
@@ -167,6 +171,11 @@ fn apply(p: &Project, edit: &Edit) {
         Edit::Bytes(rel, bytes) => std::fs::write(p.dir.join(rel), bytes).unwrap(),
         Edit::Remove(rel) => std::fs::remove_file(p.dir.join(rel)).unwrap(),
         Edit::Rename(from, to) => std::fs::rename(p.dir.join(from), p.dir.join(to)).unwrap(),
+        #[cfg(unix)]
+        Edit::Link(rel, target) => {
+            _ = std::fs::remove_file(p.dir.join(rel));
+            std::os::unix::fs::symlink(target, p.dir.join(rel)).unwrap();
+        }
     }
 }
 
@@ -578,6 +587,153 @@ fn a_cached_run_on_one_thread_prints_what_a_run_with_no_cache_prints() {
         p.write(rel, &text);
         assert_eq!(run(true), run(false), "{rel}");
     }
+}
+
+/// A file that becomes a link is the module of the file it leads to, and the module it was is
+/// gone with its classes, also when both hold the same text or the other does not parse.
+/// Discovery finds the other by the link alone, since it is in a hidden folder.
+#[cfg(unix)]
+#[test]
+fn a_file_replaced_by_a_link_is_no_longer_the_module_it_was() {
+    let config = "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"saves\"\ntargets = [\"**.Store.save\"]\nallowed-callers = [\"owner\"]\n";
+    let store =
+        "import time\n\n\nclass Store:\n    def save(self) -> None:\n        time.sleep(1)\n";
+    let user = "from pkg.store import Store\n\n\nasync def save(store: Store) -> None:\n    store.save()\n";
+    let p = Project::new("cache_oracle_link");
+    p.write("pyproject.toml", config)
+        .write("pkg/__init__.py", "")
+        .write("pkg/store.py", store)
+        .write("pkg/user.py", user)
+        .write(".shared/store.py", store)
+        .write(".shared/broken.py", "def (:\n");
+    let path = "pkg/store.py";
+    let file_again = || vec![Edit::Remove(path), write(path, store)];
+    let read = &["pkg/store.py", "pkg/user.py"];
+    run_steps(
+        &p,
+        &[
+            step(
+                "the class is behind a link to a file with its text",
+                vec![Edit::Link(path, "../.shared/store.py")],
+                Way::Warm(read),
+            ),
+            step("its file is there again", file_again(), Way::Warm(read)),
+            step(
+                "the file is a link to one that does not parse",
+                vec![Edit::Link(path, "../.shared/broken.py")],
+                Way::Warm(read),
+            ),
+            step("its file is there once more", file_again(), Way::Warm(read)),
+        ],
+    );
+}
+
+/// A link to a file of the project is that file: when another file with the same text becomes the
+/// link, and when an edit goes through it, the callers of the file are judged by its text.
+#[cfg(unix)]
+#[test]
+fn an_edit_reaches_the_callers_of_a_file_that_links_lead_to() {
+    let returning = "def wait() -> None:\n    pass\n";
+    let sleeping = "import time\n\n\ndef wait() -> None:\n    time.sleep(1)\n";
+    let shapes = [
+        ("pkg/first.py", "pkg/second.py", "first.py", "pkg.first"),
+        ("helper.py", "sub/helper.py", "../helper.py", "helper"),
+    ];
+    for (n, (file, link, target, module)) in shapes.into_iter().enumerate() {
+        let caller =
+            format!("from {module} import wait\n\n\nasync def run() -> None:\n    wait()\n");
+        let p = Project::new(&format!("cache_oracle_linked_{n}"));
+        p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+            .write(file, sleeping)
+            .write(link, sleeping)
+            .write("caller.py", &caller);
+        run_steps(
+            &p,
+            &[
+                step(
+                    "the other file is a link to it",
+                    vec![Edit::Link(link, target)],
+                    Way::Warm(&[]),
+                ),
+                step(
+                    "an edit of the file",
+                    vec![write(file, returning)],
+                    Way::Warm(&["caller.py"]),
+                ),
+                step(
+                    "an edit through the link",
+                    vec![write(link, sleeping)],
+                    Way::Warm(&["caller.py"]),
+                ),
+                step(
+                    "an edit through a new link that leaves the file broken",
+                    vec![Edit::Link("zlink.py", file), write("zlink.py", "def (:\n")],
+                    Way::Warm(&["caller.py"]),
+                ),
+                step(
+                    "the link is a file of its own again",
+                    vec![Edit::Remove(link), write(link, returning)],
+                    Way::Warm(&[]),
+                ),
+            ],
+        );
+    }
+}
+
+/// Under a contract that follows the imports of the project, the check of each file reads what
+/// resolving all of them reads. What a run keeps of the reads grows with the names all the same,
+/// not with the files times the names, which would pass the size the cache may have. The
+/// compression of the cache folds the lists of the files as long as one is short, so the larger
+/// project has more names than that.
+#[test]
+fn the_kept_reads_of_an_import_contract_grow_with_the_names() {
+    let kept = |files: usize| {
+        let p = Project::new(&format!("cache_oracle_reads_{files}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"loaded\"\nreach = \"import-time\"\nforbid-imports = [\"ctypes\"]\n",
+        )
+        .write("pkg/__init__.py", "");
+        let module = |i: usize| {
+            let next = (i + 1) % files;
+            let taken: String = (0..300).map(|k| format!("    V{next}_{k},\n")).collect();
+            let own: String = (0..300).map(|k| format!("V{i}_{k} = {k}\n")).collect();
+            format!("from pkg.m{next} import (\n{taken})\n\n{own}")
+        };
+        for i in 0..files {
+            p.write(&format!("pkg/m{i}.py"), &module(i));
+        }
+        let cache = p.dir.join(".heki_cache");
+        let (_, way) = p.heki_incrementally(&cache, &["check"]);
+        assert!(way.starts_with("cold"), "{way}");
+        // The checks of the first run after it are the first whose reads are recorded. The run
+        // after that takes them back and keeps them again.
+        for i in 0..2 {
+            p.write(&format!("pkg/m{i}.py"), &format!("{}ONE = 1\n", module(i)));
+            let (_, way) = p.heki_incrementally(&cache, &["check"]);
+            assert!(way.starts_with("warm"), "{way}");
+        }
+        largest_file(&cache)
+    };
+    let (small, large) = (kept(10), kept(40));
+    assert!(
+        large <= small * 8,
+        "{small} bytes for 10 files, {large} for 40"
+    );
+}
+
+/// The size of the largest file under `folder`.
+fn largest_file(folder: &Path) -> u64 {
+    (std::fs::read_dir(folder).unwrap())
+        .map(|entry| {
+            let entry = entry.unwrap();
+            match entry.file_type().unwrap().is_dir() {
+                true => largest_file(&entry.path()),
+                false => entry.metadata().unwrap().len(),
+            }
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// A warm run stops analyzing again past its limit and analyzes the whole project: the output

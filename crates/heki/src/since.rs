@@ -7,6 +7,7 @@
 
 mod base;
 pub(crate) mod contracts;
+pub(crate) mod kept;
 mod locked;
 mod walls;
 
@@ -28,6 +29,7 @@ use heki_rules::project::{
 };
 use heki_rules::recommend::option_arg;
 use heki_rules::{FoldedCount, RuleSelection, SNAPSHOT_RULES, SummarySnapshot};
+use kept::KeptRun;
 use locked::IgnoreFiles;
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
@@ -76,11 +78,14 @@ impl LineSet {
 }
 
 /// The project of a run, its rules and its summary snapshot: the base is checked by the same.
-pub(crate) type SinceRun<'a> = (
-    &'a ProjectSources<()>,
-    &'a RuleSelection,
-    Option<&'a SummarySnapshot>,
-);
+#[derive(Clone, Copy)]
+pub(crate) struct SinceRun<'a> {
+    pub project: &'a ProjectSources<()>,
+    pub selection: &'a RuleSelection,
+    pub snapshot: Option<&'a SummarySnapshot>,
+    /// What the run keeps, when its base may come from the cache.
+    pub kept: Option<KeptRun<'a>>,
+}
 
 impl LineSet {
     /// The same lines after `edits` of `old_source`, the text they are of.
@@ -389,10 +394,10 @@ impl ResolvedSince {
         let comments = (diags.iter()).all(|d| d.rule_code == INLINE_SUPPRESSION);
         let comments = comments.then(|| self.base.analyze(run, Some(self)).ok());
         if let Some(old) = (comments.flatten().as_ref()).or_else(|| self.base.reports(run)) {
-            let there = self.leave_out(diags, all, (&old.shown, &old.contracts), run.0);
+            let there = self.leave_out(diags, all, (&old.shown, &old.contracts), run.project);
             self.left_out.set(FoldedCount::of(there.iter()).shown());
             for d in diags.iter().filter(|d| !self.on_added_line(d)) {
-                for written in heki_rules::contracts_of(&run.0.env.cfg, d) {
+                for written in heki_rules::contracts_of(&run.project.env.cfg, d) {
                     let contract = written.contract;
                     if !old.tables.contains(&contract) {
                         let mut added = self.added_contracts.borrow_mut();
@@ -448,11 +453,11 @@ impl ResolvedSince {
         run: SinceRun<'_>,
         format: OutputFormat,
     ) -> Vec<bool> {
-        let none = (Reports::default(), contracts::each(&run.0.env.cfg));
+        let none = (Reports::default(), contracts::each(&run.project.env.cfg));
         let old = self.base.reports(run);
         let old = old.map_or((&none.0, &none.1), |old| (&old.shown, &old.contracts));
         self.note(format, &|_| false);
-        let new = self.are_new(all, old, run.0).into_iter();
+        let new = self.are_new(all, old, run.project).into_iter();
         new.map(|new| !new).collect()
     }
 

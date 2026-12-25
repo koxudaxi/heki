@@ -1187,7 +1187,8 @@ fn a_setup_script_leaves_the_shipped_files_unknown() {
 fn package_dir_alone_ships_no_package() {
     for (packages, directory, expected) in [
         ("app", "./app", &["app/dev.py:1 IMP104 [tests.helpers]"][..]),
-        ("app", "lib/app", &[]),
+        // heki reads no build that takes a package from elsewhere.
+        ("app", "lib/app", &["app/dev.py:1 IMP104 [tests.helpers]"]),
         (
             "acme",
             "lib/app",
@@ -1510,8 +1511,7 @@ fn a_pyproject_that_is_not_toml_is_reported_beside_a_heki_toml() {
 
 /// Which build ships the files decides the premises a report leaves open. heki reads
 /// setuptools (also when no backend is named), Hatch, uv and Flit: their reports leave none
-/// open. Another backend, or a setting of one of them that adds or renames files or takes them
-/// out, may ship the module imported or leave out the one importing it ("Development code":
+/// open. Another backend, or a setting of one of them that heki does not know, may ship the module imported or leave out the one importing it ("Development code":
 /// `unread-build`). Without packaging metadata nothing
 /// says that a distribution ships the package and leaves the rest out ("Package code":
 /// `no-distribution`).
@@ -1550,6 +1550,60 @@ fn the_build_decides_the_premises_a_report_leaves_open() {
             built(
                 "setuptools.build_meta",
                 "[tool.setuptools.package-dir]\n\"\" = \"src\"\n",
+            ),
+            &[],
+            exact,
+        ),
+        (
+            "a package-dir that is no source root",
+            built(
+                "setuptools.build_meta",
+                "[tool.setuptools.package-dir]\n\"\" = \"lib\"\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "the directory of one package",
+            built(
+                "setuptools.build_meta",
+                "[tool.setuptools.package-dir]\nacme = \"src/acme\"\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "setuptools' cmdclass",
+            built(
+                "setuptools.build_meta",
+                "[tool.setuptools.cmdclass]\nbuild_py = \"build.Build\"\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "Hatch's version hook",
+            built(
+                "hatchling.build",
+                "[tool.hatch.build.hooks.vcs]\nversion-file = \"src/acme/_version.py\"\n",
+            ),
+            &[],
+            exact,
+        ),
+        (
+            "a directory Hatch ships beside the source root",
+            built(
+                "hatchling.build",
+                "[tool.hatch.build.targets.wheel]\npackages = [\"src/acme\", \"tests\"]\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "a hook of the project's own",
+            built(
+                "hatchling.build",
+                "[tool.hatch.build.targets.wheel.hooks.custom]\npath = \"build.py\"\n",
             ),
             &[],
             unread,

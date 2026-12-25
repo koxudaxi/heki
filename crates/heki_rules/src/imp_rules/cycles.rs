@@ -94,8 +94,8 @@ fn report(
 ) {
     let (members, cycle) = (&group.members, &group.cycle);
     let (closing, steps) = cycle.split_last().expect("a cycle has hops");
-    let (site, target) =
-        &graph.sites(closing.from).expect("a cycle steps from sites")[closing.site];
+    let sites = graph.sites(closing.from).expect("a cycle steps from sites");
+    let (site, target) = sites.at(closing.site);
     let name = |m: u32| graph.name(ModuleRef::Project(m));
     let imported = graph.name(target.certain().expect("a hop's site loads a module"));
     let when = when_text(site, Some(name(closing.from)));
@@ -196,7 +196,7 @@ pub fn import_cycle_files(
     decls: &ProjectDecls,
 ) -> Result<Vec<PathBuf>, RuleConfigError> {
     let edges = cycle_edges(config)?;
-    let graph = ImportGraph::build(index.files.values(), decls);
+    let graph = ImportGraph::build(index, decls);
     let mut files: Vec<PathBuf> = (groups(&graph, &edges).iter())
         .filter_map(|group| group.cycle.last())
         .map(|closing| graph.path(closing.from).to_path_buf())

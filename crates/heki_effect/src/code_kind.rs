@@ -119,7 +119,7 @@ fn package_tree(
         by_default |= !one_package;
     }
     // A build heki does not read may ship more than the settings name.
-    (named_by_settings(rel_path, module, cfg, decls))
+    (named_by_settings(rel_path, module, cfg))
         .filter(|named| *named || is_read)
         .unwrap_or(by_default)
         .then_some(true)
@@ -128,39 +128,20 @@ fn package_tree(
 /// Whether the module `module` is in a package the build backend's settings name
 /// ([`heki_env::Declared::packages`]), spelled as they spell it. setuptools ships no package below
 /// one it is given that it is not given too; a test module there is in the package's tree all the
-/// same. `None` when the settings name neither a package nor a module.
-fn named_by_settings(
-    rel_path: &str,
-    module: &str,
-    cfg: &HekiConfig,
-    decls: &ProjectDecls,
-) -> Option<bool> {
-    let declared =
-        (cfg.declared.as_ref()).filter(|d| !d.packages.is_empty() || !d.py_modules.is_empty())?;
+/// same. `None` when the settings list neither packages nor modules.
+fn named_by_settings(rel_path: &str, module: &str, cfg: &HekiConfig) -> Option<bool> {
+    let declared = cfg.declared.as_ref().filter(|d| d.lists_modules)?;
     let whole = cfg.build.as_ref().is_some_and(|build| build.setuptools)
         && !is_test_module(rel_path, &cfg.test_files);
-    let is_package = decls.module(module).is_some_and(|m| m.is_package);
     // The package whose directory holds the file; none for a module at the top level.
     let holder = match module.rsplit_once('.') {
-        _ if is_package => module,
+        _ if file_stem(rel_path) == "__init__" => module,
         Some((package, _)) => package,
         None => "",
     };
-    let directory = rel_path
-        .rsplit_once('/')
-        .map_or(".", |(directory, _)| directory);
-    let below = |inner: &str, outer: &str, separator: char| {
-        (inner.strip_prefix(outer))
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with(separator))
-    };
     Some(declared.packages.iter().any(|package| {
-        // `package-dir` says which of two directories of the name the package is.
-        let placed = declared.directory_of(package);
-        (if whole {
-            holder == package
-        } else {
-            below(module, package, '.')
-        }) && placed.is_none_or(|placed| below(directory, &placed, '/'))
+        let below = module.strip_prefix(package.as_str()).filter(|_| !whole);
+        holder == package || below.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
     }))
 }
 
@@ -385,6 +366,7 @@ mod tests {
             project_name: Some("Acme-Core".to_owned()),
             declared: Some(Declared {
                 packages: ["acme", "acme_core"].map(str::to_owned).into(),
+                lists_modules: true,
                 ..Declared::default()
             }),
             ..HekiConfig::default()
@@ -426,7 +408,11 @@ mod tests {
             ("conftest.py", "conftest", &flat, CodeKind::Development),
             ("tools/run.py", "tools.run", &workspace, CodeKind::Open),
         ] {
-            assert_eq!(code_kind(path, module, layout, &cfg, &none), kind, "{path}");
+            // Asked for every module at once: a check that reads each declaration is made again at
+            // every edit.
+            let (found, reads) = none.record(|| code_kind(path, module, layout, &cfg, &none));
+            assert_eq!(found, kind, "{path}");
+            assert!(reads.is_empty(), "{path}");
         }
         assert_eq!(
             code_kind(
@@ -503,6 +489,7 @@ mod tests {
                 declared: Some(Declared {
                     packages_find,
                     py_modules: strings(py_modules).into_iter().collect(),
+                    lists_modules: !py_modules.is_empty(),
                     ..Declared::default()
                 }),
                 ..HekiConfig::default()

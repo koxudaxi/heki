@@ -1325,7 +1325,7 @@ pub const DEVELOPMENT_CODE: Premise = Premise {
 pub const UNREAD_BUILD: OpenCause = OpenCause {
     id: "unread-build",
     premise: &DEVELOPMENT_CODE,
-    states: "a build backend or a setting heki does not read decides the files the distribution ships, and may ship the module imported or leave out the one importing it: a backend other than setuptools, Hatch, uv and Flit, Hatch's `include`, `only-include`, `force-include`, `sources`, `artifacts`, `exclude` or `only-packages`, `[tool.setuptools] package-dir`, uv's `purelib` or `platlib` data, `wheel-exclude` or `source-exclude`, or a `setup.cfg` that configures setuptools",
+    states: "a build backend or a setting heki does not read decides the files the distribution ships, and may ship the module imported or leave out the one importing it: a backend other than setuptools, Hatch, uv and Flit, a `setup.cfg` that configures setuptools, a directory other than heki's source root for the modules (`[tool.setuptools] package-dir`, uv's `module-root`, the paths of Hatch's `packages`), or a setting that may add files to the wheel, rename them or take them out (such as Hatch's `force-include` or uv's `wheel-exclude`)",
     closer: Closer::None,
 };
 
@@ -1435,7 +1435,7 @@ pub const INSTALLED_NAMES: Premise = Premise {
 pub const NOT_INSTALLED_NAMES: OpenCause = OpenCause {
     id: "not-package-code",
     premise: &INSTALLED_NAMES,
-    states: "a module of the chain or one the report names is no package code heki can tell: test data, an example, a script, a module the build leaves out, code of a project whose packages heki finds named nowhere, or any code of a project whose build heki does not read, which may leave modules out or rename them (another backend, a `setup.py`, a `setup.cfg` that configures setuptools, or a setting of Hatch or uv that adds files to the wheel, renames them or takes them out)",
+    states: "a module of the chain or one the report names is no package code heki can tell: test data, an example, a script, a module the build leaves out, code of a project whose packages heki finds named nowhere, or any code of a project whose build heki does not read, which may leave modules out or rename them (another backend, a `setup.py`, a `setup.cfg` that configures setuptools, or a setting that may add files to the wheel, rename them or take them out)",
     closer: Closer::None,
 };
 

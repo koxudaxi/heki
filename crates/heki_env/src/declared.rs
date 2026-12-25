@@ -47,6 +47,9 @@ pub struct Declared {
     /// `[tool.setuptools] py-modules`: the modules setuptools ships outside its packages, by
     /// dotted name ([`Self::shipped_name`]).
     pub py_modules: BTreeSet<String>,
+    /// The settings list the packages or the modules that ship, or say that none does (setuptools'
+    /// empty lists): the backend then looks for none itself.
+    pub lists_modules: bool,
     /// The `[project]` requirements of `dependencies` and `extras`, which a `uv.lock` has to
     /// agree with.
     pub asked: BTreeSet<Asked>,
@@ -150,12 +153,12 @@ pub struct Build {
     /// ([`setup_cfg_builds`]).
     pub setuptools: bool,
     /// What decides the files the wheel ships that heki does not read: a backend other than
-    /// setuptools, Hatch, uv and Flit, or a setting of one of them that adds files, renames
-    /// them, or takes them out. `None` when heki reads all of it.
+    /// setuptools, Hatch, uv and Flit, or a setting of one of them that is none of [`SETTINGS`].
+    /// `None` when heki reads all of it.
     pub unread: Option<String>,
-    /// setuptools builds with a `package-dir`: heki reads where the packages it names are
-    /// ([`Declared::directory_of`]), but not under which names other files ship.
-    pub package_dir: bool,
+    /// Each project-relative directory a setting says the wheel's top-level modules are in (`.`
+    /// for the project root), and the setting.
+    pub roots: Vec<(&'static str, String)>,
 }
 
 /// The tool whose settings each `build-backend` entry that heki reads takes.
@@ -177,64 +180,98 @@ fn backend_tool(table: &Table) -> Option<&'static str> {
     (BACKENDS.iter().find(|(backend, _)| *backend == named)).map(|(_, tool)| *tool)
 }
 
-/// The settings of a Hatch build that add files to the wheel, rename them, or take them out,
-/// which heki does not read, unlike `packages` ([`Declared::packages`]).
-const HATCH_UNREAD: [&str; 7] = [
-    "include",
-    "only-include",
-    "force-include",
-    "sources",
-    "artifacts",
-    "exclude",
-    "only-packages",
+/// Each table of build settings heki reads, below `[tool]`, and its settings that heki reads or
+/// that change no module of the wheel. Any other may add modules, rename them, or take them out.
+const SETTINGS: [(&str, &str); 10] = [
+    (
+        "setuptools",
+        "data-files dynamic exclude-package-data include-package-data license-files package-data \
+         package-dir packages platforms py-modules script-files zip-safe",
+    ),
+    ("setuptools.packages", "find"),
+    (
+        "setuptools.packages.find",
+        "exclude include namespaces where",
+    ),
+    ("hatch.build", HATCH_SETTINGS),
+    ("hatch.build.targets.wheel", HATCH_SETTINGS),
+    ("hatch.build.hooks", "vcs version"),
+    ("hatch.build.targets.wheel.hooks", "vcs version"),
+    (
+        "uv.build-backend",
+        "data default-excludes module-name module-root namespace source-include",
+    ),
+    ("uv.build-backend.data", "data headers scripts"),
+    ("flit", "external-data module sdist"),
 ];
+const HATCH_SETTINGS: &str = "core-metadata-version dependencies dev-mode-dirs dev-mode-exact \
+     directory extra-metadata hooks ignore-vcs macos-max-compat packages reproducible \
+     require-runtime-dependencies require-runtime-features shared-data shared-scripts \
+     skip-excluded-dirs strict-naming targets versions";
 
-/// The settings of a uv build that take files out of the wheel.
-const UV_EXCLUDES: [&str; 2] = ["wheel-exclude", "source-exclude"];
+/// The table `path` names below `table`.
+fn table_at<'t>(table: &'t Table, path: &str) -> Option<&'t Table> {
+    (path.split('.')).try_fold(table, |table, key| table.get(key)?.as_table())
+}
+
+/// The first setting of `tool`, below the `[tool]` table `tools`, that heki does not read.
+fn unread_setting(tools: &Table, tool: &str) -> Option<String> {
+    let of_tool = |path: &str| path.split('.').next() == Some(tool);
+    (SETTINGS.iter().filter(|(path, _)| of_tool(path))).find_map(|(path, read)| {
+        let key =
+            (table_at(tools, path)?.keys()).find(|key| !read.split(' ').any(|k| k == *key))?;
+        Some(format!("`[tool.{path}] {key}`"))
+    })
+}
 
 impl Build {
     /// The build of the `pyproject.toml` parsed as `table`, with the `hatch.toml` beside it
     /// (`hatch_toml`), whose `[build]` tables Hatch reads as well.
     pub fn of(table: &Table, hatch_toml: Option<&Value>) -> Self {
-        let has = |key: &str| table.get(key).is_some_and(Value::is_table);
-        let settings = |tool: &str| table.get("tool").and_then(|t| t.get(tool)?.as_table());
+        let none = Table::new();
+        let tools = table_at(table, "tool").unwrap_or(&none);
         let tool = backend_tool(table);
-        let mut package_dir = false;
-        let unread = match tool {
-            Some("hatch") => (hatch_builds(settings("hatch")))
-                .find_map(|build| HATCH_UNREAD.iter().find(|key| build.contains_key(**key)))
-                .map(|key| format!("Hatch's `{key}`"))
-                .or((hatch_toml.and_then(|h| h.get("build")))
-                    .map(|_| "`hatch.toml` `[build]`".to_owned())),
-            Some("uv") => {
-                let build = settings("uv").and_then(|uv| uv.get("build-backend"));
-                let has = |table: Option<&Value>, key: &str| {
-                    table.is_some_and(|table| table.get(key).is_some())
-                };
-                let data = build.and_then(|b| b.get("data"));
-                let site = ["purelib", "platlib"]
-                    .into_iter()
-                    .find(|key| has(data, key));
-                let excludes = UV_EXCLUDES.into_iter().find(|key| has(build, key));
-                (site.map(|key| format!("`[tool.uv.build-backend] data` `{key}`")))
-                    .or(excludes.map(|key| format!("`[tool.uv.build-backend] {key}`")))
-            }
+        let mut roots = Vec::new();
+        let mut unread = tool.and_then(|tool| unread_setting(tools, tool));
+        match tool {
             Some("setuptools") => {
-                package_dir = settings("setuptools").is_some_and(|s| s.contains_key("package-dir"));
-                None
+                let moved = table_at(tools, "setuptools.package-dir");
+                for (package, dir) in moved.into_iter().flatten() {
+                    match dir.as_str().filter(|_| package.is_empty()) {
+                        Some(dir) => roots.push(("`[tool.setuptools] package-dir`", dir)),
+                        // The directory of one package, whose files get other names.
+                        None => unread = Some("`[tool.setuptools] package-dir`".to_owned()),
+                    }
+                }
             }
-            Some(_) => None,
-            None => (table
-                .get("build-system")
-                .and_then(|s| s.get("build-backend")))
-            .and_then(Value::as_str)
-            .map(|other| format!("the build backend `{other}`")),
-        };
+            Some("uv") => {
+                let root = table_at(tools, "uv.build-backend").and_then(|b| b.get("module-root"));
+                roots.extend(strings(root).map(|d| ("`[tool.uv.build-backend] module-root`", d)));
+            }
+            Some("hatch") => {
+                let packages = strings(hatch_packages(table_at(tools, "hatch")));
+                let above = packages.map(|p| p.trim_end_matches('/').rsplit_once('/'));
+                roots.extend(above.map(|p| ("Hatch's `packages`", p.map_or(".", |(dir, _)| dir))));
+                if hatch_toml.is_some_and(|h| h.get("build").is_some()) {
+                    unread = Some("`hatch.toml` `[build]`".to_owned());
+                }
+            }
+            Some(_) => {}
+            None => {
+                let named = table_at(table, "build-system").and_then(|s| s.get("build-backend"));
+                unread = (named.and_then(Value::as_str))
+                    .map(|other| format!("the build backend `{other}`"));
+            }
+        }
         Self {
-            declares: has("build-system") || has("project"),
+            declares: ["build-system", "project"]
+                .iter()
+                .any(|key| table_at(table, key).is_some()),
             setuptools: tool == Some("setuptools"),
             unread,
-            package_dir,
+            roots: (roots.into_iter())
+                .map(|(setting, dir)| (setting, project_directory(dir)))
+                .collect(),
         }
     }
 }
@@ -275,16 +312,11 @@ pub fn builds_extension_modules(text: &str) -> bool {
     EXTENSION_BUILDS.iter().any(|word| text.contains(word))
 }
 
-/// The wheel's build tables of a `[tool.hatch]` table: `[tool.hatch.build]`, whose settings
-/// every target takes, then `[tool.hatch.build.targets.wheel]`, whose settings take the place of
-/// the global ones.
-fn hatch_builds(hatch: Option<&Table>) -> impl Iterator<Item = &Table> {
-    let build = hatch.and_then(|h| h.get("build"));
-    let wheel = build.and_then(|b| b.get("targets")?.get("wheel"));
-    [build, wheel]
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_table)
+/// The `packages` of a `[tool.hatch]` table: those of the wheel target, which Hatch takes in place
+/// of the ones for every target.
+fn hatch_packages(hatch: Option<&Table>) -> Option<&Value> {
+    let of = |path| table_at(hatch?, path)?.get("packages");
+    of("build.targets.wheel").or_else(|| of("build"))
 }
 
 /// One entry point the distribution installs.
@@ -413,22 +445,21 @@ impl Declared {
             .collect();
         declared.packages_find =
             (packages.and_then(|p| p.get("find")?.as_table())).map(PackagesFind::of);
-        declared.py_modules = strings(setuptools.and_then(|s| s.get("py-modules")))
-            .map(str::to_owned)
-            .collect();
-        // Hatch takes the wheel target's `packages` in place of the global one.
-        let hatch_packages = (hatch_builds(build_table("hatch")))
-            .filter_map(|build| build.get("packages"))
-            .last();
-        declared.packages.extend(strings(hatch_packages).map(|dir| {
-            dir.trim_end_matches('/')
-                .rsplit('/')
-                .next()
-                .unwrap_or(dir)
-                .to_owned()
-        }));
+        let modules = setuptools.and_then(|s| s.get("py-modules"));
+        declared.py_modules = strings(modules).map(str::to_owned).collect();
+        declared
+            .packages
+            .extend(strings(hatch_packages(build_table("hatch"))).map(|path| {
+                let path = path.trim_end_matches('/');
+                let name = path.rsplit('/').next().unwrap_or(path);
+                // A path may also be the file of one module.
+                name.strip_suffix(".py").unwrap_or(name).to_owned()
+            }));
         let flit = build_table("flit").and_then(|f| f.get("module")?.get("name"));
         declared.packages.extend(strings(flit).map(str::to_owned));
+        declared.lists_modules = !declared.packages.is_empty()
+            || packages.is_some_and(Value::is_array)
+            || modules.is_some();
         Some(declared)
     }
 
