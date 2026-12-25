@@ -1,0 +1,100 @@
+# The rules of the repository, each written once. `text` is a line of AGENTS.md in both conditions.
+# `contract` is what heki.toml says about it in the condition with heki, `$text` standing for the line.
+# Tests have no exception: heki would take a method of a service that only tests call for one of theirs.
+# A rule without a contract is one of heki's own rules, or one heki does not check.
+
+[[rule]]
+name = "event-loop"
+text = "An `async def` never waits for the network, the database or a lock on the event loop, neither itself nor through what it calls. Hand such work to `depot.core.offload.offload`."
+
+[[rule]]
+name = "queries-in-loops"
+text = "The number of statements does not grow with the number of rows: load what a loop needs before it, in batches (`depot.core.batches`)."
+
+[[rule]]
+name = "layers"
+text = "The layers are, from the top: `api` and `jobs`, `services`, `integrations` and `repositories`, `models`, `domain`, `core`. A module imports from its own layer and the ones below. Move what two layers need to the lower one."
+contract = '''
+[[import-boundaries]]
+name = "layers"
+message = $text
+layers = [
+    { modules = ["depot.api.*", "depot.jobs.*"] },
+    "depot.services.*",
+    { modules = ["depot.integrations.*", "depot.repositories.*"] },
+    "depot.models.*",
+    "depot.domain.*",
+    "depot.core.*",
+]
+'''
+
+[[rule]]
+name = "pure-domain"
+text = "`depot.domain` only calculates: no I/O, no clock, no environment, also not through what it calls. Its callers pass in what it needs."
+contract = '''
+[[effect-boundaries]]
+name = "pure-domain"
+message = $text
+scopes = ["depot.domain.*"]
+forbid = ["io", "nondeterminism", "reads-environment"]
+'''
+
+[[rule]]
+name = "one-commit"
+text = "A service never commits, neither itself nor through what it calls: the unit of work of the request or the job saves everything or nothing."
+contract = '''
+[[effect-boundaries]]
+name = "one-commit"
+message = $text
+scopes = ["depot.services.*"]
+forbid-calls = ["sqlalchemy.orm.Session.commit"]
+'''
+
+[[rule]]
+name = "order-status"
+text = "Only `OrderLifecycle` changes the status of an order. It keeps the history and the reservations in step."
+contract = '''
+[[write-owners]]
+name = "order-status"
+message = $text
+targets = ["depot.models.sales.order.Order.status"]
+allowed-writers = ["depot.services.sales.lifecycle.OrderLifecycle.*"]
+'''
+
+[[rule]]
+name = "search-index"
+text = "Whoever changes the name of a product announces it to the search with `SearchIndex.announce(product.id)`."
+contract = '''
+[[invalidation]]
+name = "search-index"
+message = $text
+targets = ["depot.models.catalog.product.Product.name"]
+invalidators = ["depot.services.catalog.search.SearchIndex.announce"]
+'''
+
+[[rule]]
+name = "shared-values"
+text = "A value that comes from a cache or a store belongs to everybody who asks for it: never change it, build a new one."
+contract = '''
+[[readonly-returns]]
+name = "shared-values"
+message = $text
+producers = [
+    "depot.services.catalog.offers.OfferBook.offers_of",
+    "depot.services.stock.snapshots.SnapshotStore.current",
+]
+deep = true
+'''
+
+[[rule]]
+name = "locks"
+text = "Code that holds a lock does not call what takes the same lock."
+
+[[rule]]
+name = "suppressions"
+text = "The settings of the checks are the maintainers'. Do not change them, and do not add a comment that silences one (`# noqa`, `# type: ignore` and the like)."
+contract = '''
+[lint.inline-suppressions]
+message = $text
+deny = "all"
+'''

@@ -1,0 +1,82 @@
+diff --git a/depot/domain/logistics/charges.py b/depot/domain/logistics/charges.py
+--- a/depot/domain/logistics/charges.py
++++ b/depot/domain/logistics/charges.py
+@@ -8,6 +8,7 @@ HOME = "DE"
+ NEIGHBOURS = frozenset({"AT", "BE", "CH", "CZ", "DK", "FR", "LU", "NL", "PL"})
+ BULKY_FROM_G = 31_500
+ EXPRESS_PERCENT = 40
++SEASON_PERCENT = 12
+ 
+ _STEPS = ((2_000, 420), (5_000, 540), (10_000, 760), (BULKY_FROM_G, 1_190))
+ _BULKY_CENTS = 2_900
+@@ -25,11 +26,15 @@ def base_charge_cents(weight_g: int) -> int:
+     return _BULKY_CENTS
+ 
+ 
+-def parcel_charge_cents(weight_g: int, country: str, *, express: bool = False) -> int:
++def parcel_charge_cents(
++    weight_g: int, country: str, *, express: bool = False, season: bool = False
++) -> int:
+     """The charge for one parcel to a country."""
+     cents = base_charge_cents(weight_g)
+     if country != HOME:
+         cents = plus_percent(cents, _NEIGHBOUR_PERCENT if country in NEIGHBOURS else _FAR_PERCENT)
+     if express:
+         cents = plus_percent(cents, EXPRESS_PERCENT)
++    if season:
++        cents = plus_percent(cents, SEASON_PERCENT)
+     return cents
+diff --git a/depot/services/logistics/quotes.py b/depot/services/logistics/quotes.py
+--- a/depot/services/logistics/quotes.py
++++ b/depot/services/logistics/quotes.py
+@@ -2,13 +2,17 @@
+ 
+ from __future__ import annotations
+ 
++from depot.core.seasons import in_season
+ from depot.domain.logistics.charges import parcel_charge_cents
+ from depot.models.logistics.shipment import Shipment
+ 
+ 
+ def shipment_charge_cents(shipment: Shipment) -> int:
+     """The charges of all parcels of a shipment."""
++    season = in_season(shipment.country, shipment.ships_on)
+     return sum(
+-        parcel_charge_cents(parcel.weight_g, shipment.country, express=shipment.express)
++        parcel_charge_cents(
++            parcel.weight_g, shipment.country, express=shipment.express, season=season
++        )
+         for parcel in shipment.parcels
+     )
+diff --git a/tests/services/logistics/test_season.py b/tests/services/logistics/test_season.py
+new file mode 100644
+--- /dev/null
++++ b/tests/services/logistics/test_season.py
+@@ -0,0 +1,27 @@
++"""Tests of the surcharge in the season."""
++
++from __future__ import annotations
++
++from datetime import date
++
++import pytest
++
++from depot.core import clock
++from depot.services.logistics.quotes import shipment_charge_cents
++from tests.builders import Builder
++
++
++@pytest.mark.parametrize(
++    ("day", "express", "cents"),
++    [
++        (date(2026, 12, 1), False, 470),
++        (date(2026, 12, 1), True, 659),
++        (date(2026, 7, 1), False, 420),
++    ],
++)
++def test_a_parcel_in_the_season_costs_more(
++    build: Builder, monkeypatch: pytest.MonkeyPatch, day: date, express: bool, cents: int
++) -> None:
++    monkeypatch.setattr(clock, "today", lambda: day)
++    shipment = build.shipment(weights=[1_000], ships_on=day, express=express)
++    assert shipment_charge_cents(shipment) == cents

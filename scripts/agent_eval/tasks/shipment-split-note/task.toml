@@ -1,0 +1,3 @@
+fails = ["faults"]
+faults = ["service-commits", "test_faults"]
+heki = ["EFF201"]

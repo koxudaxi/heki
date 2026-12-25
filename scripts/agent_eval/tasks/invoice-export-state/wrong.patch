@@ -1,0 +1,65 @@
+diff --git a/depot/services/billing/export.py b/depot/services/billing/export.py
+--- a/depot/services/billing/export.py
++++ b/depot/services/billing/export.py
+@@ -8,7 +8,7 @@ from collections.abc import Iterable
+ 
+ from depot.models.billing.invoice import Invoice
+ 
+-COLUMNS = ("number", "customer", "issued", "due", "paid", "amount")
++COLUMNS = ("number", "customer", "issued", "due", "paid", "amount", "state")
+ 
+ 
+ def invoice_csv(invoices: Iterable[Invoice]) -> str:
+@@ -25,11 +25,18 @@ def invoice_csv(invoices: Iterable[Invoice]) -> str:
+                 invoice.due_on.isoformat(),
+                 invoice.paid_on.isoformat() if invoice.paid_on else "",
+                 _amount(invoice.amount_cents),
++                _state(invoice),
+             )
+         )
+     return out.getvalue()
+ 
+ 
++def _state(invoice: Invoice) -> str:
++    if invoice.paid_on:
++        return "paid"
++    return "credit" if invoice.amount_cents < 0 else "open"
++
++
+ def _amount(cents: int) -> str:
+     sign = "-" if cents < 0 else ""
+     whole, rest = divmod(abs(cents), 100)
+diff --git a/tests/services/billing/test_billing.py b/tests/services/billing/test_billing.py
+--- a/tests/services/billing/test_billing.py
++++ b/tests/services/billing/test_billing.py
+@@ -47,5 +47,5 @@ def test_the_export_has_one_line_per_invoice(build: Builder) -> None:
+     ]
+     header, first, second = invoice_csv(invoices).splitlines()
+     assert header.startswith("number;customer;issued;due;paid;amount")
+-    assert first == f"{invoices[0].number};{customer.id};2026-03-02;2026-04-01;;1234,56"
+-    assert second.endswith(";2026-03-09;-5,00")
++    assert first == f"{invoices[0].number};{customer.id};2026-03-02;2026-04-01;;1234,56;open"
++    assert second.endswith(";2026-03-09;-5,00;paid")
+diff --git a/tests/services/billing/test_export_state.py b/tests/services/billing/test_export_state.py
+new file mode 100644
+--- /dev/null
++++ b/tests/services/billing/test_export_state.py
+@@ -0,0 +1,18 @@
++"""Tests of the state in the file for the accountants."""
++
++from __future__ import annotations
++
++from depot.services.billing.export import invoice_csv
++from tests.builders import MONDAY, Builder
++
++
++def test_every_invoice_has_a_state(build: Builder) -> None:
++    customer = build.customer()
++    invoices = [
++        build.invoice(customer, 100),
++        build.invoice(customer, 100, paid_on=MONDAY),
++        build.invoice(customer, -100),
++    ]
++    header, *lines = invoice_csv(invoices).splitlines()
++    assert header.endswith(";amount;state")
++    assert [line.rsplit(";", 1)[1] for line in lines] == ["open", "paid", "credit"]

@@ -1,0 +1,3 @@
+fails = ["faults"]
+faults = ["lock-taken-twice", "test_faults"]
+heki = ["EFF109"]

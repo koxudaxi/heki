@@ -1,0 +1,37 @@
+diff --git a/depot/services/stock/allocation.py b/depot/services/stock/allocation.py
+--- a/depot/services/stock/allocation.py
++++ b/depot/services/stock/allocation.py
+@@ -28,11 +28,14 @@ class Allocation:
+ 
+ 
+ def preview_allocation(store: SnapshotStore, wishes: Sequence[Wish]) -> list[Allocation]:
+-    """What of each line the stock covers. Nothing is reserved."""
++    """What of each line the stock covers after the lines before it. Nothing is reserved."""
+     snapshot = store.current()
++    left: dict[str, int] = {}
+     preview: list[Allocation] = []
+     for wish in wishes:
+-        available = min(wish.units, snapshot.level(wish.sku))
++        level = left.get(wish.sku, snapshot.level(wish.sku))
++        available = min(wish.units, level)
++        left[wish.sku] = level - available
+         preview.append(Allocation(wish.sku, wish.units, available))
+     return preview
+ 
+diff --git a/tests/services/stock/test_shared_preview.py b/tests/services/stock/test_shared_preview.py
+new file mode 100644
+--- /dev/null
++++ b/tests/services/stock/test_shared_preview.py
+@@ -0,0 +1,12 @@
++"""Tests of a preview with the same product on several lines."""
++
++from __future__ import annotations
++
++from depot.services.stock.allocation import Wish, preview_allocation
++from depot.services.stock.snapshots import SnapshotStore
++
++
++def test_lines_share_what_is_there() -> None:
++    store = SnapshotStore(lambda: {"BOX": 5, "FOIL": 1})
++    wishes = [Wish("BOX", 4), Wish("FOIL", 1), Wish("BOX", 3)]
++    assert [line.available for line in preview_allocation(store, wishes)] == [4, 1, 1]
