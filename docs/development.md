@@ -68,8 +68,8 @@ $ cargo nextest run --workspace --cargo-profile ci
   tests, so the shards stay short.
 - `scripts/ci_test_shards.py` splits the tests over the shards by their measured time, from the
   table of the configuration in `scripts/ci_test_durations/`: `linux-coverage`, `macos-full`,
-  `macos-pull-request`, `windows-full` and `windows-pull-request` (the same test takes a different
-  time on each platform and at each optimization level). The slow tests go to the shard with the
+  `windows-full` and `windows-pull-request` (the same test takes a different time on each platform
+  and at each optimization level). The slow tests go to the shard with the
   least work so far, the others by the length of their names, and the slowest of a shard start
   first. A binary a run leaves out takes no part in the split. A test missing from a table still
   runs in exactly one shard. A stale table only unbalances them. Refresh the tables after a release
@@ -77,21 +77,22 @@ $ cargo nextest run --workspace --cargo-profile ci
   each shard job (`gh api repos/koxudaxi/heki/actions/jobs/ID/logs > shard-N.log`), then run one
   command per table, with the shard logs of one run comma-separated (a second run of the same
   configuration may follow as another argument; its times are scaled to the first and averaged):
-  `python scripts/ci_test_shards.py durations --table macos-pull-request LOGS`. The pull request
-  tables come from a pull request run, `macos-full` and `windows-full` from a push run, and
+  `python scripts/ci_test_shards.py durations --table windows-pull-request LOGS`. That
+  table comes from a pull request run, `macos-full` and `windows-full` from a push run, and
   `linux-coverage` from either.
 - The test harnesses are built at `opt-level` 0 through a rustc wrapper
   (`scripts/ci_test_opt0.rs`, set as `RUSTC_WORKSPACE_WRAPPER` by the build steps): the code that
   drives `heki` and compares its output gains nothing from optimization, and the libraries and the
   binary keep their level. Pushes, releases, manual runs, and the Linux coverage build lower the
-  integration tests only (`CI_TEST_OPT0=tests`). A pull request on macOS also lowers the unit-test
-  harnesses (`all`) and builds the `heki` binary at 0; on Windows it builds the whole workspace at
-  0 (the dependencies stay optimized and cached). A pull request leaves `lsp_oracle` out of the
-  Windows and macOS shards: it compares the language server with `heki check` on one machine, does
-  not depend on the platform, and would take several times as long at that level. Without it,
-  macOS runs in 2 shards instead of 4. The coverage shards run it on pull requests. Pushes to main,
-  releases, and manual runs run everything on every platform. Do not share one target directory
-  between modes locally: cargo does not see the mode.
+  integration tests only (`CI_TEST_OPT0=tests`). A pull request on Windows builds the whole
+  workspace at 0 (the dependencies stay optimized and cached) and leaves `lsp_oracle` out of the
+  shards: it compares the language server with `heki check` on one machine, does not depend on the
+  platform, and would take several times as long at that level. The coverage shards run it on pull
+  requests. Do not share one target directory between modes locally: cargo does not see the mode.
+- A pull request does not test macOS, whose few runners made it wait longer than everything else.
+  Pushes to main, releases, and manual runs run everything on every platform, and a release needs a
+  green run of its commit. To test a branch on macOS before the merge, start the CI workflow on it
+  by hand (`gh workflow run ci.yml --ref BRANCH`).
 - On Linux the tests are built and run from the unpacked source distribution, which must
   therefore carry every file they embed or read (`include` in `pyproject.toml`).
 - Linux runs the tests instrumented for coverage, in the `ci-coverage` profile (the workspace

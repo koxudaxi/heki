@@ -99,6 +99,7 @@ mod result_caches;
 mod sentinels;
 mod shared_state;
 pub(crate) mod statements;
+mod unwritten_calls;
 mod validators;
 
 use computed_names::{Adds, ComputedName};
@@ -12005,10 +12006,9 @@ impl<'a> Extractor<'a> {
                 if self.opt_in.unawaited_handoffs {
                     self.unawaited_handoff(bb, symbol, call);
                 }
-                if let Some(kept) = self.kept_callable(symbol, call) {
+                self.handed_callable(bb, Handing::Api(symbol), call);
+                for kept in self.kept_callables(symbol, call) {
                     self.apart(|s| s.handed_callable(bb, Handing::Kept(symbol, &kept), call));
-                } else {
-                    self.handed_callable(bb, Handing::Api(symbol), call);
                 }
                 None
             }
@@ -12299,8 +12299,9 @@ impl<'a> Extractor<'a> {
                         if outer {
                             given.extend(self.handed_new(call, key));
                             let made = decl.is_classmethod || call.constructs.is_some();
-                            let recv = (made || recv.is_some()).then_some(0);
-                            let looked = recv.into_iter().chain(bound.iter().map(|(p, _)| *p));
+                            let left = self.left_to_the_library(&passing, (call, decl, offset));
+                            let recv = (made || recv.is_some()).then_some(0).into_iter();
+                            let looked = recv.chain(bound.iter().map(|(p, _)| *p)).chain(left);
                             new_params = passing.new_params((call, decl, offset), looked, &given);
                         }
                         into.extend(given);
@@ -13008,7 +13009,7 @@ impl<'a> Extractor<'a> {
         let worker_entry = (runner == Runner::Worker && kept.is_none())
             .then(|| self.cx.kb.lookup(api))
             .flatten();
-        let lazy = party.is_some()
+        let lazy = kept.is_some_and(|k| k.unstarted)
             || worker_entry.is_some_and(EcosystemEntry::returns_coroutine)
             || crate::consumption::runs_lazily(api);
         let never_runs = lazy && self.never_runs(call.dst, call.is_awaited);
@@ -13213,7 +13214,7 @@ impl<'a> Extractor<'a> {
             self.handed
                 .extend(partial.iter().flat_map(|p| p.calls.iter().copied()));
         }
-        let (held, kwargs, open) =
+        let (held, mut kwargs, open) =
             partial.map_or_else(Default::default, |p| (p.args, p.kwargs, p.open));
         let items = per_item
             .as_ref()
@@ -13228,7 +13229,7 @@ impl<'a> Extractor<'a> {
                 .filter(|_| !passed.is_empty())
                 .map(|s| usize::from(s) - after + held.len()),
             Runner::SyncFacade if held.is_empty() => None,
-            _ if kept.is_some_and(|k| k.known) => None,
+            _ if let Some(kept) = kept => kept.star_from.map(|s| held.len() + usize::from(s)),
             _ if items.as_ref().is_some_and(|i| i.positions.is_some()) => None,
             _ => Some(held.len()),
         }
@@ -13242,15 +13243,14 @@ impl<'a> Extractor<'a> {
             Some(name) => (self.cx).method_keywords(self.val(callable), name),
             None => self.held_keywords(target),
         };
-        let kwargs: Vec<(Option<String>, VarId)> = match kept {
-            Some(kept) => kwargs
-                .into_iter()
-                .chain(kept.kwargs.iter().cloned())
-                .collect(),
-            None => kwargs,
-        };
+        kwargs.extend(
+            kept.into_iter()
+                .flat_map(|kept| kept.kwargs.iter().cloned()),
+        );
+        // The call of a library that keeps a class does not return the object it makes of it.
+        let constructs = kept.and_then(|_| self.class_called(target));
         let handed = Call {
-            dst: call.dst,
+            dst: call.dst.filter(|_| constructs.is_none()),
             value: member.is_none().then_some(target),
             recv,
             recv_var,
@@ -13262,7 +13262,7 @@ impl<'a> Extractor<'a> {
             args_at: after,
             is_awaited: awaited,
             recv_is_self,
-            constructs: None,
+            constructs,
             per_item: items.as_ref(),
             held: &held,
             span: call.span,
@@ -16372,10 +16372,7 @@ impl Bindings<'_> {
             .collect();
         let keywords: Option<Vec<VarId>> = (self.keywords.iter())
             .filter(|k| k.2.is_none())
-            .map(|k| match k.1 {
-                KwArg::Var(v) => Some(v),
-                KwArg::Held(_) => None,
-            })
+            .map(|k| k.1.var())
             .collect();
         let kwargs = decl.has_kwargs.then(|| decl.param_names.len() - 1);
         (decl.varargs_param().map(|p| (p, positions)).into_iter())
