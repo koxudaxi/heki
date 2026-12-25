@@ -14,6 +14,7 @@ mod distributions;
 mod established;
 mod handlers;
 mod imported;
+mod left_out;
 mod loadable;
 mod loading;
 mod modules;
@@ -23,7 +24,6 @@ pub use circular::CircularFailure;
 pub use cuts::{ChainStep, path_cuts};
 pub use distributions::{DeclaredOnly, Distributions};
 pub use established::Unproved;
-use established::namespace_submodule;
 pub use handlers::ImportFailure;
 pub(crate) use handlers::ImportHandlers;
 pub use imported::{ImportedModule, ImportedModules, ImportedName, MAX_IMPORTED, STATEMENT};
@@ -1459,8 +1459,7 @@ impl<'i> ImportGraph<'i> {
     }
 
     /// What `site` loads: the modules it names resolved against the project, a `from` import
-    /// split between a submodule and an attribute by `ProjectDecls::from_import`, or of a
-    /// namespace package taking the submodule ([`namespace_submodule`]).
+    /// split between a submodule and an attribute by `ProjectDecls::from_import`.
     fn target(&mut self, site: &ImportSite, decls: &ProjectDecls) -> Target {
         let Answer::Known(named) = &site.modules else {
             return Target::Open;
@@ -1471,15 +1470,19 @@ impl<'i> ImportGraph<'i> {
             let init = heki_semantic::RootPackage::FILE;
             return match decls.from_import(init, name) {
                 FromImport::Submodule
-                    if decls.holds_module(name) && !self.hook_gives(init, name, decls) =>
+                    if self.holds_module(name, decls) && !self.hook_gives(init, name, decls) =>
                 {
                     self.module_target(name, decls)
                 }
                 _ => Target::Open,
             };
         }
+        // No code binds a name of a namespace package of the project, a directory without
+        // `__init__.py`: `from tests import helpers` beside `tests/helpers.py` loads the submodule.
         if let (ImportForm::From(name), [Named::Module(package)]) = (&site.form, &named[..])
-            && let Some(submodule) = namespace_submodule(package, name, decls)
+            && decls.module(package).is_none()
+            && let submodule = format!("{package}.{name}")
+            && self.holds_module(&submodule, decls)
         {
             return self.module_target(&submodule, decls);
         }
@@ -1507,7 +1510,7 @@ impl<'i> ImportGraph<'i> {
             Target::Module(ModuleRef::Project(p)) => {
                 let package_name = self.name(ModuleRef::Project(p)).to_owned();
                 let full = format!("{package_name}.{name}");
-                let held = decls.holds_module(&full);
+                let held = self.holds_module(&full, decls);
                 let either = || Target::PackageOrSubmodule {
                     package: ModuleRef::Project(p),
                     submodule: full.clone(),
@@ -1519,6 +1522,8 @@ impl<'i> ImportGraph<'i> {
                         package
                     }
                     FromImport::Submodule if held => self.module_target(&full, decls),
+                    // Its names are not known, and none of its submodules has this one.
+                    FromImport::Submodule if self.is_left_out(&package_name) => package,
                     // A name the package binds nowhere is the submodule, which the project's
                     // files lack: Python finds it elsewhere (a compiled extension module) or
                     // not at all.
@@ -1548,47 +1553,19 @@ impl<'i> ImportGraph<'i> {
         }
     }
 
-    /// Whether the site may load a module of the project other than `package`, which the hook
-    /// of `package` is bound before: it names one, or a module below one (`import
-    /// pkg.sub.missing` runs `pkg.sub` before it finds the leaf missing), or a module that heki
-    /// cannot name.
-    fn may_load_project(site: &ImportSite, package: &str, decls: &ProjectDecls) -> bool {
-        let Answer::Known(named) = &site.modules else {
-            return true;
-        };
-        let project = |module: &str| {
-            (module.match_indices('.').map(|(i, _)| &module[..i]))
-                .chain([module])
-                .any(|m| m != package && decls.module(m).is_some())
-        };
-        named.iter().any(|n| match (n, &site.form) {
-            (Named::Under(_), _) => true,
-            (Named::Module(m), ImportForm::From(name)) => {
-                project(m)
-                    || project(&if m.is_empty() {
-                        name.clone()
-                    } else {
-                        format!("{m}.{name}")
-                    })
-            }
-            // `from pkg import *` in `pkg/__init__.py` imports the submodules `__all__` lists.
-            (Named::Module(m), ImportForm::Star) => m == package || project(m),
-            (Named::Module(m), _) => project(m),
-        })
-    }
-
     /// The module named `name`.
     fn module_target(&mut self, name: &str, decls: &ProjectDecls) -> Target {
         if let Some(id) = self.module(name)
-            && decls.holds_module(name)
+            && self.holds_module(name, decls)
         {
             return Target::Module(ModuleRef::Project(id));
         }
+        let has = |name: &str| decls.module(name).is_some() || self.is_left_out(name);
         // The project has the module, but the import may find another one first.
-        if decls.module(name).is_some() {
+        if has(name) {
             return Target::Open;
         }
-        if (name.match_indices('.')).any(|(i, _)| decls.module(&name[..i]).is_some()) {
+        if (name.match_indices('.')).any(|(i, _)| has(&name[..i])) {
             return Target::Missing(name.to_owned());
         }
         Target::Module(ModuleRef::External(self.external(name)))
@@ -1728,7 +1705,8 @@ impl<'i> ImportGraph<'i> {
     /// The name of `m`.
     pub fn name(&self, m: ModuleRef) -> &str {
         match m {
-            ModuleRef::Project(i) => &self.modules.names()[i as usize],
+            ModuleRef::Project(i) => (self.modules.names().get(i as usize))
+                .map_or_else(|| self.targets.left_out_name(i), String::as_str),
             ModuleRef::External(i) => self.targets.external_name(i),
         }
     }
@@ -1840,14 +1818,17 @@ impl<'i> ImportGraph<'i> {
             .collect()
     }
 
-    /// How many project modules there are: their ids are `0..` it, in the order of their names.
+    /// How many project modules analyzed files define: their ids are `0..` it, in the order of
+    /// their names.
     pub fn module_count(&self) -> u32 {
         self.modules.names().len() as u32
     }
 
     /// The id of the project module named `name`.
     pub fn module(&self, name: &str) -> Option<u32> {
-        self.modules.id(name)
+        self.modules
+            .id(name)
+            .or_else(|| self.targets.left_out_id(name))
     }
 
     /// The sites of the project module `m` and what each loads (`None`: heki has no import

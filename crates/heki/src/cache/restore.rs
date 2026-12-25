@@ -11,6 +11,7 @@ use super::{
 use crate::OutputFormat;
 use crate::check::shown_text;
 use heki_diagnostics::{Diagnostic, RatchetBaseline};
+use heki_effect::ModulePlaces;
 use heki_effect::resolver::{DerivedPasses, ModuleDecls};
 use heki_kb::EnvironmentReads;
 use heki_lsp::engine::{RefreshLimit, Restored, RestoredCheck, RestoredFile, Source, Workspace};
@@ -52,11 +53,11 @@ const DAMAGED: &str = "the kept analysis is missing or damaged";
 const DOES_NOT_FIT: &str = "the kept analysis does not fit this run";
 
 impl Cache {
-    /// The state of the run of `key`'s settings kept, whatever its files were. `Err` with the
-    /// reason when there is none, when the manifest or the state is missing, damaged, of
-    /// another kind or format, or of another run, or when a path of the Python environment its
-    /// analysis read no longer holds what it held.
-    fn read_state(&self, key: &Key) -> Result<RunState<'static>, &'static str> {
+    /// The state of the run of `key`'s settings kept, whatever its files were, with where the run
+    /// found the modules left out. `Err` with the reason when there is none, when the manifest or
+    /// the state is missing, damaged, of another kind or format, or of another run, or when a path
+    /// of the Python environment its analysis read no longer holds what it held.
+    fn read_state(&self, key: &Key) -> Result<(RunState<'static>, ModulePlaces), &'static str> {
         let bytes = std::fs::read(self.pack(key)).map_err(|_| "no run with these settings")?;
         let (body, _) = unframe(Kind::Manifest, &bytes).ok_or(DAMAGED)?;
         let manifest: Manifest = serde_json::from_slice(body).map_err(|_| DAMAGED)?;
@@ -70,7 +71,7 @@ impl Cache {
         if !state.library.hold() {
             return Err("the Python environment changed");
         }
-        Ok(state)
+        Ok((state, manifest.left_out))
     }
 
     /// The entry of each file `files` name, with the entry's name. `Err` when one is missing,
@@ -258,7 +259,7 @@ pub(crate) fn taken(
 /// as it was.
 pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Warmed, String> {
     let reading = heki_ir::walk::phase("read kept");
-    let state = run.cache.read_state(run.base_of.unwrap_or(run.key))?;
+    let (state, places) = (run.cache).read_state(run.base_of.unwrap_or(run.key))?;
     let texts: FxHashMap<&Path, &str> = (sources.files.iter())
         .map(|f| (f.path.as_path(), f.source.as_str()))
         .collect();
@@ -416,6 +417,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Wa
     let restored = Restored {
         files,
         reads,
+        data_directories: sources.data_directories.clone(),
         pass1,
         shared,
         derived,
@@ -452,7 +454,8 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Wa
     for path in &other_modules {
         queued.extend(ws.remove(path, &run_texts));
     }
-    let outcomes = ws.refresh_all(queued, &source_of, &run_texts);
+    let rechecked = ws.note_left_out(&run.key.left_out.moved_since(&places));
+    let outcomes = ws.refresh_edited(queued, rechecked, &source_of, &run_texts);
     if ws.refresh_exceeded() {
         return Err("the change reaches too many files".into());
     }

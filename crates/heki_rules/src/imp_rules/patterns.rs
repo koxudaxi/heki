@@ -137,6 +137,8 @@ pub(super) struct Imported<'n> {
     pub(super) project: bool,
     /// Whether an analyzed file defines it, so that heki knows its names.
     pub(super) analyzed: bool,
+    /// Whether the run leaves it out below a package that an analyzed file defines.
+    pub(super) unread: bool,
     /// The name a `from` import of this module takes (`n` of `from name import n`), when the
     /// import takes a name of the module and not a submodule.
     pub(super) taken: Option<&'n str>,
@@ -148,10 +150,10 @@ pub(super) struct Imported<'n> {
 
 impl<'n> Imported<'n> {
     pub(super) fn of(graph: &'n ImportGraph<'_>, m: ModuleRef) -> Self {
-        let project = matches!(m, ModuleRef::Project(_));
         Self {
-            analyzed: project,
-            ..Self::named(graph.name(m), project)
+            analyzed: graph.analyzes(m),
+            unread: graph.leaves_out_below_package(m),
+            ..Self::named(graph.name(m), m.project().is_some())
         }
     }
 
@@ -161,6 +163,7 @@ impl<'n> Imported<'n> {
             name,
             project,
             analyzed: false,
+            unread: false,
             taken: None,
             importer: None,
         }
@@ -232,6 +235,7 @@ impl ImportPattern {
             && let Some(decls) = decls
             && decls.module(module).is_some_and(|m| m.may_bind(name))
             && decls.module(text).is_none()
+            && !decls.leaves_out(text)
         {
             return Ok(Self::Name {
                 module: NamePart::new(module, text, context)?,
@@ -362,8 +366,8 @@ pub(super) struct Imports {
     pub(super) patterns: Vec<ImportPattern>,
     /// The place of each pattern in the list of the configuration.
     pub(super) places: Vec<usize>,
-    /// Whether some pattern is a name of a module: a name of a project module, a glob, or a
-    /// dotted name whose first name is no project module ([`ImportPattern::names`]).
+    /// Whether some pattern is a name of a module: a name of a project module, a glob, or a dotted
+    /// name of a module left out or outside the project ([`ImportPattern::names`]).
     pub(super) names: bool,
 }
 

@@ -246,9 +246,13 @@ fn an_import_wall_judges_the_import_of_a_file_left_out() {
         ("pkg/core.py:8:12:".to_owned(), "IMP201".to_owned()),
     ];
     assert_eq!(found("forbid-imports = [\"pkg.web.*\"]"), all);
-    // A walk reports a module once for each importer, and the package it loads first.
+    // A walk reports a module once for each importer, and the package it loads first. The name
+    // taken of the module breaks the glob too.
     let walked = found("forbid-imports = [\"pkg.web.*\"]\nreach = \"all\"");
-    assert_eq!(walked, [&all[0], &all[0], &all[2]].map(Clone::clone));
+    assert_eq!(
+        walked,
+        [&all[0], &all[0], &all[1], &all[2]].map(Clone::clone)
+    );
     // Neither what the contract does not name nor what it does not list as allowed is a claim
     // about a module heki does not see.
     for keys in [
@@ -530,10 +534,9 @@ fn a_preview_and_an_update_name_the_files_left_out() {
     assert_eq!(p.heki(&["check"]).0, 1);
 }
 
-/// The lookups are bounded by the imports and the source roots, not by their product, where the
-/// roots share the packages the imports name, and a run that stops there says so.
+/// Many source roots that share the package the imports name: a file below any of them is found.
 #[test]
-fn a_run_that_cannot_look_up_every_import_says_so() {
+fn a_file_left_out_is_named_among_many_source_roots() {
     let p = Project::new("left_out_bound");
     let roots: Vec<String> = (0..210).map(|i| format!("root_{i}")).collect();
     let listed: Vec<String> = roots.iter().map(|root| format!("\"{root}\"")).collect();
@@ -553,16 +556,15 @@ fn a_run_that_cannot_look_up_every_import_says_so() {
         .write("other.py", "")
         .write("cogs/__init__.py", "")
         .write("cogs/views.py", "");
-    let stopped = "the imports of the analyzed files name more modules than heki looks up, so \
-                   files left out may be missing here";
-    let note = |p: &Project| told(p).1.join("\n");
-    assert_eq!(note(&p), format!("note: {stopped}"));
-    // The files found before are named.
-    p.write("root_0/ns/gone_0.py", "");
-    let said = note(&p);
+    assert_eq!(told(&p), (0, vec![]));
+    for i in [0, 209] {
+        p.write(&format!("root_{i}/ns/gone_{i}.py"), "");
+    }
+    let (_, lines) = told(&p);
     assert!(
-        said.contains("`ns.gone_0` (root_0/ns/gone_0.py, by an ignore file)")
-            && said.ends_with(stopped),
-        "{said}"
+        lines.len() == 1
+            && lines[0].contains("import 2 project file(s)")
+            && lines[0].contains("`ns.gone_209` (root_209/ns/gone_209.py, by an ignore file)"),
+        "{lines:?}"
     );
 }

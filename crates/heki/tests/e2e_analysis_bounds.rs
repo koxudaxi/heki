@@ -27736,10 +27736,9 @@ fn imports_of_missing_modules_are_looked_up_once_below_each_source_root() {
 }
 
 /// Many source roots that share the package the imports name, and as many imports of modules that
-/// are nowhere: the lookups end with their budget, which grows with the roots and the imports and
-/// not with their product.
+/// are nowhere: each directory is listed once, whatever the number of imports looked up in it.
 #[test]
-fn lookups_of_missing_modules_end_with_their_budget() {
+fn directories_of_missing_modules_are_listed_once() {
     let shape = |n: usize| {
         let p = Project::new(&format!("bounds_left_out_roots_{n}"));
         let roots: Vec<String> = (0..n).map(|i| format!("\"root_{i}\"")).collect();
@@ -27756,7 +27755,7 @@ fn lookups_of_missing_modules_end_with_their_budget() {
         );
         p
     };
-    check_past_budgets(1200, &["heki_rules::project::ignored_imports"], shape);
+    check_linear(1200, shape);
 }
 
 /// The time `heki inspect --contracts` takes over `files` below a package `pkg` with the contracts

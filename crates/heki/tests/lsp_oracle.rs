@@ -20916,6 +20916,84 @@ fn steps_left_out_import() -> Vec<Step> {
     ]
 }
 
+/// A submodule that an ignore file leaves out is a module once its file is there: the `from` import
+/// of it, which no other edit touches, breaks the layers from then on, and a walk of it goes on past
+/// an entry allowing it.
+fn steps_left_out_submodule() -> Vec<Step> {
+    let layers = format!(
+        "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"out\"\nlayers = [{{ modules = [\"pkg.out_pkg.s*\", \"pkg.out_top\"] }}, \"pkg.out_core\"]\n"
+    );
+    let past = format!(
+        "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"out\"\nimporters = [\"pkg.out_core\"]\nforbid-imports = [\"pkg.out_low\"]\nallow-imports = [\"pkg.out_pkg.sub\"]\nreach = \"all\"\n"
+    );
+    let core: &[(&str, &str)] = &[("pkg/out_core.py", "IMP201")];
+    let sub = "pkg/out_pkg/sub.py";
+    vec![
+        Step::new(
+            "a module takes a name of a package that has no such submodule",
+            vec![
+                Action::Write(".hekiignore", "out_pkg/sub.py\n".to_owned()),
+                Action::Configure(layers),
+                Action::Create("pkg/out_low.py", String::new()),
+                Action::Create("pkg/out_top.py", String::new()),
+                Action::Create("pkg/out_pkg/__init__.py", String::new()),
+                Action::Create(
+                    "pkg/out_core.py",
+                    "from pkg.out_pkg import sub\n".to_owned(),
+                ),
+            ],
+        )
+        .absent(core),
+        Step::new(
+            "the submodule is created, and the ignore file leaves it out",
+            vec![Action::Write(sub, String::new())],
+        )
+        .present(core),
+        Step::new("it is gone", vec![Action::Delete(sub)]).absent(core),
+        Step::new("it is there again", vec![Action::Write(sub, String::new())]).present(core),
+        Step::new(
+            "the ignore file is emptied",
+            vec![Action::Write(".hekiignore", String::new())],
+        )
+        .present(core),
+        Step::new(
+            "it leaves the submodule out again",
+            vec![Action::Write(".hekiignore", "out_pkg/sub.py\n".to_owned())],
+        )
+        .present(core),
+        Step::new(
+            "a contract allows the submodule and forbids what its package imports",
+            vec![
+                Action::Configure(past),
+                save("pkg/out_pkg/__init__.py", "import pkg.out_low\n"),
+            ],
+        )
+        .present(core),
+        Step::new(
+            "the submodule is gone, and the walk past the package stays",
+            vec![Action::Delete(sub)],
+        )
+        .present(core),
+        Step::new(
+            "the package imports nothing",
+            vec![save("pkg/out_pkg/__init__.py", "")],
+        )
+        .absent(core),
+        Step::new(
+            "the files, the ignore file, and the contract are removed",
+            vec![
+                Action::Write(".hekiignore", String::new()),
+                Action::Delete("pkg/out_pkg/__init__.py"),
+                Action::Delete("pkg/out_core.py"),
+                Action::Delete("pkg/out_low.py"),
+                Action::Delete("pkg/out_top.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(core),
+    ]
+}
+
 /// `{name}`: a table with one stands for a contract for each domain among the modules, so a file
 /// that makes a domain makes a contract, which reports the write of a file no edit touches, and
 /// the domain takes it along when it goes. More values than a table may have are an error that
@@ -22642,6 +22720,7 @@ sessions!(editing, Session::start, {
     entry_packages: steps_entry_packages,
     layers: steps_layers,
     left_out_import: steps_left_out_import,
+    left_out_submodule: steps_left_out_submodule,
     ignored_contract_rule: steps_ignored_contract_rule,
     contract_names: steps_contract_names,
     independent: steps_independent,

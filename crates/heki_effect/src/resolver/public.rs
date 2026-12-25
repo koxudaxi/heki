@@ -633,7 +633,9 @@ pub(super) fn module_found(project: &ProjectDecls, name: &str) -> ModuleFound {
     }
     let package = name.rsplit_once('.').map_or("", |(package, _)| package);
     match project.search_under(package) {
-        Search::Project => *(project.data_directories.get(name)).unwrap_or(&ModuleFound::Nothing),
+        Search::Project => {
+            *(project.on_disk.directories.get(name)).unwrap_or(&ModuleFound::Nothing)
+        }
         Search::ProjectFirst | Search::Anywhere => ModuleFound::Open,
     }
 }

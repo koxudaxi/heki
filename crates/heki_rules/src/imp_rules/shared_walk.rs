@@ -1018,7 +1018,7 @@ pub(crate) fn unjudged_importers(
         return Ok(Vec::new());
     }
     let contracts = ImportContracts::new(cx.config, None, Some(cx.decls))?;
-    let graph = ImportGraph::build(cx.index, cx.decls);
+    let graph = ImportGraph::build(cx.index, cx.decls).with_left_out(cx.decls);
     let mut run = Run {
         cx,
         contracts: &contracts,
@@ -1071,7 +1071,7 @@ pub(crate) fn judged(run: &Indexed) -> Result<Vec<Judged>, RuleConfigError> {
     let (cfg, kb, soundness) = (&env.cfg, &env.kb, &env.soundness_kb);
     let cx = CheckContext::of_declarations(cfg, kb, soundness, index, &run.decls, &run.selection);
     let contracts = ImportContracts::new(cfg, None, Some(&run.decls))?;
-    let graph = ImportGraph::build(index, &run.decls);
+    let graph = ImportGraph::build(index, &run.decls).with_left_out(&run.decls);
     let importers = contracts.importers_in(&graph);
     let hidden: Vec<Option<String>> = (0..graph.module_count())
         .map(|m| rel_posix(graph.path(m), &env.root))

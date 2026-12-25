@@ -7,9 +7,8 @@ use super::{
     module_of, rel_posix, relative_path, walk_project,
 };
 use heki_effect::{ProjectTree, is_stub};
-use heki_ir::walk::Budget;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::PoisonError;
 
@@ -212,71 +211,33 @@ pub enum IgnoredBy {
 }
 
 /// The files that the analyzed files import (`imports`, the [`super::import_candidates`]) and that
-/// `exclude` or an ignore file leaves out, sorted by module, with whether every import was looked
-/// up. `analyzed` are the files of the run with their modules. Discovery never lists the files
-/// left out, so each imported module without an analyzed implementation is looked up below the
-/// source roots: imports stored with a result still meet a file created or ignored since.
-pub fn ignored_imports<'f, C>(
+/// `exclude` or an ignore file leaves out, sorted by module. `analyzed` are the files of the run with
+/// their modules. Discovery never lists the files left out, so each imported module without an
+/// analyzed implementation is looked up below the source roots: imports stored with a result still
+/// meet a file created or ignored since.
+pub fn ignored_imports<'f, 'i, C>(
     env: &ProjectEnv<C>,
     analyzed: impl IntoIterator<Item = (&'f Path, &'f str)>,
-    imports: &[Vec<String>],
-) -> Result<(Vec<IgnoredImport>, bool), ProjectError> {
-    let (layout, tree) = (&env.layout, ProjectTree::disk());
-    let members = (layout.member_packages.iter())
-        .map(|package| package.rsplit_once('/').map_or("", |(member, _)| member));
-    let roots: BTreeSet<&str> = (layout.source_roots.iter().map(String::as_str))
-        .chain(members)
-        .chain([""])
-        .collect();
-    // The source roots that hold each first part of a module name: none for most imports, which
-    // name a library.
-    let mut holding: FxHashMap<String, Vec<&str>> = FxHashMap::default();
-    for &root in roots.iter().filter(|_| !imports.is_empty()) {
-        let entries = tree.entries(&env.root.join(root));
-        let first =
-            |entry: &PathBuf| Some(entry.file_name()?.to_str()?.split('.').next()?.to_owned());
-        for first in entries.iter().filter_map(first).collect::<BTreeSet<_>>() {
-            holding.entry(first).or_default().push(root);
-        }
-    }
-    let units = imports.iter().map(Vec::len).sum::<usize>() + roots.len();
-    let budget = Budget::of_graph("heki_rules::project::ignored_imports", units);
-    let file_of = |name: &str| {
-        let path = name.replace('.', "/");
-        let holding = holding.get(name.split('.').next()?)?.iter();
-        // The one Python imports first, then the stubs.
-        (holding.take_while(|_| budget.take(1)))
-            .flat_map(|root| {
-                ["/__init__.py", ".py", "/__init__.pyi", ".pyi"].map(|end| {
-                    format!("{root}/{path}{end}")
-                        .trim_start_matches('/')
-                        .to_owned()
-                })
-            })
-            .find(|rel| {
-                tree.is_file(&env.root.join(rel))
-                    && module_of(rel, Path::new(rel), layout).0 == name
-            })
-    };
+    imports: &'i [Vec<String>],
+) -> Result<Vec<IgnoredImport>, ProjectError> {
     let analyzed: FxHashSet<&str> = (analyzed.into_iter())
         .filter(|(path, _)| !is_stub(path))
         .map(|(_, module)| module)
         .collect();
-    let mut looked_up: BTreeMap<&str, Option<String>> = BTreeMap::new();
-    for candidates in imports {
-        // The deepest name that is a module of the project, as in [`imports_left_out`].
-        for name in candidates.iter().map(String::as_str) {
-            if analyzed.contains(name)
-                || (looked_up.entry(name))
-                    .or_insert_with(|| file_of(name))
-                    .is_some()
-            {
-                break;
+    // The deepest name of each import that is a module of the project, as in [`imports_left_out`].
+    let deepest = |candidates: &'i Vec<String>| {
+        (candidates.iter().map(String::as_str)).find_map(|name| match analyzed.contains(name) {
+            true => Some((name, None)),
+            false => {
+                let place = env.left_out.module_place(name);
+                let file = place.filter(|place| !place.ends_with('/'))?;
+                Some((name, Some(file)))
             }
-        }
-    }
-    if looked_up.values().all(Option::is_none) {
-        return Ok((Vec::new(), !budget.spent()));
+        })
+    };
+    let imported: BTreeMap<&str, Option<String>> = imports.iter().filter_map(deepest).collect();
+    if imported.values().all(Option::is_none) {
+        return Ok(Vec::new());
     }
     let exclude = exclude_set(&env.cfg)?;
     let mut read = RulesRead::of(ProjectTree::disk());
@@ -293,7 +254,7 @@ pub fn ignored_imports<'f, C>(
                 .then(|| IgnoredBy::IgnoreFile(format!("{path}{slash}")))
         })
     };
-    let found = (looked_up.into_iter())
+    let found = (imported.into_iter())
         .filter_map(|(module, rel)| {
             let rel = rel?;
             // A file that only the paths of the run leave out has none ([`imports_left_out`]).
@@ -302,5 +263,5 @@ pub fn ignored_imports<'f, C>(
             Some(IgnoredImport { module, rel, by })
         })
         .collect();
-    Ok((found, !budget.spent()))
+    Ok(found)
 }

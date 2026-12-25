@@ -1293,9 +1293,8 @@ fn a_cached_run_warns_about_an_import_contract_whose_walks_stop_early() {
     assert!(!err.contains(warning), "{err}");
 }
 
-/// A file an ignore file leaves out is no part of the result a cache keeps: the run that takes the
-/// result looks up the files the imports name, so it says of one created since what a run with no
-/// cache says.
+/// The result a cache keeps stands while the files left out that the analysis asked for are there
+/// or not as they were: a file an import names that was created since is told.
 #[test]
 fn a_cached_run_names_an_imported_file_left_out_since() {
     let p = Project::new("cache_oracle_left_out");
@@ -1315,6 +1314,11 @@ fn a_cached_run_names_an_imported_file_left_out_since() {
     );
     p.write("c/config.py", "");
     let ((_, _, err), way) = p.heki_incrementally(&cache, &["check"]);
+    assert!(
+        way.starts_with("warm (") && err.contains(said),
+        "{way}: {err}"
+    );
+    let ((_, _, err), way) = p.heki_incrementally(&cache, &["check"]);
     assert!(way == "hit" && err.contains(said), "{way}: {err}");
     // One file is analyzed again, and the package binds the name of the file left out.
     for (package, importer, named) in [
@@ -1327,6 +1331,40 @@ fn a_cached_run_names_an_imported_file_left_out_since() {
         let ((_, _, err), way) = p.heki_incrementally(&cache, &["check"]);
         assert!(way.starts_with("warm"), "{way}: {err}");
         assert_eq!(err.contains(said), named, "{package}{importer}: {err}");
+    }
+}
+
+/// The kept analysis stands when a module left out comes or goes, and only the files whose checks
+/// asked for it are checked again, once a run took a change: one from nothing does not say what each
+/// check asked.
+#[test]
+fn a_module_left_out_that_comes_or_goes_checks_its_importers_again() {
+    let p = Project::new("cache_oracle_left_out_moves");
+    p.write(
+        "heki.toml",
+        "[lint]\nunmatched-contract-entries = \"ignore\"\n\n[[import-boundaries]]\nname = \"w\"\nlayers = [\"**.api\", \"low\"]\n",
+    )
+    .write(".hekiignore", "api.py\n")
+    .write("pkg/__init__.py", "")
+    .write("pkg/sub/__init__.py", "")
+    .write("other.py", "from pkg import sub\n");
+    let cache = p.dir.join(".heki_cache");
+    let mut again = "warm (4 files analyzed again, ";
+    for package in ["pkg", "pkg.sub", "pkg.bare"] {
+        let import = format!("from {package} import api\n");
+        p.write("low.py", &import);
+        let ((code, out, err), _) = p.heki_incrementally(&cache, &["check"]);
+        assert_eq!(code, 0, "{import}{out}{err}");
+        let api = format!("{}/api.py", package.replace('.', "/"));
+        p.write(&api, "");
+        let ((code, out, err), way) = p.heki_incrementally(&cache, &["check"]);
+        assert!(way.starts_with(again), "{import}{way}");
+        assert!(code == 1 && out.contains(".api`"), "{import}{out}{err}");
+        again = "warm (1 file analyzed again, ";
+        std::fs::remove_file(p.dir.join(&api)).unwrap();
+        let ((code, out, err), way) = p.heki_incrementally(&cache, &["check"]);
+        assert!(way.starts_with(again), "{import}{way}");
+        assert_eq!(code, 0, "{import}{out}{err}");
     }
 }
 

@@ -20,12 +20,21 @@ pub(crate) struct ImportTables {
     modules: OnceLock<ProjectModules>,
     /// The targets of the whole project's imports, with what resolving them read of the
     /// declarations in a kept state.
-    targets: OnceLock<(ImportTargets, Arc<DeclKeys>)>,
+    targets: OnceLock<(Targets, Arc<DeclKeys>)>,
     /// The walks of the `reach` contracts, with what they read of the declarations in a kept
     /// state besides the targets. None when a contract is invalid: each check says so.
     walks: OnceLock<(Option<ContractWalks>, Arc<DeclKeys>)>,
     /// The names any module of the project may put a module under (read from the index alone).
     placed_anywhere: OnceLock<BTreeSet<Named>>,
+}
+
+/// What the imports of the whole project load.
+struct Targets {
+    /// Among the modules the analyzed files define.
+    analyzed: ImportTargets,
+    /// With the modules left out ([`ImportGraph::left_out_targets`]), where a contract walks
+    /// imports that name one.
+    judged: Option<ImportTargets>,
 }
 
 impl ImportTables {
@@ -34,7 +43,7 @@ impl ImportTables {
     pub(crate) fn targets_differ_from(&self, before: &Self) -> bool {
         matches!(
             (self.targets.get(), before.targets.get()),
-            (Some((now, _)), Some((then, _))) if now != then
+            (Some((now, _)), Some((then, _))) if now.analyzed != then.analyzed
         )
     }
 }
@@ -43,7 +52,7 @@ fn modules<'a>(cx: &CheckContext<'a>) -> &'a ProjectModules {
     (cx.shared_tables().imports.modules).get_or_init(|| ProjectModules::of(cx.index))
 }
 
-fn targets<'a>(cx: &CheckContext<'a>) -> &'a (ImportTargets, Arc<DeclKeys>) {
+fn targets<'a>(cx: &CheckContext<'a>) -> &'a (Targets, Arc<DeclKeys>) {
     (cx.shared_tables().imports.targets)
         .get()
         .expect("the targets are resolved before a rule over the import graph runs")
@@ -53,19 +62,26 @@ fn targets<'a>(cx: &CheckContext<'a>) -> &'a (ImportTargets, Arc<DeclKeys>) {
 /// the declarations ([`crate::ProjectShared`]): a check reads no declarations for it, and the
 /// language server compares the targets instead.
 pub(crate) fn project_graph<'a>(cx: &CheckContext<'a>) -> ImportGraph<'a> {
-    ImportGraph::with_targets(cx.index, modules(cx), &targets(cx).0)
+    ImportGraph::with_targets(cx.index, modules(cx), &targets(cx).0.analyzed)
 }
 
-/// What resolving the targets of [`project_graph`] read of the declarations.
-pub(super) fn project_graph_reads(cx: &CheckContext<'_>) -> Arc<DeclKeys> {
+/// The import graph the contracts walk: [`project_graph`] with the modules left out.
+pub(super) fn judged_graph<'a>(cx: &CheckContext<'a>) -> ImportGraph<'a> {
+    let Targets { analyzed, judged } = &targets(cx).0;
+    ImportGraph::with_targets(cx.index, modules(cx), judged.as_ref().unwrap_or(analyzed))
+}
+
+/// What resolving the targets of [`judged_graph`] read of the declarations.
+pub(super) fn judged_graph_reads(cx: &CheckContext<'_>) -> Arc<DeclKeys> {
     Arc::clone(&targets(cx).1)
 }
 
-/// The import graph with the statements of the checked modules only: a check reads the
-/// declarations their imports name, and no others.
+/// The import graph the contracts judge with the statements of the checked modules only: a check
+/// reads the declarations their imports name, and no others.
 pub(super) fn checked_graph<'a>(cx: &CheckContext<'a>) -> ImportGraph<'a> {
     let checked = cx.units.iter().map(|u| u.input.module_name.as_str());
     ImportGraph::resolving(cx.index, Cow::Borrowed(modules(cx)), cx.decls, checked)
+        .with_left_out(cx.decls)
 }
 
 /// Resolve the targets of the whole project's imports, and walk them for the `reach` contracts,
@@ -78,17 +94,21 @@ pub(crate) fn prepare_import_targets(
     snapshot: Option<&SummarySnapshot>,
     kept: bool,
 ) {
-    if GRAPH_RULES.iter().any(|code| cx.selection.is_enabled(code))
+    let walks = walks_imports(cx.config, cx.selection);
+    if walks
+        || GRAPH_RULES.iter().any(|code| cx.selection.is_enabled(code))
         || crate::snapshot::compares_interface(cx.selection, snapshot)
-        || walks_imports(cx.config, cx.selection)
     {
         (cx.shared_tables().imports.targets).get_or_init(|| {
             crate::recorded(cx.decls, kept, || {
-                ImportGraph::over(cx.index, Cow::Borrowed(modules(cx)), cx.decls).into_targets()
+                let graph = ImportGraph::over(cx.index, Cow::Borrowed(modules(cx)), cx.decls);
+                let judged = walks.then(|| graph.left_out_targets(cx.decls)).flatten();
+                let analyzed = graph.into_targets();
+                Targets { analyzed, judged }
             })
         });
     }
-    if walks_imports(cx.config, cx.selection) {
+    if walks {
         (cx.shared_tables().imports.walks)
             .get_or_init(|| crate::recorded(cx.decls, kept, || walked(cx)));
     }
@@ -101,7 +121,7 @@ fn walked(cx: &CheckContext<'_>) -> Option<ContractWalks> {
     let mut run = Run {
         cx,
         contracts: &contracts,
-        graph: &project_graph(cx),
+        graph: &judged_graph(cx),
         out: &mut Vec::new(),
     };
     Some(ContractWalks::of(&mut run, true))

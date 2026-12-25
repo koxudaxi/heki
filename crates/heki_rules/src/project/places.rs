@@ -6,7 +6,7 @@ use super::{
     ProjectOptions, ProjectSources, ScopeRules, canonical, canonical_or_given, ignore_rules,
     ignore_scope, is_excluded, relative_path,
 };
-use heki_effect::{ModuleLayout, ProjectTree};
+use heki_effect::{LeftOutModules, ModuleLayout, ProjectTree};
 use heki_env::HekiConfig;
 use rustc_hash::FxHashMap;
 use std::path::{Path, PathBuf};
@@ -21,6 +21,7 @@ impl<C> ProjectEnv<C> {
             cfg: self.cfg.clone(),
             runtime: self.runtime,
             layout,
+            left_out: Arc::clone(&self.left_out),
             python: self.python.clone(),
             catalogs,
         }
@@ -40,6 +41,7 @@ impl ProjectSources {
         let layout = ModuleLayout::detect_in(root, &cfg, tree);
         let mut env = run.env.with(layout, CatalogInputs::new(root, &cfg)?);
         env.cfg = cfg;
+        env.left_out = Arc::new(LeftOutModules::new(root, &env.layout, tree));
         let opts = ProjectOptions {
             paths: &run.paths,
             tree: Some(tree),

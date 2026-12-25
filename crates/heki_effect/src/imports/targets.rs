@@ -7,20 +7,23 @@ use rustc_hash::FxHashMap;
 /// What the import sites of a project resolved to ([`super::ImportGraph::into_targets`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportTargets {
-    /// How many project modules there are, those without targets here included.
+    /// How many project modules analyzed files define, those without targets here included.
     modules: usize,
+    /// The modules the run leaves out, sorted ([`super::ImportGraph::left_out_targets`]): their ids come
+    /// after those of the others.
+    pub(super) left_out: Vec<String>,
     /// The modules outside the project, in the order the graph named them.
     externals: Vec<String>,
     external_ids: FxHashMap<String, u32>,
     /// By project module, what its sites load; none for a module left without facts.
-    resolved: FxHashMap<u32, Resolved>,
+    pub(super) resolved: FxHashMap<u32, Resolved>,
     /// How many sites are resolved.
     sites: usize,
 }
 
 /// What one project module imports.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Resolved {
+pub(super) struct Resolved {
     /// By import site.
     targets: Vec<Target>,
     /// [`super::ImportGraph::loads`].
@@ -54,9 +57,20 @@ impl ImportTargets {
         id
     }
 
+    pub(super) fn left_out_name(&self, id: u32) -> &str {
+        &self.left_out[id as usize - self.modules]
+    }
+
+    pub(super) fn left_out_id(&self, name: &str) -> Option<u32> {
+        let place = (self.left_out).binary_search_by(|held| held.as_str().cmp(name));
+        Some((self.modules + place.ok()?) as u32)
+    }
+
+    /// Take `targets` and `loads` for what `module` imports, in place of what was known of it.
     pub(super) fn insert(&mut self, module: u32, targets: Vec<Target>, loads: Vec<ModuleRef>) {
         self.sites += targets.len();
-        self.resolved.insert(module, Resolved { targets, loads });
+        let before = self.resolved.insert(module, Resolved { targets, loads });
+        self.sites -= before.map_or(0, |before| before.targets.len());
     }
 
     /// What each site of `module` loads; none when it was left without facts.
@@ -70,7 +84,7 @@ impl ImportTargets {
 
     /// The nodes and edges of the graph these make, the size its walks are budgeted by.
     pub(super) fn size(&self) -> usize {
-        self.modules + self.sites + self.externals.len()
+        self.modules + self.left_out.len() + self.sites + self.externals.len()
     }
 }
 

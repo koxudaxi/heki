@@ -11,7 +11,7 @@
 use super::{Findings, Holders, ImportContracts, Imported, Reach, Run};
 use crate::CheckContext;
 use crate::allowance_uses::Judging;
-use heki_effect::imports::{ImportGraph, ModuleRef, Target};
+use heki_effect::imports::{ImportGraph, ModuleRef};
 use heki_env::HekiConfig;
 use heki_ir::walk::{Answer, Budget, Closure, Visit, reach_breadth_first};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1191,7 +1191,6 @@ fn mark_group_findings(
     group_len: usize,
 ) {
     let (contracts, graph) = (run.contracts, run.graph);
-    let contract = &contracts.contracts[c];
 
     // 1. Direct imports (`own = Some(importer)`) and own counted sites (`own = true`) of each
     // checked importer.
@@ -1231,7 +1230,7 @@ fn mark_group_findings(
             continue;
         };
         for (_, site, target) in run.counted(c, r) {
-            if matches!(target, Target::Module(_)) && !contract.forbidden.names() {
+            if run.judged_where_reached(c, target) {
                 continue;
             }
             let _ = run.verdict(c, r, site, target, false, true);

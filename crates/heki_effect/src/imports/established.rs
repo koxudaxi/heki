@@ -26,19 +26,6 @@ pub enum Unproved {
     Submodule,
 }
 
-/// The submodule `from package import name` loads when `package` is a namespace package of the
-/// project, a directory without `__init__.py` holding the project module `package.name`
-/// (`from tests import helpers` beside `tests/helpers.py`): no code of the package binds `name`,
-/// so the import loads the submodule.
-pub(super) fn namespace_submodule(
-    package: &str,
-    name: &str,
-    decls: &ProjectDecls,
-) -> Option<String> {
-    let submodule = format!("{package}.{name}");
-    (decls.module(package).is_none() && decls.holds_module(&submodule)).then_some(submodule)
-}
-
 /// [`super::ModuleImports::guarded_names`] of `input`: a name that a package binds under a guard
 /// only may be a directory or a file below it otherwise.
 pub(super) fn guarded_names(input: &ModuleInput<'_>) -> SmallSet<String> {
@@ -83,7 +70,7 @@ impl ImportGraph<'_> {
             return Some(Unproved::ByName);
         }
         let Some((module, written)) = self.module_written(site, target) else {
-            let package = target.certain().and_then(ModuleRef::project);
+            let package = target.certain().filter(|&m| self.analyzes(m));
             return Some(package.map_or(Unproved::Outside, |_| Unproved::Submodule));
         };
         let name = self.name(ModuleRef::Project(module));
@@ -131,10 +118,28 @@ impl ImportGraph<'_> {
             })
     }
 
+    /// Whether the site may load a module of the project other than `package`, which the hook
+    /// of `package` is bound before: it names one, or a module below one (`import
+    /// pkg.sub.missing` runs `pkg.sub` before it finds the leaf missing), or a module that heki
+    /// cannot name.
+    fn may_load_project(site: &ImportSite, package: &str, decls: &ProjectDecls) -> bool {
+        let Answer::Known(named) = &site.modules else {
+            return true;
+        };
+        let project = |module: &str| {
+            dotted_prefixes(module).any(|m| m != package && decls.module(m).is_some())
+        };
+        // `from pkg import *` in `pkg/__init__.py` imports the submodules `__all__` lists.
+        let star = matches!(site.form, ImportForm::Star);
+        named.iter().any(|n| matches!(n, Named::Under(_)))
+            || (site.modules_named()).any(|name| star && name == package || project(&name))
+    }
+
     /// The project module that the statement `site` loads by its `target`, when heki takes it for
     /// one, and the module the statement names: the same, or the package of a `from` import.
     fn module_written<'s>(&self, site: &'s ImportSite, target: &Target) -> Option<(u32, &'s str)> {
         if let Target::Module(ModuleRef::Project(module)) = target
+            && self.analyzes(ModuleRef::Project(*module))
             && let Answer::Known(named) = &site.modules
             && let [Named::Module(written)] = &named[..]
         {
@@ -152,12 +157,13 @@ impl ImportGraph<'_> {
         let place = place_of(self.path(m));
         let directory = place.ancestors().nth(name.split('.').count())?;
         let spelled = dotted_prefixes(name).all(|prefix| {
-            self.module(prefix).is_none_or(|m| {
-                let path = self.path(m);
-                !is_stub(path)
-                    && !self.modules.is_shared(prefix)
-                    && place_of(path) == directory.join(prefix.replace('.', "/"))
-            })
+            self.is_left_out(prefix)
+                || self.module(prefix).is_none_or(|m| {
+                    let path = self.path(m);
+                    !is_stub(path)
+                        && !self.modules.is_shared(prefix)
+                        && place_of(path) == directory.join(prefix.replace('.', "/"))
+                })
         });
         spelled.then(|| directory.to_path_buf())
     }

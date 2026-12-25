@@ -233,16 +233,14 @@ pub(crate) fn not_checked<'f, C>(
     found.extend(nothing.map(|(at, message)| written(UNCHECKED, at.as_ref(), message.clone())));
     let unjudged = unjudged.into_iter();
     found.extend(unjudged.map(|(at, message)| written(NoticeKind::Execution, at, message)));
-    let (ignored, complete) = ignored_imports(env, files, imports)?;
-    found.extend(
-        ignored_imports_message(&ignored, complete).map(|message| NotChecked {
-            kind: UNCHECKED,
-            // Most of them are generated.
-            level: configured,
-            place: ignored.first().map(|file| (file.rel.clone(), 1)),
-            message,
-        }),
-    );
+    let ignored = ignored_imports(env, files, imports)?;
+    found.extend(ignored_imports_message(&ignored).map(|message| NotChecked {
+        kind: UNCHECKED,
+        // Most of them are generated.
+        level: configured,
+        place: ignored.first().map(|file| (file.rel.clone(), 1)),
+        message,
+    }));
     Ok(found)
 }
 
@@ -261,12 +259,10 @@ pub(crate) fn warn_contracts_off(
     }
 }
 
-/// What a run says about the files `ignored`, `complete` when it looked up every import; `None`
-/// when there is nothing to say.
-fn ignored_imports_message(ignored: &[IgnoredImport], complete: bool) -> Option<String> {
-    let stopped = "the imports of the analyzed files name more modules than heki looks up, so files left out may be missing here";
+/// What a run says about the files `ignored`; `None` when there is nothing to say.
+fn ignored_imports_message(ignored: &[IgnoredImport]) -> Option<String> {
     if ignored.is_empty() {
-        return (!complete).then(|| stopped.to_owned());
+        return None;
     }
     let shown = ignored.iter().take(recommend::MAX_EXAMPLES).map(|file| {
         let by = match file.by {
@@ -293,16 +289,12 @@ fn ignored_imports_message(ignored: &[IgnoredImport], complete: bool) -> Option<
                 .to_owned(),
         );
     }
-    let mut message = format!(
+    Some(format!(
         "the analyzed files import {} project file(s) that are left out, so no contract is checked in them: {}; {} to check one, or leave it if no contract is about it",
         ignored.len(),
         shown.join(", "),
         ways.join(", or ")
-    );
-    if !complete {
-        message = format!("{message}; {stopped}");
-    }
-    Some(message)
+    ))
 }
 
 /// The allowance entries that allowed no access (`unused-allowances`), in a run over the whole

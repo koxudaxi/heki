@@ -13,6 +13,7 @@ pub type Contents = dyn Fn(&Path) -> Option<io::Result<Vec<u8>>> + Send + Sync;
 /// What a project holds: the files of the disk, or those with the differences of another state of
 /// the project, such as a commit. Every path is absolute, with only the links of its directory
 /// resolved: a symbolic link has a path of its own.
+#[derive(Clone)]
 pub struct ProjectTree {
     /// What the disk has and the project does not: files, links, and directories with all below.
     gone: BTreeSet<PathBuf>,
@@ -21,7 +22,7 @@ pub struct ProjectTree {
     /// A directory and the one that holds the ignore files of what is below it, in their places.
     ignore_files: Option<(PathBuf, PathBuf)>,
     /// Asked only for the files an analysis reads.
-    contents: Option<Box<Contents>>,
+    contents: Option<Arc<Contents>>,
     /// The files that say where packages are and what a build makes, when they are not those of
     /// the disk. They are no files of a directory for a walk: an ignore file may leave them out.
     manifests: Option<Arc<Contents>>,
@@ -84,7 +85,7 @@ impl ProjectTree {
         top: &Path,
         gone: BTreeSet<PathBuf>,
         there: BTreeSet<PathBuf>,
-        contents: Box<Contents>,
+        contents: Arc<Contents>,
     ) -> Self {
         let below_top = |dir: &&Path| dir.starts_with(top) && *dir != top;
         let dirs: BTreeSet<PathBuf> = (gone.iter())

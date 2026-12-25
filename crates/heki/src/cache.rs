@@ -10,7 +10,7 @@ use heki_diagnostics::Diagnostic;
 use heki_effect::resolver::{DeclKeys, DerivedPasses, KeyKind, ModuleDecls};
 use heki_effect::{
     CacheFlow, CallSite, CapacityName, CapacityOf, EffectSummary, ExternalAccess, FileSummary,
-    FuncFlow, FuncKey, OptInTables,
+    FuncFlow, FuncKey, LeftOutModules, ModulePlaces, OptInTables,
 };
 use heki_env::{CACHE_DIR_NAME, HekiConfig};
 use heki_kb::{EnvironmentReads, EnvironmentRows};
@@ -36,18 +36,20 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 mod glance;
+mod hashing;
 mod packed;
 pub(crate) mod restore;
 mod stored_syntax_errors;
 
 use glance::{Glance, imports_digest, structure_digest};
+use hashing::Hashing;
 use packed::{decode_frame as decode, encode_frame as encode};
 
 /// The version of the format of the files in the cache, and the name of the folder that holds
 /// them: raised whenever the header or a stored type changes. [`FORMATS`] lists every version
 /// with the layout of the types it stores, and a test fails until a changed layout comes with a
 /// new version.
-const FORMAT_VERSION: u32 = 28;
+const FORMAT_VERSION: u32 = 29;
 
 /// Every format version with the fingerprint of the serialized layout of the types it stores, one
 /// `<version> <fingerprint>` line each, the current one last.
@@ -181,6 +183,9 @@ pub(crate) struct Key {
     files: blake3::Hash,
     /// The digest of each analyzed file, by path, that [`Self::files`] hashes.
     file_digests: Vec<(PathBuf, blake3::Hash)>,
+    /// The modules its files import and no analyzed file defines. Which it asks for the analysis
+    /// tells, so a pack says what the run found.
+    left_out: Arc<LeftOutModules>,
 }
 
 /// The configuration as one canonical text: its serialized form with the keys of every table
@@ -262,48 +267,6 @@ impl<'a> Loaded<'a> {
         )
         .expect("hashing a text does not fail");
         key.digest().as_bytes().to_vec()
-    }
-}
-
-/// The digest of what is written into it, a buffer at a time: as bytes ([`std::hash::Hash`]) or
-/// as text.
-#[derive(Default)]
-struct Hashing {
-    hasher: blake3::Hasher,
-    buffer: Vec<u8>,
-}
-
-impl Hashing {
-    fn digest(mut self) -> blake3::Hash {
-        self.hasher.update(&self.buffer).finalize()
-    }
-}
-
-impl std::hash::Hasher for Hashing {
-    fn write(&mut self, bytes: &[u8]) {
-        self.buffer.extend_from_slice(bytes);
-        if self.buffer.len() >= 1 << 16 {
-            self.hasher.update(&self.buffer);
-            self.buffer.clear();
-        }
-    }
-
-    /// The first bytes of the digest of what was written so far.
-    fn finish(&self) -> u64 {
-        let mut hasher = self.hasher.clone();
-        let digest = hasher.update(&self.buffer).finalize();
-        let (first, _) = digest
-            .as_bytes()
-            .split_first_chunk()
-            .expect("a digest has 32 bytes");
-        u64::from_le_bytes(*first)
-    }
-}
-
-impl std::fmt::Write for Hashing {
-    fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        std::hash::Hasher::write(self, s.as_bytes());
-        Ok(())
     }
 }
 
@@ -428,6 +391,7 @@ impl Key {
             analysis,
             files: files.finalize(),
             file_digests: paths.zip(digests).collect(),
+            left_out: Arc::clone(&project.env.left_out),
         }
     }
 
@@ -487,6 +451,8 @@ struct Manifest {
     entries: Vec<String>,
     /// The entry of the state the run's analysis left ([`RunState`]), when it was written.
     state: Option<String>,
+    /// Where the run found the modules left out ([`LeftOutModules::moved_since`]).
+    left_out: ModulePlaces,
 }
 
 /// What the analysis of one file left that a later run could take instead of analyzing the
@@ -1083,7 +1049,8 @@ impl Cache {
 
     /// The pack of `key` with the entry it names. None when there is none, when either is
     /// truncated, changed, or of another kind or format, when the pack is of another key, or
-    /// when a path of the Python environment its result read no longer holds what it held.
+    /// when a path of the Python environment its result read no longer holds what it held, or a
+    /// module left out is no longer where it was.
     pub(crate) fn read<T: DeserializeOwned>(&self, key: &Key) -> Option<Pack<T>> {
         let path = self.pack(key);
         let bytes = std::fs::read(&path).ok()?;
@@ -1093,7 +1060,7 @@ impl Cache {
             && manifest.files == key.files.to_hex().as_str();
         let result = manifest.entries.first().filter(|_| ours)?;
         let pack: Pack<T> = serde_json::from_slice(&read_entry(&self.folder(), result)?).ok()?;
-        let held = pack.library.hold();
+        let held = pack.library.hold() && key.left_out.moved_since(&manifest.left_out).is_empty();
         if held {
             used_now(&path);
         }
@@ -1181,6 +1148,7 @@ impl Cache {
             files: key.files.to_hex().to_string(),
             entries,
             state,
+            left_out: key.left_out.asked(),
         };
         let body = serde_json::to_vec(&manifest)?;
         write_aside_then_rename(&self.pack(key), &frame(Kind::Manifest, &body))?;
@@ -2135,6 +2103,7 @@ mod tests {
             files: String::new(),
             entries: vec![entry.clone()],
             state: None,
+            left_out: ModulePlaces::new(),
         };
         let path = folder.join(format!("{}.pack", format!("{key:02x}").repeat(32)));
         let bytes = frame(Kind::Manifest, &serde_json::to_vec(&manifest).unwrap());

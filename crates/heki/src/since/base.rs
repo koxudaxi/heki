@@ -227,7 +227,7 @@ impl Base {
         let blobs = Blobs::of(&self.repo_root)?;
         let contents = move |path: &Path| Some(blobs.read(texts.get(path)?));
         let top = &self.repo_root;
-        Ok(ProjectTree::of_commit(top, gone, there, Box::new(contents)))
+        Ok(ProjectTree::of_commit(top, gone, there, Arc::new(contents)))
     }
 
     /// The Python files below `root` that git takes for renamed since the base, as the diff of

@@ -404,7 +404,9 @@ pub(super) fn judge_module<'a>(
                     })
                 }))
     };
-    if names_some(names, entry)? {
+    // The import of a module that the run leaves out is judged.
+    let left_out = |package: &str| !with_file && cx.decls.leaves_out(package);
+    if names_some(names, entry)? || left_out(entry.strip_suffix(".*").unwrap_or(entry)) {
         return Ok(None);
     }
     let nearest = nearest_modules(names, entry, |names, like| names_some(names, like));

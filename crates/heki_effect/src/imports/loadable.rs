@@ -1,7 +1,7 @@
 //! The modules the imports of a project may load, by name: what a run looks for among the files
 //! it does not analyze.
 
-use super::{ImportForm, ImportGraph, ModuleRef, Named, ProjectModules, Target, Timing};
+use super::{ImportForm, ImportGraph, ModuleRef, ProjectModules, Target, Timing};
 use crate::ProjectIndex;
 use crate::resolver::ProjectDecls;
 use heki_ir::walk::Answer;
@@ -31,9 +31,6 @@ impl ImportGraph<'_> {
         let mut found = BTreeSet::new();
         // Every file, also one that shares its module name with the owner of the module.
         for site in (index.files.values().filter_map(|f| f.imports())).flat_map(|i| &i.sites) {
-            let Answer::Known(named) = &site.modules else {
-                continue;
-            };
             if site.timing == Answer::Known(Timing::TypeChecking) {
                 continue;
             }
@@ -41,15 +38,10 @@ impl ImportGraph<'_> {
                 found.insert(vec![graph.name(m).to_owned()]);
                 continue;
             }
-            found.extend(named.iter().filter_map(|named| match (named, &site.form) {
-                (Named::Under(_), _) => None,
-                (Named::Module(root), ImportForm::From(name)) if root.is_empty() => {
-                    Some(vec![name.clone()])
-                }
-                (Named::Module(module), ImportForm::From(name)) => {
-                    Some(vec![format!("{module}.{name}"), module.clone()])
-                }
-                (Named::Module(module), _) => Some(vec![module.clone()]),
+            found.extend(site.modules_named().map(|name| {
+                let above = name.rsplit_once('.').map(|(above, _)| above.to_owned());
+                let above = above.filter(|_| matches!(site.form, ImportForm::From(_)));
+                std::iter::once(name.into_owned()).chain(above).collect()
             }));
         }
         found

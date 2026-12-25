@@ -132,11 +132,11 @@ pub use resolver::{
     ATTR_HOOKS, Accessor, Asker, CalledFixture, Callee, CapturedParams, ClassDecl, CollectedTest,
     CopyMade, DeclKeys, DeclPasses, FamilyMembers, FamilyOpen, FixtureCaller, FixtureCallers,
     ForwardedReturn, ForwardingCall, FunctionDecl, HeldSentinel, HookSite, ImportFinds, KeyKind,
-    LazyListing, LazyModule, ModuleDecls, ModuleFound, ModuleLayout, NamedAttr, ParamGlobal,
-    ProjectDecls, ProjectTree, PublicMembers, PublicModule, ReadOnlyAttr, ReadOnlyKind,
-    RequestedBy, RestoredBy, StrConstant, StrValue, TestBinding, TestRun, TypeCtx, UnsetPath, Val,
-    WriteHook, aliases_of, detect_source_roots, func_qualname, is_source_dir, module_name_for_path,
-    module_prefix, resolve_relative_module, self_aliases,
+    LazyListing, LazyModule, LeftOutModules, ModuleDecls, ModuleFound, ModuleLayout, ModulePlaces,
+    NamedAttr, ParamGlobal, ProjectDecls, ProjectTree, PublicMembers, PublicModule, ReadOnlyAttr,
+    ReadOnlyKind, RequestedBy, RestoredBy, StrConstant, StrValue, TestBinding, TestRun, TypeCtx,
+    UnsetPath, Val, WriteHook, aliases_of, detect_source_roots, func_qualname, is_source_dir,
+    module_name_for_path, module_prefix, resolve_relative_module, self_aliases,
 };
 pub use runner::Runner;
 pub use summary::BLOCKING_EFFECTS;
@@ -5001,13 +5001,6 @@ impl ProjectDeclarations {
     /// order).
     pub fn decls(&self) -> &Arc<ProjectDecls> {
         &self.decls
-    }
-
-    /// These, with [`ProjectDecls::set_data_directories`] of `found`.
-    pub fn with_data_directories(mut self, found: BTreeMap<String, ModuleFound>) -> Self {
-        let decls = Arc::get_mut(&mut self.decls).expect("no analysis shares them yet");
-        decls.set_data_directories(found);
-        self
     }
 
     /// Pass 1 of the modules where it is not the projection of their completed declarations,

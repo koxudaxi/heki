@@ -15,8 +15,8 @@ use heki_effect::imports::ImportGraph;
 use heki_effect::library_types::store::EnvironmentStore;
 use heki_effect::resolver::RootPackage;
 use heki_effect::{
-    ModuleFound, ModuleInput, ModuleLayout, ProjectDeclarations, ProjectDecls, ProjectIndex,
-    ProjectTree, UnreadModule, analyze_declared_project, project_declarations,
+    LeftOutModules, ModuleFound, ModuleInput, ModuleLayout, ProjectDeclarations, ProjectDecls,
+    ProjectIndex, ProjectTree, UnreadModule, analyze_declared_project, project_declarations,
 };
 use heki_env::environment::{self, Choices, Process, Selection};
 use heki_env::problem::suppression_settings;
@@ -1065,6 +1065,8 @@ pub struct ProjectEnv<C = Catalogs> {
     pub cfg: HekiConfig,
     pub runtime: RuntimeProfile,
     pub layout: ModuleLayout,
+    /// The files of the modules no analyzed file defines, below the source roots of `layout`.
+    pub left_out: Arc<LeftOutModules>,
     /// The Python environment library types are read from, chosen once per load so that
     /// `heki check`, the cache key and the language server see the same one.
     pub python: Selection,
@@ -1115,20 +1117,6 @@ impl CatalogInputs {
     }
 }
 
-impl<C> ProjectEnv<C> {
-    fn with_catalogs<D>(self, catalogs: D) -> ProjectEnv<D> {
-        ProjectEnv {
-            root: self.root,
-            config_file: self.config_file,
-            cfg: self.cfg,
-            runtime: self.runtime,
-            layout: self.layout,
-            python: self.python,
-            catalogs,
-        }
-    }
-}
-
 impl ProjectEnv<CatalogInputs> {
     fn read(opts: &ProjectOptions<'_>) -> Result<Self, ProjectError> {
         let (root, config_file, cfg) = opts.configuration()?;
@@ -1142,8 +1130,10 @@ impl ProjectEnv<CatalogInputs> {
         let python =
             environment::select(&root, &cfg.library_types, opts.python, &Process::current())
                 .map_err(ProjectError::Environment)?;
-        let layout = ModuleLayout::detect_in(&root, &cfg, opts.tree.unwrap_or(ProjectTree::disk()));
+        let tree = opts.tree.unwrap_or(ProjectTree::disk());
+        let layout = ModuleLayout::detect_in(&root, &cfg, tree);
         Ok(Self {
+            left_out: Arc::new(LeftOutModules::new(&root, &layout, tree)),
             root,
             config_file,
             cfg,
@@ -1172,7 +1162,7 @@ impl ProjectEnv {
     pub fn load(opts: &ProjectOptions<'_>) -> Result<Self, ProjectError> {
         let env = ProjectEnv::read(opts)?;
         let catalogs = env.catalogs()?;
-        Ok(env.with_catalogs(catalogs))
+        Ok(env.with(env.layout.clone(), catalogs))
     }
 
     /// The project's ecosystem overrides and pytest setup applied to the built-in catalog.
@@ -1451,7 +1441,7 @@ impl ProjectSources {
 impl<T, C> Project<T, C> {
     fn with_catalogs<D>(self, catalogs: D) -> Project<T, D> {
         Project {
-            env: self.env.with_catalogs(catalogs),
+            env: self.env.with(self.env.layout.clone(), catalogs),
             files: self.files,
             paths: self.paths,
             errors: self.errors,
@@ -1678,14 +1668,14 @@ impl Project {
     /// project while its files and catalog do ([`Self::index_declared`]).
     pub fn declarations(&self) -> ProjectDeclarations {
         project_declarations(&self.inputs(), &self.unread, &self.env.kb)
-            .with_data_directories(self.data_directories.clone())
+            .with_data_directories(self.data_directories.clone(), &self.env.left_out)
     }
 
     /// [`Self::declarations`], with what their pass 1 holds besides the completed ones
     /// ([`ProjectDeclarations::take_pass1`]).
     pub fn declarations_keeping_pass1(&self) -> ProjectDeclarations {
         heki_effect::project_declarations_keeping_pass1(&self.inputs(), &self.unread, &self.env.kb)
-            .with_data_directories(self.data_directories.clone())
+            .with_data_directories(self.data_directories.clone(), &self.env.left_out)
     }
 
     /// The index of the project's files with `facts`.

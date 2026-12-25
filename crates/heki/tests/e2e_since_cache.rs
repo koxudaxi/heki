@@ -480,3 +480,32 @@ fn two_files_of_one_module_are_judged_again_in_the_run_and_the_base() {
     assert!(ways[0].starts_with("warm ("), "{ways:?}");
     assert!(out.contains("pkg/store.py:9:5: MUT201"), "{out}");
 }
+
+/// A module that the run leaves out and that came since the ref is none of the base, though the
+/// analysis of the base starts from that of the run.
+#[test]
+fn a_module_left_out_since_the_base_is_none_of_its_modules() {
+    let r = Repo::new("left_out");
+    r.write(
+        "heki.toml",
+        "[lint]\nunmatched-contract-entries = \"ignore\"\n\n[[import-boundaries]]\nname = \"w\"\nlayers = [\"*.api\", \"pkg.plain\"]\n",
+    )
+    .write(".hekiignore", "api.py\n")
+    .write("pkg/plain.py", "from pkg import api\n");
+    r.commit();
+    r.write("pkg/api.py", "");
+    let ((code, out, err), ways) = r.since(&[]);
+    assert!(is_warm(&ways[1]), "{ways:?}");
+    assert!(code == 1 && out.contains("imports `pkg.api`"), "{out}{err}");
+    let (_, ways) = r.since(&[]);
+    assert_eq!(ways, ["hit", "base hit"]);
+
+    r.commit();
+    let ((code, out, err), ways) = r.since(&[]);
+    assert!(ways[0] == "hit" && ways.len() == 2, "{ways:?}");
+    assert_eq!(code, 0, "{out}{err}");
+    std::fs::remove_file(r.p.dir.join("pkg/api.py")).unwrap();
+    let ((code, out, err), ways) = r.since(&[]);
+    assert!(ways[0].starts_with("warm ("), "{ways:?}");
+    assert_eq!(code, 0, "{out}{err}");
+}

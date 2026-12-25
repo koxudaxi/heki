@@ -80,6 +80,8 @@ mod forwarded;
 mod getattr_exports;
 mod handed;
 mod init_containers;
+mod left_out;
+pub use left_out::{LeftOutModules, ModulePlaces};
 mod models;
 mod own_changes;
 mod package_paths;
@@ -123,6 +125,7 @@ pub(crate) mod tables {
         pub(crate) HeldValues = "index ProjectDecls::held_values";
         pub(crate) ChangedPaths = "index ProjectDecls::changed_paths";
         pub(crate) DataDirectories = "index ProjectDecls::data_directories";
+        pub(crate) DirectoryEntries = "entries listed for LeftOutModules";
         pub(crate) CopyRegistered = "index ProjectDecls::copy_registered";
         pub(crate) Families = "index ProjectDecls::families";
         pub(crate) Lines = "index ProjectDecls::lines";
@@ -5977,7 +5980,7 @@ impl FromIterator<Arc<ModuleDecls>> for ModuleTable {
 }
 
 /// Declarations of every project module plus derived indexes.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct ProjectDecls {
     /// Shared with the index's file summaries and the other passes: one copy of each module's
     /// declarations.
@@ -6069,9 +6072,7 @@ pub struct ProjectDecls {
     /// changes joined), and the packages heki could not read, as `PathChange::Replaced`; sorted,
     /// so the packages under a name are one range.
     changed_paths: Metered<BTreeMap<String, PathChange>, tables::ChangedPaths>,
-    /// The names a caller asks about whose directories hold files of the project but no
-    /// `__init__.py` ([`Self::set_data_directories`]).
-    data_directories: Metered<FxHashMap<String, ModuleFound>, tables::DataDirectories>,
+    on_disk: left_out::OnDisk,
     /// The canonical fqns of the classes a project module registers with `copyreg`
     /// (`ModuleDecls::copy_registrations`), with `*` when one names a class heki cannot.
     copy_registered: Metered<FxHashSet<String>, tables::CopyRegistered>,
@@ -6713,7 +6714,7 @@ impl ProjectDecls {
             held_values,
             setstate_called,
             changed_paths,
-            data_directories: Default::default(),
+            on_disk: Default::default(),
             copy_registered,
             families,
             recorder: Default::default(),
@@ -8580,19 +8581,6 @@ impl ProjectDecls {
         public::module_found(self, name)
     }
 
-    /// Take `found` as what the disk has of module names no analyzed file has: the module's own
-    /// file, or a directory that holds files of the project. [`Self::module_found`] reads it.
-    /// Returns what changed.
-    pub fn set_data_directories(&mut self, found: BTreeMap<String, ModuleFound>) -> DeclKeys {
-        let mut changed = DeclKeys::default();
-        let held = &self.data_directories;
-        for name in (found.keys().chain(held.keys())).filter(|n| found.get(*n) != held.get(*n)) {
-            changed.insert(KeyKind::Module, name);
-        }
-        self.data_directories = found.into_iter().collect();
-        changed
-    }
-
     /// Whether the module some code puts under `name`
     /// ([`crate::imports::ModuleImports::modules_placed`]) may be what importing `gone`, which no
     /// file of the project has, finds. A key heki cannot read and a finder may serve any module,
@@ -8652,10 +8640,7 @@ impl ProjectDecls {
     /// project has it, and the packages along the name lead the import to it before any
     /// directory outside the project ([`Self::search_under`] its package).
     pub fn holds_module(&self, name: &str) -> bool {
-        self.module(name).is_some()
-            && name
-                .rsplit_once('.')
-                .is_none_or(|(package, _)| self.search_under(package) != Search::Anywhere)
+        self.module(name).is_some() && self.finds_in_project(name)
     }
 
     /// Whether every module whose name starts with `head` (`pkg.parser.`) is one of the
@@ -15874,7 +15859,7 @@ impl ProjectDecls {
 /// each module's text alone) and pass 2 (`completed`: pass 1 plus the instance attribute and
 /// module global types inferred against pass 1). Inference never sees inferred types, so a
 /// module's completed declarations do not depend on the order in which modules were edited.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct DeclPasses {
     structural: ProjectDecls,
     completed: ProjectDecls,
@@ -15989,8 +15974,12 @@ impl DeclPasses {
     }
 
     /// [`ProjectDecls::set_data_directories`] of [`Self::completed`].
-    pub fn set_data_directories(&mut self, found: BTreeMap<String, ModuleFound>) -> DeclKeys {
-        self.completed.set_data_directories(found)
+    pub fn set_data_directories(
+        &mut self,
+        found: BTreeMap<String, ModuleFound>,
+        left_out: &Arc<LeftOutModules>,
+    ) -> DeclKeys {
+        self.completed.set_data_directories(found, left_out)
     }
 
     /// [`Self::completed`], dropping pass 1.
