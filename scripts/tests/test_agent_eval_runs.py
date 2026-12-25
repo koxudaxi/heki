@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import shutil
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 from agent_eval import cli, comparison, events, grading, identity, records, source, tasks
@@ -24,7 +25,7 @@ from agent_eval.harness import (
 )
 from agent_eval.identity import OtherInputsError
 from agent_eval.prepared import make_template
-from agent_eval.sandbox import Limits, Sandbox
+from agent_eval.sandbox import Limits, Sandbox, StoppedError
 from helpers import ROOT, tree
 
 PYPROJECT = """
@@ -492,18 +493,41 @@ def test_a_free_run_that_broke_off_is_played_again(
     assert not (harness.results / "earlier").exists()
 
 
+def fail(*_: object) -> str:
+    raise OSError("no space left")
+
+
+def fail_after(run: Callable[..., Any]) -> Callable[..., Any]:
+    def ran(*args: Any, **kwargs: Any) -> str:
+        run(*args, **kwargs)
+        return fail()
+
+    return ran
+
+
+def stop_after(run: Callable[..., Any]) -> Callable[..., Any]:
+    def ran(*args: Any, **kwargs: Any) -> None:
+        run(*args, **kwargs)
+        raise StoppedError
+
+    return ran
+
+
+@pytest.mark.parametrize("breaks", ["the diff", "the sandbox", "the diff of a stopped run"])
 def test_files_that_cannot_be_taken_over_are_kept_as_they_are(
     paying: tuple[Harness, tasks.Task],
     counted: Counted,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    breaks: str,
 ) -> None:
     (harness, task), (agent, started) = paying, counted
-
-    def fail(*_: object) -> str:
-        raise OSError("no space left")
-
-    monkeypatch.setattr(harness_module.source, "diff", fail)
+    if "diff" in breaks:
+        monkeypatch.setattr(harness_module.source, "diff", fail)
+    if "sandbox" in breaks:
+        monkeypatch.setattr(Sandbox, "run", fail_after(Sandbox.run))
+    if "stopped" in breaks:
+        monkeypatch.setattr(Sandbox, "run", stop_after(Sandbox.run))
     runs = schedule([task], "A", [replace(agent, hosts=HOSTS)], 1)
     with pytest.raises(UnfinishedError):
         list(harness.run_all(runs))

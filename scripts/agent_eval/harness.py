@@ -282,23 +282,23 @@ class Harness:
             records.write(folder, record)
             stopped = None
             try:
-                record |= self._start(run, work, folder)
-            except StoppedError as error:
-                stopped = error
+                try:
+                    record |= self._start(run, work, folder)
+                except StoppedError as error:
+                    stopped = error
+                record |= _said(folder)
+                record["removed"] = _keep_change(template, work, folder)
+                record["state"] = records.STOPPED if stopped else _state(record)
             except NotStartedError:
                 # No agent did anything, so there is no run and nothing was paid for.
                 (folder / "run.json").unlink()
                 raise
-            record |= _said(folder)
-            record["state"] = records.STOPPED if stopped else _state(record)
-            try:
-                record["removed"] = _keep_change(template, work, folder)
             except Exception:
+                # The agent may have done its work, and this copy is all there is of it.
                 shutil.move(work, folder / "left")
-                record["state"] = records.UNREAD
+                records.write(folder, record | {"state": records.UNREAD})
                 raise
-            finally:
-                records.write(folder, record)
+            records.write(folder, record)
         if stopped:
             raise stopped
         return record
