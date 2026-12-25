@@ -72,19 +72,18 @@ pub(super) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     }
     let mut sites: FxHashMap<&Path, SitesBySpan<'_>> = FxHashMap::default();
     let uses = ResultUses::default();
-    // Two files may define one module, each with a method of its own under one key.
-    let mut reported: FxHashSet<(&Path, FuncKey, Span, String)> = FxHashSet::default();
+    let mut reported: FxHashSet<(FuncKey, Span, String)> = FxHashSet::default();
     let classes = ClassMethods::new(cx);
     for class in classes.checked() {
         let family = LazyCell::new(|| {
             let kin = classes.kin(cx.index, cx.decls, class);
             (classes.family(cx.decls, class), kin)
         });
-        let mut visited: FxHashSet<(&Path, &FuncKey)> = FxHashSet::default();
+        let mut visited: FxHashSet<&FuncKey> = FxHashSet::default();
         // A checked file has one method per definition, and its summary covers all of them.
         let checked = classes.of(class).filter_map(|g| {
             let Checked { unit, .. } = g.checked?;
-            let first = visited.insert((g.path, &g.key)) && cx.enabled("MUT113", unit);
+            let first = visited.insert(&g.key) && cx.enabled("MUT113", unit);
             Some((g, unit, local_summary(cx.index, g).filter(|_| first)?))
         });
         for (g, unit, local) in checked {
@@ -94,9 +93,8 @@ pub(super) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
             let mut loop_calls: Vec<Option<LoopCalls<'_>>> = loops.iter().map(|_| None).collect();
             for (attr, container, i) in iterated_in_order(loops) {
                 let it = &loops[i];
-                let mut first =
-                    |span| reported.insert((g.path, g.key.clone(), span, attr.to_owned()));
-                if it.between.suspends && first(it.span) {
+                if it.between.suspends && reported.insert((g.key.clone(), it.span, attr.to_owned()))
+                {
                     let exposure = exposure.get_or_insert_with(|| Exposure::of(cx, &uses, &g.key));
                     let (family, kin) = &*family;
                     let called = &kin.init_called;
@@ -115,7 +113,7 @@ pub(super) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 });
                 for &call in calls.by_attr.get(attr).into_iter().flatten() {
                     let span = it.between.calls[call];
-                    if first(span) {
+                    if reported.insert((g.key.clone(), span, attr.to_owned())) {
                         let changes = &calls.changes[call];
                         report_called(cx, unit, g, it.span, attr, container, span, changes, out);
                     }
@@ -184,7 +182,7 @@ impl<'a> LoopCalls<'a> {
                 let changes: Vec<_> = sites
                     .at(&g.key.qualname, *span)
                     .iter()
-                    .flat_map(|site| changed_at(cx.index, g.path, site))
+                    .flat_map(|site| changed_at(cx.index, site))
                     .collect();
                 let shared = suspending.get(span).into_iter().flatten().copied();
                 for attr in changes.iter().map(|(_, a, _)| a.as_str()).chain(shared) {
@@ -440,7 +438,7 @@ struct Changing<'a> {
 
 /// The methods of `family` that change the container `self.<attr>` holds (`container`) and can
 /// run while the generator `g` is suspended iterating it (`exposure`): the class's own methods
-/// first. Another file defining the module of `g` holds methods of a class of its own.
+/// first.
 fn changing_methods<'m, 'a: 'm>(
     cx: &CheckContext<'a>,
     g: &Method<'a>,
@@ -450,21 +448,18 @@ fn changing_methods<'m, 'a: 'm>(
     init_called: &FxHashSet<FuncKey>,
     exposure: &Exposure<'a>,
 ) -> Vec<Changing<'m>> {
-    let family = (family.iter().copied())
-        .filter(|m| m.path == g.path || m.key.module != g.key.module)
-        .collect::<Vec<_>>();
-    let breaks = |m: &Method<'_>| {
+    let breaks = |key: &FuncKey| {
         cx.index
-            .summary_from(m.path, &m.key)
+            .summary(key)
             .and_then(|s| s.iteration_facts().changes_self_containers.get(attr))
             .is_some_and(|c| container.broken_by(*c))
     };
     let mut out: Vec<Changing<'m>> = Vec::new();
     let mut seen: FxHashSet<&FuncKey> = FxHashSet::default();
-    for &m in &family {
+    for m in family {
         let counts = exposure.held && !is_private(m.name())
             || (exposure.held || exposure.offered) && reads(cx, m);
-        if m.key == g.key || !counts || filter1_init(m, init_called) || !breaks(m) {
+        if m.key == g.key || !counts || filter1_init(m, init_called) || !breaks(&m.key) {
             continue;
         }
         if seen.insert(&m.key) {
@@ -486,7 +481,7 @@ fn changing_methods<'m, 'a: 'm>(
             .iter()
             .filter_map(|bc| members.get(&bc.callee))
         {
-            if m.key != g.key && breaks(m) && seen.insert(&m.key) {
+            if m.key != g.key && breaks(&m.key) && seen.insert(&m.key) {
                 let message = format!(
                     "`{}` calls `{}` while iterating `{}`",
                     site.caller.qualname, m.key.qualname, g.key.qualname
@@ -532,7 +527,7 @@ fn change_site(
     }
     (cx.index.calls_in(m.path, &m.key))
         .filter(|s| {
-            changed_at(cx.index, m.path, s)
+            changed_at(cx.index, s)
                 .iter()
                 .any(|(_, a, change)| a == attr && container.broken_by(*change))
         })

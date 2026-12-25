@@ -803,8 +803,8 @@ fn files_of_one_module_that_moved_together_are_judged_again() {
 }
 
 /// Two files that define one module, with one text and with two: a report on a function both have
-/// is in each of them, in a run from nothing too, which checks files by themselves. When one is
-/// deleted, the other keeps its report.
+/// is in one of them, in a run from nothing too, which checks files by themselves. When that file
+/// or the other is deleted, the report is in the one that is left.
 #[test]
 fn a_file_keeps_its_reports_when_another_of_its_module_is_deleted() {
     let queue = "class Queue:\n    def __init__(self) -> None:\n        self.items: dict[str, int] = {}\n        self.kept = self._cycle()\n\n    def _cycle(self):\n        for item in self.items:\n            yield item\n\n    def drop(self, item: str) -> None:\n        del self.items[item]\n";
@@ -828,7 +828,7 @@ fn a_file_keeps_its_reports_when_another_of_its_module_is_deleted() {
         };
         let (found, way) = reported();
         assert!(way.starts_with("cold"), "{way}");
-        assert_eq!(found, [true; 2]);
+        assert_ne!(found, [false; 2]);
         std::fs::remove_file(p.dir.join(deleted)).unwrap();
         let (found, way) = reported();
         assert!(way.starts_with("warm"), "{way}");
