@@ -1,7 +1,7 @@
 //! What a call makes or hands a library that runs later: a coroutine, a lazy iterator, a
 //! function the library keeps.
 
-use super::{Call, Extractor};
+use super::{Call, Extractor, run_on_worker};
 use crate::CallSite;
 use crate::resolver::{Callee, FunctionDecl, Val};
 use heki_ir::walk::{Answer, Visit, reach};
@@ -21,6 +21,18 @@ pub(super) struct Kept {
     pub awaited: bool,
     /// Where the object the call returns runs the callable, once something starts it.
     pub party: Option<OffloadsTo>,
+}
+
+/// Put the `sites` kept beside the others, made for one call, where `worker` makes that call, if
+/// it does; with `never_runs`, nothing makes it.
+pub(super) fn run_beside(sites: &mut [CallSite], worker: Option<OffloadsTo>, never_runs: bool) {
+    for site in sites {
+        let never_runs = never_runs || site.never_runs;
+        match worker {
+            Some(target) => run_on_worker(std::slice::from_mut(site), target, never_runs),
+            None => site.never_runs = never_runs,
+        }
+    }
 }
 
 impl Extractor<'_> {

@@ -5,9 +5,12 @@
 
 use super::{Call, Callee, Extractor, HeldKeywords, Passed, Targets};
 use crate::resolver::{FirstParam, MODEL_BASES, Val, Validator};
-use crate::{ArgOrigin, BoundCallee, CallSite, CallTarget, NewArg, NewCond, NewKind, Runner};
+use crate::{
+    ArgOrigin, BoundCallee, CallSite, CallTarget, FuncKey, NewArg, NewCond, NewKind, Runner,
+};
 use heki_ast::Span;
 use heki_ir::VarId;
+use heki_kb::FieldValues;
 
 /// The class methods of a model that validate an input.
 const VALIDATING: &[&str] = &[
@@ -21,6 +24,32 @@ const VALIDATING: &[&str] = &[
 
 /// The calls the construction of an instance makes, and the validators it runs.
 pub(super) type Construction<'c> = (Vec<(Callee, Call<'c>)>, Vec<(CallTarget, Targets)>);
+
+/// What makes the instance where a library method builds one of the class it is called on
+/// ([`Extractor::maker`]).
+pub(super) enum Maker<'k> {
+    /// The library alone, which takes the values of the fields from there.
+    Library(&'k FieldValues),
+    /// Methods of the project the library calls to make it, and whether they bind the class.
+    Project(Vec<FuncKey>, bool),
+}
+
+/// Whether the library method `symbol` is a class method of a model that validates an input.
+fn validates(symbol: &str) -> bool {
+    let method = |base: &&str| symbol.strip_prefix(*base)?.strip_prefix('.');
+    (MODEL_BASES.iter().find_map(method)).is_some_and(|m| VALIDATING.contains(&m))
+}
+
+/// The class of the model `value` holds, the one after `super()` too, and whether it is exactly
+/// that class.
+fn model_of(value: &Val) -> Option<(&str, bool)> {
+    match value {
+        Val::Ref(class) => Some((class, true)),
+        Val::Inst(class, reach) => Some((class, reach.is_exact())),
+        Val::Class(class) | Val::Super(class) => Some((class, false)),
+        Val::Union(_) | Val::OneOf(_) | Val::Open(_) => None,
+    }
+}
 
 /// The call `site` as one of a validator, which pydantic makes.
 pub(super) fn run(site: CallSite) -> CallSite {
@@ -123,8 +152,46 @@ impl Extractor<'_> {
         (new.unwrap_or_default(), validators)
     }
 
+    /// What makes the instance where the library method `symbol` is called on `model`. The library
+    /// looks up the methods it goes through ([`FieldValues::through`]) on the class: each is its
+    /// own method, or the first that is not decides. `None` for a method that builds nothing, and
+    /// where the class binds one of the names to an object that is neither.
+    pub(super) fn maker(&self, symbol: &str, model: &Val) -> Option<Maker<'_>> {
+        let fields = self.cx.catalog(symbol)?.builds_receiver.as_deref()?;
+        let (library, _) = symbol.rsplit_once('.')?;
+        let class = match model {
+            Val::Super(class) => Val::Class(class.clone()),
+            model => model.clone(),
+        };
+        // A class body binding the name to an object heki does not name leaves the library's method
+        // as the target.
+        let replaced = |method: &str| {
+            model_of(model)
+                .is_none_or(|(c, _)| self.cx.project.binds_unnamed(c, method, false, true))
+        };
+        for method in &fields.through {
+            match self.cx.resolve_method(Some(&class), method) {
+                Callee::External(found)
+                    if found == format!("{library}.{method}") && !replaced(method) => {}
+                Callee::Project(methods, binds) => return Some(Maker::Project(methods, binds)),
+                _ => return None,
+            }
+        }
+        Some(Maker::Library(fields))
+    }
+
+    /// Whether the library method `symbol`, called on `model`, may keep the mapping it takes the
+    /// `fields` from, or hand it to code of the project ([`crate::resolver::TypeCtx::input_goes_on`]).
+    pub(super) fn hands_input_on(&self, symbol: &str, model: &Val, fields: &FieldValues) -> bool {
+        validates(symbol)
+            && model_of(model).is_none_or(|(class, exact)| {
+                self.cx.input_goes_on(class, exact, fields.only_from_dict)
+            })
+    }
+
     /// The validators the call of `callee`, a library function or a project `__init__`, may run
-    /// ([`crate::resolver::TypeCtx::validators_run`]). Whether pydantic runs one depends on
+    /// ([`crate::resolver::TypeCtx::validators_run`]), or the method of the project that a library
+    /// method calls instead of building the instance itself. Whether pydantic runs one depends on
     /// the input and on the others, so heki never takes one for a call that is made.
     pub(super) fn validators_of(
         &self,
@@ -134,6 +201,26 @@ impl Extractor<'_> {
         let Some(class) = self.validated(callee, call) else {
             return Vec::new();
         };
+        let run = |callee: &FuncKey, params: Vec<ArgOrigin>, new_params: u64| {
+            let bound = BoundCallee {
+                callee: callee.clone(),
+                params,
+                new_params,
+            };
+            (CallTarget::Project(vec![bound]), Targets::Incomplete)
+        };
+        if let Callee::External(symbol) = callee
+            && call.constructs.is_none()
+        {
+            match self.maker(symbol, &Val::Ref(class.clone())) {
+                Some(Maker::Library(_)) => {}
+                Some(Maker::Project(methods, binds)) => {
+                    let first = u64::from(binds);
+                    return methods.iter().map(|m| run(m, Vec::new(), first)).collect();
+                }
+                None => return Vec::new(),
+            }
+        }
         let runs = (self.cx).validators_run(&class, call.constructs.is_some());
         let (project, asker) = (self.cx.project, self.cx.asker());
         if runs.is_empty() {
@@ -153,12 +240,7 @@ impl Extractor<'_> {
         (runs.iter())
             .map(|(callee, v)| {
                 let (params, new_params) = handed(v);
-                let validator = BoundCallee {
-                    callee: callee.clone(),
-                    params,
-                    new_params,
-                };
-                (CallTarget::Project(vec![validator]), Targets::Incomplete)
+                run(callee, params, new_params)
             })
             .collect()
     }
@@ -192,22 +274,7 @@ impl Extractor<'_> {
             // `object.__new__(User)` validates nothing.
             return (!symbol.ends_with(".__new__")).then(|| class.clone());
         }
-        let method =
-            (MODEL_BASES.iter()).find_map(|base| symbol.strip_prefix(base)?.strip_prefix('.'))?;
-        VALIDATING.contains(&method).then_some(())?;
-        self.model(call.recv_var?).map(str::to_owned)
-    }
-
-    /// The class `recv` holds, or holds an instance of.
-    fn model(&self, recv: VarId) -> Option<&str> {
-        match self.val(recv)? {
-            Val::Ref(class) | Val::Class(class) | Val::Inst(class, _) => Some(class),
-            _ => None,
-        }
-    }
-
-    /// Whether validating an input for the class `recv` holds runs no validator of the project.
-    pub(super) fn runs_no_validator(&self, recv: VarId) -> bool {
-        (self.model(recv)).is_some_and(|class| self.cx.validators_run(class, false).is_empty())
+        let model = self.val(call.recv_var?)?;
+        (validates(symbol).then(|| model_of(model))?).map(|(class, _)| class.to_owned())
     }
 }

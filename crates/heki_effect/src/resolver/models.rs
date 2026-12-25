@@ -3,7 +3,7 @@
 
 use super::stores::CLASS_FIRST_METHODS;
 use super::{
-    Chase, DefinedOn, InitStep, KeyKind, ModuleDecls, PLAIN_BASES, ProjectDecls, TypeCtx,
+    Chase, DefinedOn, Excluded, InitStep, KeyKind, ModuleDecls, PLAIN_BASES, ProjectDecls, TypeCtx,
     decorator_parts, head_of, keyword_bool, sentinels, split_top_level, subscript,
 };
 use crate::{FuncKey, ModuleInput};
@@ -462,9 +462,35 @@ impl TypeCtx<'_> {
         (self.validators_run.borrow_mut()).insert(key, run.clone());
         run
     }
+
+    /// Whether the mapping a call validates for the project class `class`, or unless `exact` for a
+    /// project subclass, may go further than its entries: with `whole`, pydantic hands it to the
+    /// validators; else it calls the class with the entries, but a root model with the mapping.
+    /// Of a class with too many subclasses ([`ProjectDecls::every_instance_class`]), it may.
+    pub(crate) fn input_goes_on(&self, class: &str, exact: bool, whole: bool) -> bool {
+        let stays = |class: &str| match whole {
+            true => self.validators_run(class, false).is_empty(),
+            false => !self.project.is_root_model(class),
+        };
+        !match exact {
+            true => stays(class),
+            false => {
+                (self.project).every_instance_class(class, Excluded::NONE, self.asker(), stays)
+            }
+        }
+    }
 }
 
 impl ProjectDecls {
+    /// Whether the model `class` of pydantic 1 holds one value under `__root__` instead of fields.
+    fn is_root_model(&self, class: &str) -> bool {
+        let order = self.kept_mro(class, Chase::Reexports).order;
+        order.iter().any(|class| {
+            self.read(|k| k.note(KeyKind::ClassFact, class));
+            (self.class(class)).is_some_and(|decl| decl.members.contains("__root__"))
+        })
+    }
+
     /// [`TypeCtx::validators_run`] of `class`, none for a class that is no pydantic model.
     fn find_validators(&self, class: &str, called: bool) -> Vec<(FuncKey, Validator)> {
         let order = self.kept_mro(class, Chase::Reexports).order;

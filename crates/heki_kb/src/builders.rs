@@ -16,6 +16,7 @@ pub struct FieldValues {
     pub param: Option<String>,
     pub only_from_dict: bool,
     /// The methods of the class the call makes the instance by (`parse_obj` calls
-    /// `cls.model_validate`): a class that defines one of them itself decides what the call gives.
+    /// `cls.model_validate`): a class that defines one of them itself decides what the call gives
+    /// and runs.
     pub through: Box<[String]>,
 }

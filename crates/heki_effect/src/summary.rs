@@ -13037,11 +13037,7 @@ impl<'a> Extractor<'a> {
                     s.sites.push(validators::run(site));
                 });
             }
-            for site in s.callbacks[first..].chunks_mut(1) {
-                if let Some(target) = worker {
-                    run_on_worker(site, target, false);
-                }
-            }
+            later_runs::run_beside(&mut s.callbacks[first..], worker, false);
         };
         // A class run per item, or handed to a project function that calls it, constructs objects
         // there: what the call returns is not the new object, and only a contract follows that
@@ -13276,6 +13272,7 @@ impl<'a> Extractor<'a> {
                 items: p.items,
             })
         });
+        let first = self.callbacks.len();
         let (site, _) = self.call(bb, &callee, &handed)?;
         self.keep_unshown_arguments(takes_call_args && !passed.is_empty());
         // Nobody runs what a library drops: the generator or the coroutine of a callable it calls
@@ -13296,6 +13293,7 @@ impl<'a> Extractor<'a> {
         if let Some(target) = worker {
             run_on_worker(&mut self.sites[site..], target, never_runs);
         }
+        later_runs::run_beside(&mut self.callbacks[first..], worker, never_runs);
         Some((site, complete))
     }
 

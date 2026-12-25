@@ -1081,7 +1081,6 @@ pub(super) fn pydantic_models() -> Vec<(Vec<String>, EcosystemEntry)> {
         through: s(methods).into(),
         ..FieldValues::default()
     };
-    let either = through(&["parse_obj", "model_validate"]);
     let old = through(&["parse_obj"]);
     let parses = |method: &str, fields: FieldValues| {
         let entry = EcosystemEntry {
@@ -1168,8 +1167,11 @@ pub(super) fn pydantic_models() -> Vec<(Vec<String>, EcosystemEntry)> {
             },
         ),
         parses("pydantic.BaseModel.parse_obj", of_dict),
-        parses("pydantic.BaseModel.parse_raw", either.clone()),
-        parses("pydantic.BaseModel.parse_file", either),
+        parses("pydantic.BaseModel.parse_raw", through(&["model_validate"])),
+        parses(
+            "pydantic.BaseModel.parse_file",
+            through(&["parse_obj", "model_validate"]),
+        ),
         parses("pydantic.v1.BaseModel.parse_obj", of_obj),
         parses("pydantic.v1.BaseModel.parse_raw", old.clone()),
         parses("pydantic.v1.BaseModel.parse_file", old),

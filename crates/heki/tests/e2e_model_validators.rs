@@ -260,22 +260,19 @@ class Account(OfField):
     @classmethod
     async def make(cls, value):
         return cls(email=value)  # heuristic EFF101
+
+    @classmethod
+    async def load(cls, value):
+        return super().model_validate_json(value)  # heuristic EFF101
 "#;
     check_uses("validators_run", USES);
 }
 
-/// Which class `super()` builds is the caller's: heki adds no validators of it.
 #[test]
 fn a_call_that_runs_no_validator_adds_no_report() {
     const USES: &str = r#"import asyncio
 
 from app.models import OfField, OnOwnInit, OwnInit, Removed
-
-
-class Account(OfField):
-    @classmethod
-    async def load(cls, value):
-        return super().model_validate_json(value)
 
 
 async def handler(value, user: OfField):
@@ -557,13 +554,20 @@ async def never_awaited(row):
 def quiet(pool: ThreadPoolExecutor, row):
     return pool.submit(Quiet, email=row)
 "#;
-    let p = Project::new("validators_handed_to_an_api");
+    let calls = "forbid-calls = [\"requests.get\"]";
+    check_boundary("handed_to_an_api", (models, core), calls, "reaches");
+}
+
+/// The effect boundary around `core`, which uses the models of `models`, reports the lines with
+/// `mark` in their comment alone.
+fn check_boundary(name: &str, (models, core): (&str, &str), forbidden: &str, mark: &str) {
+    let p = Project::new(&format!("validators_{name}_{mark}"));
     p.write("app/__init__.py", "")
         .write("app/models.py", models)
         .write("app/core.py", core)
         .write(
             "heki.toml",
-            "[lint]\nselect = [\"EFF101\"]\n\n[[effect-boundaries]]\nname = \"net\"\nscopes = [\"app.core\"]\nforbid-calls = [\"requests.get\"]\n",
+            &format!("[lint]\nselect = [\"EFF101\"]\n\n[[effect-boundaries]]\nname = \"core\"\nscopes = [\"app.core\"]\n{forbidden}\n"),
         );
     let (_, stdout, stderr) = p.check(&["--output-format", "json"]);
     let found: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
@@ -573,11 +577,233 @@ def quiet(pool: ThreadPoolExecutor, row):
             d["line"].as_u64().unwrap()
         })
         .collect();
-    let reaching: Vec<u64> = (core.lines().zip(1..))
-        .filter(|(line, _)| line.ends_with("# reaches"))
+    let marked: Vec<u64> = (core.lines().zip(1..))
+        .filter(|(line, _)| {
+            (line.split_once("  # ")).is_some_and(|(_, marks)| marks.split(' ').any(|m| m == mark))
+        })
         .map(|(_, at)| at)
         .collect();
-    assert_eq!(at, reaching, "{stdout}{stderr}");
+    assert_eq!(at, marked, "{stdout}{stderr}");
+}
+
+/// What a function of the project calls for a worker runs there: the validators of a model it is
+/// handed, and a `__new__`, block no caller, and run nowhere in a coroutine nothing awaits or a
+/// thread nothing starts.
+#[test]
+fn a_function_on_a_worker_builds_the_model_it_is_handed_there() {
+    let models = r#"import requests
+from pydantic import BaseModel, field_validator
+
+
+class User(BaseModel):
+    email: str = ""
+
+    @field_validator("email")
+    @classmethod
+    def _check(cls, value: str) -> str:
+        requests.get("https://example.com/" + value, timeout=5)
+        return value
+
+
+class Made:
+    def __new__(cls, text):
+        requests.get("https://example.com/" + text, timeout=5)
+        return super().__new__(cls)
+
+
+def run(build, text):
+    return build(text)
+"#;
+    let core = r#"import asyncio
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+from app.models import Made, User, run
+
+
+async def on_a_thread(text):
+    return await asyncio.to_thread(run, User.model_validate_json, text)  # reaches
+
+
+async def built_on_a_thread(text):
+    return await asyncio.to_thread(run, User, text)  # reaches
+
+
+async def made_on_a_thread(text):
+    return await asyncio.to_thread(run, Made, text)  # reaches
+
+
+async def on_the_loop(text):
+    return run(User.model_validate_json, text)  # reaches blocks
+
+
+async def never_awaited(text):
+    asyncio.to_thread(run, User.model_validate_json, text)
+    asyncio.to_thread(run, User, text)
+
+
+def started(text):
+    threading.Thread(target=run, args=(User.model_validate_json, text)).start()  # reaches
+
+
+def never_started(text):
+    threading.Thread(target=run, args=(User.model_validate_json, text))
+
+
+def submitted(pool: ThreadPoolExecutor, text):
+    return pool.submit(run, User.model_validate_json, text)  # reaches
+"#;
+    let calls = "forbid-calls = [\"requests.get\"]";
+    check_boundary("handed_to_a_helper", (models, core), calls, "reaches");
+    let blocking = "forbid = [\"blocking\"]";
+    check_boundary("handed_to_a_helper", (models, core), blocking, "blocks");
+}
+
+/// `parse_file` of a model calls the `parse_obj` of its class, and `parse_raw` and that one the
+/// `model_validate`: a method of the project runs instead of the validators, unless it calls the
+/// library's own.
+#[test]
+fn a_method_of_the_project_under_a_builder_decides_what_runs() {
+    let models = r#"import requests
+from pydantic import BaseModel, model_validator
+from pydantic.v1 import BaseModel as OldModel, root_validator
+
+KEPT = {}
+
+
+class Kept(BaseModel):
+    email: str = ""
+
+    @classmethod
+    def parse_obj(cls, obj):
+        return KEPT[cls]
+
+    @model_validator(mode="after")
+    def check(self):
+        requests.get("https://example.com/", timeout=5)
+        return self
+
+
+class Asking(BaseModel):
+    email: str = ""
+
+    @classmethod
+    def model_validate(cls, obj):
+        requests.get("https://example.com/", timeout=5)
+        return KEPT[cls]
+
+
+class Passing(BaseModel):
+    email: str = ""
+
+    @classmethod
+    def model_validate(cls, obj):
+        return super().model_validate(obj)
+
+    @model_validator(mode="after")
+    def check(self):
+        requests.get("https://example.com/", timeout=5)
+        return self
+
+
+class Bound(BaseModel):
+    model_validate = staticmethod(dict)
+
+    @model_validator(mode="after")
+    def check(self):
+        requests.get("https://example.com/", timeout=5)
+        return self
+
+
+class Old(OldModel):
+    email: str = ""
+
+    @classmethod
+    def parse_obj(cls, obj):
+        return KEPT[cls]
+
+    @root_validator
+    def check(cls, values):
+        requests.get("https://example.com/", timeout=5)
+        return values
+"#;
+    let core = r#"from app.models import Asking, Bound, Kept, Old, Passing
+
+
+def kept(path):
+    return Kept.parse_file(path)
+
+
+def built(text):
+    return Kept.parse_raw(text)  # reaches
+
+
+def built_from_json(text):
+    return Kept.model_validate_json(text)  # reaches
+
+
+def asking_for_a_file(path):
+    return Asking.parse_file(path)  # reaches
+
+
+def asking_for_a_text(text):
+    return Asking.parse_raw(text)  # reaches
+
+
+def asking_nothing(text):
+    return Asking.model_validate_json(text)
+
+
+def passing_a_text(text):
+    return Passing.parse_raw(text)  # reaches
+
+
+def passing_a_value(value):
+    return Passing.model_validate(value)  # reaches
+
+
+def bound(text):
+    return Bound.parse_raw(text)
+
+
+def old_kept(path):
+    return Old.parse_file(path), Old.parse_raw(path)
+
+
+def old_built(value):
+    return Old(email=value)  # reaches
+"#;
+    let calls = "forbid-calls = [\"requests.get\"]";
+    check_boundary("under_a_builder", (models, core), calls, "reaches");
+}
+
+/// Any pool passes the keywords of `submit` on to the class it builds: a `__new__` that changes
+/// one changes the object the caller handed over.
+#[test]
+fn a_pool_of_either_kind_passes_its_keywords_on() {
+    let models = "class Made:\n    def __new__(cls, data):\n        data[\"seen\"] = True\n        return super().__new__(cls)\n";
+    let core = r#"from concurrent.futures import Executor, ThreadPoolExecutor
+
+from app.models import Made
+
+SHARED = {}
+
+
+def on_any_pool(pool: Executor):
+    data = {}
+    pool.submit(Made, data=data)
+
+
+def on_threads(pool: ThreadPoolExecutor):
+    data = {}
+    pool.submit(Made, data=data)
+
+
+def shared(pool: Executor):
+    pool.submit(Made, data=SHARED)  # writes
+"#;
+    let state = "forbid = [\"global-state\"]";
+    check_boundary("keywords_of_a_pool", (models, core), state, "writes");
 }
 
 /// A contract on the callers of the class covers building the model from a text, with or without a
@@ -789,11 +1015,15 @@ def reused_later(value):
 }
 
 /// A `before` validator gets the dict itself and may change it: what the function passes from it
-/// afterwards is not known. A method that changes no input leaves it as written.
+/// afterwards is not known, nor where a subclass that a value may be has such a validator, or a
+/// method of its own there. Pydantic 1 hands the validators a dict of its own, but takes the very
+/// dict as the value of a `__root__`. A method that changes no input leaves it as written.
 #[test]
 fn a_validator_may_change_the_dict_a_model_is_built_from() {
-    const MODELS: &str = r#"from pydantic import BaseModel, model_validator
-from pydantic.v1 import BaseModel as OldModel, root_validator
+    const MODELS: &str = r#"from typing import Any
+
+from pydantic import BaseModel, model_validator
+from pydantic.v1 import BaseModel as OldModel, root_validator, validator
 
 
 class Changing(BaseModel):
@@ -817,10 +1047,48 @@ class Old(OldModel):
     def fill(cls, values):
         values["wait"] = True
         return values
+
+
+class Open(BaseModel):
+    wait: bool = False
+
+
+class Below(Open):
+    @model_validator(mode="before")
+    @classmethod
+    def fill(cls, data):
+        data["wait"] = True
+        return data
+
+
+class Replaced(BaseModel):
+    wait: bool = False
+
+
+class Replacing(Replaced):
+    @classmethod
+    def model_validate(cls, obj):
+        obj["wait"] = True
+        return cls(**obj)
+
+
+class Root(OldModel):
+    __root__: dict[str, bool]
+
+
+class FilledRoot(Root):
+    @validator("__root__", pre=True)
+    def fill(cls, value):
+        value["wait"] = True
+        return value
+
+
+class KeptRoot(OldModel):
+    __root__: Any
 "#;
     const VIEWS: &str = r#"import requests
 
-from app.models import Changing, Old, Plain
+from app.models import Changing, FilledRoot, KeptRoot, Old, Open, Plain, Replaced
 
 
 def fetch(wait):
@@ -846,6 +1114,70 @@ async def left_alone():
     Plain.parse_obj(options)
     Old.parse_obj(options)
     fetch(**options)
+
+
+async def of_any_class(kind: type[Open]):
+    options = {"wait": False}
+    kind.model_validate(options)
+    fetch(**options)  # heuristic EFF101
+
+
+async def of_any_instance(one: Open):
+    options = {"wait": False}
+    one.parse_obj(options)
+    fetch(**options)  # heuristic EFF101
+
+
+async def of_any_class_with_a_method(kind: type[Replaced]):
+    options = {"wait": False}
+    kind.parse_obj(options)
+    fetch(**options)  # heuristic EFF101
+
+
+async def of_one_of_two(one: Changing | Plain):
+    options = {"wait": False}
+    one.model_validate(options)
+    fetch(**options)  # heuristic EFF101
+
+
+class Loading(Replaced):
+    @classmethod
+    def model_validate(cls, obj):
+        obj["wait"] = True
+        return cls(**obj)
+
+    @classmethod
+    async def load(cls):
+        options = {"wait": False}
+        super().parse_obj(options)
+        fetch(**options)  # heuristic EFF101
+
+
+async def of_the_class():
+    options = {"wait": False}
+    Open.parse_obj(options)
+    Open().parse_obj(options)
+    Replaced.parse_obj(options)
+    fetch(**options)
+
+
+async def of_a_class_with_none_below(kind: type[Plain]):
+    options = {"wait": False}
+    kind.parse_obj(options)
+    fetch(**options)
+
+
+async def of_a_root():
+    options = {"wait": False}
+    FilledRoot.parse_obj(options)
+    fetch(**options)  # heuristic EFF101
+
+
+async def of_a_root_that_keeps_it():
+    options = {"wait": False}
+    kept = KeptRoot.parse_obj(options)
+    kept.__root__["wait"] = True
+    fetch(**options)  # heuristic EFF101
 "#;
     let files = [("app/models.py", MODELS), ("app/views.py", VIEWS)];
     check("validators_change_the_input", "EFF101", &files);

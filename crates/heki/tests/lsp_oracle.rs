@@ -7286,6 +7286,50 @@ fn steps_validators_of_a_model() -> Vec<Step> {
     ]
 }
 
+/// Whether a call that validates a dict leaves it as it is: what the validators, the methods and
+/// the `__root__` of a model of another module say, and of the subclasses a third one defines.
+fn steps_input_of_a_model() -> Vec<Step> {
+    const MODEL: &str = "from pydantic import BaseModel, v1\n\n\nclass Open(BaseModel):\n    wait: bool = False\n\n\nclass OldBase(v1.BaseModel):\n    wait: bool = False\n\n\nclass Old(OldBase):\n    @v1.root_validator(pre=True)\n    def fill(cls, values):\n        return values\n";
+    const BELOW: &str = "from pydantic import model_validator\n\nfrom pkg.valinp_model import Open\n\n\nclass Below(Open):\n    @model_validator(mode=\"before\")\n    @classmethod\n    def fill(cls, data):\n        return data\n";
+    const USE: &str = "import requests\n\nfrom pkg.valinp_model import Old, Open\n\n\ndef fetch(wait):\n    if wait:\n        requests.get(\"https://example.com\", timeout=5)\n\n\nasync def of_any_class(kind: type[Open]):\n    options = {\"wait\": False}\n    kind.parse_obj(options)\n    fetch(**options)\n\n\nasync def old():\n    options = {\"wait\": False}\n    Old.parse_obj(options)\n    fetch(**options)\n";
+    let no_validator = BELOW.replace("    @model_validator(mode=\"before\")\n", "");
+    let own_method = no_validator.replace("def fill", "def model_validate");
+    let root = MODEL.replace(
+        "class OldBase(v1.BaseModel):\n    wait: bool = False",
+        "class OldBase(v1.BaseModel):\n    __root__: dict",
+    );
+    const ANY: Reported = &[(14, "EFF101 [heuristic]")];
+    const BOTH: Reported = &[(14, "EFF101 [heuristic]"), (20, "EFF101 [heuristic]")];
+    let is = |label, path, text: &str, reported| {
+        Step::new(label, vec![save(path, text)]).reported("pkg/valinp_use.py", reported)
+    };
+    vec![
+        Step::new(
+            "a subclass validates the dict first",
+            vec![
+                Action::Create("pkg/valinp_model.py", MODEL.to_owned()),
+                Action::Create("pkg/valinp_below.py", BELOW.to_owned()),
+                Action::Create("pkg/valinp_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/valinp_use.py", ANY),
+        is("it does not", "pkg/valinp_below.py", &no_validator, &[]),
+        is(
+            "it has its own method",
+            "pkg/valinp_below.py",
+            &own_method,
+            ANY,
+        ),
+        is(
+            "the old model is a root",
+            "pkg/valinp_model.py",
+            &root,
+            BOTH,
+        ),
+        is("it is none any more", "pkg/valinp_model.py", MODEL, ANY),
+    ]
+}
+
 /// Whether a function of another module gives batches (`ReturnFact::batches`).
 fn steps_helper_gives_batches() -> Vec<Step> {
     const BATCHES: &str = "def chunked(items, size):\n    for i in range(0, len(items), size):\n        yield items[i : i + size]\n";
@@ -22562,6 +22606,7 @@ sessions!(editing, Session::start, {
     decorator_runs_the_function: steps_decorator_runs_the_function,
     decorator_name_bound_in_a_class: steps_decorator_name_bound_in_a_class,
     validators_of_a_model: steps_validators_of_a_model,
+    input_of_a_model: steps_input_of_a_model,
     helper_gives_batches: steps_helper_gives_batches,
     library_client_decorated: steps_library_client_decorated,
     library_client_mounted: steps_library_client_mounted,
@@ -26286,6 +26331,27 @@ fn lsp_diagnostics_equal_a_full_check_through_a_model_a_pool_builds() {
         .reported("pkg/core.py", &[]),
         Step::new(
             "it validates again",
+            vec![save("pkg/models.py", POOL_MODEL)],
+        )
+        .reported("pkg/core.py", runs),
+        Step::new(
+            "the helper hands the pool the method that reads a file",
+            vec![save(
+                "pkg/helper.py",
+                &POOL_BUILDS.replace("submit(User, email=row)", "submit(User.parse_file, row)"),
+            )],
+        )
+        .reported("pkg/core.py", runs),
+        Step::new(
+            "the model defines the method that one calls",
+            vec![save(
+                "pkg/models.py",
+                &format!("{POOL_MODEL}\n    @classmethod\n    def parse_obj(cls, obj):\n        return KEPT[cls]\n"),
+            )],
+        )
+        .reported("pkg/core.py", &[]),
+        Step::new(
+            "the library's own builds the model again",
             vec![save("pkg/models.py", POOL_MODEL)],
         )
         .reported("pkg/core.py", runs),

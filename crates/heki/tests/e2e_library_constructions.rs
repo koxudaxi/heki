@@ -478,8 +478,8 @@ def old_of_a_file(path):
 }
 
 /// `parse_obj` and `parse_raw` call `cls.model_validate`, and `parse_file` and the `parse_raw` of
-/// pydantic 1 call `cls.parse_obj`: a class that defines that method, or takes it from a base of
-/// the project, may return an object it kept.
+/// pydantic 1 call `cls.parse_obj`: a class that defines that method, takes it from a base of the
+/// project, or binds its name to another callable, may return an object it kept.
 #[test]
 fn a_class_with_a_method_of_its_own_below_a_builder_decides_what_it_returns() {
     let models = r#"from pydantic import BaseModel
@@ -518,8 +518,12 @@ class Old(ByParse, OldModel):
 
 class OldUser(ByValidate, OldModel):
     email: str = ""
+
+
+class Bound(BaseModel):
+    model_validate = staticmethod(dict)
 "#;
-    let uses = r#"from pkg.models import Old, OldUser, Parsed, User
+    let uses = r#"from pkg.models import Bound, Old, OldUser, Parsed, User
 
 
 def of_a_dict(value):
@@ -527,7 +531,15 @@ def of_a_dict(value):
 
 
 def of_a_text(text):
-    return User.parse_raw(text), Parsed.parse_raw(text), Old.parse_raw(text)
+    return User.parse_raw(text), Old.parse_raw(text)
+
+
+def of_a_text_alone(text):
+    return Parsed.parse_raw(text)  # built
+
+
+def bound(text):
+    return Bound.parse_raw(text), Bound.parse_file(text), Bound.parse_obj({})
 
 
 def of_a_file(path):

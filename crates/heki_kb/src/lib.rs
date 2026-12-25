@@ -7555,6 +7555,7 @@ pub(crate) mod tests {
             offloads_to,
             ..entry(&[])
         };
+        let submit = |to| returning("concurrent.futures.Future", pool(to, false));
         let executors = [
             "concurrent.futures.ThreadPoolExecutor",
             "concurrent.futures.ProcessPoolExecutor",
@@ -7632,18 +7633,15 @@ pub(crate) mod tests {
             ),
             (
                 s(&["concurrent.futures.ThreadPoolExecutor.submit"]),
-                returning("concurrent.futures.Future", pool(OffloadsTo::Thread, false)),
+                submit(OffloadsTo::Thread),
             ),
             (
                 s(&["concurrent.futures.ProcessPoolExecutor.submit"]),
-                returning(
-                    "concurrent.futures.Future",
-                    pool(OffloadsTo::Process, false),
-                ),
+                submit(OffloadsTo::Process),
             ),
             (
                 s(&["concurrent.futures.Executor.submit"]),
-                pool(OffloadsTo::ThreadOrProcess, false),
+                submit(OffloadsTo::ThreadOrProcess),
             ),
             (
                 s(&["concurrent.futures.ThreadPoolExecutor.map"]),
@@ -8678,6 +8676,7 @@ pub(crate) mod tests {
                 "asyncio.to_thread",
                 "starlette.concurrency.run_in_threadpool",
                 "fastapi.concurrency.run_in_threadpool",
+                "concurrent.futures.Executor.submit",
                 "concurrent.futures.ThreadPoolExecutor.submit",
                 "concurrent.futures.ProcessPoolExecutor.submit",
             ],

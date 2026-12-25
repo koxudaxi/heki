@@ -265,7 +265,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "pydantic.BaseModel.parse_raw"
 effects = []
-builds_receiver = { through = ["parse_obj", "model_validate"] }
+builds_receiver = { through = ["model_validate"] }
 return_type = "Self"
 opaque_to_layer3 = true
 
@@ -277,8 +277,8 @@ return_type = "Self"
 opaque_to_layer3 = true
 
 # The model of version 1, which pydantic 2 ships as `pydantic.v1`, is another class with the
-# class methods of that version. `parse_obj(obj)` calls the class with the entries of `obj`, which
-# makes a new instance of an instance too.
+# class methods of that version. `parse_obj(obj)` calls the class with the entries of `obj`, or with
+# `obj` as the `__root__` of a model that has one, which makes a new instance of an instance too.
 [[entries]]
 symbol = "pydantic.v1.BaseModel"
 aliases = ["pydantic.v1.main.BaseModel"]

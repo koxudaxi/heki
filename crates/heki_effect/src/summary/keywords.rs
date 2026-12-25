@@ -3,6 +3,7 @@
 //! several on different paths), the class a library API builds an instance of
 //! (`EcosystemEntry::builds_receiver`), and the targets of a call its arguments can bind.
 
+use super::validators::Maker;
 use super::{Bindings, Call, Extractor};
 use crate::FuncKey;
 use crate::resolver::{self, Alternative, Callee, FunctionDecl, Val};
@@ -183,11 +184,13 @@ impl<'a> Extractor<'a> {
             }
             return self.copied_class(symbol, call);
         }
-        let recv = call.recv_var?;
-        let fields = self.builder(symbol, recv)?;
-        let class = match self.val(recv)?.closed() {
+        let model = self.val(call.recv_var?)?.closed();
+        let class = match model {
             Val::Ref(class) | Val::Class(class) | Val::Inst(class, _) => class,
             Val::Super(_) | Val::Union(_) | Val::OneOf(_) | Val::Open(_) => return None,
+        };
+        let Maker::Library(fields) = self.maker(symbol, model)? else {
+            return None;
         };
         if !self.cx.project.is_project_class(class) {
             return None;
@@ -201,15 +204,6 @@ impl<'a> Extractor<'a> {
             }
         }
         Some(class.clone())
-    }
-
-    /// Where the library method `symbol` of the class or instance `recv` holds takes the values
-    /// of the instance it builds from, unless the class defines itself a method it builds the
-    /// instance by ([`FieldValues::through`]).
-    fn builder(&self, symbol: &str, recv: VarId) -> Option<&FieldValues> {
-        let fields = self.cx.catalog(symbol)?.builds_receiver.as_deref()?;
-        let library = |m: &String| matches!(self.method_callee(recv, m), Callee::External(_));
-        fields.through.iter().all(library).then_some(fields)
     }
 
     /// The project class of the object a call of the copy protocol `symbol`
@@ -675,8 +669,8 @@ impl<'a> Extractor<'a> {
 
     /// The argument a call reads as a mapping without keeping it: the one of `dict(m)`, and the
     /// field values of a library API building its receiver's class from a mapping
-    /// (`model_validate(m)`, `model_copy(update=m)`), unless a validator of the class may get the
-    /// mapping itself and change it.
+    /// (`model_validate(m)`, `model_copy(update=m)`), unless the mapping itself goes further
+    /// ([`Self::hands_input_on`]).
     fn read_mapping(&self, kind: &InstKind) -> Option<VarId> {
         if let Some((args, _)) = self.dict_call(kind) {
             return args.first().copied();
@@ -695,12 +689,12 @@ impl<'a> Extractor<'a> {
         let Callee::External(symbol) = self.method_callee(*recv, method) else {
             return None;
         };
-        let fields = self.builder(&symbol, *recv)?;
-        if fields.only_from_dict && !self.runs_no_validator(*recv) {
+        let model = self.val(*recv)?;
+        let Maker::Library(fields) = self.maker(&symbol, model)? else {
             return None;
-        }
+        };
         let at = (fields.arg, fields.param.as_deref());
-        (!fields.keywords)
+        (!fields.keywords && !self.hands_input_on(&symbol, model, fields))
             .then(|| resolver::passed_var(args, kwargs, *star_from, at))
             .flatten()
     }
