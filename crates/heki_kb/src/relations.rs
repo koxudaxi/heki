@@ -73,8 +73,65 @@ pub struct Relation {
     pub table: Option<String>,
     #[serde(default)]
     pub reverse: Option<Reverse>,
+    /// The keyword that says when the related objects are loaded. Without the key, a read loads
+    /// them, by a query, unless the query of the object did ([`Self::loads`]).
+    #[serde(default)]
+    pub loading: Option<Loading>,
+    /// What loads the relations of the library with the query of the objects that have them.
+    #[serde(default)]
+    pub loads: Option<RelationLoads>,
     /// The versions whose source the row was checked against.
     pub versions: String,
+}
+
+/// The keyword of a [`Relation`] that says when the related objects are loaded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Loading {
+    pub param: String,
+    /// The strings that leave it to the read, as `True` and no keyword do.
+    pub on_read: Vec<String>,
+    /// The keyword taking the arguments of another callable as a dictionary, this one among them
+    /// (`sa_relationship_kwargs={"lazy": "selectin"}`).
+    #[serde(default)]
+    pub within: Option<String>,
+}
+
+/// What makes a query, and what loads relations with it ([`Relation::loads`]): the callables and the methods, each
+/// by its last names.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct RelationLoads {
+    /// The attribute of a class, and the method taking the class, that give its rows
+    /// (`Order.objects`, `session.query(Order)`).
+    pub rows: Vec<String>,
+    /// The classes of the queries: a class of the project deriving from one has methods of its
+    /// own, which may load any relation.
+    pub classes: Vec<String>,
+    /// The methods of a session that run the statement they are given.
+    #[serde(default)]
+    pub runs: Vec<String>,
+    /// The method, and the keyword, by which a query takes options.
+    #[serde(default)]
+    pub options: Option<String>,
+    /// They make an option that loads the relations their arguments name (`selectinload`). Each
+    /// is also a method of an option, which adds another.
+    #[serde(default)]
+    pub loaders: Vec<String>,
+    /// They make an option that loads no relation (`load_only`). An option made by no name of
+    /// either list may load any.
+    #[serde(default)]
+    pub others: Vec<String>,
+    /// The methods of a query that take the names of the relations to load (`select_related`).
+    #[serde(default)]
+    pub by_name: Vec<String>,
+    /// They load the relations they are given the names of into the objects of their first
+    /// argument (`prefetch_related_objects`).
+    #[serde(default)]
+    pub into: Vec<String>,
+    /// The methods of a query that give something else than its rows.
+    #[serde(default)]
+    pub apart: Vec<String>,
 }
 
 /// How many objects reading a relation gives.

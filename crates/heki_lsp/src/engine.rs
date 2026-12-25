@@ -500,10 +500,10 @@ pub struct Workspace {
 /// held by the index at the same address holds the same facts.
 pub struct SummaryMarks(FxHashMap<PathBuf, FileMarks>);
 
-/// The final summaries of the functions of one file, and its fresh returns.
+/// The final summaries of the functions of one file, and the facts beside them.
 type FileMarks = (
     Vec<(FuncKey, std::sync::Arc<heki_effect::EffectSummary>)>,
-    Option<heki_effect::fresh::FreshReturns>,
+    Option<heki_effect::beside::Tables>,
 );
 
 /// When [`Workspace::refresh_all`] stops: a run that can analyze the project from scratch
@@ -1098,8 +1098,8 @@ impl Workspace {
                 (file.functions.iter())
                     .map(|(k, s)| (k.clone(), s.clone()))
                     .collect();
-            let fresh = file.opt_in_tables.as_ref().map(|t| t.fresh_returns.clone());
-            (path.clone(), (functions, fresh))
+            let beside = file.opt_in_tables.as_ref().map(|t| t.tables_beside());
+            (path.clone(), (functions, beside))
         });
         SummaryMarks(files.collect())
     }
@@ -1109,14 +1109,14 @@ impl Workspace {
     /// change even when it holds the same facts.
     pub fn summaries_changed(&self, marks: &SummaryMarks) -> Vec<PathBuf> {
         let changed = self.index.files.iter().filter(|(path, file)| {
-            let Some((functions, fresh)) = marks.0.get(*path) else {
+            let Some((functions, beside)) = marks.0.get(*path) else {
                 return true;
             };
             let same = functions.len() == file.functions.len()
                 && (functions.iter()).all(|(k, s)| {
                     (file.functions.get(k)).is_some_and(|now| std::sync::Arc::ptr_eq(now, s))
                 })
-                && *fresh == file.opt_in_tables.as_ref().map(|t| t.fresh_returns.clone());
+                && *beside == file.opt_in_tables.as_ref().map(|t| t.tables_beside());
             !same
         });
         let mut out: Vec<PathBuf> = changed.map(|(path, _)| path.clone()).collect();

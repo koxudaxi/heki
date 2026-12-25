@@ -1,8 +1,9 @@
 //! Files put in the index together, with the facts of the functions they change propagated once
 //! however many files changed ([`ProjectIndex::update_files`]).
 
+use crate::beside::Beside;
 use crate::{
-    EffectSummary, FileSummary, FuncKey, ProjectIndex, SmallSet, callgraph, capacity, fresh,
+    EffectSummary, FileSummary, FuncKey, ProjectIndex, SmallSet, callgraph, capacity,
     module_precedence, positions,
 };
 use rayon::prelude::*;
@@ -45,7 +46,7 @@ fn moved_final_facts(
 struct FinalFacts {
     summary: Arc<EffectSummary>,
     local: Arc<EffectSummary>,
-    fresh_return: Option<fresh::FreshReturn>,
+    beside: Beside,
 }
 
 impl FinalFacts {
@@ -55,24 +56,21 @@ impl FinalFacts {
         Some(Self {
             summary: Arc::clone(file.functions.get(func)?),
             local: Arc::clone(file.local_functions.get(func)?),
-            fresh_return: tables
-                .and_then(|t| t.fresh_returns.resolved.get(func))
-                .cloned(),
+            beside: tables.map(|t| t.held_beside(func)).unwrap_or_default(),
         })
     }
 
     /// Location-insensitive equality ([`EffectSummary::same_facts`]).
     fn same_facts(&self, other: &Self) -> bool {
         self.summary.same_facts(&other.summary)
-            && self.fresh_return == other.fresh_return
+            && self.beside == other.beside
             && self.local.reads_self_attrs == other.local.reads_self_attrs
             && self.local.item_read_self_attrs == other.local.item_read_self_attrs
     }
 
     /// [`Self::same_facts`] of what callers read ([`EffectSummary::same_facts_for_callers`]).
     fn same_facts_for_callers(&self, other: &Self) -> bool {
-        self.summary.same_facts_for_callers(&other.summary)
-            && self.fresh_return == other.fresh_return
+        self.summary.same_facts_for_callers(&other.summary) && self.beside == other.beside
     }
 }
 
@@ -146,6 +144,7 @@ impl FileSummary {
     fn local_tables(&self) -> Option<crate::OptInTables> {
         let mut tables = self.opt_in_tables.as_deref().cloned()?;
         tables.fresh_returns.resolved.clear();
+        tables.relation_reads.resolved.clear();
         Some(tables)
     }
 
@@ -187,7 +186,7 @@ impl FileSummary {
     pub(crate) fn reset_final_facts(&mut self) {
         self.functions = self.local_functions.clone();
         if let Some(tables) = &mut self.opt_in_tables {
-            tables.fresh_returns.resolved = tables.fresh_returns.local.clone();
+            tables.reset_all_beside();
         }
     }
 
@@ -344,7 +343,7 @@ impl ProjectIndex {
         let held = self.files.get(&new_file.path)?;
         (!self.param_capacities.touched_by([held, &*new_file])).then_some(())?;
         let (functions, moved) = moved_final_facts(held, relocation)?;
-        let fresh = (held.opt_in_tables.as_ref()).map(|held| held.fresh_returns.resolved.clone());
+        let beside = (held.opt_in_tables.as_ref()).map(|held| held.tables_beside());
         let path = new_file.path.as_path();
         let callers: Vec<FuncKey> = (self.callers_closure(&moved, &FxHashSet::default()))
             .into_iter()
@@ -352,8 +351,8 @@ impl ProjectIndex {
             .collect();
         self.relocate_callers(path, relocation, &callers, &FxHashSet::default())?;
         new_file.functions = functions;
-        if let (Some(tables), Some(fresh)) = (&mut new_file.opt_in_tables, fresh) {
-            tables.fresh_returns.resolved = fresh;
+        if let (Some(tables), Some(beside)) = (&mut new_file.opt_in_tables, beside) {
+            tables.take_beside(beside);
         }
         Some(())
     }

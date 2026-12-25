@@ -36,6 +36,7 @@ impl OptInFacts {
         waits: true,
         task_scopes: true,
         fresh_returns: true,
+        relation_reads: true,
         imports: true,
         only_read: true,
         suggestions: false,

@@ -339,11 +339,18 @@ impl Changes {
             t.annotation_facts.clear();
             t.calls_beyond_sites.clear();
             t.fresh_returns.resolved.clear();
+            t.relation_reads.resolved.clear();
         }
         self.tables(
             "fresh_returns",
             &std::mem::take(&mut now.fresh_returns.local),
             &std::mem::take(&mut then.fresh_returns.local),
+            map,
+        );
+        self.tables(
+            "relation_reads",
+            &std::mem::take(&mut now.relation_reads.local),
+            &std::mem::take(&mut then.relation_reads.local),
             map,
         );
         self.tables(
