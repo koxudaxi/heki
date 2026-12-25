@@ -11,6 +11,7 @@ members = [
     "crates/heki_rules",
     "crates/heki_diagnostics",
     "crates/heki_lsp",
+    "crates/heki_test_files",
 ]
 resolver = "2"
 

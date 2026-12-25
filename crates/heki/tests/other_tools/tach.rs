@@ -1,8 +1,8 @@
 //! The modules of tach. Each small project has the imports beside it that tach 0.35.3 refuses
 //! (`tach check --dependencies`, which exited with 1 when there are any).
 
+use super::common::Project;
 use super::{ONE_IMPORT, PLAIN, converted, linter, project, recommended};
-use crate::common::Project;
 use serde_json::{Value, json};
 
 /// A small project: its name, its files beside [`PLAIN`], the settings of its `tach.toml`, its

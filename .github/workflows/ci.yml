@@ -103,7 +103,8 @@ jobs:
       # Without `--locked` cargo rewrites an out-of-date Cargo.lock and goes on; this fails first.
       - name: Cargo.lock is up to date
         run: cargo metadata --locked --format-version 1 > /dev/null
-      - run: cargo fmt --all -- --check
+      # rustfmt does not see the test files, which a macro makes modules of the `part` tests.
+      - run: cargo fmt --all -- --check crates/heki/tests/*.rs
 
   clippy:
     name: clippy

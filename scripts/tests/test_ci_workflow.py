@@ -468,6 +468,13 @@ def test_the_docs_tests_archive_holds_the_tests_it_runs(workflow: dict[str, Any]
     assert "--archive-file docs-tests.tar.zst" in run
 
 
+def test_rustfmt_is_given_the_test_files(workflow: dict[str, Any]) -> None:
+    """The files of `crates/heki/tests` are modules a macro makes, which rustfmt does not expand:
+    it checks them only when they are named."""
+    runs = [step.get("run", "") for step in workflow["jobs"]["fmt"]["steps"]]
+    assert "cargo fmt --all -- --check crates/heki/tests/*.rs" in runs
+
+
 def test_linux_runs_its_tests_once_from_the_source_distribution(workflow: dict[str, Any]) -> None:
     """The coverage shards are the Linux test run: no other Linux job runs the suite, and they
     run it from the unpacked source distribution it was built from. The docs tests run a part of

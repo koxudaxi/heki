@@ -23,8 +23,8 @@ fn blocking(count: usize) -> String {
 
 #[cfg(target_os = "linux")]
 mod write_limit {
+    use super::common::{Project, heki_command, output};
     use super::{blocking, fixable};
-    use crate::common::{Project, heki_command, output};
     use std::process::Command;
 
     /// `heki check --heuristic --fail-on warning <args>` in `p` with every file it writes limited

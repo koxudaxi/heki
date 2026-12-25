@@ -1,11 +1,11 @@
 //! The `layers` and `independence` contracts of import-linter, with its verdict beside each small
 //! project.
 
+use super::common::Project;
 use super::{
     BROKEN, CHAIN, Crossed, Holds, KEPT, Left, ONE_IMPORT, Small, check_all, converted, linter,
     project, recommended,
 };
-use crate::common::Project;
 use serde_json::{Value, json};
 
 /// `app.web` is above `app.domain`.

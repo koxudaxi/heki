@@ -530,6 +530,7 @@ dependencies = [
  "heki_rules",
  "heki_semantic",
  "heki_soundness",
+ "heki_test_files",
  "ignore",
  "lz4_flex",
  "mimalloc",
@@ -699,6 +700,10 @@ dependencies = [
  "serde",
  "smallvec",
 ]
+
+[[package]]
+name = "heki_test_files"
+version = "0.38.0"
 
 [[package]]
 name = "httparse"

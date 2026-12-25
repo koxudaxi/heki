@@ -3,8 +3,8 @@
 //! of their table checks something on a project that keeps the rule and reports a change that
 //! breaks it, and the example of the page prints what the page shows.
 
-use crate::common::{Project, repo_file};
-use crate::{PAGE, SKILL_DIR};
+use super::common::{Project, repo_file};
+use super::{PAGE, SKILL_DIR};
 
 /// A project that keeps the rule of every row.
 const KEPT: [(&str, &str); 24] = [

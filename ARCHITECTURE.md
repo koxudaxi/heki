@@ -156,6 +156,7 @@ LSP diagnostics and code actions `heki_lsp::convert`. `heki check --watch`
 | `heki_rules::snapshot` | `heki snapshot` and `MUT103` |
 | `heki_diagnostics` | diagnostics, output formats, baselines, `suppression`, `fix` |
 | `heki_lsp` | `engine`, `server`, `convert` |
+| `heki_test_files` | the macro that makes the files of `crates/heki/tests` modules of a few test binaries |
 | `heki` | `main`, one module per command (`check`, `watch`, `init`, `recommend`, `inspect`, `prompt`, `skill`, `version`), and hidden `dump-*` commands |
 
 ## Knowledge bases

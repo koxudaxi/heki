@@ -10,11 +10,20 @@ lists the invariants every change must keep, and [Every check](#every-check) bel
 $ cargo build
 $ cargo test --workspace --profile ci
 $ cargo clippy --workspace --all-targets -- -D warnings
-$ cargo fmt --all -- --check
+$ cargo fmt --all -- --check crates/heki/tests/*.rs
 ```
 
 - The tests are end to end first: they run the real `heki` binary and the real LSP server
   (`heki server --stdio`) on small projects.
+- The files of `crates/heki/tests` are modules of eight test binaries, `part1` to `part8`, because
+  linking a binary for each file took most of a test build. The macro of `crates/heki_test_files`
+  puts every file there into the part its name hashes to, so a new file needs no entry anywhere. A
+  file runs as a binary of its own when `crates/heki/Cargo.toml` names it as a `[[test]]`:
+  `lsp_oracle`, and the binaries the documentation job of CI builds alone. The tests of a file have
+  its name in front (`e2e_mut114::...`), and `cargo test -p heki --test 'part*' e2e_mut114::` runs
+  them and builds the one part again after an edit. Cargo does not notice an added file in a test
+  build it already has: `architecture_test_files.rs` then fails and names the command that builds the
+  parts again. rustfmt does not look into the macro, so name the files to it, as above.
 - A test waits for `heki` by what it reports, not by the clock: a wait for the language server's
   diagnostics ends when `heki/stats` shows the server idle, and fails then if they never came. The
   only time limit, `HANG` in `crates/heki/tests/common/mod.rs`, stops a run, a reply, or a
@@ -138,7 +147,7 @@ $ cargo nextest run --archive-file heki-tests.tar.zst --workspace-remap /path/to
 The checks a change passes, each described in the sections below.
 
 ```bash
-cargo fmt --all -- --check
+cargo fmt --all -- --check crates/heki/tests/*.rs
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --profile ci
 # Every line is covered except three parser-rejected arms (Coverage above).

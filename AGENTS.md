@@ -64,7 +64,7 @@ user documentation (`docs/`) and the rule pages (`crates/heki_rules/rule-docs/`)
 
 ## 3. Checks
 ```bash
-cargo fmt --all -- --check
+cargo fmt --all -- --check crates/heki/tests/*.rs
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --profile ci
 cargo tree -p heki_soundness -e normal,build,dev   # no heki_effect in it
