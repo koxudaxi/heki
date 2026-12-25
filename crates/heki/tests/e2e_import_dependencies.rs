@@ -1190,21 +1190,27 @@ fn a_setup_script_leaves_the_shipped_files_unknown() {
 /// `package-dir` says where a package is, and `packages` which ones ship.
 #[test]
 fn package_dir_alone_ships_no_package() {
-    for (packages, expected) in [
-        ("app", &["app/dev.py:1 IMP104 [tests.helpers]"][..]),
-        ("acme", &["acme/__init__.py:1 IMP104 [tests.helpers]"]),
+    for (packages, directory, expected) in [
+        ("app", "./app", &["app/dev.py:1 IMP104 [tests.helpers]"][..]),
+        // heki reads no build that takes a package from elsewhere.
+        ("app", "lib/app", &["app/dev.py:1 IMP104 [tests.helpers]"]),
+        (
+            "acme",
+            "lib/app",
+            &["acme/__init__.py:1 IMP104 [tests.helpers]"],
+        ),
     ] {
         let p = setup_script_layout("import_dependencies_package_dir", false);
         p.write(
             "pyproject.toml",
             &format!(
                 "[project]\nname = \"dist\"\nversion = \"0\"\n\n[tool.setuptools]\n\
-                 packages = [\"{packages}\"]\npackage-dir = {{ app = \"lib/app\" }}\n"
+                 packages = [\"{packages}\"]\npackage-dir = {{ app = \"{directory}\" }}\n"
             ),
         );
         p.write("app/__init__.py", "");
         p.write("app/dev.py", "from tests.helpers import helper\n");
-        assert_eq!(reports(&p), expected, "{packages}");
+        assert_eq!(reports(&p), expected, "{packages} {directory}");
     }
 }
 
@@ -1510,8 +1516,8 @@ fn a_pyproject_that_is_not_toml_is_reported_beside_a_heki_toml() {
 
 /// Which build ships the files decides the premises a report leaves open. heki reads
 /// setuptools (also when no backend is named), Hatch, uv and Flit: their reports leave none
-/// open. Another backend, or a setting of one of them that adds or renames files, may ship the
-/// module imported ("Development code": `unread-build`). Without packaging metadata nothing
+/// open. Another backend, or a setting of one of them that heki does not know, may ship the module imported or leave out the one importing it ("Development code":
+/// `unread-build`). Without packaging metadata nothing
 /// says that a distribution ships the package and leaves the rest out ("Package code":
 /// `no-distribution`).
 #[test]
@@ -1549,6 +1555,111 @@ fn the_build_decides_the_premises_a_report_leaves_open() {
             built(
                 "setuptools.build_meta",
                 "[tool.setuptools.package-dir]\n\"\" = \"src\"\n",
+            ),
+            &[],
+            exact,
+        ),
+        (
+            "a package-dir that is no source root",
+            built(
+                "setuptools.build_meta",
+                "[tool.setuptools.package-dir]\n\"\" = \"lib\"\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "the directory of one package",
+            built(
+                "setuptools.build_meta",
+                "[tool.setuptools.package-dir]\nacme = \"src/acme\"\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "data that is no Python file",
+            built(
+                "setuptools.build_meta",
+                "[tool.setuptools.package-data]\nacme = [\"py.typed\", \"data/*.json\"]\n",
+            ),
+            &[],
+            exact,
+        ),
+        (
+            "data that may be a module",
+            built(
+                "setuptools.build_meta",
+                "[tool.setuptools.package-data]\nacme = [\"py.typed\", \"sub/*.py\"]\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "data of any name",
+            built(
+                "setuptools.build_meta",
+                "[tool.setuptools.package-data]\nacme = [\"sub/*\"]\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "data a manifest lists",
+            built(
+                "setuptools.build_meta",
+                "[tool.setuptools]\ninclude-package-data = true\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "a second source root",
+            built("setuptools.build_meta", ""),
+            &[("python/devtool/__init__.py", "")],
+            unread,
+        ),
+        (
+            "a second source root beside the one of the build",
+            built(
+                "setuptools.build_meta",
+                "[tool.setuptools.package-dir]\n\"\" = \"src\"\n",
+            ),
+            &[("python/devtool/__init__.py", "")],
+            unread,
+        ),
+        (
+            "setuptools' cmdclass",
+            built(
+                "setuptools.build_meta",
+                "[tool.setuptools.cmdclass]\nbuild_py = \"build.Build\"\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "Hatch's version hook",
+            built(
+                "hatchling.build",
+                "[tool.hatch.build.hooks.vcs]\nversion-file = \"src/acme/_version.py\"\n",
+            ),
+            &[],
+            exact,
+        ),
+        (
+            "a directory Hatch ships beside the source root",
+            built(
+                "hatchling.build",
+                "[tool.hatch.build.targets.wheel]\npackages = [\"src/acme\", \"tests\"]\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "a hook of the project's own",
+            built(
+                "hatchling.build",
+                "[tool.hatch.build.targets.wheel.hooks.custom]\npath = \"build.py\"\n",
             ),
             &[],
             unread,
@@ -1612,6 +1723,24 @@ fn the_build_decides_the_premises_a_report_leaves_open() {
             built(
                 "uv_build",
                 "[tool.uv.build-backend.data]\npurelib = \"extra\"\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "Hatch's exclude",
+            built(
+                "hatchling.build",
+                "[tool.hatch.build]\nexclude = [\"src/acme/dev\"]\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "uv's wheel-exclude",
+            built(
+                "uv_build",
+                "[tool.uv.build-backend]\nwheel-exclude = [\"dev\"]\n",
             ),
             &[],
             unread,
@@ -1826,6 +1955,38 @@ fn a_tree_without_packaging_metadata_leaves_package_code_open() {
             "{root}"
         );
     }
+}
+
+/// A module below a source root that the build leaves out is no package code: `IMP104` and
+/// `IMP302` give no report in it, or by its load, as no wheel holds it.
+#[test]
+fn a_module_the_build_leaves_out_gives_no_report() {
+    let files = [
+        ("src/acme.py", ""),
+        ("src/tool.py", "import redis\nimport tests.helpers\n"),
+        ("tests/helpers.py", ""),
+    ];
+    let pyproject = |modules: &str| {
+        format!(
+            "[project]\nname = \"acme\"\nversion = \"0\"\ndependencies = []\n\n\
+             [project.optional-dependencies]\nredis = [\"redis\"]\n\n\
+             [tool.setuptools]\npackage-dir = {{ \"\" = \"src\" }}\npy-modules = [{modules}]\n"
+        )
+    };
+    let p = project(
+        "import_dependencies_left_out",
+        &pyproject("\"acme\", \"tool\""),
+        &files,
+    );
+    assert_eq!(
+        reports(&p),
+        [
+            "src/tool.py:1 IMP302 [redis]",
+            "src/tool.py:2 IMP104 [tests.helpers]"
+        ]
+    );
+    p.write("pyproject.toml", &pyproject("\"acme\""));
+    assert_eq!(reports(&p), Vec::<String>::new());
 }
 
 /// Hatch's `packages` for every target, and Flit's module name, name the package as the wheel's
