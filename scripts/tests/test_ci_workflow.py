@@ -178,7 +178,8 @@ def test_a_pull_request_above_the_bottom_of_a_stack_is_code(
 
 def gate_groups(workflow: dict[str, Any]) -> dict[str, set[str]]:
     env = workflow["jobs"]["gate"]["steps"][0]["env"]
-    return {group: set(env[group].split()) for group in ("ALWAYS_ON", "STACK_ONLY", "DOCS_ONLY")}
+    names = ("ALWAYS_ON", "STACK_ONLY", "DOCS_ONLY", "AFTER_MERGE")
+    return {group: set(env[group].split()) for group in names}
 
 
 def test_each_job_runs_as_the_gate_expects(workflow: dict[str, Any]) -> None:
@@ -194,11 +195,20 @@ def test_each_job_runs_as_the_gate_expects(workflow: dict[str, Any]) -> None:
             assert condition == stack_full, name
         elif name in groups["DOCS_ONLY"]:
             assert condition == f"needs.changes.outputs.class == 'docs' && ({stack_full})", name
+        elif name in groups["AFTER_MERGE"]:
+            assert condition == "github.event_name != 'pull_request'", name
         else:
             assert condition == f"needs.changes.outputs.class == 'code' && ({stack_full})", name
 
 
-def run_gate(workflow: dict[str, Any], ran: set[str], *, stack_full: bool, change: str) -> int:
+def run_gate(
+    workflow: dict[str, Any],
+    ran: set[str],
+    *,
+    stack_full: bool,
+    change: str,
+    pull_request: bool = True,
+) -> int:
     """The gate's exit code when the jobs in `ran` succeeded and every other job was skipped."""
     job = workflow["jobs"]["gate"]
     step = job["steps"][0]
@@ -212,6 +222,7 @@ def run_gate(workflow: dict[str, Any], ran: set[str], *, stack_full: bool, chang
         "NEEDS": json.dumps(needs),
         "STACK_FULL": "true" if stack_full else "false",
         "CLASS": change,
+        "PULL_REQUEST": "true" if pull_request else "false",
     }
     return subprocess.run(
         [sys.executable, "-c", step["run"]], env=env, capture_output=True, text=True, check=False
@@ -224,11 +235,18 @@ def test_the_gate(workflow: dict[str, Any]) -> None:
     always = groups["ALWAYS_ON"]
     stack = always | groups["STACK_ONLY"]
     docs = stack | groups["DOCS_ONLY"]
-    code = every - groups["DOCS_ONLY"]
+    code = every - groups["DOCS_ONLY"] - groups["AFTER_MERGE"]
+    merged = code | groups["AFTER_MERGE"]
 
     assert run_gate(workflow, code, stack_full=True, change="code") == 0
     assert run_gate(workflow, every, stack_full=True, change="code") == 1
     assert run_gate(workflow, code - {"clippy"}, stack_full=True, change="code") == 1
+
+    # macOS runs in every run but a pull request's, and must pass there.
+    assert groups["AFTER_MERGE"] == {"test-build-macos", "test-macos"}
+    assert run_gate(workflow, merged, stack_full=True, change="code", pull_request=False) == 0
+    assert run_gate(workflow, code, stack_full=True, change="code", pull_request=False) == 1
+    assert run_gate(workflow, merged, stack_full=True, change="code") == 1
 
     assert run_gate(workflow, docs, stack_full=True, change="docs") == 0
     assert run_gate(workflow, stack, stack_full=True, change="docs") == 1
@@ -546,16 +564,14 @@ def test_every_test_build_goes_through_the_opt_level_wrapper(
         at, steps = build_steps(workflow, job, command)
         assert "CI_TEST_OPT0" in steps[at]["env"], (job, command)
         assert ". scripts/ci_test_wrapper.sh\n" in steps[at]["run"], (job, command)
-    # Coverage and push runs lower the integration tests only; a pull request lowers the unit
-    # tests too on macOS and nothing on Windows, where the whole workspace stays at 0.
+    # Coverage and push runs lower the integration tests only; a pull request lowers nothing on
+    # Windows, where the whole workspace stays at 0.
     for job, command in builds[1:]:
         at, steps = build_steps(workflow, job, command)
         assert steps[at]["env"]["CI_TEST_OPT0"] == "tests"
     at, steps = build_steps(workflow, "test-build-macos", "cargo nextest archive")
     env = steps[at]["env"]
-    assert env["CI_TEST_OPT0"] == (
-        "${{ github.event_name != 'pull_request' && 'tests' || runner.os == 'macOS' && 'all' || '' }}"
-    )
+    assert env["CI_TEST_OPT0"] == "${{ github.event_name != 'pull_request' && 'tests' || '' }}"
     assert "runner.os == 'Windows' && '0' || '1'" in env["CARGO_PROFILE_CI_OPT_LEVEL"]
 
 

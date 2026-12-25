@@ -29,6 +29,15 @@ pub(super) enum KwArg<'c> {
     Held(Option<&'c heki_kb::ArgFact>),
 }
 
+impl KwArg<'_> {
+    pub(super) fn var(&self) -> Option<VarId> {
+        match self {
+            Self::Var(v) => Some(*v),
+            Self::Held(_) => None,
+        }
+    }
+}
+
 /// The keywords a call passes by name on one way the mappings it unpacks may be built
 /// ([`Extractor::keyword_ways`]).
 #[derive(Clone)]

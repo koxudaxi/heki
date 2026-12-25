@@ -12,7 +12,6 @@ import pytest
 CONFIGURATIONS = [
     "linux-coverage",
     "macos-full",
-    "macos-pull-request",
     "windows-full",
     "windows-pull-request",
 ]

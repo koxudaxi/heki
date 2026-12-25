@@ -142,10 +142,15 @@ def check_project(root, tools, entries=None):
     except (HekiError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
         out["errors"].append(["heki", str(exc)[:2000]])
         return out
+    premise = meta.get("premise")
+    try:
+        _lift_the_cap(tools, root, premise, reports)
+    except (HekiError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
+        out["errors"].append(["heki-open-premises", str(exc)[:2000]])
+        return out
     exact = [r for r in reports if r.get("certainty") == "exact" and r["rule_code"] in planner.EXACT_RULES]
     for report in exact:
         out["reports"][report["rule_code"]] = out["reports"].get(report["rule_code"], 0) + 1
-    premise = load_meta(root).get("premise")
     if premise is not None:
         _check_stripped_premise(premise, exact, out)
         _check_recorded_premise(tools, root, premise, entries, out)
@@ -170,6 +175,24 @@ def check_project(root, tools, entries=None):
     if fixable:
         _check_rewrites(root, tools, entries, fixable, by_id, out)
     return out
+
+
+def _lift_the_cap(tools, root, premise, reports):
+    """Marks the reports with no open premise exact, in a program of a rule whose reports all stay
+    heuristic until it is certified (`premise_generator.CAPPED_RULES`)."""
+    import premise_generator
+
+    rule = premise and premise["rule"]
+    if not tools.open_premises or rule not in premise_generator.CAPPED_RULES:
+        return
+    established = {
+        (r["path"], r["line"], r["column"])
+        for r in run_open_premises(tools, root, rule)
+        if r["rule"] == rule and not r["open_premises"]
+    }
+    for report in reports:
+        if report["rule_code"] == rule and (report["path"], report["line"], report["column"]) in established:
+            report["certainty"] = "exact"
 
 
 def _check_stripped_premise(premise, exact, out):

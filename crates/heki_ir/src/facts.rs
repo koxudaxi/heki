@@ -27,7 +27,7 @@ mod origin;
 mod paths;
 
 pub use origin::{Carries, ItemOrigin, ItemOrigins, ItemSource};
-pub use paths::{Decided, ModuleBindings, Must, PathReader, Paths, Progress};
+pub use paths::{BlockDominators, Decided, ModuleBindings, Must, PathReader, Paths, Progress};
 
 use crate::walk::{
     Answer, Budget, Def, Facts, FnShape, Recursion, Sparse, Use, Visit, fixpoint, reach,
@@ -2565,7 +2565,7 @@ impl<'a> FnIndex<'a> {
     }
 
     /// The instruction defining the value `v` holds, through copies.
-    fn source(&self, v: VarId) -> Option<&'a Inst> {
+    pub fn source(&self, v: VarId) -> Option<&'a Inst> {
         self.shape.inst(self.shape.copy_root(v))
     }
 
@@ -3285,7 +3285,7 @@ impl<'a> FnIndex<'a> {
             .block_dominators
             .get_or_init(|| paths::BlockDominators::of_ir(self, budget));
         match dom {
-            Some(d) => d.passes(through, at),
+            Some(d) => d.passes((through, false), at),
             None => !self.shape.reachable(at) || self.shape.dominators().dominates(through, at),
         }
     }

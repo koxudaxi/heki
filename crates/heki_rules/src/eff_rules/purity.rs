@@ -12,6 +12,15 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+/// What a verdict of purity assumes.
+pub const ASSUMES: &[&str] = &[
+    "standard-library functions without an entry in the ecosystem catalog have no effects, but in modules that do I/O",
+    "a change of a library's own state, of an object a library call returns, or made through a new object that keeps an older one, is not seen",
+    "an attribute of an object of unknown class, or one named at run time, runs no code",
+    "a value heki knows nothing of, handed over where a library takes text or a function (`re.sub`), is text",
+    "a special method that an operator, a conversion, a hash or an ordering runs, or a builtin on its arguments, is not seen",
+];
+
 /// Something a function does that `pure` forbids, or that heki cannot follow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PurityFound {

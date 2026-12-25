@@ -541,6 +541,17 @@ fn kept_to_the_return_stripped_code_heki_does_not_follow_runs_after_the_write() 
         &holder(READ, WRITE, "forget(self, self.flag)", extra),
     );
     assert_eq!(tiers(&p), vec![report("MUT101", 15, false)]);
+    // `iter(f, sentinel)` calls `f` at each step, `iter(xs)` calls nothing.
+    let extra = "\n\nLIVE: list[Holder] = []\n\n\ndef drop() -> None:\n    LIVE[-1].__dict__.pop(\"features\", None)\n";
+    for (iterated, exact) in [
+        ("iter(drop, None)", false),
+        ("iter(self.items)", true),
+        (r#"iter(input, "q")"#, true),
+    ] {
+        let after = format!("for _ in {iterated}:\n            pass");
+        let p = project("mut101_kept_iter", &holder(READ, WRITE, &after, extra));
+        assert_eq!(tiers(&p), vec![report("MUT101", 15, exact)], "{iterated}");
+    }
     // Library calls that run no project code keep it.
     let p = project(
         "mut101_kept_library",

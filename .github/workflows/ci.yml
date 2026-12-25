@@ -158,9 +158,13 @@ jobs:
   # platform's `test` shards, which wait for their own build only. Linux runs its tests once, in
   # the coverage jobs below.
   test-build-macos:
+    # Not in a pull request: the account runs at most 5 macOS jobs at once, so pull requests waited
+    # longer for a macOS runner than for everything else, and in 207 pull request runs macOS never
+    # failed alone. Every push to main, release, and manual run tests macOS, and a release needs a
+    # green run of its commit. A manual run on a branch tests it there before the merge.
     name: build tests (${{ matrix.os }})
     needs: changes
-    if: *full-run
+    if: &after-merge github.event_name != 'pull_request'
     strategy:
       matrix:
         os: [macos-15]
@@ -185,14 +189,12 @@ jobs:
           # install-action checks the download against the checksum it pins for this version.
           tool: cargo-nextest@0.9.152
       # The dependencies are at 3 (`[profile.ci.package."*"]`) and come from the cache of main's
-      # build; only the crates of the workspace are compiled. The test harnesses (the integration
-      # tests, and on macOS in a pull request the unit tests too) are built at `opt-level` 0 through
-      # the wrapper, because the code that drives `heki` and compares its output gains nothing from
-      # optimization: the libraries and the binary keep the level 1 of `Cargo.toml`, which the
-      # coverage job and every push run test. A pull request on macOS keeps the binary at 0 as
-      # before (`profile.ci.package.heki`), and on Windows it keeps the whole workspace at 0
-      # (`CARGO_PROFILE_CI_OPT_LEVEL`). `test-macos` and `test-windows` leave out the tests that
-      # need the optimized binary (`lsp_oracle`, which the coverage shards run) in a pull request.
+      # build; only the crates of the workspace are compiled. The integration tests are built at
+      # `opt-level` 0 through the wrapper, because the code that drives `heki` and compares its
+      # output gains nothing from optimization: the libraries and the binary keep the level 1 of
+      # `Cargo.toml`, which the coverage job and every push run test. A pull request keeps the
+      # whole workspace at 0 on Windows (`CARGO_PROFILE_CI_OPT_LEVEL`), and `test-windows` leaves
+      # out the tests that need the optimized binary (`lsp_oracle`, which the coverage shards run).
       # The variables are set on this step alone because `rust-cache` puts the `CARGO_*`
       # variables into its key (the wrapper is exported by the sourced script for that reason).
       # `1` is what `Cargo.toml` says.
@@ -201,16 +203,10 @@ jobs:
         env:
           CARGO_NET_GIT_FETCH_WITH_CLI: ${{ runner.os == 'Windows' && 'true' || 'false' }}
           CARGO_PROFILE_CI_OPT_LEVEL: ${{ github.event_name == 'pull_request' && runner.os == 'Windows' && '0' || '1' }}
-          CI_TEST_OPT0: ${{ github.event_name != 'pull_request' && 'tests' || runner.os == 'macOS' && 'all' || '' }}
-          BINARY_OPT_LEVEL: ${{ github.event_name == 'pull_request' && runner.os == 'macOS' && '0' || '' }}
+          CI_TEST_OPT0: ${{ github.event_name != 'pull_request' && 'tests' || '' }}
         run: |
           . scripts/ci_test_wrapper.sh
-          config=()
-          if [ -n "$BINARY_OPT_LEVEL" ]; then
-            config=(--config "profile.ci.package.heki.opt-level=$BINARY_OPT_LEVEL")
-          fi
-          cargo nextest archive --workspace --locked --cargo-profile ci "${config[@]}" \
-            --archive-file tests.tar.zst
+          cargo nextest archive --workspace --locked --cargo-profile ci --archive-file tests.tar.zst
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests-${{ matrix.os }}
@@ -237,26 +233,15 @@ jobs:
   # where it was built (`CARGO_BIN_EXE_heki`), so a shard checks out the same tree at the same
   # path and extracts the binaries back into it.
   test-macos:
-    # The account runs at most 5 macOS jobs at once. A pull request runs 2 shards of the tests
-    # without `lsp_oracle` (5 minutes each): its build and shards take 3 jobs, so the macOS jobs of
-    # two pull requests seldom wait for each other. Every other run runs all tests in 4 shards.
     name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
     needs: [changes, test-build-macos]
-    if: *full-run
-    # A pull request runs the binaries `test-build-macos` built at `opt-level` 0 and leaves out
-    # `lsp_oracle`, 80 % of the suite's time, which would take several times as long there: it
-    # compares the language server with `heki check` on one machine, over files in a temporary
-    # directory, and no part of it depends on the platform. The coverage shards on Linux run it on
-    # pull requests too, and every push to main, release, and manual run builds the optimized
-    # binaries and runs all of it on every platform. `test-windows` shares the list.
-    env: &skipped-on-pull-request
-      SKIPPED_ON_PULL_REQUEST: ${{ github.event_name == 'pull_request' && 'heki::lsp_oracle' || '' }}
+    if: *after-merge
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15]
-        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[1, 2]' || '[1, 2, 3, 4]') }}
-        shards: ${{ fromJSON(github.event_name == 'pull_request' && '[2]' || '[4]') }}
+        shard: [1, 2, 3, 4]
+        shards: [4]
     runs-on: ${{ matrix.os }}
     steps: &test-steps
       # The checkout holds `scripts/ci_test_shards.py`; the tests run from the archive.
@@ -289,12 +274,17 @@ jobs:
 
   test-windows:
     # A pull request runs the binaries `test-build-windows` built at `opt-level` 0 and leaves out
-    # `lsp_oracle` as `test-macos` does (it would take four times as long here). Every other test
-    # runs on Windows, `lsp_server` among them.
+    # `lsp_oracle`, 80 % of the suite's time, which would take four times as long there: it
+    # compares the language server with `heki check` on one machine, over files in a temporary
+    # directory, and no part of it depends on the platform. The coverage shards on Linux run it on
+    # pull requests too, and every push to main, release, and manual run builds the optimized
+    # binaries and runs all of it on every platform. Every other test runs on Windows,
+    # `lsp_server` among them.
     name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
     needs: [changes, test-build-windows]
     if: *full-run
-    env: *skipped-on-pull-request
+    env:
+      SKIPPED_ON_PULL_REQUEST: ${{ github.event_name == 'pull_request' && 'heki::lsp_oracle' || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -881,7 +871,7 @@ jobs:
     # The one required check: every job passed or was skipped as the stack position and the
     # class of the change allow. In a draft and in the middle of a stack only the always-on jobs
     # run; at a full position the release scripts run for every class, the docs tests for `docs`
-    # alone, and every other job for `code` alone.
+    # alone, and every other job for `code` alone, macOS only outside pull requests.
     # Not `always()`: a run cancelled by a newer push would still wait for a runner to start this
     # job, so a cancel would not end the run while runners are scarce.
     if: ${{ !cancelled() }}
@@ -917,6 +907,8 @@ jobs:
           ALWAYS_ON: changes fmt architecture workflow-lint
           STACK_ONLY: release-scripts
           DOCS_ONLY: docs-tests
+          PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
+          AFTER_MERGE: test-build-macos test-macos
         shell: python
         run: |
           import json
@@ -930,6 +922,8 @@ jobs:
           always_on = set(os.environ["ALWAYS_ON"].split())
           stack_only = set(os.environ["STACK_ONLY"].split())
           docs_only = set(os.environ["DOCS_ONLY"].split())
+          pull_request = os.environ["PULL_REQUEST"] == "true"
+          after_merge = set(os.environ["AFTER_MERGE"].split())
 
           def expected(name):
               if name in always_on:
@@ -938,6 +932,8 @@ jobs:
                   ran = stack_full
               elif name in docs_only:
                   ran = stack_full and change == "docs"
+              elif name in after_merge:
+                  ran = not pull_request
               else:
                   ran = stack_full and change == "code"
               return "success" if ran else "skipped"

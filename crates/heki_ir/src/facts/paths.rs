@@ -573,14 +573,20 @@ impl BlockDominators {
             .open_means(None)
     }
 
-    /// Whether every path from the entry to block `to` passes block `through`: also when no
-    /// path reaches `to` (none avoids `through` either).
-    pub fn passes(&self, through: BlockId, to: BlockId) -> bool {
+    /// Whether a path from the entry reaches the block `b`.
+    pub fn reaches(&self, b: BlockId) -> bool {
+        (self.local.get(&b)).is_some_and(|k| self.preorder[2 * *k as usize] != UNREACHED)
+    }
+
+    /// Whether every path from the entry to block `to` passes block `through`, to its end with
+    /// `ended`: also when no path reaches `to` (none avoids `through` either).
+    pub fn passes(&self, (through, ended): (BlockId, bool), to: BlockId) -> bool {
         let head = |b: BlockId| self.local.get(&b).map(|k| 2 * *k as usize);
         let Some(x) = head(to).filter(|x| self.preorder[*x] != UNREACHED) else {
             return true;
         };
-        let Some(d) = head(through).filter(|d| self.preorder[*d] != UNREACHED) else {
+        let node = head(through).map(|d| d + usize::from(ended));
+        let Some(d) = node.filter(|d| self.preorder[*d] != UNREACHED) else {
             return false;
         };
         (self.preorder[d]..self.preorder[d] + self.subtree[d]).contains(&self.preorder[x])
@@ -613,8 +619,8 @@ pub struct Paths<'p, 'a> {
     exception_to: Vec<Option<BlockId>>,
     /// The method calls whose lookup of the method may raise before anything is called.
     lookups_raise: FxHashSet<(BlockId, usize)>,
-    /// The budget of the owner reading these facts.
-    budget: &'p Budget,
+    /// The budget of the owner reading these facts, for its other walks too.
+    pub budget: &'p Budget,
     on_return: OnceCell<Answer<Dominance>>,
     on_iteration: RefCell<FxHashMap<usize, Answer<Dominance>>>,
 }
