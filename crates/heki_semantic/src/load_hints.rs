@@ -92,6 +92,12 @@ impl Scope {
     fn new(names: ScopeNames<'_, '_>, class: bool) -> Self {
         let mut imports: FxHashMap<String, Option<String>> = FxHashMap::default();
         for (name, import) in names.live.bound {
+            // The backport has the functions of the standard library under their names.
+            let import = import.map(|import| {
+                (import.strip_prefix("importlib_resources"))
+                    .map(|rest| format!("importlib.resources{rest}"))
+                    .unwrap_or(import)
+            });
             (imports.entry(name.to_owned()))
                 .and_modify(|known| {
                     if *known != import {
@@ -141,13 +147,7 @@ impl Finder<'_> {
             .filter(|scope| !scope.globals.contains(name))
             .unwrap_or(module);
         match binder.imports.get(name) {
-            Some(import) => {
-                let import = import.as_deref()?;
-                let backport = import.strip_prefix("importlib_resources");
-                Some(backport.map_or(import.to_owned(), |rest| {
-                    format!("importlib.resources{rest}")
-                }))
-            }
+            Some(import) => import.clone(),
             None => {
                 let hidden = (self.model.star_imports.iter()).any(|star| !star.in_type_checking);
                 (!hidden).then(|| format!("builtins.{name}"))
@@ -274,13 +274,12 @@ impl<'a> Visitor<'a> for Finder<'_> {
                 }
                 self.within(Scope::new(names, false), |f| f.visit_expr(&lambda.body));
             }
-            Expr::ListComp(_) | Expr::SetComp(_) | Expr::DictComp(_) | Expr::Generator(_) => {
+            _ => {
                 let mut names = ScopeNames::new(self.model);
                 let targets = generators(base).iter().map(|g| &g.target);
                 targets.for_each(|target| names.visit_expr(target));
                 self.within(Scope::new(names, false), |f| visitor::walk_expr(f, base));
             }
-            _ => visitor::walk_expr(self, base),
         }
         for part in parts.iter().rev().copied().flatten() {
             self.visit_expr(part);
@@ -386,5 +385,197 @@ fn is_absolute(path: &str) -> bool {
         Some('/' | '\\') => true,
         Some(drive) => drive.is_ascii_alphabetic() && chars.next() == Some(':'),
         None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analyze_module;
+    use heki_ast::parse_module;
+    use heki_env::{PythonVersion, RuntimeProfile};
+
+    /// The hints of a source: kind, text (`...` after a prefix), and anchor.
+    fn hints(source: &str) -> Vec<(LoadKind, String, Option<String>)> {
+        let module = parse_module(source).unwrap();
+        let profile = RuntimeProfile::from(PythonVersion::PY315);
+        let model = analyze_module(&module, source, profile);
+        (model.load_hints(&module).into_iter())
+            .map(|hint| {
+                let text = match hint.text {
+                    HintText::Literal(text) => text,
+                    HintText::Prefix(text) => format!("{text}..."),
+                };
+                (hint.kind, text, hint.anchor)
+            })
+            .collect()
+    }
+
+    fn texts(source: &str) -> Vec<String> {
+        hints(source).into_iter().map(|(_, text, _)| text).collect()
+    }
+
+    #[test]
+    fn module_names_of_dynamic_imports() {
+        let import = |text: &str, anchor: Option<&str>| {
+            (LoadKind::Import, text.to_owned(), anchor.map(str::to_owned))
+        };
+        let source = "\
+import importlib
+import importlib as il
+from importlib import import_module, import_module as load
+
+importlib.import_module(\"a.b\")
+il.import_module(\".c\", package=\"pkg\")
+import_module(\".d\", __package__)
+load(name=f\"plugins.{name}\")
+load(f\"plugins\" \".all\")
+__import__(\"e\")
+importlib.__import__(f\"f{x}.g\")
+
+load(name)
+load(f\"{name}.h\")
+load()
+__import__(\"i\", globals(), None, (), 1)
+importlib.reload(\"j\")
+";
+        assert_eq!(
+            hints(source),
+            [
+                import("a.b", None),
+                import(".c", Some("pkg")),
+                import(".d", None),
+                import("plugins....", None),
+                import("plugins.all", None),
+                import("e", None),
+                import("f...", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn relative_paths_of_files() {
+        let source = "\
+import io, pathlib
+from pathlib import Path
+open(\"a.txt\", \"w\")
+io.open(file=\"b\" \".txt\")
+open(f\"data/{name}.json\")
+pathlib.Path(\"c\", \"d\")
+Path(\"e/\") / \"f\" / name / \"g\"
+Path(\"h\").joinpath(\"i\", f\"j{x}\").read_text()
+open(Path(\"k\") / \"\")
+(Path(\"l\").parent / open(\"m\")).joinpath(Path(\"n\"))
+
+open(\"/etc/hosts\"), open(r\"C:\\x\"), open(\"\\\\\\\\host\"), open(f\"/tmp/{x}\")
+Path(\"o\") / \"/p\", Path(), Path(\"\"), Path(*parts), Path(x) / \"q\", open(b\"r\"), open(1)
+";
+        assert_eq!(
+            texts(source),
+            [
+                "a.txt", "b.txt", "data/...", "c/d", "e/f/...", "h/i/j...", "k", "l", "m", "n",
+            ]
+        );
+    }
+
+    #[test]
+    fn files_of_packages() {
+        let resource = |text: &str, anchor: Option<&str>| {
+            (
+                LoadKind::Resource,
+                text.to_owned(),
+                anchor.map(str::to_owned),
+            )
+        };
+        let source = "\
+import importlib.resources
+try:
+    from importlib import resources
+    from importlib.resources import files
+except ImportError:
+    import importlib_resources as resources
+    from importlib_resources import files
+
+files(\"pkg\") / \"a.txt\"
+files(__package__).joinpath(\"b\", \"c.txt\")
+importlib.resources.files(anchor=\"pkg\").joinpath(\"d\") / f\"e{x}\"
+resources.read_text(\"pkg\", \"f.txt\", \"utf-8\")
+resources.read_text(\"pkg\", \"g\", \"h.txt\", encoding=\"utf-8\")
+resources.open_binary(package=\"pkg\", resource=\"i.bin\")
+resources.path(\"pkg\", \"j\")
+
+files(\"pkg\"), files(\"pkg\") / name, resources.contents(\"pkg\")
+";
+        assert_eq!(
+            hints(source),
+            [
+                resource("a.txt", Some("pkg")),
+                resource("b/c.txt", None),
+                resource("d/e...", Some("pkg")),
+                resource("f.txt", Some("pkg")),
+                resource("g/h.txt", Some("pkg")),
+                resource("i.bin", Some("pkg")),
+                resource("j", Some("pkg")),
+            ]
+        );
+    }
+
+    /// Only the names a call sees decide: those of the scopes around it, a class body's for the
+    /// code directly in it alone.
+    #[test]
+    fn a_name_bound_by_anything_else_gives_no_hint() {
+        for (source, expected) in [
+            ("def f(open): open(\"a\")\nopen(\"b\")\n", vec!["b"]),
+            (
+                "class C:\n    def open(self): open(\"a\")\n    open(\"b\")\n    x = [open(\"c\") for _ in y]\n",
+                vec!["a", "c"],
+            ),
+            ("def open(): ...\ndef f(): open(\"a\")\n", vec![]),
+            (
+                "def f():\n    global open\n    open = g\nopen(\"a\")\n",
+                vec![],
+            ),
+            (
+                "def f():\n    from io import open\n    def g():\n        global open\n        open(\"a\")\n    open(\"b\")\n",
+                vec!["a", "b"],
+            ),
+            (
+                "def f():\n    open = g\n    def h():\n        nonlocal open\n        open(\"a\")\n",
+                vec![],
+            ),
+            ("lambda open, x=open(\"a\"): open(\"b\")\n", vec!["a"]),
+            (
+                "[open(\"a\") for x, open in y]\n{open(\"b\"): 1 for x in y}\n",
+                vec!["b"],
+            ),
+            (
+                "{open(\"a\") for open in y}, (open(\"b\") for open in y)\n",
+                vec![],
+            ),
+            ("from os import *\nopen(\"a\")\n", vec![]),
+            ("from .pathlib import Path\nPath(\"a\")\n", vec![]),
+            (
+                "from pathlib import Path\nimport io\nif x: Path = y\nPath(\"a\")\n",
+                vec![],
+            ),
+            (
+                "from pathlib import Path\ntry: ...\nexcept E as Path: ...\nPath(\"a\")\n",
+                vec![],
+            ),
+            (
+                "from pathlib import Path\nmatch x:\n    case [*Path] | {**Path} | {1: Path}: ...\nPath(\"a\")\n",
+                vec![],
+            ),
+            (
+                "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from a import open\n    open(\"a\")\nopen(\"b\")\n",
+                vec!["b"],
+            ),
+            (
+                "@d(open(\"a\"))\nclass C(b(open(\"c\"))):\n    @d(open(\"e\"))\n    def f(self): (yield open(\"g\"))\n",
+                vec!["a", "c", "e", "g"],
+            ),
+        ] {
+            assert_eq!(texts(source), expected, "{source}");
+        }
     }
 }

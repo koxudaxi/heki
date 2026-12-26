@@ -182,3 +182,104 @@ pub(crate) fn is_main_guard(test: &Expr) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analyze_module;
+    use heki_ast::parse_module;
+    use heki_env::{PythonVersion, RuntimeProfile};
+
+    fn dead(source: &str) -> Vec<DeadClause> {
+        let module = parse_module(source).unwrap();
+        let profile = RuntimeProfile::from(PythonVersion::PY315);
+        analyze_module(&module, source, profile).dead_clauses(&module)
+    }
+
+    /// The source with its dead clauses replaced: those of an import of the module.
+    fn replaced(source: &str) -> String {
+        let mut out = source.to_owned();
+        for clause in dead(source).iter().rev() {
+            let span = clause.span.start as usize..clause.span.end as usize;
+            out.replace_range(span, clause.stand_in);
+        }
+        out
+    }
+
+    #[test]
+    fn a_dead_clause_is_replaced_with_its_header() {
+        let typing = "from typing import TYPE_CHECKING\n";
+        for (source, expected) in [
+            (
+                "if TYPE_CHECKING:  # why\n    import a\n    # still\n    import b  # b\nx\n",
+                "pass  # b\nx\n",
+            ),
+            (
+                "def f():\n    if TYPE_CHECKING: import a; import b ;\n",
+                "def f():\n    pass\n",
+            ),
+            (
+                "if TYPE_CHECKING:\n    import a\n# between\nelse:\n    a = 1\n",
+                "if False: pass\n# between\nelse:\n    a = 1\n",
+            ),
+            (
+                "if TYPE_CHECKING:\n    import a\nelif x:\n    a = 1\nelse:\n    a = 2\n",
+                "if False: pass\nelif x:\n    a = 1\nelse:\n    a = 2\n",
+            ),
+            (
+                "if not TYPE_CHECKING:\n    a = 1\nelif x:\n    a = 2\nelse:\n    import a\nx\n",
+                "if not TYPE_CHECKING:\n    a = 1\n\n\nx\n",
+            ),
+            (
+                "if x:\n    a = 1\nelif (\n    TYPE_CHECKING\n):\n    @b\n    def a(): ...\nelse:\n    a = 2\n",
+                "if x:\n    a = 1\n\nelse:\n    a = 2\n",
+            ),
+            (
+                "if TYPE_CHECKING:\n    import a\nelif TYPE_CHECKING:\n    import b\n",
+                "pass\n",
+            ),
+            (
+                "class C:\n    if TYPE_CHECKING:\n        if TYPE_CHECKING: x: int\n        else: y: int\n",
+                "class C:\n    pass\n",
+            ),
+            (
+                "if TYPE_CHECKING and x:\n    import a\n",
+                "if TYPE_CHECKING and x:\n    import a\n",
+            ),
+        ] {
+            let got = replaced(&format!("{typing}{source}"));
+            assert_eq!(got, format!("{typing}{expected}"), "{source}");
+            assert!(parse_module(&got).is_ok(), "{got}");
+        }
+    }
+
+    /// The `else` of a main guard runs when the module is imported.
+    #[test]
+    fn a_main_guard_is_dead_without_its_else() {
+        let clauses = |source: &str| {
+            let text = |c: &DeadClause| &source[c.span.start as usize..c.span.end as usize];
+            (dead(source).iter())
+                .map(|c| (c.kind, text(c).to_owned(), c.stand_in))
+                .collect::<Vec<_>>()
+        };
+        let main = "if \"__main__\" == __name__:\n    main()";
+        assert_eq!(
+            clauses(&format!("{main}\nelse:\n    setup()\n")),
+            [(GuardKind::MainGuard, main.to_owned(), "if False: pass")]
+        );
+        // The clauses of one guard inside those of the other are listed too.
+        let both = format!("import typing\nif typing.TYPE_CHECKING:\n    import a\nel{main}\n");
+        assert_eq!(
+            clauses(&both),
+            [
+                (
+                    GuardKind::TypeChecking,
+                    "if typing.TYPE_CHECKING:\n    import a".to_owned(),
+                    "if False: pass"
+                ),
+                (GuardKind::MainGuard, format!("el{main}"), "")
+            ]
+        );
+        assert_eq!(clauses("if __name__ != \"__main__\":\n    setup()\n"), []);
+    }
+}

@@ -89,14 +89,13 @@ impl Hasher for Digest {
 /// What comes next in the hashed bytes, so that no two trees write the same ones.
 #[repr(u8)]
 enum Tag {
-    /// The end of a suite, or of the clauses of a statement.
+    /// The end of a suite, of the clauses of a statement, or of an `if` with its `else`.
     End,
     Statement,
     If,
     Match,
     Try,
     Clause,
-    Else,
     Text,
     Locals,
 }
@@ -228,29 +227,25 @@ impl Fingerprint<'_> {
         }
     }
 
-    /// An `if` statement without the clauses `TYPE_CHECKING` keeps from running. Once they are
-    /// gone, an `else` left alone always runs: its statements count as those around it.
+    /// An `if` statement without the clauses `TYPE_CHECKING` keeps from running. As in Python's own
+    /// tree, an `elif` is an `if` that is the `else` of the clause above it. An `else` without a
+    /// clause above it always runs: its statements count as those around it.
     fn if_statement(&mut self, stmt: &ast::StmtIf) {
         let model = self.model;
-        let mut tested = false;
         let live = if_clauses(stmt)
             .filter(|clause| !model.guards_body(GuardKind::TypeChecking, clause.body));
+        let mut open = 0;
         for clause in live {
             if let Some(test) = clause.test {
-                self.tag(if tested { Tag::Clause } else { Tag::If });
+                self.tag(Tag::If);
                 self.expression(test);
                 self.suite(clause.body);
-                tested = true;
-            } else if tested {
-                self.tag(Tag::Else);
-                self.suite(clause.body);
+                open += 1;
             } else {
                 self.statements(clause.body);
             }
         }
-        if tested {
-            self.tag(Tag::End);
-        }
+        (0..open).for_each(|_| self.tag(Tag::End));
     }
 
     /// A statement, or the header of one, all of which counts.
@@ -391,5 +386,224 @@ impl<'a> Visitor<'a> for LiveReads<'a, '_> {
             self.names.insert(&name.id);
         }
         visitor::walk_expr(self, expr);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analyze_module;
+    use heki_ast::parse_module;
+    use heki_env::{PythonVersion, RuntimeProfile};
+
+    fn fingerprint(source: &str) -> blake3::Hash {
+        let module = parse_module(source).unwrap();
+        let profile = RuntimeProfile::from(PythonVersion::PY315);
+        let model = analyze_module(&module, source, profile);
+        semantic_fingerprint(&module, source, &model)
+    }
+
+    #[test]
+    fn sources_that_run_alike_have_one_fingerprint() {
+        let typing = "from typing import TYPE_CHECKING\n";
+        for (a, b) in [
+            ("x=1 # one\n", "\n# two\nx = (1)\n"),
+            ("x = 'a' \"b\"\r\n", "x = (\n    'ab'\n)\n"),
+            (
+                "def f():\n    \"one\"\nclass C:\n    \"two\"\n",
+                "def f(): pass\nclass C:\n    pass\n",
+            ),
+            (
+                "async def f():\n    \"one\"\n    return 1; pass\n",
+                "async def f(): return 1\n",
+            ),
+            (
+                "if a:\n    b\nelif c:\n    d\n",
+                "if a: b\nelse:\n    if c: d\n    else: pass\n",
+            ),
+            ("if TYPE_CHECKING:\n    import a\n", ""),
+            (
+                "if TYPE_CHECKING:\n    import a\nelse:\n    a = 1\n",
+                "a = 1\n",
+            ),
+            (
+                "if not TYPE_CHECKING:\n    a = 1\nelse:\n    import a\n",
+                "if not TYPE_CHECKING: a = 1\n",
+            ),
+            (
+                "if TYPE_CHECKING:\n    import a\nelif x:\n    a = 1\nelse:\n    a = 2\n",
+                "if x: a = 1\nelse: a = 2\n",
+            ),
+            (
+                "def f(x):\n    if TYPE_CHECKING:\n        import a, x\n        global z\n    else:\n        import a\n    y: b.T = a\n    return x\n",
+                "def f(x):\n    import a\n    y: b.T = a\n    return x\n",
+            ),
+            (
+                "def f():\n    if TYPE_CHECKING:\n        from a import T\n        yield\n    x: T = 1\n    yield x\n",
+                "def f():\n    x: T = 1\n    yield x\n",
+            ),
+            ("try: a\nexcept (B, C): d\n", "try: a\nexcept B, C: d\n"),
+            ("t'{x}' t\"{ y=}\"", "t\"{x}{ y=}\""),
+            ("t'''{x # a\r\n}'''", "t\"\"\"{x # b\n}\"\"\""),
+        ] {
+            let of = |source: &str| fingerprint(&format!("{typing}{source}"));
+            assert_eq!(of(a), of(b), "{a}\n{b}");
+        }
+        assert_eq!(
+            fingerprint("\"\"\"one\"\"\"\nx\n"),
+            fingerprint("# two\n('two' 'three')\nx")
+        );
+    }
+
+    #[test]
+    fn sources_that_run_differently_have_two() {
+        let typing = "from typing import TYPE_CHECKING\n";
+        for (a, b) in [
+            // Literals and expressions.
+            ("x = 1", "x = 1.0"),
+            ("x = 'a'", "x = b'a'"),
+            ("x = '\\n'", "x = r'\\n'"),
+            ("x = '\\ud800'", "x = '\\udfff'"),
+            ("x = f'\\ud800{y}'", "x = f'\\udfff{y}'"),
+            ("x = (y,)", "x = [y]"),
+            ("f'{x}'", "f'{x!r}'"),
+            ("f'{x=}'", "f'{x = }'"),
+            // PEP 750: the text of a field is a part of the template.
+            ("t'{x}'", "f'{x}'"),
+            ("t'{x}'", "t'{ x}'"),
+            ("t'{x}'", "t'{(x)}'"),
+            ("f(t'{x+1}')", "f(t'{x + 1}')"),
+            // Annotations and type parameters (PEP 649, 695, 696).
+            ("x: int", "x: str"),
+            ("def f(a: int): ...", "def f(a): ..."),
+            ("def f() -> int: ...", "def f(): ..."),
+            ("(x): int", "x: int"),
+            ("type A = int", "A = int"),
+            ("type A[T] = T", "type A[*T] = T"),
+            ("def f[T](): ...", "def f[T: int](): ..."),
+            ("class C[T]: ...", "class C[T = int]: ..."),
+            // Imports (PEP 810) and the statements around code.
+            ("import a", "lazy import a"),
+            ("from a import b", "lazy from a import b"),
+            ("from a import b", "from .a import b"),
+            ("def f(): ...", "async def f(): ..."),
+            ("@a\ndef f(): ...", "def f(): ..."),
+            ("class C(a): ...", "class C(a=a): ..."),
+            ("for a in b: c", "for a in b:\n    pass\nelse: c"),
+            ("while a: b", "if a: b"),
+            ("with a: b", "with a as c: b"),
+            (
+                "async def f():\n    with a: b",
+                "async def f():\n    async with a: b",
+            ),
+            ("if a: b\nc", "if a:\n    b\n    c"),
+            ("if a: b\nelse: c", "if a: b\nc"),
+            ("match a:\n    case b: c", "match a:\n    case b if b: c"),
+            ("match a:\n    case 1: c", "match a:\n    case 2: c"),
+            // Exceptions (PEP 654, 758).
+            ("try: a\nexcept B: c", "try: a\nexcept* B: c"),
+            ("try: a\nexcept B: c", "try: a\nexcept B as c: c"),
+            (
+                "try: a\nexcept: b\nelse: c",
+                "try: a\nexcept: b\nfinally: c",
+            ),
+            ("try: a\nexcept: b", "try: a\nfinally: b"),
+            // A string that is no docstring, and the guard of a script.
+            ("x\n'a'", "x\n'b'"),
+            ("def f(): b'a'", "def f(): pass"),
+            (
+                "if __name__ == '__main__': a",
+                "if __name__ == '__main__': b",
+            ),
+            (
+                "if TYPE_CHECKING: a\nelse: b",
+                "if TYPE_CHECKING: b\nelse: a",
+            ),
+            ("if TYPE_CHECKING or x: a", "if TYPE_CHECKING or x: b"),
+        ] {
+            let of = |source: &str| fingerprint(&format!("{typing}{source}\n"));
+            assert_ne!(of(a), of(b), "{a}\n{b}");
+        }
+    }
+
+    /// `x` of the first source is a local variable no running statement binds.
+    #[test]
+    fn dead_code_that_makes_a_local_or_a_generator_counts() {
+        for (dead, live) in [
+            ("from a import x", "return x"),
+            ("x: int", "return lambda: x"),
+            ("x = 1", "class C:\n        y: x"),
+            ("x = 1", "def g(y: x): ..."),
+            ("global x", "x = 1"),
+            ("yield", "return 1"),
+        ] {
+            let guard = |body: &str| format!("    if TYPE_CHECKING:\n        {body}\n");
+            let of = |dead: &str| {
+                let head = "from typing import TYPE_CHECKING\ndef f():\n";
+                fingerprint(&format!("{head}{dead}    {live}\n"))
+            };
+            assert_ne!(of(&guard(dead)), of(""), "{dead}\n{live}");
+            assert_eq!(of(&guard("y = 1")), of(""), "{live}");
+        }
+        // Annotations are strings here, which read nothing.
+        let future =
+            "from __future__ import annotations\nfrom typing import TYPE_CHECKING\ndef f():\n";
+        let live = "    def g(y: x) -> x: ...\n";
+        assert_eq!(
+            fingerprint(&format!(
+                "{future}    if TYPE_CHECKING:\n        from a import x\n{live}"
+            )),
+            fingerprint(&format!("{future}{live}"))
+        );
+    }
+
+    /// One value for every platform. An update of the parser (the order of its variants) or of the
+    /// Rust toolchain (what `derive(Hash)` writes) may change it: then put in the new value, and say
+    /// in the changelog that every fingerprint changed, for those who store them.
+    #[test]
+    fn a_fingerprint_is_the_same_on_every_platform() {
+        let source = "\
+\"\"\"doc\"\"\"
+lazy import a
+x: int = 0x10 + 1.5 + 2j + 123456789012345678901234567890
+
+@d
+async def f[T](a, /, b=1, *c, **e) -> None:
+    async with a as g:
+        match g:
+            case {\"k\": [1, *_]} if not a < b <= 1:
+                yield t\"{ a!r:>{b}}é\"
+            case _:
+                return
+    try:
+        del c[1:2]
+    except* E as h:
+        raise
+";
+        assert_eq!(
+            fingerprint(source).to_hex().as_str(),
+            "107d5d4199baf82e0d53f4bea390d538064cc3ab5f64833780a13caed8d15bcf"
+        );
+    }
+
+    #[test]
+    fn integers_are_written_with_one_width_and_order() {
+        let written = |write: fn(&mut Digest)| {
+            let mut digest = Digest(blake3::Hasher::new());
+            write(&mut digest);
+            (digest.0.finalize(), digest.finish())
+        };
+        for (got, bytes) in [
+            (written(|d| d.write_u16(1)), &[1, 0][..]),
+            (written(|d| d.write_i32(-2)), &[254, 255, 255, 255]),
+            (written(|d| d.write_u64(3)), &[3, 0, 0, 0, 0, 0, 0, 0]),
+            (written(|d| d.write_usize(4)), &[4, 0, 0, 0, 0, 0, 0, 0]),
+            (written(|d| d.write_isize(-1)), &[255; 8]),
+            (written(|d| d.write_u128(u128::MAX)), &[255; 16]),
+        ] {
+            let hash = blake3::hash(bytes);
+            let first = <[u8; 8]>::try_from(&hash.as_bytes()[..8]).unwrap();
+            assert_eq!(got, (hash, u64::from_le_bytes(first)));
+        }
     }
 }
