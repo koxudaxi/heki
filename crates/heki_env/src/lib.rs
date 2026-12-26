@@ -13,7 +13,7 @@ mod config_schema;
 mod contract_names;
 #[cfg(feature = "contracts")]
 mod contracts;
-mod declared;
+pub mod declared;
 #[cfg(feature = "contracts")]
 mod defaults;
 #[cfg(feature = "contracts")]
@@ -42,7 +42,7 @@ pub mod modes;
 pub mod problem;
 #[cfg(feature = "contracts")]
 mod published;
-mod pytest_settings;
+pub mod pytest_settings;
 #[cfg(feature = "contracts")]
 pub mod regex;
 #[cfg(feature = "contracts")]
