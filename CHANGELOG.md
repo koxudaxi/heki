@@ -8,6 +8,12 @@ that need an action from you under "Breaking changes", with the steps. After rai
 version, run `heki baseline upgrade` once
 ([After upgrading heki](docs/adoption.md#after-upgrading-heki)).
 
+## [Unreleased]
+
+### Fixed
+
+- When no entry of pytest's `testpaths` finds a file or a directory, pytest searches the whole project. heki now counts the files `python_files` names as test code there too. Before, it counted none of them, and reported `EFF101` and the other rules that leave test code alone in them. `heki check --watch` and the language server follow a directory of `testpaths` that comes or goes.
+
 ## [0.39.0] - 2026-12-25
 
 ### Breaking changes

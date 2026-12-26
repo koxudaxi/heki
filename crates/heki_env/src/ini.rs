@@ -56,11 +56,20 @@ fn is_comment(line: &str) -> bool {
     line.starts_with(['#', ';'])
 }
 
-/// The section `section` of an ini file as iniconfig reads it.
-pub(crate) fn iniconfig_section(text: &str, section: &str) -> Option<Options> {
+/// The section `section` of an ini file as iniconfig reads it for pytest: a value has its lines
+/// without blank lines and comment lines, and a `#` behind a value is part of it. `None` when the
+/// file has no such section.
+///
+/// iniconfig refuses a file with a line outside a section or without `=` and `:`, and one that has
+/// a section or a key twice. Here such a file is read as far as it goes.
+pub fn iniconfig_section(text: &str, section: &str) -> Option<Options> {
     let mut found = None::<Options>;
     let mut inside = false;
-    for line in text.lines() {
+    // The line breaks of `str.splitlines`; blank lines count for nothing.
+    let breaks = [
+        '\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
+    ];
+    for line in text.strip_prefix('\u{feff}').unwrap_or(text).split(breaks) {
         let trimmed = line.trim();
         // iniconfig reads a header only at column zero and cuts it at the first `#` or `;`, so
         // `[pytest] # note` is one and an indented `[ab]` continues the value above it.
@@ -80,13 +89,17 @@ pub(crate) fn iniconfig_section(text: &str, section: &str) -> Option<Options> {
         if is_comment(trimmed) || trimmed.is_empty() {
             continue;
         }
-        let continues = line.starts_with([' ', '\t', '[']);
+        let continues = line.starts_with(|c: char| c.is_whitespace() || c == '[');
         if let Some((_, lines)) = entries.last_mut().filter(|_| continues) {
             lines.push(trimmed.to_owned());
             continue;
         }
         let (key, value) = trimmed.split_once(['=', ':']).unwrap_or((trimmed, ""));
-        entries.push((key.trim().to_owned(), vec![value.trim().to_owned()]));
+        let first = Some(value.trim()).filter(|value| !value.is_empty());
+        entries.push((
+            key.trim().to_owned(),
+            first.map(str::to_owned).into_iter().collect(),
+        ));
     }
     found
 }
@@ -212,6 +225,21 @@ modules =
                 ("third".to_owned(), vec![]),
             ])
         );
+    }
+
+    #[test]
+    fn iniconfig_reads_the_lines_of_a_value() {
+        let text = "\u{feff}[pytest]\r\nmarkers =\r\n  a: one # two\r\n\r\n  # note\r\n\u{a0}b\r\n\
+                    env: A=b\r\nempty =\r\n[other]\r\nmarkers = c\r\n";
+        assert_eq!(
+            iniconfig_section(text, "pytest"),
+            Some(vec![
+                option("markers", &["a: one # two", "b"]),
+                option("env", &["A=b"]),
+                option("empty", &[]),
+            ])
+        );
+        assert_eq!(iniconfig_section(text, "tool:pytest"), None);
     }
 
     #[test]
