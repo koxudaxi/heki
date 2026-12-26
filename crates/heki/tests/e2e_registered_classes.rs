@@ -237,6 +237,16 @@ async def pattern(x: Quiet | Real):  # heuristic
             x.fetch()
 
 
+async def of_no_known_class(x):  # heuristic
+    if isinstance(x, Svc):
+        x.fetch()
+
+
+async def of_any_class(x: object):  # heuristic
+    if isinstance(x, Svc):
+        x.fetch()
+
+
 async def not_registered(x: Free | Real):  # exact
     if isinstance(x, Svc):
         x.fetch()

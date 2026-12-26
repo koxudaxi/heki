@@ -18,16 +18,15 @@ impl Engine<'_, '_> {
     /// project subclasses of its class ([`Obj::excluded`]).
     ///
     /// A class registered with a tested one is a tested class too ([`ProjectDecls::passing`]),
-    /// for false where it surely passes. What true leaves is one candidate where a class heki
-    /// does not list may pass, or where a type does not hold them all.
+    /// for false where it surely passes. What true leaves is one candidate where a class it does
+    /// not name may pass: one heki does not list, or a registered one of a value of any class.
     pub(super) fn narrow(
         &self,
         t: Option<&Ty>,
         classes: &[String],
         truth: bool,
     ) -> Option<Option<Ty>> {
-        let (project, kb) = (self.cx.project, self.cx.kb);
-        let asker = self.cx.asker();
+        let (project, kb, asker) = (self.cx.project, self.cx.kb, self.cx.asker());
         let passing = classes.iter().map(|k| project.passing(k, kb, asker));
         let passing: Vec<_> = passing.collect();
         let registered = (passing.iter().flat_map(|p| p.iter()))
@@ -44,10 +43,11 @@ impl Engine<'_, '_> {
             })
         };
         if truth {
-            let whole = || Ty::of_members(tested.iter().map(|k| instance_of(k)));
-            let left = |t: Ty| Some(t.opened_as(open.then_some(Opening::Candidate)));
+            let candidate = |t: Ty, one: bool| t.opened_as(one.then_some(Opening::Candidate));
+            let of_tested = Ty::of_members(classes.iter().map(|k| instance_of(k)));
+            let whole = || Some(candidate(of_tested?, passing.iter().any(|p| !p.is_empty())));
             if members.is_empty() || members.iter().any(|o| o.open > Some(Opening::Candidate)) {
-                return whole().map(left);
+                return whole().map(Some);
             }
             let mut kept: Vec<Obj> = members.iter().filter(|o| is_a(&o.class)).cloned().collect();
             let none_passed = kept.is_empty();
@@ -67,7 +67,8 @@ impl Engine<'_, '_> {
                 return Some(None);
             }
             // The tested classes hold all of more instances met than `Ty::part_limit`.
-            Ty::of_part(kept, members).or_else(whole).map(left)
+            let met = Ty::of_part(kept, members).map(|t| candidate(t, open));
+            met.or_else(whole).map(Some)
         } else {
             if classes.iter().any(|k| project.may_reject_instances(k)) {
                 return None;
@@ -103,8 +104,7 @@ impl Engine<'_, '_> {
     /// whole, and [`Self::narrow`] says what the value is), so one more is all a test needs to
     /// see.
     fn also_instance_of(&self, o: &Obj, k: &str, most: usize) -> Option<Vec<Obj>> {
-        let (project, kb) = (self.cx.project, self.cx.kb);
-        let asker = self.cx.asker();
+        let (project, kb, asker) = (self.cx.project, self.cx.kb, self.cx.asker());
         if project.specializes(k, &o.class, kb) || project.library_derives(k, &o.class) {
             return Some(vec![instance_of(k)]);
         }
