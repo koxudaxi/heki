@@ -1,126 +1,225 @@
-//! Whether a `testpaths` entry finds anything, as `glob.glob(entry, recursive=True)` of Python
-//! tells it to pytest.
+//! What the `testpaths` of pytest name: whether an entry finds anything, as
+//! `glob.glob(entry, recursive=True)` of Python tells it to pytest, and which files are below what
+//! it finds.
 
-use globset::{GlobBuilder, GlobMatcher};
-use std::collections::HashSet;
-use std::ffi::{OsStr, OsString};
-use std::path::{Component, Path, PathBuf};
+use ::glob::{MatchOptions, Pattern};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::path::{Component, Path, PathBuf, is_separator};
 
-/// How many directory entries one lookup reads. Only a `**` that finds nothing in a large tree
+/// How many paths the lookup of one entry reads. Only a `**` that finds nothing in a large tree
 /// gets there.
-const MOST_ENTRIES: usize = 20_000;
+const MOST_PATHS: usize = 20_000;
+
+/// What a project holds, as the lookup of its `testpaths` asks for it: [`Disk`], or another state
+/// of the project, such as a commit. Where a symbolic link leads is asked of the disk in every
+/// state.
+pub trait ProjectFiles {
+    /// The paths of what the directory `dir` holds, none when it cannot be read.
+    fn entries(&self, dir: &Path) -> BTreeSet<PathBuf>;
+    fn is_dir(&self, path: &Path) -> bool;
+    fn exists(&self, path: &Path) -> bool;
+}
+
+/// The files the disk has when it is asked.
+pub struct Disk;
+
+impl ProjectFiles for Disk {
+    fn entries(&self, dir: &Path) -> BTreeSet<PathBuf> {
+        let entries = dir.read_dir().into_iter().flatten().flatten();
+        entries.map(|entry| entry.path()).collect()
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        path.is_dir()
+    }
+
+    /// A link that leads nowhere exists too: `glob` of Python finds it.
+    fn exists(&self, path: &Path) -> bool {
+        path.symlink_metadata().is_ok()
+    }
+}
 
 /// One component of an entry.
+#[derive(Debug, Clone)]
 enum Part {
-    /// A name without `*`, `?` and `[`: whatever the file system finds under it.
-    Name(OsString),
+    /// A name without `*`, `?` and `[`, which the file system looks up.
+    Name(String),
     /// `**`: any number of directories, none of them hidden.
     AnyDepth,
-    Glob {
-        names: GlobMatcher,
-        hidden: bool,
-    },
+    Glob(Pattern),
 }
 
 impl Part {
-    fn of(component: &OsStr) -> Self {
-        let name = component.to_string_lossy();
+    fn of(name: &str) -> Self {
         if name == "**" {
             return Self::AnyDepth;
         }
-        let glob = name.contains(['*', '?', '[']).then(|| {
-            // Braces mean nothing to Python.
-            let text = name.replace('{', "[{]").replace('}', "[}]");
-            GlobBuilder::new(&text)
-                .backslash_escape(false)
-                .case_insensitive(cfg!(windows))
-                .build()
-        });
-        match glob {
-            Some(Ok(glob)) => Self::Glob {
-                names: glob.compile_matcher(),
-                hidden: name.starts_with('.'),
-            },
-            _ => Self::Name(component.to_owned()),
+        // Several `*` beside other characters mean one to Python and are an error to the crate.
+        let mut pattern = name.to_owned();
+        while pattern.contains("**") {
+            pattern = pattern.replace("**", "*");
+        }
+        match Pattern::new(&pattern) {
+            Ok(pattern) if name.contains(['*', '?', '[']) => Self::Glob(pattern),
+            _ => Self::Name(name.to_owned()),
+        }
+    }
+
+    /// Whether the component matches the name of one path, character by character.
+    fn matches(&self, name: &str) -> bool {
+        let options = MatchOptions {
+            case_sensitive: !cfg!(windows),
+            ..MatchOptions::new()
+        };
+        match self {
+            Self::Name(own) => own == name || cfg!(windows) && own.eq_ignore_ascii_case(name),
+            Self::AnyDepth => !name.starts_with('.'),
+            Self::Glob(pattern) => {
+                (pattern.as_str().starts_with('.') || !name.starts_with('.'))
+                    && pattern.matches_with(name, options)
+            }
         }
     }
 }
 
-/// Whether `entry` finds a file or a directory from `folder`. `true` too when the lookup stops at
-/// [`MOST_ENTRIES`] without an answer.
-pub(super) fn finds(folder: &Path, entry: &str) -> bool {
-    let mut parts: Vec<Part> = (Path::new(entry).components())
-        .filter(|c| *c != Component::CurDir)
-        .map(|c| Part::of(c.as_os_str()))
-        .collect();
-    parts.dedup_by(|a, b| matches!((a, b), (Part::AnyDepth, Part::AnyDepth)));
-    let mut lookup = Lookup {
-        entries_left: MOST_ENTRIES,
-        links: HashSet::new(),
-    };
-    lookup.finds(folder, &parts)
+/// An entry of `testpaths`. Its last part is never [`Part::AnyDepth`].
+#[derive(Debug, Clone)]
+pub(super) struct Entry {
+    parts: Vec<Part>,
+    /// Whether it finds directories only, as with a separator at its end.
+    directories_only: bool,
 }
 
-struct Lookup {
-    entries_left: usize,
-    /// The links followed, by the directory each leads to and the number of parts left there: a
-    /// link to a directory above it leads around once.
-    links: HashSet<(PathBuf, usize)>,
-}
+/// How far an entry is matched at a path: the indexes of the parts that come next. The number of
+/// parts stands for the end, where the entry matches the path.
+type Reached = BTreeSet<usize>;
 
-impl Lookup {
-    fn finds(&mut self, place: &Path, parts: &[Part]) -> bool {
-        let Some((part, rest)) = parts.split_first() else {
-            return true;
-        };
-        let (names, hidden) = match part {
-            Part::Name(name) => {
-                let next = place.join(name);
-                return next.symlink_metadata().is_ok() && self.finds(&next, rest);
+impl Entry {
+    pub(super) fn of(entry: &str) -> Self {
+        let mut parts: Vec<Part> = (Path::new(entry).components())
+            .filter(|component| *component != Component::CurDir)
+            .map(|component| Part::of(&component.as_os_str().to_string_lossy()))
+            .collect();
+        parts.dedup_by(|a, b| matches!((a, b), (Part::AnyDepth, Part::AnyDepth)));
+        let mut directories_only = entry.ends_with(is_separator);
+        // pytest takes everything below a directory: `suite/**` says what `suite/` says, and `**`
+        // what `*` says.
+        if let Some(Part::AnyDepth) = parts.last() {
+            parts.pop();
+            if parts.is_empty() {
+                parts.push(Part::of("*"));
+            } else {
+                directories_only = true;
             }
-            Part::AnyDepth if rest.is_empty() => return place.is_dir(),
-            Part::AnyDepth if self.finds(place, rest) => return true,
-            Part::AnyDepth => (None, false),
-            Part::Glob { names, hidden } => (Some(names), *hidden),
-        };
-        let Ok(entries) = std::fs::read_dir(place) else {
-            return false;
-        };
-        for entry in entries.flatten() {
-            if self.entries_left == 0 {
-                return true;
+        }
+        Self {
+            parts,
+            directories_only,
+        }
+    }
+
+    /// How far the entry is matched at the path `name` in a directory where it is at `reached`.
+    fn step(&self, reached: &Reached, name: &str) -> Reached {
+        let mut next = Reached::new();
+        for &at in reached {
+            let any_depth = matches!(self.parts.get(at), Some(Part::AnyDepth));
+            if any_depth && Part::AnyDepth.matches(name) {
+                next.insert(at);
             }
-            self.entries_left -= 1;
-            let name = entry.file_name();
-            if !hidden && name.as_encoded_bytes().starts_with(b".") {
-                continue;
+            // `**` may stand for no directory.
+            let at = at + usize::from(any_depth);
+            if self.parts.get(at).is_some_and(|part| part.matches(name)) {
+                next.insert(at + 1);
             }
-            let found = match names {
-                Some(names) => names.is_match(&name) && self.finds(&entry.path(), rest),
-                None => self.enters(&entry, parts.len()) && self.finds(&entry.path(), parts),
-            };
-            if found {
+        }
+        next
+    }
+
+    fn finds_at(&self, reached: &Reached, is_dir: impl FnOnce() -> bool) -> bool {
+        reached.contains(&self.parts.len()) && (!self.directories_only || is_dir())
+    }
+
+    /// Whether the entry finds the file `rel_path` (POSIX, relative to the project root) or a
+    /// directory above it.
+    pub(super) fn holds(&self, rel_path: &str) -> bool {
+        let mut reached = Reached::from([0]);
+        let mut names = rel_path.split('/').peekable();
+        while let Some(name) = names.next() {
+            reached = self.step(&reached, name);
+            if self.finds_at(&reached, || names.peek().is_some()) {
                 return true;
             }
         }
         false
     }
 
-    /// Whether `**` goes on in `entry`: a directory, or a link to one it did not follow yet.
-    fn enters(&mut self, entry: &std::fs::DirEntry, parts_left: usize) -> bool {
-        match entry.file_type() {
-            Ok(kind) if kind.is_symlink() => {
-                let target = std::fs::canonicalize(entry.path());
-                target.is_ok_and(|dir| dir.is_dir() && self.links.insert((dir, parts_left)))
+    /// Whether the entry finds something in `files` from `root`. `false` does not prove that it
+    /// finds nothing: the lookup ends undecided after [`MOST_PATHS`].
+    pub(super) fn finds(&self, root: &Path, files: &dyn ProjectFiles) -> bool {
+        self.finds_within(MOST_PATHS, root, files)
+    }
+
+    fn finds_within(&self, mut paths_left: usize, root: &Path, files: &dyn ProjectFiles) -> bool {
+        let mut links = HashSet::new();
+        // The nearest first, each directory once.
+        let mut directories = VecDeque::from([(root.to_path_buf(), Reached::from([0]))]);
+        while let Some((dir, reached)) = directories.pop_front() {
+            for (name, path) in self.candidates(&dir, &reached, files) {
+                if paths_left == 0 {
+                    return false;
+                }
+                paths_left -= 1;
+                let reached = self.step(&reached, &name);
+                if self.finds_at(&reached, || files.is_dir(&path)) {
+                    return true;
+                }
+                // A link to a directory above it leads around: the second time says nothing new.
+                let mut leads_on = || {
+                    let target = path.is_symlink().then(|| path.canonicalize());
+                    target.is_none_or(|to| to.is_ok_and(|to| links.insert((to, reached.clone()))))
+                };
+                if !reached.is_empty() && files.is_dir(&path) && leads_on() {
+                    directories.push_back((path, reached));
+                }
             }
-            kind => kind.is_ok_and(|kind| kind.is_dir()),
         }
+        false
+    }
+
+    /// The paths in `dir` that the next parts of the entry may match, by name. A name is looked
+    /// up, as no directory lists `..`, and `dir` is listed for the other parts only.
+    fn candidates(
+        &self,
+        dir: &Path,
+        reached: &Reached,
+        files: &dyn ProjectFiles,
+    ) -> BTreeMap<String, PathBuf> {
+        let mut found = BTreeMap::new();
+        let mut listed = false;
+        for part in reached.iter().filter_map(|at| self.parts.get(*at)) {
+            if let Part::Name(name) = part {
+                let path = Some(dir.join(name)).filter(|path| files.exists(path));
+                found.extend(path.map(|path| (name.clone(), path)));
+            } else if !std::mem::replace(&mut listed, true) {
+                found.extend(files.entries(dir).into_iter().filter_map(|path| {
+                    let name = path.file_name()?.to_string_lossy().into_owned();
+                    Some((name, path))
+                }));
+            }
+        }
+        found
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+
+    /// Whether `entry` finds something on the disk.
+    fn finds(root: &Path, entry: &str) -> bool {
+        Entry::of(entry).finds(root, &Disk)
+    }
 
     /// A folder of its own holding `files`.
     fn tree(name: &str, files: &[&str]) -> PathBuf {
@@ -141,6 +240,8 @@ mod tests {
             "src/app/tests/test_b.py",
             ".hidden/checks/test_c.py",
             "x{y}/test_d.py",
+            "suite-é/test_e.py",
+            "memo.txt",
         ];
         let root = tree("glob", &files);
         for (entry, expected) in [
@@ -166,6 +267,24 @@ mod tests {
             ("tests/**", true),
             ("nope/**", false),
             ("tests/unit/test_a.py/**", false),
+            ("**", true),
+            ("tests/**/**", true),
+            ("te**s", true),
+            ("src/a**p/tests", true),
+            // A separator at the end finds directories only.
+            ("tests/", true),
+            ("tes*/", true),
+            ("memo.txt", true),
+            ("memo.txt/", false),
+            ("memo*", true),
+            ("memo*/", false),
+            ("memo.txt/**/", false),
+            ("**/memo*/", false),
+            // A pattern matches characters, whatever bytes they take.
+            ("suite-?", true),
+            ("suite-??", false),
+            ("suite-[é]", true),
+            ("suite-[!é]", false),
             // A name with a leading dot is found only by a pattern with one.
             ("*/checks", false),
             ("**/checks", false),
@@ -186,18 +305,80 @@ mod tests {
     }
 
     #[test]
-    fn a_lookup_that_reads_too_many_entries_counts_as_found() {
-        let root = tree("bound", &["a/1", "a/2", "a/3"]);
-        let parts = [Part::of(OsStr::new("a")), Part::of(OsStr::new("*.py"))];
-        for (entries_left, expected) in [(2, true), (3, false)] {
-            let links = HashSet::new();
-            let mut lookup = Lookup {
-                entries_left,
-                links,
-            };
-            assert_eq!(lookup.finds(&root, &parts), expected, "{entries_left}");
+    fn an_entry_holds_what_is_below_what_it_finds() {
+        for (entry, path, expected) in [
+            ("suite", "suite/check_a.py", true),
+            ("suite", "app/suite/check_a.py", false),
+            ("suite/", "suite/check_a.py", true),
+            ("suite/check_a.py", "suite/check_a.py", true),
+            ("suite/check_a.py/", "suite/check_a.py", false),
+            ("suite/*.py/", "suite/check_a.py", false),
+            ("suite/**", "suite/deep/check_a.py", true),
+            ("**", "check_a.py", true),
+            ("**/suite", "app/web/suite/check_a.py", true),
+            ("**/suite", ".tools/suite/check_a.py", false),
+            ("src/*/tests", "src/app/tests/check_a.py", true),
+            ("src/*/tests", "src/app/web/tests/check_a.py", false),
+            ("suite-?", "suite-é/check_a.py", true),
+            ("suite-?", "suite-éé/check_a.py", false),
+            ("{a,b}", "a/check_a.py", false),
+            ("{a,b}", "{a,b}/check_a.py", true),
+        ] {
+            assert_eq!(Entry::of(entry).holds(path), expected, "{entry} {path}");
         }
-        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The files of a project that no disk has, and the directories a lookup lists.
+    struct Listed {
+        files: &'static [&'static str],
+        read: RefCell<Vec<PathBuf>>,
+    }
+
+    impl ProjectFiles for Listed {
+        fn entries(&self, dir: &Path) -> BTreeSet<PathBuf> {
+            self.read.borrow_mut().push(dir.to_owned());
+            let below =
+                (self.files.iter()).filter_map(|file| Path::new(file).strip_prefix(dir).ok());
+            (below.filter_map(|path| path.components().next()))
+                .map(|name| dir.join(name))
+                .collect()
+        }
+
+        fn is_dir(&self, path: &Path) -> bool {
+            self.exists(path) && !self.files.iter().any(|file| Path::new(file) == path)
+        }
+
+        fn exists(&self, path: &Path) -> bool {
+            self.files
+                .iter()
+                .any(|file| Path::new(file).starts_with(path))
+        }
+    }
+
+    #[test]
+    fn a_lookup_lists_each_directory_once_and_gives_up_undecided() {
+        let project = Listed {
+            files: &["p/a/b/suite", "p/a/c/d", "p/e"],
+            read: RefCell::default(),
+        };
+        let root = Path::new("p");
+        let entry = Entry::of("**/*/nope");
+        assert!(!entry.finds(root, &project));
+        let once = ["p", "p/a", "p/a/b", "p/a/c"].map(PathBuf::from);
+        assert_eq!(project.read.take(), once);
+        // Six paths are below the root, `p/a/b/suite` the fifth.
+        let entry = Entry::of("**/suite");
+        for (paths, expected) in [(4, false), (5, true)] {
+            assert_eq!(
+                entry.finds_within(paths, root, &project),
+                expected,
+                "{paths}"
+            );
+        }
+        // A name is looked up without a list.
+        project.read.take();
+        assert!(Entry::of("a/c/d").finds(root, &project));
+        assert!(project.read.take().is_empty());
     }
 
     #[cfg(unix)]

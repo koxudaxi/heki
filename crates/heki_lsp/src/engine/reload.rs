@@ -1,6 +1,7 @@
 //! When a workspace is loaded again instead of taking an edit.
 
 use super::Workspace;
+use heki_effect::ProjectTree;
 use heki_effect::resolver::ModuleLayout;
 use heki_env::{Explain, Problem};
 
@@ -13,7 +14,7 @@ impl Workspace {
         if ModuleLayout::detect(&self.env.root, &self.env.cfg) != self.env.layout {
             return Some("the module layout changed");
         }
-        if self.env.cfg.test_files.moved(&self.env.root) {
+        if (self.env.cfg.test_files).moved(&self.env.root, ProjectTree::disk()) {
             return Some("what pytest's `testpaths` find changed");
         }
         (self.contracts_moved()).then_some("the values of the names in contract tables changed")

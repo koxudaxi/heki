@@ -6,8 +6,9 @@
 mod testpaths;
 
 use crate::{ini, settings_files};
-use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use globset::{Glob, GlobSet, GlobSetBuilder};
 use std::path::{Path, PathBuf};
+pub use testpaths::{Disk, ProjectFiles};
 
 /// The files pytest reads its settings from at the project root, in the order it looks for them,
 /// with the section that holds them (`pyproject.toml` is read as TOML: `[tool.pytest.ini_options]`,
@@ -443,98 +444,124 @@ fn loads_plugin(options: &str) -> bool {
 
 /// The files the project's pytest settings name as test files: the `python_files` patterns of
 /// the settings file pytest uses, below its `testpaths` when one of them finds something. pytest's
-/// own default names are not in it (`heki_effect::code_kind` adds them).
+/// own default names are not in it (`heki_effect::code_kind` adds them). Two are equal when their
+/// settings say the same, whatever the folders of each hold.
 #[derive(Debug, Clone, Default)]
 pub struct TestFiles {
     python_files: Vec<String>,
     testpaths: Vec<String>,
-    /// Whether one of `testpaths` finds something. pytest searches the whole project otherwise.
-    starts_at_testpaths: bool,
+    /// Whether `testpaths` name packages (`--pyargs`), which pytest imports and never looks up as
+    /// paths.
+    of_packages: bool,
+    /// Whether none of `testpaths` finds something: pytest searches the whole project then.
+    finds_nothing: bool,
     /// The patterns without a `/`, matched against the file name.
     names: GlobSet,
     /// The patterns with a `/`, matched against the end of the path.
     paths: GlobSet,
-    below: GlobSet,
+    below: Vec<testpaths::Entry>,
 }
 
 impl PartialEq for TestFiles {
     fn eq(&self, other: &Self) -> bool {
-        self.settings() == other.settings()
+        (self.settings(), self.of_packages) == (other.settings(), other.of_packages)
     }
 }
 
 impl Eq for TestFiles {}
 
 impl TestFiles {
-    /// The test files of the settings file pytest uses at `root`.
+    /// The test files of the settings file pytest uses at `root`, with the folders on the disk.
     pub fn read(root: &Path) -> Self {
         Self::of(&resolve_pytest_settings(root, None))
     }
 
     /// The test files pytest finds with `settings` when it is started without arguments in their
-    /// `rootdir`, whose folders say whether `testpaths` count. Without `python_files` there are
-    /// none, and the folders are not looked at.
+    /// `rootdir`, whose folders on the disk say whether `testpaths` count. A `testpaths` whose
+    /// lookup gives up in a large tree counts as one that finds nothing, so a file that is one of
+    /// these need not be a test file.
     pub fn of(settings: &PytestSettings) -> Self {
+        Self::unplaced(settings).placed_in(&settings.rootdir, &Disk)
+    }
+
+    /// [`Self::read`] with the folders of `files`.
+    pub fn read_in(root: &Path, files: &dyn ProjectFiles) -> Self {
+        Self::unplaced(&resolve_pytest_settings(root, None)).placed_in(root, files)
+    }
+
+    fn unplaced(settings: &PytestSettings) -> Self {
         let python_files = settings.python_files().unwrap_or_default();
-        let mut files = Self::new(python_files, settings.testpaths());
-        files.starts_at_testpaths =
-            files.python_files.is_empty() || files.finds_testpaths(&settings.rootdir);
-        files
+        Self {
+            of_packages: settings.addopts().iter().any(|option| option == "--pyargs"),
+            ..Self::new(python_files, settings.testpaths())
+        }
     }
 
-    /// Whether the folders below `root` say something else about `testpaths` than when these were
-    /// read there: one they name came, or the last one went.
-    pub fn moved(&self, root: &Path) -> bool {
-        !self.python_files.is_empty() && self.finds_testpaths(root) != self.starts_at_testpaths
+    /// The test files the same settings name in `files`, another state of the project at `root`.
+    pub fn placed_in(self, root: &Path, files: &dyn ProjectFiles) -> Self {
+        Self {
+            finds_nothing: self.finds_nothing_in(root, files),
+            ..self
+        }
     }
 
-    fn finds_testpaths(&self, root: &Path) -> bool {
-        self.testpaths.iter().any(|t| testpaths::finds(root, t))
+    /// Whether [`Self::placed_in`] `files` names other test files than this does: a folder
+    /// `testpaths` name came, or the last one went.
+    pub fn moved(&self, root: &Path, files: &dyn ProjectFiles) -> bool {
+        self.finds_nothing_in(root, files) != self.finds_nothing
     }
 
-    /// The `python_files` patterns, and the `testpaths` when pytest starts at them: everything the
-    /// matching depends on, in a form that compares and prints stably.
+    /// Without `python_files` these are none wherever pytest starts, and no folder is looked at.
+    fn finds_nothing_in(&self, root: &Path, files: &dyn ProjectFiles) -> bool {
+        let found = |entry: &testpaths::Entry| entry.finds(root, files);
+        !self.python_files.is_empty() && !self.of_packages && !self.below.iter().any(found)
+    }
+
+    /// The `python_files` patterns and the `testpaths` the settings give, whether these find
+    /// anything or not ([`Self::in_effect`]).
     pub fn settings(&self) -> (&[String], &[String]) {
-        let testpaths = (self.starts_at_testpaths).then_some(&*self.testpaths);
-        (&self.python_files, testpaths.unwrap_or_default())
+        (&self.python_files, &self.testpaths)
+    }
+
+    /// The `python_files` patterns, and the `testpaths` when pytest starts at them: everything
+    /// [`Self::contains`] depends on, in a form that compares and prints stably.
+    pub fn in_effect(&self) -> (&[String], &[String]) {
+        let testpaths: &[String] = if self.finds_nothing {
+            &[]
+        } else {
+            &self.testpaths
+        };
+        (&self.python_files, testpaths)
     }
 
     /// The test files where pytest starts at `testpaths`.
     fn new(python_files: Vec<String>, testpaths: Vec<String>) -> Self {
-        // pytest matches a pattern with a separator against the absolute path, after a leading
-        // `*/`, and `*` crosses separators there (`fnmatch`).
-        let glob = |pattern: &str, literal_separator: bool| {
-            GlobBuilder::new(pattern)
-                .literal_separator(literal_separator)
-                .build()
-                .ok()
-        };
-        let set = |globs: &mut dyn Iterator<Item = globset::Glob>| {
+        let set = |patterns: &mut dyn Iterator<Item = String>| {
             let mut builder = GlobSetBuilder::new();
-            globs.for_each(|g| {
+            patterns.filter_map(|p| Glob::new(&p).ok()).for_each(|g| {
                 builder.add(g);
             });
             builder.build().unwrap_or_default()
         };
         let (with_separator, plain): (Vec<&String>, Vec<&String>) =
             python_files.iter().partition(|p| p.contains('/'));
-        let names = set(&mut plain.iter().filter_map(|p| glob(p, false)));
-        let paths =
-            set(&mut (with_separator.iter()).filter_map(|p| glob(&format!("*/{p}"), false)));
-        let dirs: Vec<&str> = (testpaths.iter())
-            .map(|t| t.trim_start_matches("./").trim_end_matches('/'))
+        let names = set(&mut plain.into_iter().cloned());
+        // pytest matches a pattern with a separator against the absolute path, after a leading
+        // `*/`, and `*` crosses separators there (`fnmatch`).
+        let paths = set(&mut with_separator.iter().map(|p| format!("*/{p}")));
+        let mut testpaths: Vec<String> = (testpaths.iter())
+            .map(|t| t.trim_start_matches("./").to_owned())
             .collect();
         // A test path at the root (`.`) leaves every file below it.
-        let testpaths = if dirs.iter().any(|d| d.is_empty() || *d == ".") {
-            Vec::new()
-        } else {
-            dirs.into_iter().map(str::to_owned).collect()
-        };
-        let below = set(&mut testpaths.iter().filter_map(|t| glob(t, true)));
+        if (testpaths.iter()).any(|t| matches!(t.trim_end_matches('/'), "" | ".")) {
+            testpaths.clear();
+        }
+        let below = testpaths.iter().map(|t| testpaths::Entry::of(t)).collect();
         Self {
             python_files,
             testpaths,
-            starts_at_testpaths: true,
+            of_packages: false,
+            finds_nothing: false,
             names,
             paths,
             below,
@@ -548,9 +575,8 @@ impl TestFiles {
         }
         let name = rel_path.rsplit('/').next().unwrap_or(rel_path);
         let named = self.names.is_match(name) || self.paths.is_match(format!("/{rel_path}"));
-        let mut places = (rel_path.match_indices('/').map(|(i, _)| &rel_path[..i]))
-            .chain(std::iter::once(rel_path));
-        named && (self.settings().1.is_empty() || places.any(|place| self.below.is_match(place)))
+        let everywhere = self.in_effect().1.is_empty();
+        named && (everywhere || self.below.iter().any(|entry| entry.holds(rel_path)))
     }
 }
 
@@ -905,25 +931,41 @@ mod tests {
         let project = Project::new("fallback", &[("pytest.ini", ini), ("app/check_io.py", "")]);
         let everywhere = TestFiles::read(&project.0);
         assert!(everywhere.contains("app/check_io.py"));
-        assert_eq!(everywhere.settings().1, [""; 0]);
-        assert!(!everywhere.moved(&project.0));
+        assert_eq!(everywhere.settings().1, ["suite", "nonexistent_*"]);
+        assert_eq!(everywhere.in_effect().1, [""; 0]);
+        assert!(!everywhere.moved(&project.0, &Disk));
 
         std::fs::create_dir(project.0.join("suite")).unwrap();
-        assert!(everywhere.moved(&project.0));
-        let below = TestFiles::read(&project.0);
+        assert!(everywhere.moved(&project.0, &Disk));
+        let below = everywhere.clone().placed_in(&project.0, &Disk);
         assert!(!below.contains("app/check_io.py"));
         assert!(below.contains("suite/check_io.py"));
-        assert_eq!(below.settings().1, ["suite", "nonexistent_*"]);
-        assert_ne!(below, everywhere);
-        assert!(!below.moved(&project.0));
+        assert_eq!(below.in_effect(), below.settings());
+        assert_eq!(below, everywhere, "the settings are the same");
+        assert!(!below.moved(&project.0, &Disk));
 
         std::fs::remove_dir(project.0.join("suite")).unwrap();
-        assert!(below.moved(&project.0));
+        assert!(below.moved(&project.0, &Disk));
         // The folders say nothing about a project that names no test files.
         let unnamed = "[pytest]\ntestpaths = nowhere\n";
         std::fs::write(project.0.join("pytest.ini"), unnamed).unwrap();
-        let unnamed = TestFiles::read(&project.0);
-        assert!(!unnamed.moved(&project.0) && !TestFiles::default().moved(&project.0));
-        assert_eq!(unnamed.settings().1, ["nowhere"]);
+        for unnamed in [TestFiles::read(&project.0), TestFiles::default()] {
+            assert!(!unnamed.moved(&project.0, &Disk));
+            assert_eq!(unnamed.in_effect(), unnamed.settings());
+        }
+    }
+
+    #[test]
+    fn packages_testpaths_name_are_not_looked_up() {
+        let ini = "[pytest]\npython_files = check_*.py\ntestpaths = suite.ext\n";
+        let project = Project::new("packages", &[("pytest.ini", ini)]);
+        let paths = TestFiles::read(&project.0);
+        assert!(paths.contains("app/check_io.py"));
+        let options = format!("{ini}addopts = -q --pyargs\n");
+        std::fs::write(project.0.join("pytest.ini"), options).unwrap();
+        let packages = TestFiles::read(&project.0);
+        assert!(!packages.contains("app/check_io.py"));
+        assert!(!packages.moved(&project.0, &Disk));
+        assert_ne!(packages, paths, "the same words name something else");
     }
 }
