@@ -49,7 +49,8 @@
 //! `heki inspect` gives thousands of functions above one chain, the size of the cache for a long
 //! chain of helpers, the classes that may implement thousands of protocols, the uses a decorator
 //! makes of the coroutine functions it is handed, and the contract entries the trial of a source
-//! root matches against thousands of files.
+//! root matches against thousands of files. No command computes the dead clauses, the load hints and
+//! the fingerprint of a module, so their shape calls the crate.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them, and `heki baseline upgrade
@@ -29191,4 +29192,47 @@ fn what_a_decorator_does_with_a_coroutine_takes_linear_time() {
     });
     // One finding, with the other calls of `time.sleep` in it.
     assert_eq!(found.len(), 1);
+}
+
+/// A function binds `n` names in code under `if TYPE_CHECKING:` and as many more in code that runs,
+/// each declared `global`, and `n` clauses of the module body never run. What a library caller asks
+/// of the module takes a few times as long as parsing and analyzing it, not one list searched once
+/// per name of the other.
+#[test]
+fn what_a_caller_asks_of_one_module_takes_linear_time() {
+    const NAMES: usize = 16_000;
+    let each = |line: &str| -> String {
+        let lines = (0..NAMES).map(|i| line.replace("{}", &i.to_string()));
+        lines.collect()
+    };
+    let source = [
+        "from typing import TYPE_CHECKING\n",
+        &each("if TYPE_CHECKING: import a{}\n"),
+        "def f():\n    if TYPE_CHECKING:\n",
+        &each("        from io import open as dead{}\n"),
+        &each("    global live{}\n    from pathlib import Path as live{}\n"),
+        &each("    x{} = live{}(\"a\") / dead{}(\"b\")\n"),
+    ]
+    .concat();
+    let build = || {
+        let module = heki_ast::parse_module(&source).unwrap();
+        let profile = heki_env::RuntimeProfile::from(heki_env::PythonVersion::PY315);
+        let model = heki_semantic::analyze_module(&module, &source, profile);
+        (module, model)
+    };
+    let ((), built) = common::least_time(|| {
+        let (_, took) = common::timed(build);
+        ((), took)
+    });
+    let (module, model) = build();
+    let limit = built * 10;
+    let (found, took) = common::least_time_below(limit, || {
+        common::timed(|| {
+            let hash = heki_semantic::semantic_fingerprint(&module, &source, &model);
+            let dead = model.dead_clauses(&module).len();
+            (dead, model.load_hints(&module).len(), hash.to_hex())
+        })
+    });
+    assert_eq!((found.0, found.1), (NAMES + 1, 2 * NAMES));
+    assert!(took < limit, "{took:?}, {built:?} to build");
 }
