@@ -1504,7 +1504,7 @@ fn a_declared_cached_producer_reports_under_its_contract() {
     assert_eq!(code, 1, "{stdout}");
     assert!(
         stdout.contains(
-            "uses.py:5:5: MUT202 [error, heuristic] `set_currency` mutates the shared object returned by read-only producer `caches.settings` of `shallow`"
+            "uses.py:5:5: MUT202 [error, heuristic] `set_currency` mutates the shared object returned by read-only producer `caches.settings`, which `readonly-returns` contract `shallow` forbids"
         ),
         "{stdout}"
     );
@@ -1853,7 +1853,7 @@ fn a_memo_function_returning_a_declared_producers_value_keeps_both_origins() {
         );
     let declared = |line: u64, f: &str, wrapper: &str| {
         let message = format!(
-            "`{f}` mutates the shared object returned by read-only producer `memo_or_declared.declared` of `r` through `memo_or_declared.{wrapper}`"
+            "`{f}` mutates the shared object returned by read-only producer `memo_or_declared.declared` through `memo_or_declared.{wrapper}`, which `readonly-returns` contract `r` forbids"
         );
         (line, "MUT202".to_owned(), message)
     };

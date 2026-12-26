@@ -285,6 +285,9 @@ fn add_facts_of(config: &HekiConfig, kind: &str, d: &mut Diagnostic, in_test_cod
     let contracts = || tables.iter().filter_map(|&c| config.contract(kind, c));
     d.fails_run_by_config |= contracts().any(|c| c.fails());
     d.baseline_never = contracts().any(|c| c.baseline() == BaselineMode::Never);
+    if kind == "readonly-returns" {
+        name_contracts(config, kind, d, &tables);
+    }
     let for_tests = |&c: &usize| written_table(config, kind, c)?.test_message();
     if in_test_code && let Some(help) = tables.iter().find_map(for_tests) {
         // A function of the owner is the wrong hint for a fixture.
@@ -292,6 +295,21 @@ fn add_facts_of(config: &HekiConfig, kind: &str, d: &mut Diagnostic, in_test_cod
         d.allowed_examples.clear();
     }
     d.contract_locations = contract_locations(config, kind, d);
+}
+
+/// Let the message of `d` end in the names of its contracts, at `tables`: the reports are folded,
+/// so it names every contract the change breaks.
+fn name_contracts(config: &HekiConfig, kind: &str, d: &mut Diagnostic, tables: &[usize]) {
+    let labels: Vec<String> = (tables.iter())
+        .filter_map(|&c| Some(config.sources.label(kind, c, name_of(config, kind, c)?)))
+        .collect();
+    let (contracts, forbid) = match labels.len() {
+        0 => return,
+        1 => ("contract", "forbids"),
+        _ => ("contracts", "forbid"),
+    };
+    let names = labels.join(" and ");
+    (d.message).push_str(&format!(", which `{kind}` {contracts} {names} {forbid}"));
 }
 
 /// Where the configuration defines the contracts of `d`, of `kind`: each contract, then the

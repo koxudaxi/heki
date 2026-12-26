@@ -405,7 +405,7 @@ app/callers.py:16:9: EFF102 (loop-unpooled-client) [warning] every iteration ove
 app/callers.py:20:5: MUT114 (cached-result-mutation) [warning, heuristic] `change` mutates the shared object returned by cached function `app.helpers.tags` through `app.helpers.tagged`
   = why heuristic: Same object (returned through a function: `app.helpers.tagged`)
   = help: change a copy (`copy.deepcopy(...)`) instead
-app/callers.py:20:5: MUT202 (readonly-return-mutation) [error, heuristic] `change` mutates the shared object returned by read-only producer `app.helpers.tags` of `tags` through `app.helpers.tagged`
+app/callers.py:20:5: MUT202 (readonly-return-mutation) [error, heuristic] `change` mutates the shared object returned by read-only producer `app.helpers.tags` through `app.helpers.tagged`, which `readonly-returns` contract `tags` forbids
   = help: change a copy (`copy.deepcopy(...)`) instead
    |
 20 |     tagged(key).append("b")

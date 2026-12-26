@@ -417,7 +417,7 @@ fn mut202_follows_protected_values_through_returns() {
     assert_eq!(reader["target"], "pkg.graph.Graph.schema");
     assert_eq!(
         reader["message"],
-        "`reader` mutates the shared object returned by read-only producer `pkg.graph.Graph.schema` of `shared-schema` through `pkg.readers.schema_of`"
+        "`reader` mutates the shared object returned by read-only producer `pkg.graph.Graph.schema` through `pkg.readers.schema_of`, which `readonly-returns` contract `shared-schema` forbids"
     );
     // The chain goes from the wrapper's call down to the producer's call.
     assert_eq!(
@@ -4671,32 +4671,90 @@ fn each_definition_of_a_function_has_handlers_of_its_own_up_to_the_most() {
     assert_eq!(lines, expected, "{diags:#?}");
 }
 
-/// The message of a change of what a producer returned names each contract the producer is of, as
-/// the messages of the other contract rules do; one without a `name` by its first producer.
+/// `load` is of a contract covering the result alone and one covering what is below it, and
+/// `other` of a contract of its own.
+const TWO_CONTRACTS: &str = r#"[[readonly-returns]]
+name = "shallow"
+producers = ["shop.load"]
+
+[[readonly-returns]]
+producers = ["shop.loa*"]
+deep = true
+
+[[readonly-returns]]
+name = "of-other"
+producers = ["shop.other"]
+"#;
+
+const CHANGES: &str = r#"_KEPT = {"x": {"currency": "EUR"}}
+
+
+def load() -> dict[str, dict[str, str]]:
+    return _KEPT
+
+
+def other() -> dict[str, dict[str, str]]:
+    return _KEPT
+
+
+def change_both(inner: dict[str, str], outer: dict[str, dict[str, str]]) -> None:
+    inner["currency"] = "USD"
+    outer["x"] = {}
+
+
+def below() -> None:
+    load()["x"]["currency"] = "USD"
+
+
+def at_the_top() -> None:
+    load()["x"] = {}
+
+
+def folded() -> None:
+    d = load()
+    change_both(d["x"], d)
+
+
+def of_either(preview: bool) -> None:
+    d = load() if preview else other()
+    d["x"] = {}
+"#;
+
+/// The message of a change names each contract it breaks, as the messages of the other contract
+/// rules do: of the reports folded into one, the contracts of all, and of a value that comes
+/// from one of two producers, those of both. A contract without a `name` is named by its first
+/// producer. A contract the change does not break is not named.
 #[test]
-fn a_changed_shared_result_names_its_contracts() {
+fn a_changed_shared_result_names_the_contracts_that_forbid_it() {
     let p = Project::new("ro_message_names_contracts");
-    p.write(
-        "shop.py",
-        "_SETTINGS = {\"currency\": \"EUR\"}\n\n\ndef load_settings() -> dict[str, str]:\n    return _SETTINGS\n\n\ndef change() -> None:\n    load_settings()[\"currency\"] = \"USD\"\n",
+    p.write("shop.py", CHANGES)
+        .write("heki.toml", TWO_CONTRACTS);
+    let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let found: Vec<(&str, &str)> = (stdout.lines())
+        .filter(|line| line.contains(": MUT202 "))
+        .map(|line| {
+            let caller = line.split('`').nth(1).unwrap();
+            (caller, line.split_once(", which ").unwrap().1)
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("below", "`readonly-returns` contract `shop.loa*` forbids"),
+            (
+                "at_the_top",
+                "`readonly-returns` contracts `shallow` and `shop.loa*` forbid"
+            ),
+            (
+                "folded",
+                "`readonly-returns` contracts `shallow` and `shop.loa*` forbid"
+            ),
+            (
+                "of_either",
+                "`readonly-returns` contracts `shallow` and `shop.loa*` and `of-other` forbid"
+            ),
+        ],
+        "{stdout}"
     );
-    let shared =
-        "[[readonly-returns]]\nname = \"shared-settings\"\nproducers = [\"shop.load_settings\"]\n";
-    let unnamed = "\n[[readonly-returns]]\nproducers = [\"shop.load_*\"]\n";
-    let other = "\n[[readonly-returns]]\nname = \"other\"\nproducers = [\"shop.change\"]\n";
-    for (contracts, named) in [
-        (format!("{shared}{other}"), "`shared-settings`"),
-        (
-            format!("{shared}{unnamed}"),
-            "`shared-settings` and `shop.load_*`",
-        ),
-    ] {
-        p.write("heki.toml", &contracts);
-        let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
-        assert_eq!(code, 1, "{stdout}{stderr}");
-        let expected = format!(
-            "shop.py:9:5: MUT202 [error, heuristic] `change` mutates the shared object returned by read-only producer `shop.load_settings` of {named}"
-        );
-        assert!(stdout.lines().any(|line| line == expected), "{stdout}");
-    }
 }
