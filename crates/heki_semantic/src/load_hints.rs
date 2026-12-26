@@ -170,17 +170,18 @@ impl Finder<'_> {
             .find_map(|name| call.arguments.find_argument_value(name, 0));
         let mut path = PathText::new(LoadKind::Resource, anchor.and_then(literal));
         let names = call.arguments.args.get(1..).unwrap_or_default();
-        match function {
-            "files" => {}
+        let names = match function {
+            "files" => &[],
             // Before Python 3.13 the encoding could follow the one name by position.
             "read_text" | "open_text" if call.arguments.find_keyword("encoding").is_none() => {
-                path.join(names.get(..1).unwrap_or_default());
+                names.get(..1).unwrap_or_default()
             }
             "read_text" | "open_text" | "read_binary" | "open_binary" | "path" | "is_resource" => {
-                path.join(names);
+                names
             }
             _ => return None,
-        }
+        };
+        path.join(names);
         if let Some(resource) = call.arguments.find_keyword("resource") {
             path.join(std::slice::from_ref(&resource.value));
         }
