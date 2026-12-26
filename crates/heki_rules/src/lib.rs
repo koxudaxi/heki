@@ -58,8 +58,8 @@ pub use eff_rules::{
 pub use gates::{contract_names, contracts_of, entry_contracts, renamed_entry_targets};
 pub use heki_diagnostics::{Certainty, Consequence};
 pub use imp_rules::{
-    UnjudgedImporters, circular_failure_files, dependency_report_files, development_import_files,
-    import_cycle_files, judges_imports, walking_importers, walks_imports,
+    UnjudgedImporters, dependency_report_files, development_import_files, import_cycle_files,
+    judges_imports, walking_importers, walks_imports,
 };
 pub use mut_rules::walk_mirrors::{
     MirrorComparison, MissingPlace, WalkComparison, comparison_of as walk_comparison,
@@ -1975,13 +1975,13 @@ fn recorded<T>(decls: &ProjectDecls, kept: bool, build: impl FnOnce() -> T) -> (
     (built, Arc::new(reads))
 }
 
-/// The reports of a shared rule by file. The check of a file places those it takes
-/// ([`check_project`] renders them), whichever files were checked when they were judged.
+/// The reports of a shared rule by file, whichever files were checked when they were judged, as the
+/// cache keeps them: without contract entries, and with what their text shows of open premises.
 fn by_file(reports: Vec<Diagnostic>) -> FxHashMap<PathBuf, Vec<Diagnostic>> {
     let mut out: FxHashMap<PathBuf, Vec<Diagnostic>> = FxHashMap::default();
-    for d in reports {
-        // The cache keeps neither, and no check of a restored judgment fills them again.
-        debug_assert!(d.open_records.is_empty() && d.contract_entries.is_empty());
+    for mut d in reports {
+        debug_assert!(d.contract_entries.is_empty());
+        d.fill_heuristic_reason();
         out.entry(d.path.clone()).or_default().push(d);
     }
     out
@@ -2032,7 +2032,7 @@ const PROJECT_RULES: &[ProjectRun] = &[
     ProjectRun::Shared(mut_rules::mut203),
     ProjectRun::Shared(mut_rules::mut204),
     ProjectRun::PerCheck(imp_rules::imp101),
-    ProjectRun::PerCheck(imp_rules::imp102),
+    ProjectRun::Shared(imp_rules::imp102),
     ProjectRun::PerCheck(imp_rules::imp104),
     ProjectRun::PerCheck(imp_rules::imp302),
     ProjectRun::PerCheck(imp_rules::imp201_imp202),

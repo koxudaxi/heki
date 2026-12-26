@@ -47,8 +47,8 @@ struct Whole {
     unresolved_sites: Vec<UnresolvedSite>,
     fold_key: Option<FoldKey>,
     // What the rules record while they run (the open premises of a heuristic report, the entries
-    // an access matched), for `heki recommend` and the end of a check. Only rules that run in
-    // each check fill them, and do so again: a kept judgment over the whole index has none.
+    // an access matched), for `heki recommend` and the end of a check, which no kept report
+    // reaches: `heuristic_reason` keeps what the text of the report shows of the premises.
     #[serde(skip)]
     open_records: Vec<OpenRecord>,
     heuristic_reason: Option<String>,

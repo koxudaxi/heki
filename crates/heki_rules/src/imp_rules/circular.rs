@@ -9,32 +9,20 @@
 //! "Spelled names"), and no code of those modules, nor of a module it may import, loads
 //! modules in ways the graph does not follow (premise "No dynamic loading").
 
-use super::graphs::{FoundByFile, by_file};
 use super::{chosen_cut, cut_help, hop_text};
 use crate::premises::{self, OpenCause};
-use crate::{CheckContext, ModuleUnit, RuleConfigError};
+use crate::{CheckContext, RuleConfigError};
 use heki_diagnostics::{Certainty, Diagnostic, OpenRecord};
-use heki_effect::ProjectIndex;
 use heki_effect::code_kind::is_test_module;
 use heki_effect::imports::{CircularFailure, ImportGraph, ModuleRef, Timing};
-use heki_effect::resolver::{Distribution, ProjectDecls};
+use heki_effect::resolver::Distribution;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::cell::LazyCell;
-use std::path::PathBuf;
 
 /// The most entry modules a message names; past it, it counts the others.
 const NAMED_ENTRIES: usize = 3;
 
-/// The failing imports of the project `index` and `decls` describe.
-fn failures(graph: &ImportGraph<'_>, decls: &ProjectDecls) -> Vec<CircularFailure> {
-    graph.circular_failures(decls, &graph.budget("import_failures"))
-}
-
-/// What `IMP102` finds in the import graph of the whole project, whichever files are checked: the
-/// checks of one state share it ([`super::ImportTables`]).
-pub(super) struct Circular {
-    /// The failing imports, by the file of their statements.
-    failures: FoundByFile<CircularFailure>,
+/// What the reports of failing imports read of the import graph of the whole project.
+struct Circular {
     /// By import cycle group of the failures, the sites one search over the group finds on every
     /// cycle of it ([`ImportGraph::loading_group_cuts`]).
     cuts: FxHashMap<u32, FxHashSet<(u32, usize)>>,
@@ -45,31 +33,20 @@ pub(super) struct Circular {
 }
 
 impl Circular {
-    fn of(cx: &CheckContext<'_>) -> Self {
-        let graph = super::project_graph(cx);
-        let failures = failures(&graph, cx.decls);
-        if failures.is_empty() {
-            return Self {
-                failures: FoundByFile::default(),
-                cuts: FxHashMap::default(),
-                names: Vec::new(),
-                dynamic: false,
-            };
-        }
+    fn of(cx: &CheckContext<'_>, graph: &ImportGraph<'_>, failures: &[CircularFailure]) -> Self {
         let groups = graph.loading_groups();
         let mut cuts = FxHashMap::default();
-        for failure in &failures {
+        for failure in failures {
             cuts.entry(failure.group).or_insert_with(|| {
                 let budget = graph.budget("import_cuts");
                 let found = graph.loading_group_cuts(&groups[failure.group as usize], &budget);
                 found.open_means(Vec::new()).into_iter().collect()
             });
         }
-        let names = open_names(cx, &graph);
+        let names = open_names(cx, graph);
         let fixed: Vec<bool> = names.iter().map(Option::is_none).collect();
-        let dynamic = super::package_loads_dynamically(&graph, &fixed);
+        let dynamic = super::package_loads_dynamically(graph, &fixed);
         Self {
-            failures: by_file(&graph, failures, |failure| failure.module),
             cuts,
             names,
             dynamic,
@@ -133,21 +110,23 @@ fn open_names(cx: &CheckContext<'_>, graph: &ImportGraph<'_>) -> Vec<Option<&'st
         .collect()
 }
 
-/// `IMP102`: each `from` import that fails when a module of its import cycle is imported first,
-/// when its module is checked.
+/// `IMP102` (over the whole index): each `from` import that fails when a module of its import
+/// cycle is imported first.
 pub(crate) fn imp102(
     cx: &CheckContext<'_>,
     out: &mut Vec<Diagnostic>,
 ) -> Result<(), RuleConfigError> {
-    if !cx.selection.is_enabled("IMP102") || cx.units.is_empty() {
+    if !cx.selection.is_enabled("IMP102") {
         return Ok(());
     }
-    let circular = (cx.shared_tables().imports.circular).get(cx.decls, || Circular::of(cx));
-    let graph = LazyCell::new(|| super::project_graph(cx));
-    for unit in cx.units {
-        for failure in circular.failures.list(&unit.input.path).unwrap_or_default() {
-            report(cx, (&graph, unit), circular, failure, out);
-        }
+    let graph = super::graphs::judged_graph(cx);
+    let failures = graph.circular_failures(cx.decls, &graph.budget("import_failures"));
+    if failures.is_empty() {
+        return Ok(());
+    }
+    let circular = Circular::of(cx, &graph, &failures);
+    for failure in &failures {
+        report(cx, &graph, &circular, failure, out);
     }
     Ok(())
 }
@@ -178,7 +157,7 @@ fn entries_text(names: &[&str]) -> String {
 /// locations.
 fn report(
     cx: &CheckContext<'_>,
-    (graph, unit): (&ImportGraph<'_>, &ModuleUnit<'_>),
+    graph: &ImportGraph<'_>,
     circular: &Circular,
     failure: &CircularFailure,
     out: &mut Vec<Diagnostic>,
@@ -225,10 +204,10 @@ fn report(
             cx.related_at(graph.path(hop.from), site.span, message)
         })
         .collect();
-    if let Some(d) = cx.emit(
+    if let Some(d) = cx.emit_in(
         out,
         "IMP102",
-        unit,
+        graph.path(failure.module),
         site.span,
         &site.qualname,
         format!("{from}.{name}"),
@@ -273,19 +252,6 @@ fn cut(
         reported,
         "import cycle of these modules",
     ))
-}
-
-/// The files `IMP102` reports in: the file of each failing import. A change to which these are,
-/// or to any file's imports, changes the reports of the files before and after it (the language
-/// server re-checks them).
-pub fn circular_failure_files(index: &ProjectIndex, decls: &ProjectDecls) -> Vec<PathBuf> {
-    let graph = ImportGraph::build(index, decls);
-    let mut files: Vec<PathBuf> = (failures(&graph, decls).iter())
-        .map(|failure| graph.path(failure.module).to_path_buf())
-        .collect();
-    files.sort();
-    files.dedup();
-    files
 }
 
 #[cfg(test)]

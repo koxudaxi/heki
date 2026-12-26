@@ -18,7 +18,6 @@ mod shared_walk;
 mod sites;
 pub(crate) mod tier;
 
-pub use circular::circular_failure_files;
 pub(crate) use circular::imp102;
 pub use cycles::import_cycle_files;
 pub(crate) use cycles::{ClosedCycles, imp101};
