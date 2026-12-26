@@ -1413,7 +1413,7 @@ and 0.37 left out of the default rules too, run by default again.
   package has modules below it that no other entry of the list names. Write `shop.api.*` for all of them, or `shop.api.__init__` when only
   the package is meant. With `unmatched-contract-entries = "error"` the warning fails the run.
 
-### From heki 0.39 and earlier
+### From heki 0.40 and earlier
 
 - `IMP102` runs by default, as an error: a `from` import that raises `ImportError` when a module of
   its import cycle is imported first. A report whose claim heki cannot establish in full is heuristic

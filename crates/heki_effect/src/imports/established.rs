@@ -116,12 +116,12 @@ impl ImportGraph<'_> {
 
     /// Whether `from package import name` takes what the package's `__getattr__` returns and
     /// loads no submodule: the hook returns a value for the name with no code that could load
-    /// it ([`ProjectDecls::plain_hook_serves`]), and is defined before the package's body can
+    /// it ([`ProjectDecls::plain_hook`]), and is defined before the package's body can
     /// load a module that imports the name while the package still loads
     /// ([`ModuleImports::hook_comes_first`]). Otherwise the import loads the submodule when the
     /// hook is missing or raises for the name, or loads it itself.
     pub(super) fn hook_gives(&self, package: &str, name: &str, decls: &ProjectDecls) -> bool {
-        decls.plain_hook_serves(package, name)
+        (decls.plain_hook(package)).is_some_and(|hook| hook.serves(name))
             && self.module(package).is_some_and(|m| {
                 *(self.hook_first.borrow_mut().entry(m)).or_insert_with(|| {
                     self.imported(m).is_some_and(|facts| {

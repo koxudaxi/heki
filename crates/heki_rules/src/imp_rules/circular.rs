@@ -2,19 +2,20 @@
 //! when a module of its import cycle is the first of the cycle imported, reported once with the
 //! modules whose import does that. The statements and their chains come from
 //! `heki_effect::imports` ([`ImportGraph::circular_failures`]). A report is exact when its
-//! failure does not rest on a module the project's files lack loading nothing (premise "Nothing
-//! else loads the cycle"), heki's name of every module it involves is the one a run gives it
-//! (in a distribution, package code, named as an installation names it: premise "Installed
-//! names"; in an application, a module the project's own absolute imports name: premise
-//! "Spelled names"), and no code of those modules, nor of a module it may import, loads
-//! modules in ways the graph does not follow (premise "No dynamic loading").
+//! failure rests on no assumption of the runs ([`CircularFailure::assumes`]: premises "Chain",
+//! "Not a submodule", and "Nothing else loads the cycle"), heki's name of every module it
+//! involves is the one a run gives it (in a distribution, package code, named as an
+//! installation names it: premise "Installed names"; in an application, a module the project's
+//! own absolute imports name: premise "Spelled names"), and no code of those modules, nor of a
+//! module it may import, loads modules in ways the graph does not follow (premise "No dynamic
+//! loading").
 
 use super::{chosen_cut, cut_help, hop_text};
 use crate::premises::{self, OpenCause};
 use crate::{CheckContext, RuleConfigError};
 use heki_diagnostics::{Certainty, Diagnostic, OpenRecord};
 use heki_effect::code_kind::is_test_module;
-use heki_effect::imports::{CircularFailure, ImportGraph, ModuleRef, Timing};
+use heki_effect::imports::{Assumption, CircularFailure, ImportGraph, ModuleRef, Timing};
 use heki_effect::resolver::Distribution;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -53,21 +54,24 @@ impl Circular {
         }
     }
 
-    /// The premises `failure` leaves open: "Nothing else loads the cycle" when it rests on a
-    /// module the project's files lack loading nothing; "Installed names" or "Spelled names"
-    /// unless heki's name of every module it involves (its statement's, the one paused, its
-    /// entries, and those of its chain) is fixed; "No dynamic loading" when code of the modules
-    /// whose names are fixed may load modules dynamically.
+    /// The premises `failure` leaves open: that of each assumption it rests on; "Installed
+    /// names" or "Spelled names" unless heki's name of every module it involves (its
+    /// statement's, the one paused, its entries, and those of its chain) is fixed; "No dynamic
+    /// loading" when code of the modules whose names are fixed may load modules dynamically.
     fn open(&self, failure: &CircularFailure) -> Vec<&'static OpenCause> {
         let involved: FxHashSet<u32> = [failure.module, failure.from]
             .into_iter()
             .chain(failure.entries.iter().copied())
             .chain(failure.chain.iter().flat_map(|hop| [hop.from, hop.to]))
             .collect();
-        let mut open = Vec::new();
-        if failure.rests_on_unseen {
-            open.push(&premises::UNSEEN_MODULE);
-        }
+        let mut open: Vec<_> = (failure.assumes.iter())
+            .map(|assumption| match assumption {
+                Assumption::UnseenLoadsNothing => &premises::UNSEEN_MODULE,
+                Assumption::TakesTheSubmodule => &premises::PACKAGE_MAY_GIVE_NAME,
+                Assumption::NamesLoadNothing => &premises::NAME_MAY_LOAD,
+                Assumption::NoDirectory => &premises::MAY_BE_DIRECTORY,
+            })
+            .collect();
         for cause in [
             &premises::NOT_INSTALLED_NAMES,
             &premises::NOT_SPELLED,

@@ -5,7 +5,8 @@
 //! ([`public_paths`]).
 
 use super::{
-    Asker, DeclKeys, KeyKind, LazyListing, ModuleDecls, ProjectDecls, Search, Symbol, aliases_of,
+    Asker, DeclKeys, KeyKind, LazyListing, ModuleDecls, ProjectDecls, Search, StarBinding, Symbol,
+    aliases_of,
 };
 use crate::ModuleInput;
 use heki_ir::small::{SmallMap, SmallSet};
@@ -547,6 +548,82 @@ impl ProjectDecls {
             && self
                 .module(package)
                 .is_some_and(|m| !m.binds_unnamed && free(m, name) && free(m, "__getattr__"))
+    }
+
+    /// Whether `from package import name`, where no statement of the project package `package`
+    /// binds the name but an import of its submodule, may find another attribute there: its
+    /// `__getattr__` may serve the name ([`Self::hook_may_serve`]), a star import may bind it,
+    /// its body stores through `globals()`, or a module stores the name or a `__getattr__` on
+    /// the package's module object.
+    pub(crate) fn may_give_another(&self, package: &str, name: &str) -> bool {
+        let stored = |name| self.global_bound_elsewhere(package, name, Asker::Production);
+        let submodule = format!("{package}.{name}");
+        self.module(package).is_some_and(|m| {
+            m.binds_unnamed
+                || m.rebound_globals.contains(&submodule)
+                || self.param_stored(package, name, Asker::Production)
+                || m.unknown_globals.contains(name)
+                || self.hook_may_serve(m, name)
+                || self.star_may_serve(m, name)
+                || stored(name)
+                || stored("__getattr__")
+        })
+    }
+
+    /// Whether `from module import name` of a project module may load modules by its
+    /// `__getattr__`, whatever that returns or raises: the module has one that may
+    /// ([`Self::hook_may_load`]), and may lack the name when the import runs.
+    pub(crate) fn may_load_by_hook(&self, module: &str, name: &str) -> bool {
+        self.module(module).is_some_and(|m| {
+            (!m.binds(name) || self.is_maybe_unbound(m, name) || self.is_after_hook(m, name))
+                && self.hook_may_load(m)
+        })
+    }
+
+    /// Whether `m` binds a `__getattr__`, itself or by a star import of a project module, that
+    /// may load a module ([`Self::plain_hook`]).
+    fn hook_may_load(&self, m: &ModuleDecls) -> bool {
+        (m.binds("__getattr__")
+            || !matches!(self.star_binding(m, "__getattr__"), StarBinding::Unbound))
+            && self.plain_hook(&m.module_name).is_none()
+    }
+
+    /// Whether the import system looks for `module.name` when the project module `module` lacks
+    /// the name: it is a package, or binds the `__path__` that makes it one.
+    pub(crate) fn may_hold_submodules(&self, module: &str) -> bool {
+        (self.module(module)).is_some_and(|m| m.is_package || m.binds("__path__"))
+    }
+
+    /// The submodules `from module import *` of a project module may load: Python imports each
+    /// one the module's `__all__` lists that the module has no attribute of. `None` when heki
+    /// cannot tell: a `__getattr__` that may load modules runs for what the module lacks,
+    /// `__all__` included, heki does not read what `__all__` lists, or the list names what
+    /// neither the module binds nor a file of the project has.
+    pub(crate) fn star_loads(&self, module: &str) -> Option<Vec<String>> {
+        let m = self.module(module)?;
+        if self.hook_may_load(m) {
+            return None;
+        }
+        if !self.may_hold_submodules(module) {
+            return Some(Vec::new());
+        }
+        let Some(all) = listed(self, m) else {
+            let lists = m.binds("__all__")
+                || m.binds_unnamed
+                || self.hook_may_serve(m, "__all__")
+                || self.listing_changed(m);
+            return (!lists).then(Vec::new);
+        };
+        let mut found = Vec::new();
+        for name in all.fixed.then_some(all.names)?.iter() {
+            let submodule = format!("{module}.{name}");
+            if self.module(&submodule).is_some() {
+                found.push(submodule);
+            } else if !m.binds(name) && !self.star_may_serve(m, name) {
+                return None;
+            }
+        }
+        Some(found)
     }
 }
 

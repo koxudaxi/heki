@@ -3609,7 +3609,7 @@ pub struct LazyListing {
     /// The names the hook returns a value for, when it decides every name by tests of the name
     /// alone and runs no other code, and the module body defines it on every path before any code
     /// that may import ([`getattr_exports::Hook::plain_serves`]). Only such a hook lets a `from`
-    /// import of a name it serves load no submodule ([`ProjectDecls::plain_hook_serves`]).
+    /// import of a name it serves load no submodule ([`ProjectDecls::plain_hook`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plain: Option<PlainServes>,
 }
@@ -7000,9 +7000,10 @@ impl ProjectDecls {
 
     /// The module whose import name a store into `written` (`app.backend`, as the storing
     /// module's imports give it) binds again, with that name's fqn (`app.backend` for `import
-    /// pkg.models as backend`, which [`Self::canonical`] reads as the module it imported). A
-    /// store `stored` binding the module the import bound back (`app.backend = pkg.models`)
-    /// leaves it; `None` is a store or deletion of a value heki does not type.
+    /// pkg.models as backend`, which [`Self::canonical`] reads as the module it imported), or
+    /// the package whose submodule it is (`pkg.models`). A store `stored` binding the module the
+    /// import bound back (`app.backend = pkg.models`) leaves it; `None` is a store or deletion of
+    /// a value heki does not type.
     pub(super) fn import_name_stored(
         &self,
         written: &str,
@@ -7011,7 +7012,11 @@ impl ProjectDecls {
         let (holder, name) = written.rsplit_once('.')?;
         let holder = self.canonical(holder);
         let (owner, rest) = self.split_module(&holder)?;
-        let imported = owner.imports.get(name).filter(|_| rest.is_empty())?;
+        let submodule = || {
+            self.module(&member_fqn(&holder, name))
+                .map(|m| &m.module_name)
+        };
+        let imported = (owner.imports.get(name).or_else(submodule)).filter(|_| rest.is_empty())?;
         if let Some(stored) = stored {
             let back = StoredElsewhere {
                 ty: Some(Some(Ty::Ref(self.canonical(imported)))),
@@ -8795,28 +8800,22 @@ impl ProjectDecls {
         }
     }
 
-    /// Whether the `__getattr__` of the package `package` returns a value for `name` without
-    /// running any code that could load the submodule `package.name` ([`LazyListing::plain`]),
-    /// unless another module may change the hook or a table it reads ([`Self::lazy_listing`]):
-    /// `from package import name` takes what the hook returns, and imports no submodule.
-    pub fn plain_hook_serves(&self, package: &str, name: &str) -> bool {
-        let hook = self.module(package).and_then(|m| {
-            let listing = m.lazy_listing.as_deref()?;
-            Some((m, listing, listing.plain.as_ref()?))
-        });
-        let Some((m, listing, plain)) = hook else {
-            return false;
-        };
+    /// The names the `__getattr__` of the project module `package` serves, when it runs no code
+    /// that could load a module, whatever the name ([`LazyListing::plain`]), unless another
+    /// module may change the hook or a table it reads ([`Self::lazy_listing`]): `from package
+    /// import name` takes what it returns for a name it serves, and imports no submodule.
+    pub fn plain_hook(&self, package: &str) -> Option<&PlainServes> {
+        let m = self.module(package)?;
+        let listing = m.lazy_listing.as_deref()?;
+        let plain = listing.plain.as_ref()?;
         self.read(|k| k.note(KeyKind::GrownGlobal, &format!("{package}.__getattr__")));
         // A star import after the definition may bind another hook.
         let own = matches!(
             self.late_star_binding(m, "__getattr__"),
             StarBinding::Unbound
         );
-        plain.serves(name)
-            && own
-            && self.lazy_listing(m).is_some()
-            && public::hook_fixed(self, m, listing)
+        let fixed = own && self.lazy_listing(m).is_some() && public::hook_fixed(self, m, listing);
+        fixed.then_some(plain)
     }
 
     /// How `m` lists the names its `__getattr__` serves ([`ModuleDecls::lazy_listing`]), with

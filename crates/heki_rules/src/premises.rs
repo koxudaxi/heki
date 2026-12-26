@@ -1375,6 +1375,13 @@ pub const CHAIN: Premise = Premise {
     decided_in: &["heki_effect::imports::ImportGraph::circular_failures"],
 };
 
+pub const PACKAGE_MAY_GIVE_NAME: OpenCause = OpenCause {
+    id: "package-may-give-name",
+    premise: &CHAIN,
+    states: "an import of the chain takes a submodule of a package (`from pkg import name`) that may give the name otherwise: by its `__getattr__`, by a star import, through `globals()`, or from another module that stores it there, and the import then loads no submodule",
+    closer: Closer::Code,
+};
+
 pub const NOT_LOADED_BEFORE: Premise = Premise {
     name: "Not loaded before",
     states: "each module the chain enters has not loaded yet: a module of the cycle by the claim, a module outside it when its import imports a module of the cycle whenever it runs",
@@ -1389,8 +1396,15 @@ pub const NO_IMPORT_ERROR_HANDLER: Premise = Premise {
 
 pub const NOT_A_SUBMODULE: Premise = Premise {
     name: "Not a submodule",
-    states: "the project has no module `M.name`, and `name` is not a dunder the import system sets",
+    states: "the project has no module `M.name`, a directory of that name in the package `M` included, and `name` is not a dunder the import system sets",
     decided_in: &["heki_effect::imports::ImportGraph::circular_failures"],
+};
+
+pub const MAY_BE_DIRECTORY: OpenCause = OpenCause {
+    id: "may-be-directory",
+    premise: &NOT_A_SUBMODULE,
+    states: "the module the name comes from is a package, and a directory `name` in it, also one of data files alone, is a module Python then finds: heki does not look for one",
+    closer: Closer::None,
 };
 
 pub const NOT_BOUND_YET: Premise = Premise {
@@ -1416,6 +1430,13 @@ pub const UNSEEN_MODULE: OpenCause = OpenCause {
     premise: &NOTHING_ELSE_LOADS_THE_CYCLE,
     states: "code that runs before the statement may import a module below a project package that the project's files lack: a compiled extension or a module the build generates, whose code heki does not read, may load a module of the cycle first, and the report takes it to load nothing",
     closer: Closer::None,
+};
+
+pub const NAME_MAY_LOAD: OpenCause = OpenCause {
+    id: "name-may-load",
+    premise: &NOTHING_ELSE_LOADS_THE_CYCLE,
+    states: "an import that runs before the statement may load a module of the cycle by the names it reads: `from pkg import *` loads the submodules `__all__` lists, and a name the module lacks runs its `__getattr__`; the report takes the names to load nothing",
+    closer: Closer::Code,
 };
 
 pub const SPELLED_NAMES: Premise = Premise {
@@ -1751,7 +1772,10 @@ pub const CAUSES: &[&OpenCause] = &[
     &NO_DISTRIBUTION,
     &UNREAD_BUILD,
     &NOT_RUN_ON_LOAD,
+    &PACKAGE_MAY_GIVE_NAME,
+    &MAY_BE_DIRECTORY,
     &UNSEEN_MODULE,
+    &NAME_MAY_LOAD,
     &NOT_INSTALLED_NAMES,
     &NOT_SPELLED,
     &TEST_MODULE,

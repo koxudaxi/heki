@@ -477,7 +477,7 @@ judged by the classes above: 0 C / 18 P / 38 B / 0 F.
 | `EFF102` | 0.12.0 | 54 / 0 | 30 / 0 | - |
 | `IMP107` | 0.34.0 (experimental) | 61 / 0 | 14 / 0 | - |
 | `IMP201` | 0.36.0 | 962640 / 0 | 1103801 / 0 | - |
-| `IMP102` | 0.40.0 | 0 / 0 | 1 / 0 | 4 |
+| `IMP102` | 0.41.0 | 0 / 0 | 1 / 0 | 4 |
 
 <!-- End of the generated certifications. -->
 

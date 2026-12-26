@@ -615,7 +615,7 @@ impl ProjectDecls {
     }
 
     /// Whether any star import of `m` (external or project) may supply `name`.
-    fn star_may_serve(&self, m: &ModuleDecls, name: &str) -> bool {
+    pub(super) fn star_may_serve(&self, m: &ModuleDecls, name: &str) -> bool {
         let Some(stars) = m.star_imports.as_deref() else {
             return false;
         };

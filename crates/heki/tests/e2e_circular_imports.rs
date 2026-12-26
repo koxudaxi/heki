@@ -1084,7 +1084,10 @@ fn a_premise_every_report_establishes_leaves_no_report_when_it_is_stripped() {
     let base = tier_project(&[common]);
     assert_eq!(open_premises(&base), [EXACT_TIER]);
     as_package(&base);
-    assert_eq!(open_premises(&base), [EXACT_TIER]);
+    assert_eq!(
+        open_premises(&base),
+        ["pkg/b.py:5 [Not a submodule: may-be-directory]"]
+    );
     for (premise, how, path, text) in &strips {
         let p = tier_project(&[common, (path, text)]);
         if path.starts_with("pkg/a/") {
@@ -1214,6 +1217,341 @@ fn a_hook_returning_the_name_leaves_no_chain_to_a_failing_import() {
         reports(&p),
         ["pkg/settings.py:1 [pkg.client.DEBUG] pkg.client"]
     );
+}
+
+/// A shape: what it is, its files, and what its one report leaves open.
+type OpenShape<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
+
+/// The `shapes`, each with the files `common` to all, whose one report, at `place`, leaves open
+/// something else than they say.
+fn wrongly_open(common: &[(&str, &str)], place: &str, shapes: &[OpenShape<'_>]) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for (shape, files, open) in shapes {
+        let p = project("circular_imports_assumed", common);
+        for (path, text) in *files {
+            p.write(path, text);
+        }
+        let found = open_premises(&p);
+        if found != [format!("{place} [{}]", open.join(", "))] {
+            wrong.push(format!("{shape}: {found:?}"));
+        }
+    }
+    wrong
+}
+
+const MAY_GIVE_NAME: &str = "Chain: package-may-give-name";
+const NAME_MAY_LOAD: &str = "Nothing else loads the cycle: name-may-load";
+
+/// `from pkg import settings` in the chain takes the submodule only where the package gives the
+/// name no other way: a `__getattr__` heki cannot tell the names of, wherever it comes from, a
+/// star import of a library, `globals()`, and a store on the package's module object may give
+/// it. `pkg.settings` is then not loaded, and `import pkg.client` completes. A hook known to raise
+/// for the name, a package that binds other names, and `import pkg.settings`, which takes no
+/// attribute, leave the chain established.
+#[test]
+fn a_package_that_may_give_the_name_leaves_the_chain_open() {
+    let common = [
+        ("pyproject.toml", PACKAGE_PYPROJECT),
+        ("pkg/__init__.py", ""),
+        ("pkg/client.py", "from pkg import settings\n\nDEBUG = 1\n"),
+        ("pkg/settings.py", "from pkg.client import DEBUG\n"),
+        (
+            "pkg/hooks.py",
+            "def __getattr__(name):\n    return len\n\n\ndef make(table):\n    def hook(name):\n        if name in table:\n            return table[name]()\n        raise AttributeError(name)\n\n    return hook\n",
+        ),
+    ];
+    let shapes: &[OpenShape<'_>] = &[
+        ("a package that gives no name", &[], &[]),
+        (
+            "a hook that raises for the name",
+            &[(
+                "pkg/__init__.py",
+                "def __getattr__(name):\n    if name == \"other\":\n        return 1\n    raise AttributeError(name)\n",
+            )],
+            &[],
+        ),
+        (
+            "an import that takes no attribute",
+            &[
+                ("pkg/__init__.py", "from pkg.hooks import __getattr__\n"),
+                (
+                    "pkg/client.py",
+                    "import pkg.settings as settings\n\nDEBUG = 1\n",
+                ),
+            ],
+            &[],
+        ),
+        (
+            "a hook that calls for its value",
+            &[(
+                "pkg/__init__.py",
+                "def __getattr__(name):\n    if name == \"settings\":\n        return dict()\n    raise AttributeError(name)\n",
+            )],
+            &[MAY_GIVE_NAME, NAME_MAY_LOAD],
+        ),
+        (
+            "a hook of another module",
+            &[("pkg/__init__.py", "from pkg.hooks import __getattr__\n")],
+            &[MAY_GIVE_NAME, NAME_MAY_LOAD],
+        ),
+        (
+            "a hook a function makes",
+            &[(
+                "pkg/__init__.py",
+                "from pkg.hooks import make\n\n__getattr__ = make({\"settings\": dict})\n",
+            )],
+            &[MAY_GIVE_NAME, NAME_MAY_LOAD],
+        ),
+        (
+            "a hook another module stores",
+            &[(
+                "pkg/client.py",
+                "import pkg\n\npkg.__getattr__ = str\nfrom pkg import settings\n\nDEBUG = 1\n",
+            )],
+            &[MAY_GIVE_NAME],
+        ),
+        (
+            "a star import of a library",
+            &[("pkg/__init__.py", "from library import *\n")],
+            &[MAY_GIVE_NAME],
+        ),
+        (
+            "a name stored through `globals()`",
+            &[(
+                "pkg/__init__.py",
+                "for key in (\"settings\",):\n    globals()[key] = {}\n",
+            )],
+            &[MAY_GIVE_NAME],
+        ),
+        (
+            "a name another module stores",
+            &[(
+                "pkg/client.py",
+                "import pkg\n\npkg.settings = {}\nfrom pkg import settings\n\nDEBUG = 1\n",
+            )],
+            &[MAY_GIVE_NAME],
+        ),
+        (
+            "a name another module binds to `None`",
+            &[(
+                "pkg/client.py",
+                "import pkg\n\npkg.settings = None\nfrom pkg import settings\n\nDEBUG = 1\n",
+            )],
+            &[MAY_GIVE_NAME],
+        ),
+        (
+            "a name a function handed the package stores",
+            &[
+                (
+                    "pkg/client.py",
+                    "import pkg\nfrom pkg.stores import put\n\nput(pkg)\nfrom pkg import settings\n\nDEBUG = 1\n",
+                ),
+                (
+                    "pkg/stores.py",
+                    "def put(module):\n    module.settings = None\n",
+                ),
+            ],
+            &[MAY_GIVE_NAME],
+        ),
+        (
+            "a name the package stores on itself",
+            &[("pkg/__init__.py", "import pkg\n\npkg.settings = {}\n")],
+            &[MAY_GIVE_NAME],
+        ),
+    ];
+    let wrong = wrongly_open(&common, "pkg/settings.py:1", shapes);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A directory without `__init__.py` is a module to Python, also one of data files alone, which
+/// heki does not look for: a name taken from a package leaves "Not a submodule" open, with or
+/// without the directory, and one taken from a module that is no package does not. A module that
+/// binds `__path__`, which leaves "No dynamic loading" open too, is a package to the import
+/// system.
+#[test]
+fn a_name_a_directory_may_have_leaves_not_a_submodule_open() {
+    const MAY_BE_DIRECTORY: &str = "Not a submodule: may-be-directory";
+    let common = [
+        ("pyproject.toml", PACKAGE_PYPROJECT),
+        ("pkg/__init__.py", "import pkg.a\n\ndata = 42\n"),
+        ("pkg/a.py", "from pkg import data\n"),
+    ];
+    let package: &[OpenShape<'_>] = &[
+        ("no directory", &[], &[MAY_BE_DIRECTORY]),
+        (
+            "a directory of modules",
+            &[("pkg/data/table.py", "")],
+            &[MAY_BE_DIRECTORY],
+        ),
+        (
+            "a directory of data files",
+            &[("pkg/data/table.json", "{}\n")],
+            &[MAY_BE_DIRECTORY],
+        ),
+    ];
+    let mut wrong = wrongly_open(&common, "pkg/a.py:1", package);
+    let ring = [
+        ("pyproject.toml", PACKAGE_PYPROJECT),
+        ("pkg/__init__.py", ""),
+        ("pkg/b.py", TIER_B),
+        ("pkg/a/helper_a/table.json", "{}\n"),
+    ];
+    let with_path = format!("__path__ = []\n{TIER_A}");
+    let module: &[OpenShape<'_>] = &[
+        ("a module that is no package", &[("pkg/a.py", TIER_A)], &[]),
+        (
+            "a module that binds `__path__`",
+            &[("pkg/a.py", &with_path)],
+            &[MAY_BE_DIRECTORY, "No dynamic loading: dynamic-loading"],
+        ),
+    ];
+    wrong.extend(wrongly_open(&ring, "pkg/b.py:5", module));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The names an import reads may load a module of the cycle before the chain reaches it: `from
+/// pkg.plugins import *` loads the submodules its `__all__` lists, and a name a module lacks
+/// runs its `__getattr__`. Where `pkg.b` is loaded so, `import pkg.a` completes. Lists heki reads
+/// whose submodules load nothing of the cycle, a package without `__all__`, a star import of a
+/// module that is no package, and hooks that run no code leave the premise established. A
+/// decorator before the failing statement is code, as a call is.
+#[test]
+fn names_that_may_load_the_cycle_leave_its_premise_open() {
+    const STAR: &str = "from pkg.plugins import *\n";
+    const LOADS_B: &str = "import pkg.b\n";
+    const THING: &str = "from pkg.plugins import thing\n";
+    let common = [
+        ("pyproject.toml", PACKAGE_PYPROJECT),
+        ("pkg/__init__.py", STAR),
+        ("pkg/plugins/__init__.py", ""),
+        ("pkg/plugins/b.py", LOADS_B),
+        ("pkg/plugins/leaf.py", "LEAF = 1\n"),
+        ("pkg/a.py", "from pkg.b import ready\n\nx = 1\n"),
+        ("pkg/b.py", "ready = 1\nfrom pkg.a import x\n"),
+    ];
+    let open = &[NAME_MAY_LOAD][..];
+    let hook_that_loads =
+        "def __getattr__(name):\n    import pkg.b\n\n    raise AttributeError(name)\n";
+    let plain_hook = "def __getattr__(name):\n    if name == \"thing\":\n        return 1\n    raise AttributeError(name)\n";
+    let shapes: &[OpenShape<'_>] = &[
+        ("a package without `__all__`", &[], &[]),
+        (
+            "a list of a submodule that loads nothing, and of a name the package binds",
+            &[(
+                "pkg/plugins/__init__.py",
+                "__all__ = [\"leaf\", \"one\"]\none = 1\n",
+            )],
+            &[],
+        ),
+        (
+            "a list of a submodule that loads the cycle",
+            &[("pkg/plugins/__init__.py", "__all__ = [\"b\"]\n")],
+            open,
+        ),
+        (
+            "a list from another module",
+            &[
+                ("pkg/plugins/__init__.py", "from pkg.names import __all__\n"),
+                ("pkg/names.py", "__all__ = [\"b\"]\n"),
+            ],
+            open,
+        ),
+        (
+            "a list the module builds",
+            &[(
+                "pkg/plugins/__init__.py",
+                "__all__ = [name.lower() for name in [\"B\"]]\n",
+            )],
+            open,
+        ),
+        (
+            "a list another module changes",
+            &[
+                ("pkg/plugins/__init__.py", "__all__ = [\"leaf\"]\n"),
+                (
+                    "pkg/__init__.py",
+                    "import pkg.plugins\n\npkg.plugins.__all__.append(\"b\")\nfrom pkg.plugins import *\n",
+                ),
+            ],
+            open,
+        ),
+        (
+            "a list of a name no file has",
+            &[("pkg/plugins/__init__.py", "__all__ = [\"fast\"]\n")],
+            open,
+        ),
+        (
+            "a star import of a package with a hook",
+            &[("pkg/plugins/__init__.py", hook_that_loads)],
+            open,
+        ),
+        (
+            "a star import of a package with a hook that runs no code",
+            &[("pkg/plugins/__init__.py", plain_hook)],
+            &[],
+        ),
+        (
+            "a list a hook that runs no code gives",
+            &[(
+                "pkg/plugins/__init__.py",
+                "def __getattr__(name):\n    if name == \"__all__\":\n        return [\"b\"]\n    raise AttributeError(name)\n",
+            )],
+            open,
+        ),
+        (
+            "a star import of a module that is no package",
+            &[
+                ("pkg/__init__.py", "from pkg.names import *\n"),
+                (
+                    "pkg/names.py",
+                    "__all__ = [name for name in [\"one\"]]\none = 1\n",
+                ),
+            ],
+            &[],
+        ),
+        (
+            "a name a hook serves",
+            &[
+                ("pkg/__init__.py", THING),
+                ("pkg/plugins/__init__.py", hook_that_loads),
+                ("pkg/plugins/thing.py", ""),
+            ],
+            open,
+        ),
+        (
+            "a name a hook that runs no code serves",
+            &[
+                ("pkg/__init__.py", THING),
+                ("pkg/plugins/__init__.py", plain_hook),
+                ("pkg/plugins/thing.py", ""),
+            ],
+            &[],
+        ),
+        (
+            "a name the module with a hook binds",
+            &[
+                ("pkg/__init__.py", THING),
+                (
+                    "pkg/plugins/__init__.py",
+                    &format!("thing = 1\n\n\n{hook_that_loads}"),
+                ),
+            ],
+            &[],
+        ),
+    ];
+    let wrong = wrongly_open(&common, "pkg/b.py:2", shapes);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let decorated = project("circular_imports_decorated", &common);
+    decorated
+        .write(
+            "pkg/__init__.py",
+            "from pkg.load import warm\n\n\n@warm\ndef use():\n    return None\n",
+        )
+        .write(
+            "pkg/load.py",
+            "def warm(f):\n    import pkg.b\n\n    return f\n",
+        );
+    assert_eq!(open_premises(&decorated), Vec::<String>::new());
 }
 
 /// An application: a project without packaging metadata, its root marked by an empty
@@ -1360,10 +1698,11 @@ fn an_import_by_the_name_of_a_root_package_leaves_spelled_names_open() {
 /// The package under the directory holding it is a second name of its files, and a test
 /// module of the failure may get a name from the test runner: both leave "Spelled names" open.
 /// Two shapes of applications whose modules fail when one is imported first, written by
-/// absolute names through nested packages, are exact: a package whose `__init__` imports a
-/// module that imports back into a module importing below the package, and two packages whose
-/// `__init__` files import their classes by relative names while the classes import each other
-/// (either package imported first fails).
+/// absolute names through nested packages, leave it established: a package whose `__init__`
+/// imports a module that imports back into a module importing below the package, and two packages
+/// whose `__init__` files import their classes by relative names while the classes import each
+/// other (either package imported first fails, one at a name of the other package, which may
+/// have a directory of that name).
 #[test]
 fn application_names_a_run_may_change_leave_their_premise_open() {
     let nested = application(
@@ -1463,7 +1802,7 @@ fn application_names_a_run_may_change_leave_their_premise_open() {
     assert_eq!(
         open_premises(&models),
         [
-            "src/models/processing/lifecycle.py:1 []",
+            "src/models/processing/lifecycle.py:1 [Not a submodule: may-be-directory]",
             "src/models/projects/project.py:1 []"
         ]
     );

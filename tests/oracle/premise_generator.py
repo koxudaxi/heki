@@ -1585,13 +1585,13 @@ def _project_table(name, build=None):
 # which no run under heki's names shows. "Installed names" is stripped in a distribution,
 # "Spelled names" in an application (a project without packaging metadata).
 IMP102_WAYS = {
-    "Chain": ["in-function", "on-branch", "failing-in-function"],
+    "Chain": ["in-function", "on-branch", "failing-in-function", "package-hook", "package-globals", "package-store"],
     "Not loaded before": ["package-branch"],
     "No ImportError handler": ["at-statement", "on-chain", "suppress", "exception"],
-    "Not a submodule": ["submodule", "dunder"],
+    "Not a submodule": ["submodule", "dunder", "directory", "data-directory"],
     "Not bound yet": ["defined-first", "branch-bound", "star", "getattr", "globals", "global-function"],
     "Not bound elsewhere": ["attribute", "setattr"],
-    "Nothing else loads the cycle": ["unseen", "unseen-handled", "loader-function"],
+    "Nothing else loads the cycle": ["unseen", "unseen-handled", "loader-function", "decorator", "star-all", "hook"],
     "Installed names": ["example-tree", "unnamed", "left-out"],
     "Spelled names": ["relative-only", "test-module", "short-name", "second-directory"],
     "No dynamic loading": ["sys-modules", "sys-modules-update"],
@@ -1662,7 +1662,11 @@ def imp102(rng, strip):
         relative[last] = False
     # The import the first module is paused at: absolute in a package `__init__.py`, whose
     # relative names are its own.
-    paused = _hop(rng, pkg, names[1], relative[head] and way != "submodule", absolute_only=way == "submodule")
+    in_package = way in ("submodule", "directory", "data-directory")
+    paused = _hop(rng, pkg, names[1], relative[head] and not in_package, absolute_only=in_package)
+    if way in ("package-hook", "package-globals", "package-store"):
+        # The package gives another object of the submodule's name, which then does not load.
+        paused = f"from {'.' if relative[head] else pkg} import {names[1]}"
     failing = f"from {'.' if relative[last] is not False else pkg + '.'}{head} import helper_{head}"
     helper = [f"def helper_{head}():", "    return 0"]
     head_chunks = []
@@ -1690,9 +1694,10 @@ def imp102(rng, strip):
     elif way == "global-function":
         head_chunks.insert(0, block("def setup():", [f"global helper_{head}", f"helper_{head} = len"]) + ["", "", "setup()"])
     head_text = _module(imports, *head_chunks, helper)
-    if way == "submodule":
+    if in_package:
+        below = {"submodule": ".py", "directory": "/table.py", "data-directory": "/table.json"}[way]
         files[f"{base}/{head}/__init__.py"] = head_text
-        files[f"{base}/{head}/helper_{head}.py"] = "VALUE = 0\n"
+        files[f"{base}/{head}/helper_{head}{below}"] = "[]\n" if way == "data-directory" else "VALUE = 0\n"
     else:
         files[f"{base}/{head}.py"] = head_text
     for i, name in enumerate(names[1:-1], 1):
@@ -1735,6 +1740,25 @@ def imp102(rng, strip):
     elif way == "loader-function":
         files[f"{base}/loader.py"] = _module(block("def warm():", [f"import {pkg}.{names[1]}"]))
         init_chunks = [[f"from {pkg}.loader import warm"], ["warm()"]]
+    elif way == "decorator":
+        files[f"{base}/loader.py"] = _module(block("def warm(f):", [f"import {pkg}.{names[1]}", "", "return f"]))
+        init_chunks = [[f"from {pkg}.loader import warm"], ["@warm", *block("def use():", ["return None"])]]
+    elif way == "star-all":
+        files[f"{base}/plugins/__init__.py"] = '__all__ = ["first"]\n'
+        files[f"{base}/plugins/first.py"] = _module([f"import {pkg}.{names[1]}"])
+        init_chunks = [[f"from {pkg}.plugins import *"]]
+    elif way == "hook":
+        serve = block('if name == "thing":', [f"import {pkg}.{names[1]}", "", "return 1"])
+        files[f"{base}/lazy.py"] = _module(block("def __getattr__(name):", [*serve, "raise AttributeError(name)"]))
+        init_chunks = [[f"from {pkg}.lazy import thing"]]
+    elif way == "package-hook":
+        serve = block(f'if name == "{names[1]}":', ["return dict()"])
+        init_chunks = [block("def __getattr__(name):", [*serve, "raise AttributeError(name)"])]
+    elif way == "package-globals":
+        init_chunks = [[f'globals()["{names[1]}"] = len']]
+    elif way == "package-store":
+        files[f"{base}/names.py"] = _module([f"import {pkg} as package"], [f"package.{names[1]} = len"])
+        init_chunks = [[f"import {pkg}.names"]]
     elif way in ("sys-modules", "sys-modules-update"):
         stand_in = f'_stand_in = types.ModuleType("{pkg}.{names[1]}")'
         store = (

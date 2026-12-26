@@ -21,7 +21,7 @@ mod modules;
 mod targets;
 
 pub use change::ImportChange;
-pub use circular::CircularFailure;
+pub use circular::{Assumption, CircularFailure};
 pub use cuts::{ChainStep, path_cuts};
 pub use distributions::{DeclaredOnly, Distributions, Unsettled};
 pub use established::Unproved;
@@ -1022,8 +1022,9 @@ impl BodyOrder {
 /// Whether the module body's instruction `kind` may run code other than its imports and its
 /// stores of names: a call, a class statement (which runs the metaclass and
 /// `__init_subclass__`), an operator, an attribute or item access, iteration, formatting, a
-/// `with` statement, or a non-empty `dict` or `set` display (which hashes its items). Loads of
-/// names, constants, `list` and `tuple` displays, and making a function run none (R7).
+/// `with` statement, a function's decorator, or a non-empty `dict` or `set` display (which hashes
+/// its items). Loads of names, constants, `list` and `tuple` displays, and making a function
+/// run none (R7).
 pub(crate) fn may_run_code(ir: &ModuleIr, kind: &InstKind) -> bool {
     match kind {
         InstKind::Const { .. }
@@ -1037,9 +1038,10 @@ pub(crate) fn may_run_code(ir: &ModuleIr, kind: &InstKind) -> bool {
         | InstKind::Delete { .. }
         | InstKind::CatchException { .. }
         | InstKind::Import { .. } => false,
-        InstKind::MakeClosure { func_id, .. } => {
-            func_id.is_some_and(|id| ir.function(id).is_class_body)
-        }
+        InstKind::MakeClosure { func_id, .. } => func_id.is_some_and(|id| {
+            let f = ir.function(id);
+            f.is_class_body || !f.decorators.is_empty()
+        }),
         InstKind::AllocBuiltin { kind, elems, .. } => {
             matches!(kind, BuiltinKind::Set | BuiltinKind::Dict) && !elems.is_empty()
         }
