@@ -402,8 +402,8 @@ fn eff101_resolves_pipe_and_optional_annotations_super_returns_and_overrides() {
 }
 
 /// Async `@*.command` handlers (`discord.py`, `slack-bolt`) share an event loop and are never
-/// relaxed by name, only heuristic on an object heki does not know; a conditional `@asynccontextmanager` lifespan relaxes only when every branch
-/// applies `asynccontextmanager`.
+/// relaxed by name, only heuristic on an object heki does not know; a conditional
+/// `@asynccontextmanager` lifespan relaxes only when every branch applies `asynccontextmanager`.
 #[test]
 fn eff101_reports_async_command_handlers_and_relaxes_conditional_lifespan_on_every_branch() {
     let p = Project::new("effects_conditional_command");

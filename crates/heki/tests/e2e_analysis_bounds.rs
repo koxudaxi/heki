@@ -48,7 +48,7 @@
 //! what thousands of functions below a `pure` boundary do outside their calls, the verdicts
 //! `heki inspect` gives thousands of functions above one chain, the size of the cache for a long
 //! chain of helpers, the classes that may implement thousands of protocols, the uses a decorator
-//! makes of a coroutine function many times over, and the contract entries the trial of a source
+//! makes of the coroutine functions it is handed, and the contract entries the trial of a source
 //! root matches against thousands of files.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
@@ -28960,21 +28960,32 @@ fn whether_an_iterator_is_spent_takes_linear_time() {
     assert_eq!(found.len(), 1 + 399 + 1 + 399 + 399);
 }
 
-/// A decorator whose wrapper awaits the coroutine function `n` times, and as many functions under
-/// it: where it runs them takes a step per use, once for all of them.
+/// Decorators whose wrapper uses the coroutine function `n` times, awaiting it and making tasks of
+/// it, and as many handlers under each and under a route of the project's application: what a
+/// decorator does with the function is read once for all of them.
 #[test]
-fn where_a_decorator_runs_a_coroutine_takes_linear_time() {
+fn what_a_decorator_does_with_a_coroutine_takes_linear_time() {
     let found = check_linear(400, |n| {
         let p = Project::new(&format!("bounds_event_loop_{n}"));
-        let awaits = "        if args:\n            made = fn(*args)\n            await made\n";
-        let decorated =
-            |i| format!("\n\n@often\nasync def load{i}(key):\n    time.sleep(key + 1)\n");
+        let decorator = |name: &str, used: &str| {
+            let used = format!("        if args:\n            {used}\n").repeat(n);
+            format!(
+                "\n\ndef {name}(fn):\n    async def wrapper(*args):\n{used}\n    return wrapper\n"
+            )
+        };
+        let below = |name: &str, at: &str| -> String {
+            let one = |i| format!("\n\n{at}\nasync def {name}{i}(key):\n    time.sleep(key + 1)\n");
+            (0..n).map(one).collect()
+        };
         p.write(
             "app.py",
             &format!(
-                "import time\n\n\ndef often(fn):\n    async def wrapper(*args):\n{}\n    return wrapper\n{}",
-                awaits.repeat(n),
-                (0..n).map(decorated).collect::<String>(),
+                "import asyncio\nimport time\n\nfrom fastapi import FastAPI\n\n\nclass App(FastAPI):\n    version = \"1\"\n\n\napp = App()\n{}{}{}{}{}",
+                decorator("often", "await fn(*args)"),
+                decorator("tasks", "asyncio.create_task(fn(*args))"),
+                below("awaited", "@often"),
+                below("started", "@tasks"),
+                below("routed", "@app.get(\"/\")"),
             ),
         );
         p

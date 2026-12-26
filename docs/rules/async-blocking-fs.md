@@ -39,13 +39,18 @@ can reach the blocking filesystem call at the end of the chain: some premise bel
 Its premises:
 
 - **On the event loop**: the body of the `async def` runs on the thread of an event loop. It has no
-  decorator, or each of its decorators awaits the coroutine, makes a task of it, runs it with
-  `asyncio.run` on the thread of the call, or hands the function back, as heki reads in a decorator
-  of the project and knows of `staticmethod`, `classmethod`, `contextlib`'s decorators, retries,
-  `pytest.fixture` and the methods registering a function with an application of aiogram, aiohttp
-  (`RouteTableDef`), Cyclopts, discord.py, FastAPI, FastMCP, MCP, Quart and Typer, also where a
-  class of the project inherits them. Open in a heuristic report: any other decorator may run the
-  body on another thread.
+  decorator, or each of its decorators, from the innermost up to one that registers it with an
+  application, gives the function as it is or awaits its coroutine. heki knows this of
+  `staticmethod`, `classmethod`, `property`, `functools.cached_property`, `typing.override`, the
+  decorators of `contextlib`, `pytest.fixture`, Django's `transaction.atomic`, spans of
+  OpenTelemetry, and the retries of tenacity, backoff and stamina. It knows it of a function of the
+  project whose wrapper awaits the coroutine before each return, or that only returns the function,
+  awaits a call of it in the `async def` it returns, passes it to `functools.wraps`, or reads its
+  name, module or docstring. The methods that register it are the routes, handlers, commands and
+  tools of aiogram, aiohttp (`RouteTableDef`), Cyclopts, discord.py, FastAPI, FastMCP, MCP and
+  Quart, on an object the same scope makes, also of a project class that replaces none of them.
+  Open in a heuristic report: any other decorator may run the body on another thread, as one that
+  passes `asyncio.run` to a worker does.
 - **Every return**: each function on the chain has made the next call on every path on which it
   returns normally, exception edges into handlers included. The last call counts as made also
   when it raised. Open in a heuristic report: one path that reaches the next call is enough, and

@@ -254,7 +254,10 @@ fn a_decorator_may_run_the_coroutine_on_another_thread() {
             select,
             &[("On the event loop", "may-run-elsewhere")],
         );
-        assert_eq!(closer_line_detail(&report, 0), ("none".to_owned(), Some(8), None));
+        assert_eq!(
+            closer_line_detail(&report, 0),
+            ("none".to_owned(), Some(8), None)
+        );
         let closed = open.replace("@workers.task\n", "");
         exact("op_elsewhere_closed", select, &closed, select);
     }

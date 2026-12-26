@@ -3,9 +3,7 @@
 //! name in its options ([`TypeCtx::applied`]). A decorator of the table says itself what it keeps
 //! ([`Decorator`]); of a project function, completion records the wrapper it gives ([`Wrapper`]).
 
-mod event_loop;
-
-use super::decorated::{Returned, returned};
+use super::decorated::{Returned, returned, uses_cell_only};
 use super::forwarded::Cells;
 use super::{
     Asker, Chase, DecoratorUse, ModuleDecls, ProjectDecls, Symbol, TypeCtx, is_overload,
@@ -14,20 +12,19 @@ use super::{
 use crate::ThroughDecorators;
 use crate::decorators::{self, Decorator};
 use crate::fs_paths::call_operands;
-use crate::infer::Inferred;
 use crate::lambdas::name_path;
 use crate::types::Ty;
-use heki_ir::walk::{Answer, Budget, Def, FnShape, Visit, reach};
+use heki_ir::walk::{Answer, Budget, Def, FnShape, Use, Visit, reach};
 use heki_ir::{
     BlockId, FnIndex, FunctionId, FunctionKind, GlobalStores, InstKind, IrFunction, ModuleIr,
-    PathReader, Paths, Progress, Terminator, VarId,
+    ParamInfo, PathReader, Paths, Progress, Terminator, VarId,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::{cell::RefCell, rc::Rc};
+use std::cell::RefCell;
 
-/// A function that decorates: what a call of the one wrapper it gives runs, for a module function,
-/// and where what it gives runs a coroutine function ([`super::SparseDecls::wrappers`]).
+/// What a module function gives for the function it decorates, and what a call of that runs
+/// ([`super::SparseDecls::wrappers`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wrapper {
     pub decorator: Box<str>,
@@ -39,8 +36,12 @@ pub struct Wrapper {
     /// ends normally the coroutine was awaited to its normal end, in the same task.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub runs_coroutine: bool,
-    /// Where the functions it defines and gives run a coroutine function it is handed.
-    pub coroutine: Option<ThroughDecorators>,
+    /// It runs the body of a coroutine function on the thread of an event loop, if at all.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_loop: bool,
+    /// The same of each function it gives when it is called with its options (`@d(...)`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gives_on_loop: bool,
 }
 
 /// A decorator as the scope holding the `def` evaluates it ([`TypeCtx::applied`]).
@@ -53,6 +54,10 @@ pub(crate) struct Applied {
     pub texts: Vec<(Option<String>, String)>,
     /// What heki knows that object does, where a call of the name runs it for certain.
     known: Option<Known>,
+    /// That object leaves the body of a coroutine function on the thread of an event loop.
+    on_loop: bool,
+    /// It is a method of an application the scope makes, which registers the function it is handed.
+    registers: bool,
 }
 
 enum Known {
@@ -64,17 +69,14 @@ enum Known {
 
 /// The decorators of the functions of a module, `None` for one whose name is not one the module
 /// binds or the scope imports (a parameter, a name a class body binds, a value it computes).
-pub(super) type AppliedByFunction = (
-    FxHashMap<FunctionId, Box<[Option<Applied>]>>,
-    // The types of the scopes that decorate a coroutine function.
-    RefCell<FxHashMap<FunctionId, Rc<Inferred>>>,
-);
+pub(super) type AppliedByFunction = FxHashMap<FunctionId, Box<[Option<Applied>]>>;
 
 impl<'a> TypeCtx<'a> {
     /// What the decorators of `f`, a function of the module, leave of a call of it. A call that
     /// returns has run the body when every decorator is a row of the table that says so or a
     /// project function whose wrapper does, and none is written above one that gives a
-    /// descriptor. Calling a generator function runs none of its body.
+    /// descriptor. Calling a generator function runs none of its body. That of a coroutine function
+    /// stays on the event loop up to a decorator not known to leave it there but by registering it.
     pub(crate) fn through_decorators(&self, f: &IrFunction) -> ThroughDecorators {
         if self.all_keep(f, |row| row.keeps_return) {
             return ThroughDecorators::AsWritten;
@@ -88,10 +90,27 @@ impl<'a> TypeCtx<'a> {
         };
         let has_body = matches!(f.kind, FunctionKind::Sync | FunctionKind::Async);
         if has_body && known.enumerate().all(runs) {
-            ThroughDecorators::RunsBody
-        } else {
-            (self.coroutine_runs(f)).unwrap_or(ThroughDecorators::MayReplace)
+            return ThroughDecorators::RunsBody;
         }
+        let other = (self.applied(f).iter()).rfind(|d| !d.as_ref().is_some_and(|d| d.on_loop));
+        if other.is_none_or(|d| d.as_ref().is_some_and(|d| d.registers)) {
+            ThroughDecorators::RunsOnLoop
+        } else {
+            ThroughDecorators::MayReplace
+        }
+    }
+
+    /// Whether `method` of what calling `class` makes registers what it decorates: each of
+    /// [`decorators::registering_methods`], which may call one another, is the library's own.
+    fn registers(&self, class: &str, method: &str) -> bool {
+        let (project, mro) = (self.project, self.project.mro(class));
+        let methods = |m| project.row_along(&mro, m, decorators::registering_methods, |_| None);
+        methods(method).is_some_and(|all| {
+            let mut all = all.split_whitespace();
+            all.clone().any(|m| m == method) && all.all(|m| methods(m).is_some())
+        }) && project.known_by_last_statements(class, class)
+            && !project.hooks_attribute_reads(&mro)
+            && !project.construction_unknown(class, self.asker())
     }
 
     /// Whether each decorator of `f` is a row of the table that has `keep`.
@@ -105,7 +124,7 @@ impl<'a> TypeCtx<'a> {
         if f.decorators.is_empty() {
             return &[];
         }
-        &self.applied.get_or_init(|| self.apply_all()).0[&f.id]
+        &self.applied.get_or_init(|| self.apply_all())[&f.id]
     }
 
     /// Records what completion finds of the decorators of the module.
@@ -158,41 +177,94 @@ impl<'a> TypeCtx<'a> {
             };
             (f.id, (0..f.decorators.len()).flat_map(apply).collect())
         };
-        (decorated.map(read).collect(), RefCell::default())
+        decorated.map(read).collect()
     }
 
     /// [`super::SparseDecls::wrappers`] of the module: of the functions no decorator and no other
-    /// definition of the name replaces. Only `functools.wraps(fn)` of the function decorated may
-    /// stand on the one function each `return` gives, which hands it back; of another object it may
-    /// copy the mark of a coroutine function, which a retry above reads.
+    /// definition of the name replaces. Where each `return` gives one function defined in it, only
+    /// `functools.wraps(fn)` of the function decorated may stand on that, which hands it back; of
+    /// another object it may copy the mark of a coroutine function, which a retry above reads.
     fn wrappers(&self) -> Box<[Wrapper]> {
         let ir = self.ir;
         let mut cells = Cells::new(ir);
         let own = |f: &&'a IrFunction| {
-            f.decorators.is_empty() && !self.defined_more_than_once(&f.qualname)
-        };
-        let wraps_it = |(w, name): &(&IrFunction, &str)| {
-            let of_the_function = |d: &String| d.ends_with(&format!("({name})"));
-            w.decorators.len() <= 1
-                && w.decorators.iter().all(of_the_function)
-                && self.all_keep(w, |row| row.name == "wraps")
+            f.enclosing == Some(ir.module_fn)
+                && f.decorators.is_empty()
+                && !self.defined_more_than_once(&f.qualname)
         };
         let mut found: Vec<Wrapper> = (ir.functions.iter().filter(own))
             .filter_map(|f| {
-                let coroutine = self.runs_given(f, &mut cells);
-                let wrapper = wrapper_of(f, ir, &mut cells).filter(wraps_it);
-                let runs = wrapper.map(|(w, name)| runs_wrapped(w, name, ir));
+                let one = wrapper_of(f, ir, &mut cells).filter(|(w, name)| {
+                    (w.decorators.iter()).all(|d| d.ends_with(&format!("({name})")))
+                        && self.only_wraps(w)
+                });
+                let runs = one.map(|(w, name)| runs_wrapped(w, name, ir));
                 let (runs_plain, runs_coroutine) = runs.unwrap_or_default();
-                (runs_plain || runs_coroutine || coroutine.is_some()).then(|| Wrapper {
+                let on_loop = runs_coroutine || self.leaves_on_loop(f);
+                let gives_on_loop = returned(f, ir).is_some_and(|(_, all)| {
+                    (all.iter())
+                        .all(|r| matches!(r, Returned::Defined(d) if self.leaves_on_loop(d)))
+                });
+                (runs_plain || on_loop || gives_on_loop).then(|| Wrapper {
                     decorator: f.qualname.as_str().into(),
                     runs_plain,
                     runs_coroutine,
-                    coroutine,
+                    on_loop,
+                    gives_on_loop,
                 })
             })
             .collect();
         found.sort_by(|a, b| a.decorator.cmp(&b.decorator));
         found.into()
+    }
+
+    /// Whether no other decorator than `functools.wraps(...)` stands on `w`.
+    fn only_wraps(&self, w: &IrFunction) -> bool {
+        w.decorators.len() <= 1 && self.all_keep(w, |row| row.name == "wraps")
+    }
+
+    /// Whether a call of what `d` gives for a coroutine function runs its body on the thread of an
+    /// event loop, if at all: each use of the function is `return fn`, `await fn(...)` in the one
+    /// `async def` `d` gives, `functools.wraps(fn)` on that, or a read of what describes it. Any
+    /// other may hand it to code that runs it elsewhere, as a default or a second wrapper may.
+    fn leaves_on_loop(&self, d: &IrFunction) -> bool {
+        let Some((Some(handed), all)) = returned(d, self.ir) else {
+            return false;
+        };
+        let mut defined = all.iter().filter(|r| !matches!(r, Returned::Decorated));
+        let (given, another) = (defined.next(), defined.next());
+        let literal = |p: &ParamInfo| !p.has_default || p.default.is_some();
+        let gives = |is: &dyn Fn(&IrFunction) -> bool| {
+            let own = |w: &IrFunction| self.only_wraps(w) && w.params.iter().all(literal);
+            matches!(given, Some(Returned::Defined(w)) if is(w) && own(w))
+        };
+        let wraps = |w: &IrFunction| decorator_value(self.ir, w, 0);
+        let describes = |k: &InstKind| {
+            matches!(k, InstKind::AttrLoad { attr, .. }
+                if ["__doc__", "__module__", "__name__", "__qualname__"].contains(&&**attr))
+        };
+        let used_in_d = |u: &Use| match *u {
+            Use::Phi(..) => false,
+            Use::Terminator(b) => matches!(d.block(b).terminator, Terminator::Return(_)),
+            Use::Inst(b, i) => match &d.block(b).insts[i as usize].kind {
+                InstKind::MakeClosure { func_id, .. } => gives(&|w| Some(w.id) == *func_id),
+                k => describes(k) || k.dst().is_some_and(|v| gives(&|w| wraps(w) == Some(v))),
+            },
+        };
+        let awaits = |v: VarId, k: &InstKind| {
+            matches!(k, InstKind::Call { callee_var: Some(f), is_awaited: true, .. } if *f == v)
+                && k.operands().iter().filter(|o| **o == v).count() == 1
+        };
+        let used_below = |g: &IrFunction| {
+            let runs = gives(&|w| w.id == g.id && w.kind == FunctionKind::Async);
+            let allowed = |v, k: &InstKind| describes(k) || runs && awaits(v, k);
+            uses_cell_only(&FnShape::new(g), &handed.name, allowed)
+        };
+        let nested = |g: &&IrFunction| self.ir.enclosing_functions(g).any(|o| o.id == d.id);
+        let after = &self.ir.functions[d.id.0 as usize + 1..];
+        (d.decorators.is_empty() && another.is_none())
+            && (FnShape::new(d).readers(handed.var).iter()).all(used_in_d)
+            && after.iter().take_while(nested).all(used_below)
     }
 }
 
@@ -227,6 +299,8 @@ impl Names<'_, '_> {
                 let branch = |v| {
                     Some(Applied {
                         known: None,
+                        on_loop: false,
+                        registers: false,
                         ..self.decorator(v)?
                     })
                 };
@@ -238,19 +312,32 @@ impl Names<'_, '_> {
 
     /// The decorator `value` holds: a name, or a call of one passing its options (`@d(...)`).
     fn decorator(&self, value: VarId) -> Option<Applied> {
-        let call = self.made(value).filter(|k| call_operands(k).is_some());
+        let made = self.made(value);
+        let call = made.filter(|k| call_operands(k).is_some());
         let (name, member) = call.and_then(callee).unwrap_or((value, None));
-        let (object, certain) = self.named_object(name, member)?;
+        let registers = made.and_then(callee).and_then(|(instance, method)| {
+            let maker = self.made(instance).filter(|k| call_operands(k).is_some());
+            let (class, member) = maker.and_then(callee)?;
+            let (class, certain) = self.named_object(class, member)?;
+            Some(certain && self.cx.registers(&class, method?))
+        }) == Some(true);
+        let named = self.named_object(name, member);
+        let (object, certain) = named.or(registers.then(Default::default))?;
         let runs = |row| {
             let find = || self.library_runs(&object, call, row);
             *(self.runs.borrow_mut().entry(self.scope.copy_root(value))).or_insert_with(find)
         };
+        let wrapper = self.cx.project.wrapper(&object).filter(|_| certain);
         let known = match self.cx.called_symbol(&object) {
             _ if !certain => None,
             Symbol::External => decorators::applied_symbol(&object, call.is_some())
                 .map(|row| Known::Library(row, runs(row))),
-            _ if call.is_none() => (self.cx.project.wrapper(&object).cloned()).map(Known::Project),
+            _ if call.is_none() => wrapper.cloned().map(Known::Project),
             _ => None,
+        };
+        let on_loop = match &known {
+            Some(Known::Library(row, _)) => row.modules.is_some(),
+            _ => wrapper.is_some_and(|w| [w.on_loop, w.gives_on_loop][usize::from(call.is_some())]),
         };
         let validates = call.filter(|_| object.starts_with("pydantic"));
         let (_, args, options, _) = validates.and_then(call_operands).unwrap_or_default();
@@ -261,6 +348,8 @@ impl Names<'_, '_> {
             called: call.is_some(),
             texts: passed.filter_map(text).collect(),
             known,
+            on_loop,
+            registers,
         })
     }
 
@@ -424,12 +513,11 @@ fn wrapper_of<'i>(
 ) -> Option<(&'i IrFunction, &'i str)> {
     let (decorated, all) = returned(f, ir)?;
     let decorated = decorated?;
-    let Some(Returned::Defined(w)) = all.first() else {
+    let [Returned::Defined(w)] = all[..] else {
         return None;
     };
-    let one = |r: &Returned<'_>| matches!(r, Returned::Defined(g) if g.id == w.id);
     let (object, _) = cells.binding(w, &decorated.name)?;
-    (object == decorated.var && all.iter().all(one)).then_some((w, &decorated.name))
+    (object == decorated.var).then_some((w, &decorated.name))
 }
 
 /// Whether the wrapper `w`, whose cell `name` holds the function it wraps, runs a plain one, and

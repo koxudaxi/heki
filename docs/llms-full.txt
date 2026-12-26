@@ -4287,10 +4287,9 @@ Otherwise
 `EFF101` reports a blocking call reached this way as heuristic (with `--heuristic`). Nothing runs on the caller's thread through
 a generator function, an `async def` the call does not await, or a function an offloading
 decorator runs on a worker (`@sync_to_async`, `@database_sync_to_async`), whether it is the
-helper, a function the helper hands the value on to, or the function handed over. Nor does the
-body of an `async def` run there when its decorator, a function of the project, hands a worker a
-function that runs the coroutine (`loop.run_in_executor(None, lambda: asyncio.run(fn()))`). Below a
-decorator heki cannot follow, the reports of that body are heuristic.
+helper, a function the helper hands the value on to, or the function handed over. Below a
+decorator that heki does not know to leave an `async def` on the event loop, the reports of its body
+are heuristic: it may run the coroutine on a worker (`asyncio.to_thread(asyncio.run, fn())`).
 
 A `contextmanager` generator's body runs where the caller enters the manager its call makes (`with transaction(db):`,
 a `with` over a name bound to it, `ExitStack.enter_context`, or `__enter__()` called by hand), and the report is at the

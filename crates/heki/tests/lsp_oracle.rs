@@ -7278,46 +7278,58 @@ fn steps_library_state_unfollowed() -> Vec<Step> {
     ]
 }
 
-/// Where a decorator of another module runs a coroutine function (`Wrapper::coroutine`).
+/// Whether a decorator of another module, bare and called with its options, leaves a coroutine
+/// function on the event loop (`Wrapper::on_loop`, `Wrapper::gives_on_loop`).
 fn steps_decorator_runs_a_coroutine() -> Vec<Step> {
-    const AWAITS: &str = "import asyncio\n\n\ndef limited(fn):\n    async def wrapper(*args):\n        if args:\n            return await fn(*args)\n\n    return wrapper\n";
-    const USE: &str = "import time\n\nfrom pkg.decoro_deco import limited\n\n\n@limited\nasync def load(key):\n    time.sleep(1)\n";
+    const AWAITS: &str = "import asyncio\n\n\ndef limited(fn):\n    async def wrapper(*args):\n        if args:\n            return await fn(*args)\n\n    return wrapper\n\n\ndef named(name):\n    def decorate(fn):\n        async def wrapper(*args):\n            if args:\n                return await fn(*args)\n\n        return wrapper\n\n    return decorate\n";
+    const USE: &str = "import subprocess, time\n\nfrom pkg.decoro_deco import limited, named\n\n\n@limited\nasync def load(key):\n    time.sleep(1)\n\n\n@named(\"x\")\nasync def save(key):\n    subprocess.run([key])\n";
     let on_a_worker = AWAITS.replace(
         "await fn(*args)",
         "await asyncio.to_thread(lambda: asyncio.run(fn(*args)))",
     );
     let unknown = AWAITS.replace("await fn(*args)", "await limited.pool.run(fn, *args)");
-    let itself = "def limited(fn):\n    return fn\n";
+    let itself = "def limited(fn):\n    return fn\n\n\ndef named(name):\n    return limited\n";
     let deco = |label, text: &str| Step::new(label, vec![save("pkg/decoro_deco.py", text)]);
-    let awaits = |step: Step| step.reported("pkg/decoro_use.py", &[(8, "EFF101")]);
+    let exact = |step: Step| step.reported("pkg/decoro_use.py", &[(8, "EFF101"), (13, "EFF101")]);
+    let open = |step: Step| {
+        let open = &[(8, "EFF101 [heuristic]"), (13, "EFF101 [heuristic]")];
+        step.reported("pkg/decoro_use.py", open)
+    };
     vec![
-        awaits(Step::new(
-            "the wrapper awaits the coroutine on some paths",
+        exact(Step::new(
+            "the wrappers await the coroutine on some paths",
             vec![
                 Action::Create("pkg/decoro_deco.py", AWAITS.to_owned()),
                 Action::Create("pkg/decoro_use.py", USE.to_owned()),
             ],
         )),
-        deco("the wrapper runs it on a worker", &on_a_worker)
-            .absent(&[("pkg/decoro_use.py", "EFF101")]),
-        awaits(deco("the decorator hands the function back", itself)),
-        deco("the wrapper hands it to unknown code", &unknown)
-            .reported("pkg/decoro_use.py", &[(8, "EFF101 [heuristic]")]),
-        awaits(deco("the wrapper awaits it again", AWAITS)),
+        open(deco("the wrappers run it on a worker", &on_a_worker)),
+        deco(
+            "one hands the function back, one gives another of the module",
+            itself,
+        )
+        .reported(
+            "pkg/decoro_use.py",
+            &[(8, "EFF101"), (13, "EFF101 [heuristic]")],
+        ),
+        open(deco("the wrappers hand it to unknown code", &unknown)),
+        exact(deco("the wrappers await it again", AWAITS)),
     ]
 }
 
-/// Whether a method decorating a coroutine function is the one a class of another module inherits
-/// from a library, on every class of the project the object may be of (`TypeCtx::registers`).
+/// Whether the methods registering a coroutine function are the ones a class of another module
+/// inherits from a library.
 fn steps_decorating_method_is_inherited() -> Vec<Step> {
     const APP: &str = "from fastapi import FastAPI\n\n\nclass App(FastAPI):\n    version = \"1\"\n";
-    const USE: &str = "import time\n\nfrom pkg.decoi_app import App\n\n\ndef attach(app: App):\n    @app.get(\"/\")\n    async def load(key):\n        time.sleep(1)\n";
-    const ELSEWHERE: &str = "\n    def get(self, path):\n        def add(fn):\n            def started(*args):\n                threading.Thread(target=lambda: asyncio.run(fn(*args))).start()\n\n            return started\n\n        return add\n";
-    let own = format!("import asyncio\nimport threading\n\n{APP}{ELSEWHERE}");
-    let sub = "from pkg.decoi_app import App\nfrom unknown import wrap\n\n\nclass Sub(App):\n    def get(self, path):\n        return wrap(path)\n";
+    const USE: &str = "import time\n\nfrom pkg.decoi_app import App\n\napp = App()\n\n\n@app.get(\"/\")\nasync def load(key):\n    time.sleep(1)\n";
+    let defines = |method: &str| {
+        format!(
+            "from unknown import wrap\n\n{APP}\n    def {method}(self, path):\n        return wrap(path)\n"
+        )
+    };
     let app = |label, text: &str| Step::new(label, vec![save("pkg/decoi_app.py", text)]);
-    let exact = |step: Step| step.reported("pkg/decoi_use.py", &[(9, "EFF101")]);
-    let open = |step: Step| step.reported("pkg/decoi_use.py", &[(9, "EFF101 [heuristic]")]);
+    let exact = |step: Step| step.reported("pkg/decoi_use.py", &[(10, "EFF101")]);
+    let open = |step: Step| step.reported("pkg/decoi_use.py", &[(10, "EFF101 [heuristic]")]);
     vec![
         exact(Step::new(
             "the application inherits the method",
@@ -7326,16 +7338,11 @@ fn steps_decorating_method_is_inherited() -> Vec<Step> {
                 Action::Create("pkg/decoi_use.py", USE.to_owned()),
             ],
         )),
-        app("it defines the method itself, on a worker", &own)
-            .absent(&[("pkg/decoi_use.py", "EFF101")]),
+        open(app("it defines the method itself", &defines("get"))),
         exact(app("it inherits the method again", APP)),
-        open(Step::new(
-            "a subclass of another module defines it",
-            vec![Action::Create("pkg/decoi_sub.py", sub.to_owned())],
-        )),
-        exact(Step::new(
-            "the subclass goes",
-            vec![Action::Delete("pkg/decoi_sub.py")],
+        open(app(
+            "it defines one the method calls",
+            &defines("add_api_route"),
         )),
         open(app(
             "the application derives from an unknown class",

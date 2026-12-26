@@ -12,7 +12,8 @@ pub(crate) struct Decorator {
     pub name: &'static str,
     /// The modules that define it. `None` for a `cached_property` of another module than
     /// `functools`, a getter by its name wherever it is imported from: only the catalog's
-    /// `[[cached_properties]]` make one an exact claim's, and it keeps no other premise.
+    /// `[[cached_properties]]` make one an exact claim's, and it keeps no other premise. A row
+    /// naming them runs a coroutine function on the thread that awaits what it gives, if at all.
     pub modules: Option<&'static [&'static str]>,
     /// Calling the function still runs its body as written: a generator function returns a
     /// generator, an `async def` a coroutine, a plain `def` what its body returns
@@ -59,7 +60,7 @@ impl Decorator {
 }
 
 /// What the decorators of a function leave of a call of it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ThroughDecorators {
     /// Each hands out what the body returns, each time ([`keeps_returned_value`]).
     #[default]
@@ -67,10 +68,8 @@ pub enum ThroughDecorators {
     /// A call that returns has run the body ([`Decorator::runs`]), and may return another object,
     /// or have run it with other arguments (a retry, a logging wrapper).
     RunsBody,
-    /// The body of the coroutine function runs on the thread of an event loop, if at all.
+    /// That of a coroutine function runs on the thread of an event loop, if at all.
     RunsOnLoop,
-    /// It runs on another thread or in another process than the call, if at all.
-    RunsOnWorker,
     /// The body may not run, or not there.
     MayReplace,
 }
@@ -85,6 +84,13 @@ impl EffectSummary {
     /// Whether a call may skip the body or return another object than the body does.
     pub fn decorator_may_replace(&self) -> bool {
         !self.through_decorators.is_as_written()
+    }
+
+    /// Joins another definition of the name, whose body the reports of this summary cover too.
+    pub(crate) fn join_decorators(&mut self, other: &Self) {
+        if other.is_async {
+            self.through_decorators = self.through_decorators.max(other.through_decorators);
+        }
     }
 }
 
@@ -386,13 +392,31 @@ pub(crate) fn keeps_arguments(symbol: &str, called: bool) -> bool {
 
 const FUNCTOOLS_CACHES: &[&str] = &["functools.cache", "functools.lru_cache"];
 
-/// The library classes each method of which that decorates a function registers it and hands it
-/// back (`return func`), or gives an object awaiting it on the event loop (`discord`'s commands).
-pub(crate) const REGISTERS: &str = "aiogram.Dispatcher aiogram.Router aiohttp.web.RouteTableDef \
-    cyclopts.App discord.Client discord.app_commands.CommandTree discord.ext.commands.Bot \
-    fastapi.APIRouter fastapi.FastAPI fastmcp.FastMCP mcp.server.MCPServer \
-    mcp.server.fastmcp.FastMCP mcp.server.mcpserver.MCPServer quart.Blueprint quart.Quart \
-    quart_trio.QuartTrio typer.Typer";
+/// Classes of applications, then their methods that register a function they decorate, with those
+/// these call on the object. The application awaits a coroutine function on its event loop.
+const REGISTERS: &[&str] = &[
+    "fastapi.FastAPI fastapi.applications.FastAPI fastapi.APIRouter fastapi.routing.APIRouter: \
+     get post put patch delete head options trace api_route websocket middleware on_event \
+     exception_handler add_api_route add_api_websocket_route add_middleware router",
+    "quart.Quart quart.Blueprint quart_trio.QuartTrio: get post put patch delete route websocket \
+     before_request after_request before_serving after_serving errorhandler add_url_rule",
+    "aiohttp.web.RouteTableDef: get post put patch delete head options route",
+    "aiogram.Router aiogram.Dispatcher: message callback_query inline_query startup shutdown",
+    "fastmcp.FastMCP mcp.server.fastmcp.FastMCP mcp.server.MCPServer \
+     mcp.server.mcpserver.MCPServer: tool resource prompt custom_route add_tool add_resource \
+     add_prompt add_template",
+    "cyclopts.App: command default",
+    "discord.Client discord.ext.commands.Bot: event command group listen add_command add_listener",
+    "discord.app_commands.CommandTree: command error add_command",
+];
+
+/// The methods of [`REGISTERS`] of the library class `class`.
+pub(crate) fn registering_methods(class: &str) -> Option<&'static str> {
+    REGISTERS.iter().find_map(|row| {
+        let (classes, methods) = row.split_once(": ")?;
+        classes.split(' ').any(|c| c == class).then_some(methods)
+    })
+}
 
 /// Whether `decorator` is `functools.cache` or `functools.lru_cache`, applied directly or called
 /// with its options (`@lru_cache(maxsize=None)`).

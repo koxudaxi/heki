@@ -1,10 +1,9 @@
 //! Boundary-Only Reporting for `EFF101` / `EFF105`.
 //! Rule wiring (codes, severities) and Root-Cause Grouping of the output are in `heki_rules`.
 
-use crate::ThroughDecorators::{MayReplace, RunsOnWorker};
 use crate::callgraph::{HopGap, MustExplainer, MustGap, site_must_steps};
 use crate::summary::BLOCKING_EFFECTS;
-use crate::{CallHop, CallSite, FuncKey, ProjectIndex, SiteMust, SiteRole};
+use crate::{CallHop, CallSite, FuncKey, ProjectIndex, SiteMust, SiteRole, ThroughDecorators};
 use heki_ast::Span;
 use heki_kb::ExecEffectKind;
 use std::collections::BTreeMap;
@@ -40,8 +39,7 @@ pub struct BoundaryReport {
 /// (whose body runs right there) or a Layer 2 API with blocking effects left after the
 /// `is_awaited` filter; awaiting another `async def` never fires (its own boundary does).
 /// Offloads never fire: offload APIs carry no blocking effects and the offloaded callable is
-/// not called. Functions marked `sync_driven_only` and those a decorator runs on a worker
-/// ([`RunsOnWorker`]) are skipped, and so is a site no path
+/// not called. Functions marked `sync_driven_only` are skipped, and so is a site no path
 /// reaches (`OnEveryReturn::unreached`): behind a branch the code decides against, in a loop
 /// over an empty iterable, or in the `else` of a loop that leaves on its first item.
 pub fn boundary_reports(index: &ProjectIndex) -> Vec<BoundaryReport> {
@@ -67,9 +65,9 @@ pub fn boundary_reports_in<'p>(
         .filter_map(|p| index.files.get_key_value(p))
     {
         for site in &file.call_sites {
-            let reported_caller = index.summary(&site.caller).is_some_and(|c| {
-                c.is_async && !c.sync_driven_only && c.through_decorators != RunsOnWorker
-            });
+            let reported_caller = index
+                .summary(&site.caller)
+                .is_some_and(|caller| caller.is_async && !caller.sync_driven_only);
             if !reported_caller || site.on_every_return.unreached {
                 continue;
             }
@@ -150,7 +148,7 @@ fn boundary_steps(
     gaps: &mut impl FnMut(MustGap) -> ControlFlow<()>,
 ) -> ControlFlow<(), bool> {
     let caller = index.summary(&site.caller);
-    let mut open = caller.is_some_and(|c| c.through_decorators == MayReplace);
+    let mut open = caller.is_some_and(|c| c.through_decorators == ThroughDecorators::MayReplace);
     if open {
         gaps(MustGap::CallerDecorated)?;
     }
