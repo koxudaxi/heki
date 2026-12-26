@@ -16,14 +16,15 @@ use heki_diagnostics::{Diagnostic, OpenRecord};
 use heki_effect::ProjectIndex;
 use heki_effect::code_kind::{CodeKind, names_import_package};
 use heki_effect::imports::{
-    DeclaredOnly, Distributions, ImportGraph, ImportHop, ModuleRef, Timing, Unsettled,
+    DeclaredOnly, Distributions, ImportGraph, ImportHop, LOADED, ModuleRef, Target, Timing,
+    Unsettled, ends_before,
 };
 use heki_effect::resolver::{Distribution, ProjectDecls};
 use heki_env::HekiConfig;
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::FxHashMap;
 use std::cell::{LazyCell, OnceCell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 const CODE: &str = "IMP302";
@@ -42,6 +43,8 @@ struct Finding {
     chain: Vec<ImportHop>,
     /// `start` is a base module only as a command's (the second of [`starts`]).
     command: bool,
+    /// An import before it may end the load ([`ImportGraph::refusals`]).
+    maybe_refused: bool,
 }
 
 /// The kind of code of each project module of a graph, decided on first use: only a project
@@ -72,8 +75,9 @@ impl<'k> Kinds<'k> {
 /// whose failure leaves the module unannounced
 /// ([`heki_effect::imports::ImportSite::fails_unannounced`]), of a module outside the project
 /// whose distributions `declared` says are declared only in extras, reported once the load of a
-/// base module ([`starts`]) runs the import. Development code stops the walk: an installed
-/// package does not have it, so its imports never run there (`IMP104` reports the import of it).
+/// base module ([`starts`]) runs the import, which no handler ends before it
+/// ([`ImportGraph::refusals`]). Development code stops the walk: an installed package does not
+/// have it, so its imports never run there (`IMP104` reports the import of it).
 fn findings(
     graph: &ImportGraph<'_>,
     config: &HekiConfig,
@@ -82,32 +86,22 @@ fn findings(
 ) -> Vec<Finding> {
     // Per module outside the project, how its distributions are declared.
     let mut only: FxHashMap<ModuleRef, Option<DeclaredOnly>> = FxHashMap::default();
-    let mut judged: Vec<(u32, usize, ModuleRef)> = Vec::new();
+    // By set of distributions, the first import of them in each module: the module loads them
+    // there, and its other imports of them (the names of one `from` statement, other modules of
+    // the same distribution) say no more.
+    let mut candidates: BTreeMap<_, FxHashMap<u32, (usize, ModuleRef)>> = BTreeMap::new();
     for m in 0..graph.module_count() {
         for (j, (site, target)) in graph.sites(m).into_iter().flatten().enumerate() {
             let Some(e @ ModuleRef::External(_)) = target.certain() else {
                 continue;
             };
-            if !site.fails_unannounced() {
-                continue;
-            }
             let found = only
                 .entry(e)
                 .or_insert_with(|| declared.declared_only(graph.name(e)));
-            if found.is_some() {
-                judged.push((m, j, e));
+            if let (Some(found), true) = (found, site.fails_unannounced()) {
+                let modules = candidates.entry(found.distributions.clone());
+                modules.or_default().entry(m).or_insert((j, e));
             }
-        }
-    }
-    // Per module, its first import of each set of distributions: the module loads them there,
-    // and its other imports of them (the names of one `from` statement, other modules of the
-    // same distribution) say no more.
-    let mut candidates: FxHashMap<u32, Vec<(usize, ModuleRef)>> = FxHashMap::default();
-    for (m, j, e) in judged {
-        let sites = candidates.entry(m).or_default();
-        let of = |e: &ModuleRef| only[e].as_ref().map(|declared| &declared.distributions);
-        if !sites.iter().any(|(_, seen)| of(seen) == of(&e)) {
-            sites.push((j, e));
         }
     }
     if candidates.is_empty() {
@@ -117,22 +111,37 @@ fn findings(
     let [own, commands] = starts(graph, config, kinds);
     let packaged = |m: u32| kinds[m as usize] == CodeKind::Package;
     // First through package code only: a chain an installation has, where there is one.
-    let loads = [
-        graph.loaded_from(own.iter().copied(), packaged),
-        graph.loaded_from(own, enters(kinds)),
-        graph.loaded_from(commands, enters(kinds)),
-    ];
-    let reached = (loads.iter().zip([false, false, true]))
-        .flat_map(|(loaded, command)| loaded.order.iter().map(move |&m| (m, loaded, command)));
-    let mut out = Vec::new();
-    for (m, loaded, command) in reached {
-        // Taken: the chain of a command is no news where the package's own load runs the import.
-        let Some(sites) = candidates.remove(&m) else {
-            continue;
+    let loads = |refusals: &[_]| {
+        [
+            graph.loaded_from(own.iter().copied(), packaged, refusals),
+            graph.loaded_from(own.iter().copied(), enters(kinds), refusals),
+            graph.loaded_from(commands.iter().copied(), enters(kinds), refusals),
+        ]
+    };
+    let unended = loads(&[]);
+    let (budget, mut out) = (graph.budget("import_refusals"), Vec::new());
+    for (distributions, mut modules) in candidates {
+        // An extra without them does not say that a module it has is missing too.
+        let extras: BTreeSet<&String> = distributions.iter().flat_map(|(_, x)| x).collect();
+        let lacked = |d: &DeclaredOnly| {
+            (d.distributions.iter().flat_map(|(_, x)| x)).all(|extra| extras.contains(extra))
         };
-        let chain = loaded.chain(m);
-        let start = chain.first().map_or(m, |hop| hop.from);
-        for (site, e) in sites {
+        let lacks = |target: &Target| match target.certain() {
+            Some(m) => (only.get(&m)).is_none_or(|d| d.as_ref().is_some_and(lacked)),
+            None => target.failure().is_none(),
+        };
+        let [may, surely] = graph.refusals(&budget, lacks);
+        let ended = (surely.iter().any(|end| *end != LOADED)).then(|| loads(&surely));
+        let loads = ended.as_ref().unwrap_or(&unended);
+        let reached = (loads.iter().zip([false, false, true]))
+            .flat_map(|(loaded, command)| loaded.order.iter().map(move |&m| (m, loaded, command)));
+        for (m, loaded, command) in reached {
+            // Taken: the chain of a command is no news where the package's own load runs the import.
+            let runs = |at: &(usize, _)| !ends_before(&surely, m, (at.0, 0));
+            let Some((site, e)) = modules.remove(&m).filter(runs) else {
+                continue;
+            };
+            let chain = loaded.chain(m);
             out.push(Finding {
                 module: m,
                 site,
@@ -140,9 +149,11 @@ fn findings(
                 declared: only[&e]
                     .clone()
                     .expect("a candidate's distributions are declared"),
-                start,
-                chain: chain.clone(),
+                start: chain.first().map_or(m, |hop| hop.from),
                 command,
+                maybe_refused: ends_before(&may, m, (site, 0))
+                    || (chain.iter()).any(|hop| ends_before(&may, hop.from, graph.place(hop))),
+                chain,
             });
         }
     }
@@ -244,6 +255,9 @@ impl Extras {
         }
         if !self.is_shipped(finding) {
             open.push(&premises::MAY_NOT_SHIP);
+        }
+        if finding.maybe_refused {
+            open.push(&premises::MAY_REFUSE_BEFORE);
         }
         open.extend(finding.declared.open.map(|open| match open {
             Unsettled::NoLock => &premises::NO_LOCK,

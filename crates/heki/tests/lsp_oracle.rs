@@ -26389,8 +26389,8 @@ fn dependencies_lock(required: &str) -> String {
 /// the dependencies, or `module-distributions` naming another one, takes the report away, and
 /// dependencies the build backend computes take every report away. So does a `uv.lock` in which
 /// a dependency installs the distribution, whether it appears, changes or goes. A report also rests
-/// on the imports that run before its own, on the modules the build ships, and on what any module of
-/// the package loads dynamically.
+/// on the imports that run before its own, one of which may end the load in another module, on the
+/// modules the build ships, and on what any module of the package loads dynamically.
 /// `IMP104` follows the module an import names, which a deleted file no longer is, and keeps
 /// its report when the package switches every import to a lazy one, which leaves its premise
 /// "No dynamic loading" open. That premise reads every module of the package: a switch in a
@@ -26537,9 +26537,27 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
         .present(&[("pkg/cache.py", "IMP302")])
         .leaves_open("pkg/cache.py", &["Unchanged imports: changed-imports"]),
         Step::new(
-            "it no longer does",
+            "it refuses to load without the extra",
+            vec![save(
+                "pkg/clock.py",
+                "try:\n    import redis\nexcept ImportError:\n    raise SystemExit(\"pip install pkg[redis]\")\n",
+            )],
+        )
+        .absent(&[("pkg/cache.py", "IMP302")]),
+        Step::new(
+            "it refuses on a branch",
+            vec![save(
+                "pkg/clock.py",
+                "import os\n\nif os.environ.get(\"PKG\"):\n    try:\n        import redis\n    except ImportError:\n        raise SystemExit(\"pip install pkg[redis]\")\n",
+            )],
+        )
+        .present(&[("pkg/cache.py", "IMP302")])
+        .leaves_open("pkg/cache.py", &["Not refused before: earlier-refusal"]),
+        Step::new(
+            "it goes on without the extra",
             vec![save("pkg/clock.py", "import pytest\n")],
         )
+        .present(&[("pkg/cache.py", "IMP302")])
         .leaves_open("pkg/cache.py", &[]),
         Step::new(
             "a setting of the build may leave modules out",

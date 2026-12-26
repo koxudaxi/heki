@@ -347,7 +347,8 @@ extra's module at the reported import. The
 program's own import runs too, and the summary counts per premise the programs whose import raised:
 every base program of `IMP102`, `IMP104` and `IMP302`, and with a premise stripped none, but for
 **Installed names** and **Spelled names**, which no run under heki's names shows, and for the
-`IMP302` programs whose build leaves out a module on the way. A run that does not end as the program was built is
+`IMP302` programs whose build leaves out a module on the way or whose own handler ends the load
+before the reported import. A run that does not end as the program was built is
 an oracle error.
 
 A refutation is a heki bug unless the program breaks one of the assumptions R1 to R10. The oracle

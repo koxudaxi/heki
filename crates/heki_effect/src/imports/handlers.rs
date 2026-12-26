@@ -109,11 +109,11 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
 
     /// Whether the first `except` clause that a missing module of an import in block `bb`
     /// reaches and may match certainly matches it, names `ImportError` or `ModuleNotFoundError`,
-    /// and always raises: again, or an error of its own (an install hint). The project means the
-    /// import's failure to fail its module then. A clause of `Exception` or of any exception
-    /// raising again (one that logs) says nothing of imports. A `try` whose clauses name no
-    /// class the failure may match, or only a `finally` body, passes it on: the search goes on
-    /// at the `try` around it. A `with` exit is not followed.
+    /// and always ends the load: it raises, again or an install hint, which no handler takes, or
+    /// ends the process. The project means the failure to end it then. A clause of `Exception` or
+    /// of any exception raising again (one that logs) says nothing of imports. A `try` whose
+    /// clauses name no class the failure may match, or only a `finally` body, passes it on: the
+    /// search goes on at the `try` around it. A `with` exit is not followed.
     pub(crate) fn raised_again_at(&self, bb: BlockId) -> bool {
         let f = self.shape.f;
         let Some(handler) = f.block(bb).exc_target.map(|h| self.shape.raised_into(h)) else {
@@ -162,9 +162,10 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
                     Match::May => Visit::Stop(false),
                     Match::Always => {
                         let ends = (self.body_ends).get_or_init(|| BodyEnds::of(self.shape));
+                        let [completes, goes_on] = ends.completes[then_bb.0 as usize];
+                        let taken = !completes && self.takes(handler, ImportFailure::MissingModule);
                         Visit::Stop(
-                            names_import_failure(exc_types, self.shadowed)
-                                && !ends.completes[then_bb.0 as usize],
+                            names_import_failure(exc_types, self.shadowed) && !goes_on && !taken,
                         )
                     }
                 },
@@ -179,7 +180,7 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
     /// none when `b` may complete without raising, so that the exception stops there.
     fn passed_on(&self, b: BlockId) -> Vec<BlockId> {
         let ends = (self.body_ends).get_or_init(|| BodyEnds::of(self.shape));
-        if with_exit(self.shape, b).is_some() || ends.completes[b.0 as usize] {
+        if with_exit(self.shape, b).is_some() || ends.completes[b.0 as usize][0] {
             return Vec::new();
         }
         (ends.raises[b.0 as usize].iter())
@@ -243,7 +244,7 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
         };
         if matched != Match::Never {
             let ends = (self.body_ends).get_or_init(|| BodyEnds::of(self.shape));
-            if ends.completes[body.0 as usize] {
+            if ends.completes[body.0 as usize][0] {
                 return Reached::Taken;
             }
             to.extend((ends.raises[body.0 as usize].iter()).map(|r| {
@@ -282,9 +283,9 @@ struct RaiseOut {
 /// block's edges and its children's bodies, and no body is walked: the bodies of a run of
 /// clauses each leading on to the rest of the function hold each other.
 struct BodyEnds {
-    /// Per block, whether its body completes; a block the entry does not reach dominates
-    /// nothing, and its body completes.
-    completes: Vec<bool>,
+    /// Per block, whether its body completes, and whether it does past calls that end the
+    /// process; a block the entry does not reach dominates nothing, and its body completes.
+    completes: Vec<[bool; 2]>,
     /// Per block, the `raise`s leaving its body: one per handler and [`RaiseOut::same`].
     raises: Vec<Vec<RaiseOut>>,
 }
@@ -304,9 +305,9 @@ impl BodyEnds {
         let blocks = f.blocks.len();
         // Per block, the first block whose body an edge of the block's body leaves; a `return`
         // leaves every body.
-        let mut leaving = vec![u32::MAX; blocks];
+        let mut leaving = vec![[u32::MAX; 2]; blocks];
         let mut out = Self {
-            completes: vec![true; blocks],
+            completes: vec![[true; 2]; blocks],
             raises: vec![Vec::new(); blocks],
         };
         // The reverse postorder lists a block after the blocks dominating it, so backwards each
@@ -314,10 +315,10 @@ impl BodyEnds {
         for &b in shape.rpo().iter().rev() {
             let (i, block) = (b.0 as usize, f.block(b));
             for s in block.terminator.successors() {
-                leaving[i] = leaving[i].min(leaves_from(b, s));
+                leaving[i] = leaving[i].map(|l| l.min(leaves_from(b, s)));
             }
             match block.terminator {
-                Terminator::Return(_) => leaving[i] = 0,
+                Terminator::Return(_) => leaving[i] = [0; 2],
                 Terminator::Raise(raised) => {
                     if let Some(to) = block.exc_target {
                         let raise = RaiseOut {
@@ -330,14 +331,22 @@ impl BodyEnds {
                 }
                 _ => {}
             }
+            // `sys.exit`, under any name of `sys`, and the site's `exit` and `quit`.
+            if (block.insts.iter()).any(|i| match &i.kind {
+                InstKind::Call { callee, .. } => callee == "exit" || callee == "quit",
+                InstKind::MethodCall { method, .. } => method == "exit",
+                _ => false,
+            }) {
+                leaving[i][1] = u32::MAX;
+            }
             let at = number(b);
-            out.completes[i] = leaving[i] <= at;
+            out.completes[i] = leaving[i].map(|l| l <= at);
             out.raises[i].retain(|r| r.leaves_from <= at);
             let Some(parent) = dominators.strict_dominator(b) else {
                 continue;
             };
             let p = parent.0 as usize;
-            leaving[p] = leaving[p].min(leaving[i]);
+            leaving[p] = [0, 1].map(|k| leaving[p][k].min(leaving[i][k]));
             let passed: Vec<RaiseOut> = (out.raises[i].iter())
                 .map(|&r| RaiseOut {
                     same: r.same && !entered.contains(&b),

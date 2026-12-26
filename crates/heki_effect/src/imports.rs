@@ -30,7 +30,7 @@ use established::namespace_submodule;
 pub use handlers::ImportFailure;
 pub(crate) use handlers::ImportHandlers;
 pub use imported::{ImportedModule, ImportedModules, ImportedName, MAX_IMPORTED, STATEMENT};
-pub use loaded::LoadedFrom;
+pub use loaded::{LOADED, LoadedFrom, ends_before};
 use loading::{AnnotationLoads, LoadReads, read_by_annotations};
 pub use modules::ProjectModules;
 pub use targets::{ImportTargets, Sites};

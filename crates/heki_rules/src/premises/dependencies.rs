@@ -38,6 +38,19 @@ pub const UNHANDLED_FAILURE: Premise = Premise {
     decided_in: &["heki_effect::imports::ImportSite::fails_unannounced"],
 };
 
+pub const NOT_REFUSED_BEFORE: Premise = Premise {
+    name: "Not refused before",
+    states: "no import that runs before the reported one while the base module loads, of the reported distribution or of another each extra declares together with one of it, stands in a handler naming `ImportError` or `ModuleNotFoundError` that ends the load: it raises on every path, or ends the process",
+    decided_in: &["heki_effect::imports::ImportGraph::refusals"],
+};
+
+pub const MAY_REFUSE_BEFORE: OpenCause = OpenCause {
+    id: "earlier-refusal",
+    premise: &NOT_REFUSED_BEFORE,
+    states: "such an import may run before the reported one: it is on a branch, in a function or a class body, or in a module of an import cycle, its handler is around the import of a project module, or heki cannot read what it imports",
+    closer: Closer::Code,
+};
+
 pub const EXTRA_DISTRIBUTION: Premise = Premise {
     name: "Distribution",
     states: "the project declares at least one of the distributions that may provide the imported module, and each of them in an extra: those `[tool.heki.imports] module-distributions` lists for it or a package holding it, else the catalog's and those named like it or a package holding it",

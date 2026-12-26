@@ -81,7 +81,7 @@ fn may_run_while_loading(timing: Answer<Timing>) -> bool {
 
 /// Whether the site loads the module its target certainly loads ([`Target::certain`]) whenever
 /// the module body passes it: in the body, on every path through it, not lazy.
-fn always_loads(site: &super::ImportSite, target: &Target) -> bool {
+pub(super) fn always_loads(site: &super::ImportSite, target: &Target) -> bool {
     site.timing == Answer::Known(Timing::Body)
         && site.unconditional
         && !site.lazy
