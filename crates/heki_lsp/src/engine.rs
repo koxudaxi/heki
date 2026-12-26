@@ -716,7 +716,7 @@ impl Workspace {
             decls: Some(decls.completed()),
             project_patches_builtins: Some(false),
             texts: Some(texts),
-            open_premises: false,
+            open_premises: selection.heuristic_enabled(),
             layout: ProjectLayout {
                 root: &env.root,
                 modules: &env.layout,
