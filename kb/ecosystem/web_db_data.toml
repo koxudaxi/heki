@@ -215,11 +215,14 @@ keeps_hashable_defaults = true
 opaque_to_layer3 = true
 class_vars = ["model_config"]
 
-# Pydantic 2's class methods building an instance without its `__init__`:
+# Pydantic 2's class methods building an instance:
 # `model_construct(_fields_set=None, **values)` sets the fields from the keywords without
 # validation; `model_validate(obj, ...)` validates `obj` into a new instance when it is a dict,
 # and returns an instance of the class as it is (`revalidate_instances = "never"`). Both are
-# annotated `-> Self`: called on a subclass, they give an instance of that subclass.
+# annotated `-> Self`: called on a subclass, they give an instance of that subclass. Validating a
+# dict or a text calls an `__init__` of the class's own, as a call of the class does; validating
+# another object, whose attributes give the fields, calls none (`runs`, checked in pydantic
+# 2.14.4).
 [[entries]]
 symbol = "pydantic.BaseModel.model_construct"
 effects = []
@@ -230,7 +233,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "pydantic.BaseModel.model_validate"
 effects = []
-builds_receiver = { arg = 0, param = "obj", only_from_dict = true }
+builds_receiver = { arg = 0, param = "obj", only_from_dict = true, runs = "call" }
 return_type = "Self"
 opaque_to_layer3 = true
 
@@ -244,43 +247,69 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "pydantic.BaseModel.model_validate_json"
 effects = []
-builds_receiver = {}
+builds_receiver = { runs = "call" }
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.BaseModel.model_validate_strings"
 effects = []
-builds_receiver = {}
+builds_receiver = { runs = "call" }
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.BaseModel.parse_obj"
 effects = []
-builds_receiver = { arg = 0, param = "obj", only_from_dict = true, through = ["parse_obj", "model_validate"] }
+builds_receiver = { arg = 0, param = "obj", only_from_dict = true, runs = "call", through = ["parse_obj", "model_validate"] }
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.BaseModel.parse_raw"
 effects = []
-builds_receiver = { through = ["parse_raw", "parse_obj", "model_validate"] }
+builds_receiver = { runs = "call", through = ["parse_raw", "parse_obj", "model_validate"] }
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.BaseModel.parse_file"
 effects = ["fs"]
-builds_receiver = { through = ["parse_file", "parse_obj", "model_validate"] }
+builds_receiver = { runs = "call", through = ["parse_file", "parse_obj", "model_validate"] }
+return_type = "Self"
+opaque_to_layer3 = true
+
+# The other methods of pydantic 1 that pydantic 2 keeps as deprecated ones: `from_orm(obj)` calls
+# `cls.model_validate` on an object that is no instance of the class, `construct` calls
+# `cls.model_construct`, and `copy(*, include, exclude, update, deep)` makes an instance with the
+# receiver's fields and the entries of `update`.
+[[entries]]
+symbol = "pydantic.BaseModel.from_orm"
+effects = []
+builds_receiver = { runs = "validators", through = ["from_orm", "model_validate"] }
+return_type = "Self"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pydantic.BaseModel.construct"
+effects = []
+builds_receiver = { keywords = true, through = ["construct", "model_construct"] }
+return_type = "Self"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pydantic.BaseModel.copy"
+effects = []
+builds_receiver = { param = "update" }
 return_type = "Self"
 opaque_to_layer3 = true
 
 # The model of version 1, which pydantic 2 ships as `pydantic.v1`, is another class with the
 # class methods of that version. `parse_obj(obj)` calls the class with the entries of `obj`, or with
 # `obj` as the `__root__` of a model that has one, which makes a new instance of an instance too.
-# `parse_raw` and `parse_file` call `cls.parse_obj` and so run the class's `__init__`, which heki does
-# not follow from them.
+# `parse_raw` and `parse_file` call `cls.parse_obj`. `from_orm(obj)` validates the attributes of
+# `obj` into a new instance without the class's `__init__`; `construct` and `copy` validate nothing
+# (checked in `pydantic.v1` of pydantic 2.14.4).
 [[entries]]
 symbol = "pydantic.v1.BaseModel"
 aliases = ["pydantic.v1.main.BaseModel"]
@@ -290,19 +319,42 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "pydantic.v1.BaseModel.parse_obj"
 effects = []
-builds_receiver = { arg = 0, param = "obj", through = ["parse_obj"] }
+builds_receiver = { arg = 0, param = "obj", runs = "call", through = ["parse_obj"] }
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.v1.BaseModel.parse_raw"
 effects = []
+builds_receiver = { runs = "call", through = ["parse_raw", "parse_obj"] }
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.v1.BaseModel.parse_file"
 effects = ["fs"]
+builds_receiver = { runs = "call", through = ["parse_file", "parse_obj"] }
+return_type = "Self"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pydantic.v1.BaseModel.from_orm"
+effects = []
+builds_receiver = { runs = "validators" }
+return_type = "Self"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pydantic.v1.BaseModel.construct"
+effects = []
+builds_receiver = { keywords = true }
+return_type = "Self"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pydantic.v1.BaseModel.copy"
+effects = []
+builds_receiver = { param = "update" }
 return_type = "Self"
 opaque_to_layer3 = true
 

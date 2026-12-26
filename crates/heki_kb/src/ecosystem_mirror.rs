@@ -1077,24 +1077,35 @@ fn category_rows() -> Vec<(Vec<String>, EcosystemEntry)> {
 /// How a pydantic model stores and deletes its attributes, and what a field left out at
 /// construction holds.
 pub(super) fn pydantic_models() -> Vec<(Vec<String>, EcosystemEntry)> {
-    let parses = |method: &str, through: &[&str], fields: FieldValues| {
+    let builds = |symbol: &str, runs: ClassCode, through: &[&str], fields: FieldValues| {
         let entry = EcosystemEntry {
             builds_receiver: Some(Box::new(FieldValues {
+                runs,
                 through: s(through).into(),
                 ..fields
             })),
             ..returning(SELF_RETURN_TYPE, entry(&[]))
         };
-        (s(&[method]), entry)
+        (s(&[symbol]), entry)
     };
-    let of_obj = FieldValues {
+    let (new, validators, call) = (ClassCode::New, ClassCode::Validators, ClassCode::Call);
+    let of_nothing = FieldValues::default;
+    let of_keywords = || FieldValues {
+        keywords: true,
+        ..FieldValues::default()
+    };
+    let of_update = || FieldValues {
+        param: Some("update".into()),
+        ..FieldValues::default()
+    };
+    let of_obj = || FieldValues {
         arg: Some(0),
         param: Some("obj".into()),
         ..FieldValues::default()
     };
-    let of_dict = FieldValues {
+    let of_dict = || FieldValues {
         only_from_dict: true,
-        ..of_obj.clone()
+        ..of_obj()
     };
     vec![
         (
@@ -1124,68 +1135,86 @@ pub(super) fn pydantic_models() -> Vec<(Vec<String>, EcosystemEntry)> {
             s(&["pydantic.BaseModel.model_copy"]),
             EcosystemEntry {
                 copy_sanitizer: Some(CopyDepth::Shallow),
-                builds_receiver: Some(Box::new(FieldValues {
-                    param: Some("update".into()),
-                    ..FieldValues::default()
-                })),
+                builds_receiver: Some(Box::new(of_update())),
                 ..entry(&[])
             },
         ),
-        (
-            s(&["pydantic.BaseModel.model_construct"]),
-            EcosystemEntry {
-                builds_receiver: Some(Box::new(FieldValues {
-                    keywords: true,
-                    ..FieldValues::default()
-                })),
-                ..returning(SELF_RETURN_TYPE, entry(&[]))
-            },
+        builds(
+            "pydantic.BaseModel.model_construct",
+            new,
+            &[],
+            of_keywords(),
         ),
-        (
-            s(&["pydantic.BaseModel.model_validate"]),
-            EcosystemEntry {
-                builds_receiver: Some(Box::new(FieldValues {
-                    arg: Some(0),
-                    param: Some("obj".into()),
-                    only_from_dict: true,
-                    ..FieldValues::default()
-                })),
-                ..returning(SELF_RETURN_TYPE, entry(&[]))
-            },
+        builds("pydantic.BaseModel.model_validate", call, &[], of_dict()),
+        builds(
+            "pydantic.BaseModel.model_validate_json",
+            call,
+            &[],
+            of_nothing(),
         ),
-        (
-            s(&[
-                "pydantic.BaseModel.model_validate_json",
-                "pydantic.BaseModel.model_validate_strings",
-            ]),
-            EcosystemEntry {
-                builds_receiver: Some(Box::default()),
-                ..returning(SELF_RETURN_TYPE, entry(&[]))
-            },
+        builds(
+            "pydantic.BaseModel.model_validate_strings",
+            call,
+            &[],
+            of_nothing(),
         ),
-        parses(
+        builds(
             "pydantic.BaseModel.parse_obj",
+            call,
             &["parse_obj", "model_validate"],
-            of_dict,
+            of_dict(),
         ),
-        parses(
+        builds(
             "pydantic.BaseModel.parse_raw",
+            call,
             &["parse_raw", "parse_obj", "model_validate"],
-            FieldValues::default(),
+            of_nothing(),
         ),
-        parses(
+        builds(
             "pydantic.BaseModel.parse_file",
+            call,
             &["parse_file", "parse_obj", "model_validate"],
-            FieldValues::default(),
+            of_nothing(),
         ),
-        parses("pydantic.v1.BaseModel.parse_obj", &["parse_obj"], of_obj),
-        (
-            s(&[
-                "pydantic.v1.BaseModel.parse_raw",
-                "pydantic.v1.BaseModel.parse_file",
-            ]),
-            returning(SELF_RETURN_TYPE, entry(&[])),
+        builds(
+            "pydantic.BaseModel.from_orm",
+            validators,
+            &["from_orm", "model_validate"],
+            of_nothing(),
         ),
+        builds(
+            "pydantic.BaseModel.construct",
+            new,
+            &["construct", "model_construct"],
+            of_keywords(),
+        ),
+        builds("pydantic.BaseModel.copy", new, &[], of_update()),
+        builds(
+            "pydantic.v1.BaseModel.parse_obj",
+            call,
+            &["parse_obj"],
+            of_obj(),
+        ),
+        builds(
+            "pydantic.v1.BaseModel.parse_raw",
+            call,
+            &["parse_raw", "parse_obj"],
+            of_nothing(),
+        ),
+        builds(
+            "pydantic.v1.BaseModel.parse_file",
+            call,
+            &["parse_file", "parse_obj"],
+            of_nothing(),
+        ),
+        builds(
+            "pydantic.v1.BaseModel.from_orm",
+            validators,
+            &[],
+            of_nothing(),
+        ),
+        builds("pydantic.v1.BaseModel.construct", new, &[], of_keywords()),
+        builds("pydantic.v1.BaseModel.copy", new, &[], of_update()),
     ]
 }
 

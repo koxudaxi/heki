@@ -36,7 +36,7 @@ mod starts;
 mod state_classes;
 pub mod stubs;
 mod waits;
-pub use builders::FieldValues;
+pub use builders::{ClassCode, FieldValues};
 pub use effects::ExecEffectKind;
 pub use environment_rows::{EnvironmentReads, EnvironmentRows, Seen};
 pub use invokes::{InvokedValue, Invokes};
@@ -764,10 +764,10 @@ pub struct EcosystemEntry {
     /// elements (`json.dumps`, `pathlib.Path.write_text`, `print`).
     pub writes_in_order: Option<OrderedOutput>,
     /// The call builds a new instance of its receiver's class (the class a class method is
-    /// called on, the class of the instance an instance method is called on) without running
-    /// the class's `__init__`, its fields set from these values: a call contract sees it as
-    /// constructing the class (`pydantic.BaseModel.model_construct`, `model_validate`,
-    /// `model_copy`). Boxed: few entries have one.
+    /// called on, the class of the instance an instance method is called on), its fields set
+    /// from these values: a call contract sees it as constructing the class
+    /// (`pydantic.BaseModel.model_construct`, `model_validate`, `model_copy`). Boxed: few entries
+    /// have one.
     pub builds_receiver: Option<Box<FieldValues>>,
     /// Calling the function imports the module its arguments name, with its parent packages
     /// (`importlib.import_module`, `__import__`): an import site of the caller

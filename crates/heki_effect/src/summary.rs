@@ -11465,9 +11465,9 @@ impl<'a> Extractor<'a> {
         if self.one_of.is_none() && !matches!(callee, Callee::Project(..)) {
             self.called_by_declaration(name, call);
         }
-        let built = (call.constructs.as_deref()).map(|class| self.calls_of_new(class, call));
+        let built = self.calls_of_building(&callee, call, false);
         let closed = self.call_of_close(bb, &callee, call);
-        for (callee, call) in self.noted(bb, built.into_iter().flatten().chain(closed)) {
+        for (callee, call) in self.noted(bb, built.into_iter().chain(closed)) {
             self.apart(|s| s.call(bb, &callee, &call));
         }
         let sites_before = self.sites.len();
@@ -11946,8 +11946,7 @@ impl<'a> Extractor<'a> {
                 // and a library API building an instance of its receiver's class
                 // (`Model.model_construct(...)`): the construction is still a call site, with no
                 // project callees.
-                let built = (call.constructs.clone()).or_else(|| self.built_receiver(symbol, call));
-                if let Some(class) = built {
+                if let Some(class) = self.constructed(callee, call) {
                     let key = self.key.clone();
                     self.sites.push(CallSite {
                         is_awaited: call.is_awaited,
@@ -12884,21 +12883,20 @@ impl<'a> Extractor<'a> {
     }
 
     /// A callable the callees of `call` run at the call ([`Handing`]), when it is a project
-    /// function, a bound method, a nested function or lambda of a name of its own, or (but for an
-    /// offloading API that passes it the call's own arguments) a `functools.partial` of one, which
-    /// passes the arguments it holds first: an offloading API's (`asyncio.to_thread(f, *args)`,
-    /// `loop.run_in_executor(None, f, *args)`, `ex.submit(f, *args)`) on a worker, with the
-    /// positional arguments after it (keyword arguments bind only to a class, where the catalog
-    /// says the API forwards them), or once per item of them (`ex.map(f, xs)`); a sync-facade API's
-    /// (`AsyncSession.run_sync(f, *args)`) on the caller's thread, with the facade first and the
-    /// arguments left unbound; the one a builtin calls once per item (`map(f, xs)`, `sorted(xs,
-    /// key=f)`) on the caller's thread; and the one a project callee calls through the parameter
-    /// it binds (`Runner::Helper`), with its arguments unknown, awaited when the callee awaits it,
-    /// when calling it runs its bodies (no generator function, no `async def` the callee does not
-    /// await; a function an offloading decorator runs on a worker gets the worker's site). A
-    /// callable run per item takes the items as its arguments (`Self::passed_items`). A class run
-    /// per item or handed to a project function constructs objects there, which only a contract
-    /// follows ([`Self::unseen_construction`]).
+    /// function, a bound method, a nested function or lambda of a name of its own, or a
+    /// `functools.partial` of one, which passes the arguments it holds first: an offloading API's
+    /// (`asyncio.to_thread(f, *args)`, `loop.run_in_executor(None, f, *args)`, `ex.submit(f,
+    /// *args)`) on a worker, with the positional arguments after it (keyword arguments bind only
+    /// to a class, where the catalog says the API forwards them), or once per item of them
+    /// (`ex.map(f, xs)`); a sync-facade API's (`AsyncSession.run_sync(f, *args)`) on the caller's
+    /// thread, with the facade first and the arguments left unbound; the one a builtin calls once
+    /// per item (`map(f, xs)`, `sorted(xs, key=f)`) on the caller's thread; and the one a project
+    /// callee calls through the parameter it binds (`Runner::Helper`), with its arguments unknown,
+    /// awaited when the callee awaits it, when calling it runs its bodies (no generator function,
+    /// no `async def` the callee does not await; a function an offloading decorator runs on a
+    /// worker gets the worker's site). A callable run per item takes the items as its arguments
+    /// (`Self::passed_items`). A class run per item or handed to a project function constructs
+    /// objects there ([`Self::handed_construction`]).
     /// Returns the site and whether it names every function the value can be.
     fn handed_callable(
         &mut self,
@@ -12971,17 +12969,18 @@ impl<'a> Extractor<'a> {
             .then(|| call.args.iter().position(|a| *a == callable))
             .flatten()
             .and_then(|i| u8::try_from(i).ok());
+        let takes_call_args = worker_entry.is_some() && per_item.is_none();
+        let partial = (member.is_none()).then(|| self.partial(callable)).flatten();
         // The site of a worker that takes the call's own arguments after the callable is matched
         // again to them (`MUT202`, `heki_rules::mut_rules::site_call`), which the arguments a
-        // partial object holds would shift: a partial is followed for the other APIs only.
-        let takes_call_args = worker_entry.is_some() && per_item.is_none();
-        let partial = (!takes_call_args && member.is_none())
-            .then(|| self.partial(callable))
-            .flatten();
+        // partial object holds would shift: a site without the position is not.
+        let position = position.filter(|_| !takes_call_args || partial.is_none());
+        let shows_arguments = takes_call_args && partial.is_none() && !passed.is_empty();
         let target = partial.as_ref().map_or(callable, |p| p.callable);
         let worker = party.or_else(|| Some(self.offload_target(worker_entry?, &call.passed())));
         // What building an instance runs, kept beside the other calls.
-        let construct = |s: &mut Self, (calls, validators, built): Construction<'_>| {
+        let at = (call.span, self.shape.loop_depth(bb));
+        let construct = |s: &mut Self, (calls, validators, mut built): Construction<'_>| {
             let first = s.callbacks.len();
             for (callee, call) in s.noted(bb, calls) {
                 s.apart(|s| s.call(bb, &callee, &call));
@@ -12992,19 +12991,22 @@ impl<'a> Extractor<'a> {
                     s.sites.push(validators::run(site));
                 });
             }
-            s.callbacks.extend(built);
             later_runs::run_beside(&mut s.callbacks[first..], worker, false);
+            later_runs::run_beside(built.as_mut_slice(), worker, false);
+            if s.references && built.is_some() && kept.is_none() {
+                s.note_called((call, callable), partial.as_ref());
+            }
+            s.sites.extend(built);
         };
         // A class run per item, or handed to a project function that calls it, constructs objects
-        // there: what the call returns is not the new object, and only a contract follows that
-        // construction, of arguments heki does not see. The facts of a lambda that shares its
-        // name are those of every lambda of the name.
+        // there of arguments heki does not see: what the call returns is not the new object. The
+        // facts of a lambda that shares its name are those of every lambda of the name.
         if per_item.is_some() || runner == Runner::Helper {
             let class = self.class_called(target);
             let lambda = self.shares_its_name(target);
-            if let Some(class) = class.as_ref().filter(|_| !never_runs && member.is_none()) {
-                let calls = self.unseen_construction((target, class), call);
-                construct(self, (calls, Vec::new(), None));
+            if class.is_some() && !never_runs && member.is_none() {
+                let class = (target, &self.callable_callee(target).0, false);
+                construct(self, self.handed_construction(class, None, at));
             }
             if class.is_some() || lambda {
                 return None;
@@ -13100,10 +13102,8 @@ impl<'a> Extractor<'a> {
         let elsewhere = !never_runs && (kept.is_some() || worker.is_some());
         let constructs = self.class_called(target).filter(|_| elsewhere);
         if !never_runs {
-            let at = (call.span, self.shape.loop_depth(bb));
-            let made =
-                self.handed_construction((target, &callee, constructs.is_some()), written, at);
-            construct(self, made);
+            let handed = (target, &callee, constructs.is_some());
+            construct(self, self.handed_construction(handed, Some(written), at));
         }
         let Callee::Project(targets, _) = &callee else {
             if runner != Runner::Helper && !never_runs {
@@ -13138,9 +13138,7 @@ impl<'a> Extractor<'a> {
                     || (self.declarations(recv, &[&name], Declared::Called).iter()).all(body_runs))
                 && self.declared_call(recv, &[&name], call.span, Declared::Called)
             {
-                self.handed.extend(call.dst.map(|dst| (dst, callable)));
-                self.handed
-                    .extend(partial.iter().flat_map(|p| p.calls.iter().copied()));
+                self.note_called((call, callable), partial.as_ref());
             }
             return None;
         };
@@ -13167,9 +13165,7 @@ impl<'a> Extractor<'a> {
             // The API calls the callable, and a partial object the one it holds: their sites
             // are calls, not references (`Self::reference_sites`), but where the library keeps
             // the callable: other rules read no call there.
-            self.handed.extend(call.dst.map(|dst| (dst, callable)));
-            self.handed
-                .extend(partial.iter().flat_map(|p| p.calls.iter().copied()));
+            self.note_called((call, callable), partial.as_ref());
         }
         let (held, mut kwargs, open) =
             partial.map_or_else(Default::default, |p| (p.args, p.kwargs, p.open));
@@ -13191,10 +13187,15 @@ impl<'a> Extractor<'a> {
             _ => Some(held.len()),
         }
         .map(|s| u8::try_from(s).unwrap_or(u8::MAX));
+        // A worker's arguments are the call's own after the callable, whose `*` unpacking may be
+        // known, but for a partial's that holds arguments.
+        let args_at = call.dst.zip(after).filter(|_| held.is_empty());
+        let known = (star_from.filter(|_| args_at.is_none())).map_or(usize::MAX, usize::from);
         let args: Vec<VarId> = if open {
             held
         } else {
-            held.into_iter().chain(passed.iter().copied()).collect()
+            let args = held.into_iter().chain(passed.iter().copied());
+            args.take(known).collect()
         };
         let held = match member {
             Some(name) => (self.cx).method_keywords(self.val(callable), name),
@@ -13212,9 +13213,7 @@ impl<'a> Extractor<'a> {
             args: &args,
             kwargs: &kwargs,
             star_from,
-            // A worker's arguments are the call's own after the callable; the others are the
-            // arguments a partial holds.
-            args_at: call.dst.zip(after),
+            args_at,
             is_awaited: awaited,
             recv_is_self,
             constructs,
@@ -13232,7 +13231,7 @@ impl<'a> Extractor<'a> {
         });
         let first = self.callbacks.len();
         let (site, _) = self.call(bb, &callee, &handed)?;
-        self.keep_unshown_arguments(takes_call_args && !passed.is_empty());
+        self.keep_unshown_arguments(shows_arguments);
         // Nobody runs what a library drops: the generator or the coroutine of a callable it calls
         // and does not await.
         let drops: fn(&FunctionDecl) -> bool = match awaited {
