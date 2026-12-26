@@ -737,17 +737,10 @@ pub(super) fn read_by_annotations(
 ) -> FxHashSet<String> {
     let ir = cx.ir();
     let definitions = Definitions::new(cx, source);
-    // A text spelling none of the names as a word reads none of them.
-    let spells = |text: &str| {
-        (text.split(|c: char| !(c.is_alphanumeric() || c == '_'))).any(|w| names.contains(w))
-    };
     let mut out = FxHashSet::default();
     for g in (ir.functions.iter()).filter(|g| !g.qualname.contains("<locals>")) {
         let scope = std::cell::OnceCell::new();
-        for text in Definitions::texts(g)
-            .into_iter()
-            .filter(|text| spells(text))
-        {
+        for text in Definitions::texts_spelling(g, names) {
             let scope = *scope.get_or_init(|| definitions.scope(g));
             let bound = |name: &str| definitions.binds(g, scope, name);
             let read = annotation_reads(cx, text, ir.has_future_annotations, Reader::Maybe, &bound);
@@ -827,7 +820,15 @@ impl AnnotationLoads {
             })
         };
         let definitions = Definitions::new(cx, source);
+        // Nothing asks for the reads of other names.
+        let imported: FxHashSet<&str> = (cx.semantic.imports.iter())
+            .map(|imp| imp.bound_name.as_str())
+            .collect();
         for g in (ir.functions.iter()).filter(|g| !g.is_module_body) {
+            let texts = Definitions::texts_spelling(g, &imported);
+            if texts.is_empty() {
+                continue;
+            }
             let readers = if g.is_class_body {
                 let fields = field_readers(cx, g).into_iter();
                 fields
@@ -842,7 +843,6 @@ impl AnnotationLoads {
             if readers.is_empty() {
                 continue;
             }
-            let texts = Definitions::texts(g);
             let scope = definitions.scope(g);
             let bound = |name: &str| definitions.binds(g, scope, name);
             let mut read: BTreeMap<String, bool> = BTreeMap::new();
@@ -986,6 +986,15 @@ impl<'a, 'c> Definitions<'a, 'c> {
         }
     }
 
+    /// The [`Self::texts`] of `g` that spell one of `names` as a word: the others read none.
+    fn texts_spelling<'g>(g: &'g IrFunction, names: &FxHashSet<&str>) -> Vec<&'g str> {
+        let mut texts = Self::texts(g);
+        texts.retain(|text| {
+            (text.split(|c: char| !(c.is_alphanumeric() || c == '_'))).any(|w| names.contains(w))
+        });
+        texts
+    }
+
     /// The scope whose names the annotation scope of `g` sees first: the class body for its
     /// fields, and for a function its own scope, found by its name and the line of the `def` it
     /// shares, whose parent runs the `def`. None for the module body, which sees the module.
@@ -1033,8 +1042,8 @@ fn field_readers(cx: &TypeCtx<'_>, body: &IrFunction) -> Vec<Reader> {
     let class = format!("{}.{}", cx.module.module_name, body.qualname);
     let direct = cx.project.direct_bases(&class);
     let bases = cx.project.mro_of(&class).into_iter();
-    let bases = bases.filter(|c| cx.project.class_decl(c).is_none());
     let bases = bases.filter(|c| fields(cx.kb.base_reads_annotations(c)));
+    let bases = bases.filter(|c| cx.project.class_decl(c).is_none());
     // A base whose class keeps no metaclass reading fields (`NamedTuple`) reads only the class
     // naming it.
     let bases = bases.filter(|c| direct.contains(c) || !cx.kb.reads_direct_subclasses_only(c));
