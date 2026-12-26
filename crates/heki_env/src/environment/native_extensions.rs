@@ -740,9 +740,8 @@ mod tests {
             ("größe", "U_gre_6ka8i"),
             ("a-é", "U_a__cja"),
             ("Ünï_x", "U_n_x_ska0h"),
-            ("日本語", "U_wgv71a119e"),
-            ("x日-y本", "U_x_y_t08fn0d"),
-            ("пример", "U_e1afmkfd"),
+            ("été", "U_t_9fab"),
+            ("𝒳𝒴𝒳", "U_t31hac"),
             ("ab𝒳", "U_ab_ys70a"),
         ] {
             assert_eq!(hook_end(name), end, "{name}");

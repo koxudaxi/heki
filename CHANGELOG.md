@@ -12,7 +12,7 @@ version, run `heki baseline upgrade` once
 
 ### Added
 
-- For a tool that uses heki's crates as a library, computed when asked and not part of a check, in `heki_env`: the uv workspace a directory belongs to, with its members (`uv_workspace::discover`); what is installed in an environment, as its entry points, a fingerprint of its distributions, and its extension modules with how each is initialized (`entry_points`, `dist_info_fingerprint` and `native_extensions` of `environment`); and the installed plugins a run of pytest loads (`pytest_plugins::loaded_pytest_plugins`). An extension module with multi-phase initialization is not proven to load in a sub-interpreter.
+- For a tool that uses heki's crates as a library, computed when asked and not part of a check, in `heki_env`: the uv workspace a directory belongs to, with its members (`uv_workspace::discover`); what is installed in an environment, as its entry points, a fingerprint of its distributions, and its extension modules with how each is initialized (`entry_points`, `dist_info_fingerprint` and `native_extensions` of `environment`); and the installed plugins a run of pytest loads (`pytest_entry_points` and `loaded_pytest_plugins` of `pytest_plugins`). An extension module with multi-phase initialization is not proven to load in a sub-interpreter.
 - `heki_env` has the feature `contracts`, on by default. Without it (`default-features = false`) the crate reads a project's environment, `pyproject.toml`, `uv.lock` and pytest settings, and leaves out heki's own configuration with its JSON Schemas.
 
 ### Fixed

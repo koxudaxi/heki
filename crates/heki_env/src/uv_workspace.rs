@@ -74,8 +74,8 @@ pub enum Fault {
 /// which uv leaves out of the members, is not known here.
 ///
 /// The patterns follow links as uv does, but each link once, so that one to a directory above it
-/// ends the search. uv goes round until the system stops it, and refuses the packages it finds
-/// twice on the way.
+/// ends the search. uv takes a link again on each way that leads to it, round a loop until the
+/// system stops it, and refuses the packages it finds twice so. No fault tells of these.
 pub fn discover(start: &Path) -> Result<Option<Workspace>, Fault> {
     let start = std::path::absolute(start).unwrap_or_else(|_| start.to_path_buf());
     let start = without_parents(&start);
