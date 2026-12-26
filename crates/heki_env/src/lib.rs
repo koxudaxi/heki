@@ -3,7 +3,8 @@
 //! The feature `contracts`, on by default, holds heki's own configuration: its tables and
 //! contracts, their JSON Schemas, and the errors they are explained with. Without it the crate is
 //! what another tool reads a Python project with: the runtime profile, the environment, what
-//! `pyproject.toml` and `uv.lock` declare, ini files, globs, and the pytest settings.
+//! `pyproject.toml` and `uv.lock` declare, the uv workspace, what is installed, ini files, globs, and
+//! the pytest settings.
 
 #[cfg(feature = "contracts")]
 mod config;
@@ -42,6 +43,7 @@ pub mod modes;
 pub mod problem;
 #[cfg(feature = "contracts")]
 mod published;
+pub mod pytest_plugins;
 pub mod pytest_settings;
 #[cfg(feature = "contracts")]
 pub mod regex;
@@ -55,6 +57,7 @@ pub mod segments;
 mod selector;
 pub mod settings_files;
 mod stdlib;
+pub mod uv_workspace;
 
 pub use declared::{
     Build, Declared, EntryPoint, Locked, PackagesFind, builds_extension_modules,
@@ -207,9 +210,7 @@ impl WorkspaceMembers {
     /// table naming it by `path` (`{path = "packages/core", features = ["dev"]}`).
     pub fn of(table: &toml::Value) -> Self {
         let paths = |key: &str| -> Vec<String> {
-            table
-                .get(key)
-                .and_then(toml::Value::as_array)
+            (table.get(key).and_then(toml::Value::as_array))
                 .into_iter()
                 .flatten()
                 .filter_map(|entry| entry.as_str().or_else(|| entry.get("path")?.as_str()))

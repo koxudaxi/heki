@@ -15,7 +15,10 @@ default = ["contracts"]
 contracts = ["dep:regex-syntax", "dep:schemars", "dep:serde_json", "dep:strsim", "dep:toml_edit"]
 
 [dependencies]
+blake3.workspace = true
+glob.workspace = true
 globset.workspace = true
+ignore.workspace = true
 regex-syntax = { workspace = true, optional = true }
 rustc-hash.workspace = true
 schemars = { workspace = true, optional = true }

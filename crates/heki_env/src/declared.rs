@@ -581,7 +581,7 @@ pub fn requirement_name(requirement: &str) -> Option<String> {
 /// The module an entry point reference imports and the object it names there: `pkg.cli` and
 /// `main` of `pkg.cli:main`, `pkg.cli` and no object of `pkg.cli` (the extras of
 /// `pkg.cli:main [extra]` aside).
-fn entry_point_target(reference: &str) -> Option<(String, Option<String>)> {
+pub(crate) fn entry_point_target(reference: &str) -> Option<(String, Option<String>)> {
     let reference = reference.split('[').next()?;
     let (module, object) = match reference.split_once(':') {
         Some((module, object)) => (module.trim(), Some(object.trim())),
