@@ -2323,7 +2323,9 @@ fn eff109_names_the_way_of_an_implementation_after_unrelated_edits() {
         let diags: Vec<Value> = serde_json::from_str(&out).unwrap();
         assert_eq!(diags.len(), 1, "{out}{err}");
         assert_eq!(diags[0]["certainty"], "exact", "{out}");
-        let way = related(&diags[0]).into_iter().map(|(_, _, message)| message);
+        let way = related(&diags[0])
+            .into_iter()
+            .map(|(_, _, message)| message);
         (way.collect::<Vec<_>>(), how)
     };
     let (first, _) = way();
