@@ -44,7 +44,7 @@ impl ImportGraph<'_> {
             found.extend(named.iter().filter_map(|named| match (named, &site.form) {
                 (Named::Under(_), _) => None,
                 (Named::Module(root), ImportForm::From(name)) if root.is_empty() => {
-                    Some(vec![name.clone()])
+                    Some(vec![name.to_string()])
                 }
                 (Named::Module(module), ImportForm::From(name)) => {
                     Some(vec![format!("{module}.{name}"), module.clone()])

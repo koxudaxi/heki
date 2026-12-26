@@ -6,27 +6,13 @@
 
 use super::{ImportGraph, ImportHop, ImportSite};
 use crate::scc;
-use heki_ir::walk::{Answer, Budget, Closure, Join, KeySet};
+use heki_ir::walk::{Answer, Budget, Closure, Greatest, Join, KeySet};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::hash::Hash;
 use std::rc::Rc;
 
 /// A step of a chain: from a node, at one of its sites, into the next node.
 pub type ChainStep<K> = (K, usize, K);
-
-/// The furthest node of a chain a node reaches, by its place on the chain.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Furthest(Option<usize>);
-
-impl Join for Furthest {
-    fn join(&mut self, other: &Self) -> bool {
-        let grew = other.0 > self.0;
-        if grew {
-            self.0 = other.0;
-        }
-        grew
-    }
-}
 
 /// The steps of `chain` whose site carries every chain of `steps` from `starts` to the node
 /// `chain` ends at, by index into `chain`, ascending: once that site's steps are gone, no start
@@ -55,13 +41,13 @@ pub fn path_cuts<K: Copy + Eq + Hash>(
         steps(k, &mut out);
         out
     };
-    let closure: Closure<K, Furthest> = Closure::new();
+    let closure: Closure<K, Greatest<usize>> = Closure::new();
     // The furthest place `reached` and what `k` reaches.
-    let join = |reached: Answer<Furthest>, k: K| {
+    let join = |reached: Answer<Greatest<usize>>, k: K| {
         let furthest = closure.ask(
             budget,
             k,
-            |k| Furthest(place.get(&k).copied()),
+            |k| Greatest(place.get(&k).copied()),
             |k, out| {
                 out.extend(
                     (listed(k).into_iter())
@@ -77,7 +63,7 @@ pub fn path_cuts<K: Copy + Eq + Hash>(
     };
     let mut reached = starts
         .into_iter()
-        .fold(Answer::Known(Furthest::default()), &join);
+        .fold(Answer::Known(Greatest::default()), &join);
     let mut cuts = Vec::new();
     for (i, &(from, _, _)) in chain.iter().enumerate() {
         // The nodes the step before this one enters.
@@ -88,7 +74,7 @@ pub fn path_cuts<K: Copy + Eq + Hash>(
                     .map(|(_, to)| to)
             });
         reached = std::iter::once(from).chain(entered).fold(reached, &join);
-        if reached == Answer::Known(Furthest(Some(i))) {
+        if reached == Answer::Known(Greatest(Some(i))) {
             cuts.push(i);
         }
     }

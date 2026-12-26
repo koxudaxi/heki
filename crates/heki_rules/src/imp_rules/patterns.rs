@@ -4,8 +4,7 @@
 
 use crate::{GLOB_CHARACTERS, NamePart, RuleConfigError, has_glob_syntax};
 use heki_effect::ProjectDecls;
-use heki_effect::imports::{ImportForm, ImportGraph, ImportSite, ModuleRef, Named};
-use heki_ir::walk::Answer;
+use heki_effect::imports::{ImportGraph, ImportSite, ModuleRef};
 
 /// The groups a module pattern can name instead of modules. `<private>` names an import, not a
 /// module alone: it needs the module's importer ([`Imported::importer`]).
@@ -184,12 +183,9 @@ impl<'n> Imported<'n> {
 /// target is then `module.name`: a name of the module, or a submodule that heki cannot tell from
 /// one.
 pub(super) fn taken_name<'s>(site: &'s ImportSite, module: &str) -> Option<&'s str> {
-    match (&site.form, &site.modules) {
-        (ImportForm::From(name), Answer::Known(named)) => {
-            matches!(&named[..], [Named::Module(m)] if m == module).then_some(name.as_str())
-        }
-        _ => None,
-    }
+    site.name_taken()
+        .filter(|(from, _)| *from == module)
+        .map(|(_, name)| name)
 }
 
 /// A module pattern: a whole module name or a glob (`*` spans dots), or a group, or a name of

@@ -27,7 +27,7 @@ pub use distributions::{DeclaredOnly, Distributions, Unsettled};
 pub use established::Unproved;
 use established::namespace_submodule;
 pub use handlers::ImportFailure;
-pub(crate) use handlers::ImportHandlers;
+pub(crate) use handlers::{Around, ImportHandlers};
 pub use imported::{ImportedModule, ImportedModules, ImportedName, MAX_IMPORTED, STATEMENT};
 use loading::{AnnotationLoads, LoadReads, read_by_annotations};
 pub use modules::ProjectModules;
@@ -49,6 +49,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeSet, hash_map::Entry};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// When an import site runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -89,7 +90,7 @@ pub enum ImportForm {
     /// `import a.b.c`, also with `as`.
     Import,
     /// `from a.b import name`.
-    From(String),
+    From(Box<str>),
     /// `from a.b import *`.
     Star,
     /// A call importing a module by name (`importlib.import_module`, `__import__`:
@@ -122,7 +123,7 @@ pub enum Spelling {
     Relative,
     /// A by-name call giving both kinds of names: per module of [`ImportSite::modules`],
     /// whether only relative names give it.
-    Mixed(Vec<bool>),
+    Mixed(Box<[bool]>),
 }
 
 impl Spelling {
@@ -134,7 +135,7 @@ impl Spelling {
         } else if !relative.contains(&false) {
             Self::Relative
         } else {
-            Self::Mixed(relative)
+            Self::Mixed(relative.into())
         }
     }
 
@@ -167,13 +168,13 @@ pub struct ImportSite {
     /// The function the site is in: `<module>` for the module body and the class bodies it
     /// runs, as `attribution = "lexical"` names it; a class body in a function is that
     /// function's.
-    pub qualname: String,
+    pub qualname: Arc<str>,
     pub form: ImportForm,
     /// The modules the site names: the one of a statement (`a.b` of `from a.b import c`), or
     /// every text a by-name call's argument may hold. None for a relative import climbing past
     /// its top-level package, which imports nothing and raises; open when the code does not
     /// fix a name.
-    pub modules: Answer<Vec<Named>>,
+    pub modules: Answer<Arc<[Named]>>,
     /// The statement names its module by the name of the project root, a package, whose modules
     /// heki names below it ([`heki_semantic::RootPackage`]): a run in which the import works
     /// gives the module that longer name.
@@ -184,18 +185,28 @@ pub struct ImportSite {
     pub spelling: Spelling,
     pub timing: Answer<Timing>,
     /// The widest failure of the import that a handler takes, so that the code after the
-    /// handler runs on ([`ImportHandlers::taken_at`]): around the import, around the class
+    /// handler runs on ([`ImportHandlers::around`]): around the import, around the class
     /// statement whose body holds it, or, for a lazy import, around every read that may load
     /// it. `None` when every failure leaves the function.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handled: Option<ImportFailure>,
     /// The first handler a missing module of the import reaches names `ImportError` or
-    /// `ModuleNotFoundError` and always raises, again or an install hint of its own
-    /// ([`ImportHandlers::raised_again_at`]): the project means the import to fail its module.
+    /// `ModuleNotFoundError`, certainly matches it, and always raises, again or an install hint
+    /// of its own: the project means the import to fail its module.
     /// Established for a handler around the statement or call, not around a class statement
     /// or the reads loading a lazy import.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub raised_again: bool,
+    /// A handler around the statement or call may do more with a plain `ImportError` of the
+    /// import than raise it again: a clause that may match it and holds more than a bare
+    /// `raise`, a `finally` body, or a `with` block. What the module raises then, a handler of a
+    /// module importing it may take.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answered: bool,
+    /// Under a test heki takes for `TYPE_CHECKING`, in a module that imports the flag under another
+    /// name too (`from typing import TYPE_CHECKING as flag`), which may hold another value by then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub under_renamed_flag: bool,
     /// The site runs on every path through its function's body to a normal return, outside
     /// loops; never established in a class body.
     pub unconditional: bool,
@@ -226,7 +237,7 @@ pub struct ImportSite {
     /// import and before which no other module runs ([`runs_code_before_rebinding`]). Another
     /// module may read it ([`ImportGraph::read_elsewhere`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub binds: Option<String>,
+    pub binds: Option<Box<str>>,
     /// An annotation of a definition outside the module's functions names what the statement
     /// binds ([`loading::read_by_annotations`]): something may evaluate it from the module's
     /// globals at any time, after the module has loaded too, so moved into a function, the
@@ -305,7 +316,8 @@ pub struct ModuleImports {
     /// What the module reads of the namespaces of the modules its statements import, by dotted
     /// name (`m.Name`; `m.*` for every public name; `m.**` for any name, private ones included;
     /// [`ANY_NAME`] for any name of any module), each with the earliest time it does
-    /// ([`loading::LoadReads::names_read`]).
+    /// ([`loading::LoadReads::names_read`]), besides the names the statements of the
+    /// module body take ([`ImportSite::name_taken`]).
     #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
     pub names_read: SmallMap<String, ReadTime>,
     /// What code of the module, anywhere in it, may do to the import system.
@@ -416,7 +428,7 @@ fn class_bodies<'m>(ir: &'m ModuleIr, f: &'m IrFunction) -> Vec<ClassBody<'m>> {
                 } = &inst.kind
                     && ir.function(*body).is_class_body
                 {
-                    out.push((body.0, outer.max(handlers.taken_at(bb.id))));
+                    out.push((body.0, outer.max(handlers.around(bb.id).handled)));
                 }
             }
         }
@@ -450,9 +462,8 @@ struct Placed {
     /// The function running it (an index into [`Placements::runners`]).
     runner: usize,
     in_class: bool,
-    handled: Handled,
-    /// [`ImportSite::raised_again`], of one copy.
-    raised_again: bool,
+    /// What the handlers around the copies do, joined.
+    around: Around,
     unconditional: bool,
 }
 
@@ -539,12 +550,10 @@ impl<'m> Placements<'m> {
                 for (index, inst) in bb.insts.iter().enumerate() {
                     match &inst.kind {
                         InstKind::Import { .. } => {
-                            let handled = (
-                                outer.max(handlers.taken_at(bb.id)),
-                                handlers.raised_again_at(bb.id),
-                            );
+                            let mut around = handlers.around(bb.id);
+                            around.handled = around.handled.max(outer);
                             let unconditional = !in_class && always(bb.id);
-                            self.add(inst.span, runner, in_class, handled, unconditional);
+                            self.add(inst.span, runner, in_class, around, unconditional);
                         }
                         InstKind::LoadGlobal {
                             name,
@@ -554,7 +563,7 @@ impl<'m> Placements<'m> {
                             name,
                             at: (!in_class).then_some((bb.id, index)),
                             unconditional: !in_class && always(bb.id),
-                            handled: outer.max(handlers.taken_at(bb.id)),
+                            handled: outer.max(handlers.around(bb.id).handled),
                             certain: true,
                         }),
                         // A definition whose decorator or base reads its annotations reads
@@ -567,7 +576,7 @@ impl<'m> Placements<'m> {
                                 name: read.name.as_str(),
                                 at: (!in_class).then_some((bb.id, index)),
                                 unconditional: !in_class && always(bb.id),
-                                handled: outer.max(handlers.taken_at(bb.id)),
+                                handled: outer.max(handlers.around(bb.id).handled),
                                 certain: read.certain,
                             }),
                         ),
@@ -585,7 +594,7 @@ impl<'m> Placements<'m> {
                                 name,
                                 at: None,
                                 unconditional: false,
-                                handled: outer.max(handlers.taken_at(bb.id)),
+                                handled: outer.max(handlers.around(bb.id).handled),
                                 certain: true,
                             })
                         }
@@ -596,31 +605,22 @@ impl<'m> Placements<'m> {
         }
         if f.is_module_body {
             for &(bb, span) in &ir.star_imports {
-                let handled = (own.taken_at(bb), own.raised_again_at(bb));
-                self.add(span, runner, false, handled, always(bb));
+                self.add(span, runner, false, own.around(bb), always(bb));
             }
         }
     }
 
-    /// A copy of a statement, with what the handlers around it take and whether one raises
-    /// its failure again ([`ImportSite::raised_again`]).
-    fn add(
-        &mut self,
-        span: Span,
-        runner: usize,
-        in_class: bool,
-        (handled, raised_again): (Handled, bool),
-        always: bool,
-    ) {
+    /// A copy of a statement, with what the handlers around it do.
+    fn add(&mut self, span: Span, runner: usize, in_class: bool, around: Around, always: bool) {
         let at = self.placed.entry(span).or_insert(Placed {
             runner,
             in_class,
-            handled: None,
-            raised_again: false,
+            around: Around::default(),
             unconditional: false,
         });
-        at.handled = at.handled.max(handled);
-        at.raised_again |= raised_again;
+        at.around.handled = at.around.handled.max(around.handled);
+        at.around.raised_again |= around.raised_again;
+        at.around.answered |= around.answered;
         at.unconditional |= always;
     }
 }
@@ -914,7 +914,8 @@ pub(crate) fn module_imports(
                 let unseen = (imp.rebound_at).is_some_and(|at| {
                     !runs_code_before_rebinding(input.ir, span, &imp.bound_name, at)
                 });
-                site.binds = (!site.read_while_loading && !unseen).then(|| imp.bound_name.clone());
+                site.binds =
+                    (!site.read_while_loading && !unseen).then(|| imp.bound_name.as_str().into());
             }
             Some((statement, site))
         })
@@ -929,13 +930,11 @@ pub(crate) fn module_imports(
     let names_read = if placed.is_empty() {
         SmallMap::new()
     } else {
-        let statements: Vec<(Statement<'_>, &ImportSite)> = placed
-            .iter()
+        let statements: Vec<(Statement<'_>, &ImportSite)> = (placed.iter())
             .map(|(statement, site)| (*statement, site))
             .collect();
-        reads().names_read(input.ir, &statements)
+        reads().names_read(input.ir, cx.project, &statements)
     };
-    let mut sites: Vec<ImportSite> = placed.into_iter().map(|(_, site)| site).collect();
     for site in &mut by_name {
         for (class, handled) in &placements.handled_classes {
             if class.start <= site.span.start && site.span.end <= class.end {
@@ -943,8 +942,8 @@ pub(crate) fn module_imports(
             }
         }
     }
-    sites.extend(by_name);
-    sites.sort_by_key(|s| s.span.start);
+    let sites = placed.into_iter().map(|(_, site)| site).chain(by_name);
+    let sites = modules::stored(sites.collect(), input.semantic);
     let order = BodyOrder::of(input.ir, &sites);
     Some(ModuleImports {
         bound_before: order.bound_before,
@@ -1020,7 +1019,7 @@ impl BodyOrder {
 }
 
 /// Whether the module body's instruction `kind` may run code other than its imports and its
-/// stores of names: a call, a class statement (which runs the metaclass and
+/// stores of names: a call, a decorator, a class statement (which runs the metaclass and
 /// `__init_subclass__`), an operator, an attribute or item access, iteration, formatting, a
 /// `with` statement, or a non-empty `dict` or `set` display (which hashes its items). Loads of
 /// names, constants, `list` and `tuple` displays, and making a function run none (R7).
@@ -1037,9 +1036,8 @@ pub(crate) fn may_run_code(ir: &ModuleIr, kind: &InstKind) -> bool {
         | InstKind::Delete { .. }
         | InstKind::CatchException { .. }
         | InstKind::Import { .. } => false,
-        InstKind::MakeClosure { func_id, .. } => {
-            func_id.is_some_and(|id| ir.function(id).is_class_body)
-        }
+        InstKind::MakeClosure { func_id, .. } => (func_id.map(|id| ir.function(id)))
+            .is_some_and(|f| f.is_class_body || !f.decorators.is_empty()),
         InstKind::AllocBuiltin { kind, elems, .. } => {
             matches!(kind, BuiltinKind::Set | BuiltinKind::Dict) && !elems.is_empty()
         }
@@ -1156,7 +1154,7 @@ fn statement_site(
         Statement::Import(imp) => {
             let (level, module) = module_part(imp);
             let form = if imp.is_from {
-                ImportForm::From(imp.imported_name.clone())
+                ImportForm::From(imp.imported_name.as_str().into())
             } else {
                 ImportForm::Import
             };
@@ -1170,8 +1168,7 @@ fn statement_site(
         ),
     };
     let mut unconditional = at.unconditional && !at.in_class;
-    let mut handled = at.handled;
-    let mut raised_again = at.raised_again;
+    let mut around = at.around;
     let is_lazy = matches!(statement, Statement::Import(imp) if imp.is_lazy);
     let lazy_allowed = matches!(statement, Statement::Import(imp) if imp.lazy_allowed);
     let timing = match statement {
@@ -1185,8 +1182,10 @@ fn statement_site(
         Statement::Import(imp) if is_lazy => match placements.lazy_loads.get(&span) {
             Some(load) if load.read => {
                 unconditional = load.unconditional;
-                handled = load.handled;
-                raised_again = false;
+                around = Around {
+                    handled: load.handled,
+                    ..Around::default()
+                };
                 Answer::Known(Timing::Body)
             }
             Some(_) => Answer::Open,
@@ -1213,16 +1212,16 @@ fn statement_site(
     ) {
         // The root package of a project that is one: a `from` import may take a module of it.
         Some(m) if child_of_root(&m) || (m.is_empty() && matches!(form, ImportForm::From(_))) => {
-            Answer::Known(vec![Named::Module(String::new())])
+            Answer::Known([Named::Module(String::new())].into())
         }
         // A star import of it: heki names it no module.
         Some(m) if m.is_empty() => Answer::Open,
-        Some(m) => Answer::Known(vec![Named::Module(m)]),
-        None => Answer::Known(Vec::new()),
+        Some(m) => Answer::Known([Named::Module(m)].into()),
+        None => Answer::Known([].into()),
     };
     ImportSite {
         span,
-        qualname: crate::resolver::func_qualname(runner).to_owned(),
+        qualname: crate::resolver::func_qualname(runner).into(),
         form,
         modules,
         by_root_name,
@@ -1232,8 +1231,10 @@ fn statement_site(
             Spelling::Absolute
         },
         timing,
-        handled,
-        raised_again,
+        handled: around.handled,
+        raised_again: around.raised_again,
+        answered: around.answered,
+        under_renamed_flag: false,
         unconditional,
         top_level: input.semantic.top_level.holds_import(span),
         lazy: is_lazy,
@@ -1443,9 +1444,7 @@ impl<'i> ImportGraph<'i> {
         let Answer::Known(named) = &site.modules else {
             return Target::Open;
         };
-        if let (ImportForm::From(name), [Named::Module(package)]) = (&site.form, &named[..])
-            && package.is_empty()
-        {
+        if let Some(("", name)) = site.name_taken() {
             let init = heki_semantic::RootPackage::FILE;
             return match decls.from_import(init, name) {
                 FromImport::Submodule
@@ -1456,7 +1455,7 @@ impl<'i> ImportGraph<'i> {
                 _ => Target::Open,
             };
         }
-        if let (ImportForm::From(name), [Named::Module(package)]) = (&site.form, &named[..])
+        if let Some((package, name)) = site.name_taken()
             && let Some(submodule) = namespace_submodule(package, name, decls)
         {
             return self.module_target(&submodule, decls);
@@ -1544,7 +1543,7 @@ impl<'i> ImportGraph<'i> {
             (Named::Module(m), ImportForm::From(name)) => {
                 project(m)
                     || project(&if m.is_empty() {
-                        name.clone()
+                        name.to_string()
                     } else {
                         format!("{m}.{name}")
                     })

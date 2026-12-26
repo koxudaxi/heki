@@ -1,9 +1,9 @@
 //! What the import graph takes from the project's files alone, whatever their imports load: the
 //! same for every graph over one state of the index, so the checks of the state share it.
 
-use super::{ANY_NAME, ImportGraph, ReadTime};
+use super::{ANY_NAME, Answer, ImportForm, ImportGraph, ImportSite, Named, ReadTime, Timing};
 use crate::{ExternalAccess, FuncKey, ProjectIndex, module_precedence};
-use heki_semantic::RootPackage;
+use heki_semantic::{RootPackage, SemanticModel};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
@@ -72,6 +72,48 @@ impl<'i> ImportGraph<'i> {
     }
 }
 
+/// `sites` as a file keeps them, in source order and one next to the other sharing its texts: the
+/// names one statement takes come from one module, and most sites of a file are in its body.
+pub(super) fn stored(mut sites: Vec<ImportSite>, semantic: &SemanticModel) -> Vec<ImportSite> {
+    let renames_flag = (semantic.imports.iter())
+        .any(|imp| imp.imported_name == "TYPE_CHECKING" && imp.bound_name != "TYPE_CHECKING");
+    for site in &mut sites {
+        let guarded = site.timing == Answer::Known(Timing::TypeChecking);
+        site.under_renamed_flag = renames_flag && guarded;
+    }
+    sites.sort_by_key(|s| s.span.start);
+    for i in 1..sites.len() {
+        let (before, rest) = sites.split_at_mut(i);
+        let (last, site) = (&before[i - 1], &mut rest[0]);
+        if last.qualname == site.qualname {
+            site.qualname = last.qualname.clone();
+        }
+        if last.modules == site.modules {
+            site.modules = last.modules.clone();
+        }
+    }
+    sites.shrink_to_fit();
+    sites
+}
+
+impl ImportSite {
+    /// The module the site names, where it names one, as each statement does.
+    pub fn named_module(&self) -> Option<&str> {
+        match self.modules.as_ref().map(|named| &**named) {
+            Answer::Known([Named::Module(module)]) => Some(module),
+            _ => None,
+        }
+    }
+
+    /// The module a `from` statement names, and the name it takes from it.
+    pub fn name_taken(&self) -> Option<(&str, &str)> {
+        match &self.form {
+            ImportForm::From(name) => self.named_module().zip(Some(name)),
+            _ => None,
+        }
+    }
+}
+
 impl ProjectModules {
     /// The modules of the files of `index`. A module several files define is the one of its
     /// owner, the greatest of them ([`module_precedence`]).
@@ -114,17 +156,30 @@ impl ProjectModules {
         self.read_by_others.get_or_init(|| {
             let mut read = NamesRead::default();
             for (reader, path) in (0..).zip(&self.paths) {
-                let facts = index.files.get(path.as_path()).and_then(|f| f.imports());
-                for (dotted, &time) in facts.into_iter().flat_map(|f| &f.names_read) {
-                    let Some((module, name)) = dotted.rsplit_once('.') else {
-                        debug_assert_eq!(dotted, ANY_NAME);
-                        read.anything.push((reader, time));
-                        continue;
-                    };
+                let Some(facts) = index.files.get(path.as_path()).and_then(|f| f.imports()) else {
+                    continue;
+                };
+                let mut add = |module: &str, name: &str, time| {
                     if let Some(of) = self.id(module).filter(|of| *of != reader) {
                         let names = read.names.entry(of).or_default();
                         let earliest = names.entry(name.to_owned()).or_insert(time);
                         *earliest = (*earliest).min(time);
+                    }
+                };
+                // What the statements the module body runs take is left to their sites
+                // ([`super::ModuleImports::names_read`]).
+                let in_body = |site: &&ImportSite| site.timing == Answer::Known(Timing::Body);
+                for (module, name) in
+                    (facts.sites.iter().filter(in_body)).filter_map(ImportSite::name_taken)
+                {
+                    add(module, name, ReadTime::Loading);
+                }
+                for (dotted, &time) in &facts.names_read {
+                    if let Some((module, name)) = dotted.rsplit_once('.') {
+                        add(module, name, time);
+                    } else {
+                        debug_assert_eq!(dotted, ANY_NAME);
+                        read.anything.push((reader, time));
                     }
                 }
             }

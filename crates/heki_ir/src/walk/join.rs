@@ -50,6 +50,26 @@ impl<T: Ord + Clone> Join for Min<T> {
     }
 }
 
+/// The greatest of the values joined, if there is one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Greatest<T>(pub Option<T>);
+
+impl<T> Default for Greatest<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T: Ord + Clone> Join for Greatest<T> {
+    fn join(&mut self, other: &Self) -> bool {
+        let grew = other.0 > self.0;
+        if grew {
+            self.0 = other.0.clone();
+        }
+        grew
+    }
+}
+
 /// A bit mask (parameters, loops), the union of the masks joined.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Or(pub u64);
