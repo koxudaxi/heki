@@ -5,13 +5,20 @@
 //! and `PATH`, `PYTHONPATH` and the user site directory are never read, as they belong to the
 //! shell more than to the project.
 
+mod installed;
+mod native_extensions;
+
+pub use installed::{EntryPoint, dist_info_fingerprint, entry_points};
+pub use native_extensions::{ModuleInit, NativeExtension, native_extensions};
+
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 /// `[tool.heki.library-types]`: without `python` and `discover-python`, no environment is read.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contracts", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct LibraryTypesConfig {
     /// A virtual environment or prefix directory, or a Python executable inside one, relative to

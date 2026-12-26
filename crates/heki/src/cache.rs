@@ -1957,7 +1957,7 @@ mod tests {
         let folder = Folder::new("loaded");
         let cfg = loaded_config(
             &folder.0,
-            "[pytest]\npython_files = check_*.py\ntestpaths = tests\n",
+            "[pytest]\npython_files = check_*.py\ntestpaths = src\n",
         );
         let loaded = Loaded::of(&cfg);
         let mut read_back: HekiConfig =
@@ -1990,7 +1990,7 @@ mod tests {
         );
         assert_eq!(config_inputs(&cfg), config_inputs(&cfg.clone()));
         let other = [
-            "[pytest]\npython_files = test_*.py\ntestpaths = tests\n",
+            "[pytest]\npython_files = test_*.py\ntestpaths = src\n",
             "[pytest]\npython_files = check_*.py\n",
             "[pytest]\naddopts = -p custom_plugin\n",
         ];

@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 blake3.workspace = true
-heki_env.workspace = true
+heki_env = { workspace = true, features = ["contracts"] }
 rustc-hash.workspace = true
 serde.workspace = true
 serde_json.workspace = true

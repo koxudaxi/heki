@@ -8,6 +8,17 @@ that need an action from you under "Breaking changes", with the steps. After rai
 version, run `heki baseline upgrade` once
 ([After upgrading heki](docs/adoption.md#after-upgrading-heki)).
 
+## [Unreleased]
+
+### Added
+
+- For a tool that uses heki's crates as a library, computed when asked and not part of a check, in `heki_env`: the uv workspace a directory belongs to, with its members (`uv_workspace::discover`); what is installed in an environment, as its entry points, a fingerprint of its distributions, and its extension modules with how each is initialized (`entry_points`, `dist_info_fingerprint` and `native_extensions` of `environment`); and the installed plugins a run of pytest loads (`pytest_plugins::loaded_pytest_plugins`). An extension module with multi-phase initialization is not proven to load in a sub-interpreter.
+- `heki_env` has the feature `contracts`, on by default. Without it (`default-features = false`) the crate reads a project's environment, `pyproject.toml`, `uv.lock` and pytest settings, and leaves out heki's own configuration with its JSON Schemas.
+
+### Fixed
+
+- When no entry of pytest's `testpaths` finds a file or a directory, pytest searches the whole project. heki now counts the files `python_files` names as test code there too. Before, it counted none of them, and reported `EFF101` and the other rules that leave test code alone in them. `heki check --watch` and the language server follow a directory of `testpaths` that comes or goes.
+
 ## [0.39.0] - 2026-12-25
 
 ### Breaking changes

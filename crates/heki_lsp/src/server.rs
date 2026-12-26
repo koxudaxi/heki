@@ -250,11 +250,13 @@ impl Folder {
     /// Whether a package marker that appeared or disappeared (`src/__init__.py`, a root
     /// `__init__.py`), or the names a root `__init__.py` binds, switched the module layout the
     /// folder was indexed with (`ModuleLayout`): module names under `src/`, or the imports of a
-    /// root that is a package, change with it.
+    /// root that is a package, change with it. So do the test files when what `testpaths` name
+    /// came or went ([`heki_env::TestFiles::moved`]).
     fn layout_changed(&self, deleted: &FxHashSet<PathBuf>) -> bool {
         self.workspace.as_ref().is_some_and(|ws| {
             let tree = ProjectTree::without(deleted.iter().cloned());
             ModuleLayout::detect_in(&ws.env.root, &ws.env.cfg, &tree) != ws.env.layout
+                || ws.env.cfg.test_files.moved(&ws.env.root)
         })
     }
 }

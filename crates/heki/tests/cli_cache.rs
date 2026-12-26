@@ -197,7 +197,7 @@ fn a_change_of_any_analysis_input_misses_the_stored_result() {
     let p = project();
     let pkg = p.dir.join("pkg");
     let pkg = pkg.to_str().unwrap();
-    let steps: [(&str, Change, &[&str], &str); 20] = [
+    let steps: [(&str, Change, &[&str], &str); 21] = [
         ("the first run", |_| {}, &[], ""),
         (
             "a source file",
@@ -272,7 +272,18 @@ fn a_change_of_any_analysis_input_misses_the_stored_result() {
         ),
         (
             "pytest's test files",
-            |p| _ = p.write("pytest.ini", "[pytest]\npython_files = mod.py\n"),
+            |p| {
+                _ = p.write(
+                    "pytest.ini",
+                    "[pytest]\npython_files = mod.py\ntestpaths = suite\n",
+                )
+            },
+            &[],
+            "",
+        ),
+        (
+            "a directory the testpaths of pytest name",
+            |p| std::fs::create_dir(p.dir.join("suite")).unwrap(),
             &[],
             "",
         ),

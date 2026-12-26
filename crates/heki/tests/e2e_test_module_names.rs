@@ -1,8 +1,9 @@
 //! The modules heki counts as test code besides pytest's default names: an app's `tests.py`
 //! (Django's test runner, and pytest-django's usual `python_files`), and the files the
-//! `python_files` setting of the pytest settings file in use names, below its `testpaths`. The
-//! rules that leave test code alone skip them, and `heki recommend` lists them with the test
-//! code. A module whose name only looks like one stays production code.
+//! `python_files` setting of the pytest settings file in use names, below its `testpaths` when
+//! one of them finds something. The rules that leave test code alone skip them, and `heki
+//! recommend` lists them with the test code. A module whose name only looks like one stays
+//! production code.
 
 mod common;
 
@@ -190,6 +191,33 @@ fn python_files_count_only_below_testpaths() {
         reported("python_files_testpaths", "EFF101", &files, &[]),
         set(&["shop/models.py", "shop/suite/db_spec.py"])
     );
+}
+
+#[test]
+fn testpaths_that_find_nothing_leave_the_whole_project_to_python_files() {
+    for (i, (testpaths, reports)) in [
+        ("[\"nonexistent_*\"]", &[][..]),
+        ("[\"nowhere\", \"shop/nowhere\", \"**/nowhere\"]", &[]),
+        ("[\"nonexistent_*\", \"su*e\"]", &["shop/check_db.py"]),
+        ("[\"**/deep\"]", &["shop/check_db.py", "suite/check_io.py"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let settings =
+            format!("[tool.pytest]\npython_files = [\"check_*.py\"]\ntestpaths = {testpaths}\n");
+        let files = [
+            ("pyproject.toml", settings.as_str()),
+            ("shop/check_db.py", BLOCKING),
+            ("suite/check_io.py", BLOCKING),
+            ("suite/deep/check_net.py", BLOCKING),
+        ];
+        assert_eq!(
+            reported(&format!("testpaths_{i}"), "EFF101", &files, &[]),
+            set(reports),
+            "{testpaths}"
+        );
+    }
 }
 
 #[test]

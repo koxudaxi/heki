@@ -55,8 +55,8 @@ pub struct Declared {
     pub asked: BTreeSet<Asked>,
     /// `[project] requires-python`, which it has to agree with too.
     pub requires_python: Option<String>,
-    /// What the `uv.lock` beside the file says, once a rule asks
-    /// ([`crate::HekiConfig::read_uv_lock`]).
+    /// What the `uv.lock` beside the file says, once somebody asks
+    /// ([`Declared::read_uv_lock`]).
     pub locked: Locked,
 }
 
@@ -581,7 +581,7 @@ pub fn requirement_name(requirement: &str) -> Option<String> {
 /// The module an entry point reference imports and the object it names there: `pkg.cli` and
 /// `main` of `pkg.cli:main`, `pkg.cli` and no object of `pkg.cli` (the extras of
 /// `pkg.cli:main [extra]` aside).
-fn entry_point_target(reference: &str) -> Option<(String, Option<String>)> {
+pub(crate) fn entry_point_target(reference: &str) -> Option<(String, Option<String>)> {
     let reference = reference.split('[').next()?;
     let (module, object) = match reference.split_once(':') {
         Some((module, object)) => (module.trim(), Some(object.trim())),

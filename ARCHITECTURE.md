@@ -17,7 +17,7 @@ crates/
   heki_semantic/     scopes, bindings, imports, and the light class hierarchy
   heki_ir/           the SSA control flow graph IR, facts both lanes share, bounded walks
   heki_kb/           the knowledge bases, embedded and projected at start-up
-  heki_env/          configuration, the runtime profile, the configuration schema
+  heki_env/          the runtime profile, the environment, configuration and its schema
   heki_effect/       the Advisory lane: receiver typing, effect summaries, the project index
   heki_soundness/    the Soundness lane: alias analysis and proof obligations for rewrites
   heki_rules/        the rules, rule selection, project discovery, recommend, inspect
@@ -150,8 +150,11 @@ LSP diagnostics and code actions `heki_lsp::convert`. `heki check --watch`
 | `heki_ir::walk` | the engines every walk over IR ids, the call graph, or classes goes through |
 | `heki_ir::special_methods` | the special methods Python looks up to run an instruction |
 | `heki_kb` | Layer 1 and Layer 2 types, projection, and typeshed declarations (`stubs`) |
-| `heki_env` | configuration (`fold`, `schema`, `defaults`, `glob`), `RuntimeProfile`, pytest settings |
+| `heki_env` | `RuntimeProfile`, the environment, globs, pytest settings |
+| `heki_env::config` | configuration (with `fold`, `schema`, `defaults`), behind the feature `contracts` that `heki_semantic` and `heki_ir` do without |
 | `heki_env::declared` | what `pyproject.toml` declares about the distribution it builds |
+| `heki_env::uv_workspace` | the uv workspace a directory belongs to, and its members |
+| `heki_env::environment` | the Python environment of a run, and what is installed in one (entry points, extension modules) |
 | `heki_effect::resolver` | module names, import maps, `ProjectDecls`, receiver typing |
 | `heki_effect::summary` | one function's local effects, calls, and reads |
 | `heki_effect::callgraph` | propagation of summaries over the call graph |
