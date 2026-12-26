@@ -144,8 +144,9 @@ are relative to the project root.
   The line names several directories with the most imports first, and appears when at least 1% of
   the project's own imports name such files. When
   [`heki recommend`](recommend.md) keeps a directory out of `src`, for example because two
-  directories hold a file of the same name, or its path has a character of a glob (`app[0]`), the
-  line gives its reason in place of the key. A directory also stays out when an entry of a contract
+  directories hold a file of the same name, an import that heki follows would name no module any
+  more (`import_module("backend.app.db")` too), or its path has a character of a glob (`app[0]`),
+  the line gives its reason in place of the key. A directory also stays out when an entry of a contract
   can name code of a file whose module name it changes: an entry on `backend.app.db`, on the
   `app.db` it would be, or one that starts with a wildcard (`*.db`). Set `src` by hand then, and
   compare `heki inspect --contracts` before and after. In a project that has heki settings, the line names
