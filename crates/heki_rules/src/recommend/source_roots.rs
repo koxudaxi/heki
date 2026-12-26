@@ -19,7 +19,8 @@ use heki_effect::{
     module_precedence, module_prefix,
 };
 use heki_env::HekiConfig;
-use heki_semantic::{ModuleImport, StarImport};
+use heki_ir::{ConstLiteral, InstKind};
+use heki_semantic::{ModuleImport, StarImport, resolve_relative_module};
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -281,6 +282,7 @@ pub struct LeftOutFacts {
     pub(super) rel: String,
     imports: Vec<ModuleImport>,
     star_imports: Vec<StarImport>,
+    spelled: Vec<String>,
 }
 
 /// A file the paths given leave out, read once: `None` when heki cannot read or parse it.
@@ -304,6 +306,7 @@ impl LeftOutFile {
             )
             .ok()?;
             Some(LeftOutFacts {
+                spelled: spelled_modules(&f),
                 imports: f.analysis.semantic.imports,
                 star_imports: f.analysis.semantic.star_imports,
                 path: f.path,
@@ -312,6 +315,39 @@ impl LeftOutFile {
         });
         Self { path, read }
     }
+}
+
+/// The dotted names among the texts of `file` that an import by name may take: every one where the
+/// file imports so, else those of module and class bodies, which another module reads as constants.
+/// One that only starts a name (`f"api.plugins.{name}"`) ends with a dot, and a relative one is
+/// below the package the next text gives (`import_module(".db", "api.svc")`).
+pub fn spelled_modules(file: &ParsedFile) -> Vec<String> {
+    let imports = ["import_module", "__import__"]
+        .iter()
+        .any(|name| file.source.contains(name));
+    let mut out: Vec<String> = Vec::new();
+    let functions = file.ir.functions.iter();
+    for f in functions.filter(|f| imports || f.is_module_body || f.is_class_body) {
+        let mut before = "";
+        for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+            if let InstKind::Const { literal, .. } = &inst.kind
+                && let ConstLiteral::Str(text) = literal
+            {
+                let rest = before.trim_start_matches('.');
+                let level = u32::try_from(before.len() - rest.len()).unwrap_or(0);
+                if level > 0 && !rest.is_empty() {
+                    let named = resolve_relative_module(text, true, level, Some(rest), false);
+                    out.extend(named);
+                }
+                out.extend(text.contains('.').then(|| text.clone()));
+                before = text;
+            }
+        }
+        let heads = f.str_heads.iter();
+        out.extend(heads.filter_map(|(_, head)| Some(head[..=head.rfind('.')?].to_owned())));
+    }
+    out.retain(|text| heki_effect::is_dotted_name(text.strip_suffix('.').unwrap_or(text)));
+    out
 }
 
 /// The Python files below the project root that `heki check` on the root reads: those analyzed,
@@ -668,8 +704,26 @@ impl<'p> Missed<'p> {
             ..SourceRoots::default()
         };
         let (tree, listed) = (&self.tree, &self.listed);
+        // The project module a text names: the first below it when more of the name follows.
+        let module_of = |text: String| {
+            if !text.ends_with('.') {
+                return self.current.target(&text).map(|_| text.clone());
+            }
+            let mut modules = self.current.files.iter().map(|(module, _)| module);
+            (modules.find(|m| format!("{m}.").starts_with(&text))).cloned()
+        };
+        let spelled = tree.iter().enumerate().flat_map(|(i, f)| {
+            let texts = match &f.read {
+                Read::Analyzed(f) => spelled_modules(f),
+                Read::LeftOut(facts) => facts.spelled.clone(),
+                Read::Unread => Vec::new(),
+            };
+            let named = texts.into_iter().filter_map(module_of);
+            named.map(move |name| (i, name))
+        });
         let trial = SourceRootTrial {
             missed: &self,
+            spelled: spelled.collect(),
             baseline,
             shown,
         };
@@ -746,6 +800,8 @@ impl<'p> Missed<'p> {
 /// and the baseline.
 struct SourceRootTrial<'t> {
     missed: &'t Missed<'t>,
+    /// The project modules that the texts of each file name now, as the imports by name do.
+    spelled: Vec<(usize, String)>,
     baseline: Option<&'t RatchetBaseline>,
     shown: &'t dyn Fn(&Path) -> String,
 }
@@ -858,9 +914,10 @@ impl SourceRootTrial<'_> {
         // a candidate was taken for name: a later, deeper source root may rename those files. A
         // prefix still being a module is not enough (`backend` of `backend.lib.config.env` once
         // `backend/lib` is a source root): heki would follow the name into another file.
-        let moved = kept.iter().find_map(|&(i, k)| {
-            let name = prev.imported(tree, i, k)?;
-            let moved = next.imported(tree, i, k);
+        let imports = (kept.iter())
+            .filter_map(|&(i, k)| Some((i, prev.imported(tree, i, k)?, next.imported(tree, i, k))));
+        let spelled = (self.spelled.iter()).map(|(i, name)| (*i, name.clone(), Some(name.clone())));
+        let moved = imports.chain(spelled).find_map(|(i, name, moved)| {
             let was = prev.target(&name);
             let now = moved.as_deref().and_then(|n| next.target(n));
             (now != was).then(|| {
@@ -927,34 +984,41 @@ impl Block {
         }
     }
 
-    /// The first import, by file then position, that the block makes resolve although no
-    /// candidate taken was taken for it, into a file below a source root other than the
-    /// importing file's own: the rank of the candidate that root is, and why it stays out. Such
-    /// an import is of a candidate not taken, or of none (below several directories, a name of
-    /// the standard library); nothing shows the file it would name is the one meant.
+    /// The first import, by file then position, that the block makes name a file although Python
+    /// finds its built-in module of that name first, or makes resolve although no candidate taken
+    /// was taken for it, into a file below a source root other than the importing file's own: the
+    /// rank of the candidate that root is, and why it stays out. An import of the second kind is
+    /// of a candidate not taken, or of none (below several directories, a name of the standard
+    /// library); nothing shows the file it would name is the one meant.
     fn by_chance(&self, trial: &SourceRootTrial<'_>) -> Option<(usize, String)> {
         let names = self.names.as_ref()?;
         let tree = &trial.missed.tree;
         tree.iter().enumerate().find_map(|(i, f)| {
             let own = names.root_of(tree, i);
-            (0..f.import_count())
-                .filter(|&k| !self.kept.contains(&(i, k)))
-                .find_map(|k| {
-                    let name = names.imported(tree, i, k)?;
-                    let target = names.target(&name)?;
-                    let other = (names.root_of(tree, target.file)).filter(|r| Some(*r) != own)?;
-                    let mut tried = trial.missed.listed.iter();
-                    let n = tried.position(|root| root.directory == other)?;
-                    let importer = (trial.shown)(&f.path);
-                    Some((
-                        n,
-                        format!(
-                            "`{name}` in {importer} would name {} below source root `{other}`, \
-                             not the one of {importer}: heki cannot tell it is the file meant",
-                            Target::describe(Some(target), tree, trial.shown)
-                        ),
-                    ))
-                })
+            (0..f.import_count()).find_map(|k| {
+                let name = names.imported(tree, i, k)?;
+                let target = names.target(&name)?;
+                let other = names.root_of(tree, target.file)?;
+                let is_built_in =
+                    f.import(k).0 == 0 && heki_env::is_built_in_module(&names.files[target.file].0);
+                if !is_built_in && (Some(other) == own || self.kept.contains(&(i, k))) {
+                    return None;
+                }
+                let mut tried = trial.missed.listed.iter();
+                let n = tried.position(|root| root.directory == other)?;
+                let importer = (trial.shown)(&f.path);
+                let target = Target::describe(Some(target), tree, trial.shown);
+                let elsewhere = format!(
+                    " below source root `{other}`, not the one of {importer}: heki cannot tell it \
+                     is the file meant"
+                );
+                let why = match is_built_in {
+                    true => ", not the module built into Python",
+                    false => &elsewhere,
+                };
+                let reason = format!("`{name}` in {importer} would name {target}{why}");
+                Some((n, reason))
+            })
         })
     }
 }

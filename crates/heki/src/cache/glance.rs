@@ -30,8 +30,8 @@ pub(super) fn structure_digest(decls: &ModuleDecls) -> u64 {
 }
 
 /// The digest of what the search for missed source roots
-/// ([`heki_rules::recommend::source_roots`]) reads of the text of `file`: its imports, wherever
-/// they are in the text.
+/// ([`heki_rules::recommend::source_roots`]) reads of the text of `file`: its imports and the
+/// modules its texts name, wherever they are in the text.
 pub(super) fn imports_digest(file: &ParsedFile) -> u64 {
     let imports: Vec<_> = (file.semantic.imports.iter())
         .map(|i| (i.level, i.is_from, &i.module, &i.imported_name))
@@ -39,7 +39,8 @@ pub(super) fn imports_digest(file: &ParsedFile) -> u64 {
     let stars: Vec<_> = (file.semantic.star_imports.iter())
         .map(|i| (i.level, &i.module))
         .collect();
-    short_digest(format!("{imports:?}{stars:?}").as_bytes())
+    let spelled = heki_rules::recommend::source_roots::spelled_modules(file);
+    short_digest(format!("{imports:?}{stars:?}{spelled:?}").as_bytes())
 }
 
 fn short_digest(bytes: &[u8]) -> u64 {

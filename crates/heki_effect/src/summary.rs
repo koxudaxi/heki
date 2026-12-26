@@ -2348,7 +2348,7 @@ fn decorated_as(module: &ModuleDecls, f: &IrFunction, names: &[&str]) -> bool {
 }
 
 /// Whether `text` is a dotted name (`get`, `handler`, `self.on_done`).
-fn is_dotted_name(text: &str) -> bool {
+pub fn is_dotted_name(text: &str) -> bool {
     text.split('.').all(|part| {
         part.chars()
             .next()

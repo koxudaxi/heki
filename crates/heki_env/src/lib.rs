@@ -63,7 +63,7 @@ pub use selector::{
     FunctionTable, GroupEntry, ImportExclusion, NamesTable, PairTable, PassedTo, ScopeEntry, TESTS,
     names_table_text, takes_function_tables, takes_names_tables,
 };
-pub use stdlib::is_stdlib_module;
+pub use stdlib::{is_built_in_module, is_stdlib_module};
 
 use contracts::ContractTable;
 use serde::{Deserialize, Serialize};

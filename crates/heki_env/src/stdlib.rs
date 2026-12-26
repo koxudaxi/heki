@@ -343,6 +343,20 @@ pub fn is_stdlib_module(module: &str) -> bool {
     STDLIB_MODULES.binary_search(&top).is_ok()
 }
 
+/// The public modules built into some build of CPython 3.10 to 3.15 (`sys.builtin_module_names`),
+/// or frozen in it.
+const BUILT_IN_MODULES: &str = "abc array atexit audioop binascii builtins cmath codecs \
+    errno faulthandler fcntl gc genericpath grp io itertools linecache marshal math mmap msvcrt \
+    nt ntpath os ossaudiodev posix posixpath pwd pyexpat readline resource runpy select site \
+    spwd stat sys syslog termios time unicodedata winreg zipimport zlib";
+
+/// Whether Python may find `module` before it looks in any directory, as it may those of the
+/// standard library that start with `_`.
+pub fn is_built_in_module(module: &str) -> bool {
+    (module.starts_with('_') && STDLIB_MODULES.binary_search(&module).is_ok())
+        || BUILT_IN_MODULES.split(' ').any(|m| m == module)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

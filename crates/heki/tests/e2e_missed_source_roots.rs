@@ -1141,3 +1141,169 @@ fn the_share_of_missed_imports_counts_every_directory() {
         "{err}"
     );
 }
+
+const NO_MODULE: &str = "would name no project module, not api/svc/db.py";
+
+/// `api`, whose files import each other from it, beside `files`.
+fn api_beside(name: &str, files: &[(&str, &str)]) -> Project {
+    let p = Project::new(name);
+    p.write("api/main.py", "from svc.db import load\n\nX = load\n")
+        .write(
+            "api/svc/db.py",
+            "import time\n\n\ndef load() -> int:\n    time.sleep(1)\n    return 1\n",
+        );
+    for (path, text) in files {
+        p.write(path, text);
+    }
+    p
+}
+
+/// What both commands say of the one directory they may propose: `None` when it is in the block.
+fn kept_out_for(p: &Project, directory: &str) -> Option<String> {
+    let (roots, src) = proposed(p);
+    let (_, _, err) = p.heki(&["check"]);
+    if roots[0]["in_block"] == true {
+        assert_eq!(src, serde_json::json!([directory]), "{roots}");
+        assert!(
+            err.contains(&format!("set `src = [\"{directory}\"]`")),
+            "{err}"
+        );
+        return None;
+    }
+    assert_eq!(src, serde_json::Value::Null, "{roots}");
+    let reason = roots[0]["reason"].as_str().unwrap().to_owned();
+    let says = format!("keeps `{directory}` out of `src`: {reason}\n");
+    assert!(err.contains(&says) && !err.contains("set `src"), "{err}");
+    Some(reason)
+}
+
+/// The code calls `load` of the module `import` names from an event loop.
+fn job(import: &str) -> String {
+    format!(
+        "from importlib import import_module\n\n\nasync def handler() -> int:\n    \
+         return {import}.load()\n"
+    )
+}
+
+/// An import by a text or a star names a module by its path from the project root. With the key,
+/// the report goes, so the directory stays out.
+#[test]
+fn a_directory_that_an_import_by_name_reaches_from_the_root_stays_out() {
+    let star = "from api.svc.db import *\n\n\nasync def handler() -> int:\n    return load()\n";
+    let constant = job("import_module(NAME)").replace("\n\n\n", "\nfrom keys import NAME\n\n\n");
+    let name = "NAME = \"api.svc.db\"\n";
+    for (case, files, spelled_in) in [
+        (
+            "text",
+            vec![("job.py", &*job("import_module(\"api.svc.db\")"))],
+            "job.py",
+        ),
+        ("star", vec![("job.py", star)], "job.py"),
+        (
+            "constant",
+            vec![("job.py", &*constant), ("keys.py", name)],
+            "keys.py",
+        ),
+        (
+            "relative",
+            vec![("job.py", &*job("import_module(\".db\", \"api.svc\")"))],
+            "job.py",
+        ),
+    ] {
+        let p = api_beside(&format!("missed_roots_by_{case}"), &files);
+        let reason = format!("`api.svc.db` in {spelled_in} {NO_MODULE}");
+        assert_eq!(kept_out_for(&p, "api"), Some(reason), "{case}");
+        let reports = || {
+            let (_, out, _) = p.heki(&["check", "--output-format", "concise"]);
+            out.matches("EFF101").count()
+        };
+        assert_eq!(reports(), 1, "{case}");
+        p.write("heki.toml", "src = [\"api\"]\n");
+        assert_eq!(reports(), 0, "{case}");
+    }
+    // The modules below the start of a name, the module itself, and a file the paths leave out.
+    for (case, start) in [("package", "api.svc."), ("module", "api.svc.db.")] {
+        let plugin = format!(
+            "import importlib\n\n\ndef load(name):\n    \
+             return importlib.import_module(f\"{start}{{name}}\")\n"
+        );
+        let p = api_beside(
+            &format!("missed_roots_below_{case}"),
+            &[("job.py", &plugin)],
+        );
+        let reason = format!("`api.svc.db` in job.py {NO_MODULE}");
+        assert_eq!(kept_out_for(&p, "api"), Some(reason), "{case}");
+        let (_, advice, err) = p.heki(&["recommend", "api", "--all"]);
+        assert!(advice.contains(NO_MODULE), "{advice}{err}");
+    }
+}
+
+/// Names that the key leaves as they are, and texts no import takes.
+#[test]
+fn a_directory_no_import_by_name_loses_is_proposed() {
+    for (case, text) in [
+        ("text", &*job("import_module(\"svc.db\")")),
+        ("star", "from svc.db import *\n"),
+        (
+            "local",
+            "def f(show):\n    name = \"api.svc.db\"\n    return show(name)\n",
+        ),
+        (
+            "dots",
+            "import importlib\n\nJSON = importlib.import_module(\"json\")\nPARTS = \"a.b\".split(\".\")\n\
+             NAMES = [\"api\", \"api.toml\", \"see api.svc.db\"]\n",
+        ),
+    ] {
+        let p = api_beside(&format!("missed_roots_kept_{case}"), &[("job.py", text)]);
+        assert_eq!(kept_out_for(&p, "api"), None, "{case}");
+    }
+}
+
+/// Python finds a module built into it before it looks in a directory, and a file named like
+/// another standard library module before that module.
+#[test]
+fn a_directory_that_hides_a_built_in_module_stays_out() {
+    let main = "import time\n\nfrom helper import help_me\n\n\nasync def main() -> int:\n    \
+                time.sleep(1)\n    return help_me()\n";
+    for (module, imports, stays_out) in [
+        ("time", true, true),
+        ("time", false, false),
+        ("logging", true, false),
+    ] {
+        let p = Project::new("missed_roots_built_in");
+        let main = match imports {
+            true => main.replace("time", module),
+            false => "import helper\n".to_owned(),
+        };
+        p.write("backend/helper.py", "def help_me() -> int:\n    return 1\n")
+            .write("backend/main.py", &main)
+            .write(
+                &format!("backend/{module}.py"),
+                "def sleep(n: float) -> None:\n    return None\n",
+            );
+        let reason = "`time` in backend/main.py would name backend/time.py, not the module built \
+                      into Python";
+        let reason = stays_out.then(|| reason.to_owned());
+        assert_eq!(kept_out_for(&p, "backend"), reason, "{module} {imports}");
+    }
+}
+
+/// A text that comes to name a module changes the line of a warm run.
+#[test]
+fn a_warm_run_reads_the_imports_by_name_again() {
+    let p = api_beside(
+        "missed_roots_warm_by_name",
+        &[("job.py", "NAME = \"json\"\n")],
+    );
+    let cache = p.dir.join(".heki_cache");
+    for (name, way, says) in [
+        ("json", "cold", "set `src = [\"api\"]`"),
+        ("api.svc.db", "warm", NO_MODULE),
+        ("svc.db", "warm", "set `src = [\"api\"]`"),
+    ] {
+        p.write("job.py", &format!("NAME = \"{name}\"\n"));
+        let ((_, _, err), took) = p.heki_incrementally(&cache, &["check"]);
+        assert!(took.starts_with(way), "{took}");
+        assert!(err.contains(says), "{name}: {err}");
+    }
+}
