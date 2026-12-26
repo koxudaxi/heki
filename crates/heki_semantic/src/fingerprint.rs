@@ -21,11 +21,15 @@ use std::hash::{Hash, Hasher};
 /// asked for (PEP 649), and libraries read them. So do type parameters and `type` statements (PEP
 /// 695), the text a t-string keeps of its expressions (PEP 750), and `lazy` on an import (PEP 810).
 ///
-/// Different hashes do not prove that two modules behave differently (`x = 1 + 1`, `x = 2`). Equal
-/// hashes prove it neither for a program that looks at its own text: a docstring read through
-/// `__doc__` (`argparse`, `click`, FastAPI, `doctest`) can change with the hash staying the same,
-/// and so can line numbers in tracebacks and warnings, `inspect.getsource`, and comments that tools
-/// read. The hash covers this module alone, not those it imports.
+/// Different hashes do not prove that two modules behave differently (`x = 1 + 1`, `x = 2`). Some
+/// rare spellings that Python reads alike have two hashes, such as `f"{x=}"` and `f"x={x!r}"`, an
+/// f-string with and without an empty `""` beside it, an integer over 64 bits in two bases, or a
+/// string with a lone surrogate or U+FFFD in other quotes or escapes.
+///
+/// Equal hashes do not prove that a program that looks at its own text behaves the same: a
+/// docstring read through `__doc__` (`argparse`, `click`, FastAPI, `doctest`) can change with the
+/// hash staying the same, and so can line numbers in tracebacks and warnings, `inspect.getsource`,
+/// and comments that tools read. The hash covers this module alone, not those it imports.
 ///
 /// The value is the same on every platform and for every [`heki_env::RuntimeProfile`]. It can
 /// change with a release of this crate, as the parser's tree does: store the version beside a hash.
