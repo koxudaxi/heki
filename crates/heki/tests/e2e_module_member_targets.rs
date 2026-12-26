@@ -330,3 +330,84 @@ fn what_holds_a_last_segment_glob_is_anchored_at_its_top_level_module() {
         assert_eq!(warnings, Vec::from_iter(unmatched), "{target}");
     }
 }
+
+/// `pkg` and `pkg._api` take their names from `pkg.impl` with star imports, `pkg` through a
+/// second one.
+fn starred(name: &str, target: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "heki.toml",
+        &format!(
+            "[lint]\nselect = [\"MUT204\"]\n\n[[call-owners]]\nname = \"root-name\"\ntargets = [\"{target}\"]\nforbidden-callers = [\"app\"]\n"
+        ),
+    )
+    .write("pkg/__init__.py", "from pkg._api import *\n")
+    .write("pkg/_api.py", "from pkg.impl import *\n")
+    .write(
+        "pkg/impl.py",
+        "def ship():\n    return 1\n\n\ndef shift():\n    return 2\n\n\ndef _pack():\n    return 3\n\n\nLIMIT = 4\n",
+    )
+    .write(
+        "app.py",
+        "import pkg\nimport pkg._api\n\n\ndef run():\n    return pkg.ship()\n\n\ndef inner():\n    return pkg._api.ship()\n",
+    );
+    p
+}
+
+/// A target names what a star import binds as the calls through the module object read it, in a
+/// public module and a private one, by its name or by a glob, and `heki inspect --contracts`
+/// counts that definition.
+#[test]
+fn a_target_names_what_a_star_import_binds() {
+    for (name, target, line, caller, named, definitions) in [
+        ("module_member_star", "pkg.ship", 6, "run", "pkg.ship", 1),
+        (
+            "module_member_star_private",
+            "pkg._api.ship",
+            10,
+            "inner",
+            "pkg._api.ship",
+            1,
+        ),
+        (
+            "module_member_star_glob",
+            "pkg.sh*",
+            6,
+            "run",
+            "pkg.ship",
+            2,
+        ),
+    ] {
+        let p = starred(name, target);
+        let (reports, errors) = run(&p);
+        assert_eq!(errors, Vec::<String>::new(), "{target}");
+        assert_eq!(
+            reports,
+            [report("app.py", line, caller, "calls", named)],
+            "{target}"
+        );
+        let (code, out, err) = p.heki(&["inspect", "--contracts", "--output-format", "json"]);
+        assert_eq!(code, 0, "{out}{err}");
+        let inspected: Value = serde_json::from_str(&out).unwrap();
+        let contract = &inspected["contracts"][0];
+        assert_eq!(contract["matched_definitions"], definitions, "{contract:#}");
+    }
+}
+
+/// A private name, which the star import leaves out, and one no module has name no function.
+#[test]
+fn a_target_a_star_import_binds_to_no_definition_names_nothing() {
+    for (name, target) in [
+        ("module_member_star_left_out", "pkg._pack"),
+        ("module_member_star_missing", "pkg.shop"),
+    ] {
+        let (reports, errors) = run(&starred(name, target));
+        assert_eq!(reports, [], "{target}");
+        assert_eq!(errors.len(), 1, "{target}: {errors:?}");
+        assert!(
+            errors[0].contains(&format!("`targets` entry `{target}`"))
+                && errors[0].contains("names no function, method, or class"),
+            "{errors:?}"
+        );
+    }
+}
