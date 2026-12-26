@@ -474,7 +474,7 @@ pub struct HekiConfig {
     /// The `<contract>-defaults` tables of the main file, their groups expanded. The loaders
     /// have folded each into the tables of its contract, so the contracts above hold the
     /// effective values. A table a tool adds to the configuration afterwards takes them through
-    /// [`with_defaults`].
+    /// [`crate::with_defaults`].
     pub write_owners_defaults: Option<WriteOwnerRule>,
     pub read_owners_defaults: Option<ReadOwnerRule>,
     pub call_owners_defaults: Option<CallOwnerRule>,
