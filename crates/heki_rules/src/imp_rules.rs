@@ -51,7 +51,7 @@ use heki_env::modes::{self, MODULE_READS, REACH, TYPE_CHECKING};
 use heki_env::{HekiConfig, ImportExclusion};
 use heki_ir::walk::{Answer, Budget, ReadLog, Visit, reach_breadth_first};
 use layers::LayerStep;
-use missing::told_before;
+use missing::{names_left_out, told_before};
 use patterns::{
     Group, ImportPattern, Imported, Importer, Imports, entered_package, module_part, taken_name,
 };
@@ -59,6 +59,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use shared_walk::SharedWalk;
 pub use shared_walk::UnjudgedImporters;
 pub(crate) use shared_walk::{judged, unjudged_importers};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use tier::{leave_open, when_text};
 
@@ -457,7 +458,7 @@ impl<'c> ImportContracts<'c> {
                             context,
                         });
                     }
-                    let names = side != Side::Relative;
+                    let names = side != Side::Relative && !names_left_out(text, decls);
                     let pattern = ImportPattern::new(text, context, (names, decls))?;
                     if side == Side::Allowed
                         && matches!(pattern, ImportPattern::Group(g) if g.forbids_only())
@@ -505,7 +506,8 @@ impl<'c> ImportContracts<'c> {
                         pattern: entry.text().to_owned(),
                         context,
                     })?;
-                let imported = ImportPattern::new(imported, context, (true, decls))?;
+                let names = !names_left_out(imported, decls);
+                let imported = ImportPattern::new(imported, context, (names, decls))?;
                 ignored.push((
                     module_part(importer, context)?,
                     IgnoredPair {
@@ -1137,8 +1139,9 @@ fn checked_modules(cx: &CheckContext<'_>, graph: &ImportGraph<'_>) -> Vec<u32> {
 }
 
 impl<'r, 'g> Run<'r, '_, 'g> {
-    /// The sites of module `m` that contract `c` counts: none past a module its list forbids.
-    fn counted(&self, c: usize, m: u32) -> Vec<(usize, &'g ImportSite, &'r Target)> {
+    /// The sites of module `m` that contract `c` counts, with what each loads for it
+    /// ([`Self::judged`]): none past a module its list forbids.
+    fn counted(&self, c: usize, m: u32) -> Vec<(usize, &'g ImportSite, Cow<'r, Target>)> {
         let contract = &self.contracts.contracts[c];
         let graph: &'r ImportGraph<'g> = self.graph;
         let walked_past = (contract.layer.as_ref())
@@ -1146,7 +1149,14 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         (graph.sites(m).into_iter().flatten().enumerate())
             .filter(|_| !walked_past)
             .filter(|(_, (site, _))| contract.counts(site.timing))
-            .map(|(j, (site, target))| (j, site, target))
+            .flat_map(|(j, (site, target))| {
+                let target = self.judged(c, target);
+                let importer = graph.name(ModuleRef::Project(m));
+                let above = self.left_out_above(c, importer, (site, &target));
+                (above.into_iter().map(Cow::Owned))
+                    .chain([target])
+                    .map(move |target| (j, site, target))
+            })
             .collect()
     }
 
@@ -1180,8 +1190,8 @@ impl<'r, 'g> Run<'r, '_, 'g> {
     /// Contract `c` on the statements of module `m`: each import site it counts.
     fn statements(&mut self, c: usize, m: u32) {
         for (_, site, target) in self.counted(c, m) {
-            let verdict = self.verdict(c, m, site, target, true, false);
-            self.emit(c, m, (site, target), &[], verdict, None);
+            let verdict = self.verdict(c, m, site, &target, true, false);
+            self.emit(c, m, (site, &target), &[], verdict, None);
         }
     }
 
@@ -1198,7 +1208,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         let importer = graph.name(ModuleRef::Project(m));
         for (qualname, read, timing) in self.counted_reads(c, m) {
             self.note_verdict((c, m), read.span, &Verdict::Fine);
-            let module = Imported::named(&read.name, graph.module(&read.name).is_some());
+            let module = Imported::named(&read.name, self.of_project(c, &read.name));
             let module = module.by(Some(self.importer(m)));
             let Some(breach) = contracts.judge(c, importer, module, false, true) else {
                 continue;
@@ -1528,24 +1538,24 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             for (_, site, target) in self.counted(c, r) {
                 if r == m {
                     let by = Some(importer);
-                    let mut verdict = self.verdict(c, m, site, target, true, true);
-                    if told_before(contracts, (c, by), (site, target), &mut verdict, &mut told) {
+                    let mut verdict = self.verdict(c, m, site, &target, true, true);
+                    if told_before(contracts, (c, by), (site, &target), &mut verdict, &mut told) {
                         self.note_verdict((c, m), site.span, &verdict);
                     } else {
-                        self.emit(c, m, (site, target), &[], verdict, None);
+                        self.emit(c, m, (site, &target), &[], verdict, None);
                     }
                     continue;
                 }
                 // A module a step imports is judged where the walk reaches it, unless the
                 // contract forbids names: only the site says which name it takes.
-                if matches!(target, Target::Module(_)) && !contract.forbidden.names() {
+                if matches!(*target, Target::Module(_)) && !contract.forbidden.names() {
                     continue;
                 }
-                let mut verdict = self.verdict(c, r, site, target, false, true);
+                let mut verdict = self.verdict(c, r, site, &target, false, true);
                 if told_before(
                     contracts,
                     (c, None),
-                    (site, target),
+                    (site, &target),
                     &mut verdict,
                     &mut told,
                 ) {
@@ -1561,7 +1571,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 };
                 let hops = hops_to(module);
                 let mut chain = chain_of(&hops);
-                chain.push(Related::Site(r, (site, target), what));
+                chain.push(Related::Site(r, (site, &target), what));
                 self.emit(c, m, first_site(&hops), &chain[1..], verdict, None);
             }
         }
@@ -1584,8 +1594,8 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         let contract = &self.contracts.contracts[c];
         self.disallows(c, k, None)
             || (self.counted(c, r).into_iter()).any(|(_, site, target)| {
-                (contract.forbidden.names() || !matches!(target, Target::Module(_)))
-                    && match self.verdict(c, r, site, target, false, true) {
+                (contract.forbidden.names() || !matches!(*target, Target::Module(_)))
+                    && match self.verdict(c, r, site, &target, false, true) {
                         Verdict::Fine | Verdict::Missing => false,
                         Verdict::Breaks(_) => true,
                         Verdict::Open(..) => contract.report_unresolved,
@@ -1622,8 +1632,11 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             return;
         }
         for (j, (site, target)) in graph.sites(from).into_iter().flatten().enumerate() {
-            let loads = (graph.loaded_by(target)).filter(|_| contract.counts(site.timing));
-            let Some((name, mut loaded)) = loads else {
+            if !contract.counts(site.timing) {
+                continue;
+            }
+            let target = self.loaded(target);
+            let Some((name, mut loaded)) = graph.loaded_by(&target) else {
                 continue;
             };
             // A pair stops only a step the walk would take.
@@ -1632,9 +1645,14 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 continue;
             }
             let t = target.certain();
-            let imported = t.map_or(Imported::named(name, true), |t| Imported::of(graph, t));
-            let naming = named.as_deref_mut().zip(t);
-            if let Some(taken) = contracts.cuts(c, from_name, imported.at(site), naming) {
+            let stops = if let Some(t) = t {
+                let naming = named.as_deref_mut().map(|named| (named, t));
+                contracts.cuts(c, from_name, Imported::of(graph, t).at(site), naming)
+            } else {
+                let missing = Imported::named(name, true).at(site);
+                (contracts.cuts(c, from_name, missing, None)).map(|_| None)
+            };
+            if let Some(taken) = stops {
                 if let Some(named) = named.as_deref_mut()
                     && let (Some(t), Some(taken)) = (t, taken)
                 {
@@ -1710,9 +1728,10 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         let when = when_text(site, Some(importer));
         // A report at the start of a chain names the module the site loads, then what it
         // reaches through it.
+        let loaded = self.loaded(target);
         let first = match chain {
             [] => None,
-            _ => graph.loaded_by(target).map(|(name, _)| name),
+            _ => graph.loaded_by(&loaded).map(|(name, _)| name),
         };
         let mut module_key = None;
         // The entry of the first module the report names that an entry breaks the contract by.
@@ -1828,10 +1847,10 @@ fn hop_text<'g>(
     let when = when_text(site, None);
     let to_name = graph.name(to);
     let message = match graph.loaded_by(target).filter(|_| parent) {
-        Some((name, _)) => {
+        Some((name, _)) if name != to_name => {
             format!("`{from}` imports `{name}`{when}, which loads its package `{to_name}` first")
         }
-        None => format!("`{from}` imports `{to_name}`{when}"),
+        _ => format!("`{from}` imports `{to_name}`{when}"),
     };
     (site, message)
 }

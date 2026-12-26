@@ -75,9 +75,10 @@ module body of the importer that runs it.
   out of the run or missing. Its import breaks a contract that forbids that module, or a name the
   import takes of it, by `forbid-imports`, `layers`, `independent`, `entry-packages`, or
   `relative-imports`, and none that only lists the modules it allows. `from a.b import c` of a name
-  `a.b` binds nowhere still imports `a.b`, and may import a module `a.b.c` outside the project's
-  files (a compiled extension module). A contract that forbids `a.b.c` reports the import either
-  way. When the package binds `c` to an object of its submodule after importing it
+  `a.b` binds nowhere imports `a.b.c` when the directory of the package has a file of that module
+  the run leaves out, as `import a.b.c` does. Without one it still imports `a.b`, and may import a
+  module that heki does not find. A contract that forbids `a.b.c` by its name reports the import
+  either way. When the package binds `c` to an object of its submodule after importing it
   (`from .c import c`), `from a.b import c` imports `a.b`, and also `a.b.c` while the package has
   not run that binding yet.
 - One report per import and module. A report's target, which a
@@ -85,14 +86,15 @@ module body of the importer that runs it.
 - With `reach = "import-time"` or `"all"`, each module reached is reported once per importer, at
   the import of the importer that starts a shortest chain to it, with the other steps as related
   locations. A step through a parent package counts: loading `pkg.models.base` runs
-  `pkg/models/__init__.py` first, also when no analyzed file defines `pkg.models.base`. The
-  packages holding the importer load before it and are never reached. The importers of one contract
-  share their walks, and the chains of their reports share a budget proportional to the import
-  graph, spent in the order of the modules. A long chain of imports whose every module is an
-  importer can use it up, as each report holds the rest of the chain. Past it, the importers left
-  get no report, and `heki check` gives a warning at the contract with the number of importers
-  judged, the number left, and the first of those left. The language server logs the warning when
-  it loads the project.
+  `pkg/models/__init__.py` first, also when no analyzed file defines `pkg.models.base`. A package
+  left out of the run beside the modules of an analyzed one is judged as such a step too, and what
+  it imports is not known. The packages holding the importer load before it and are never reached.
+  The importers of one contract share their walks, and the chains of their reports share a budget
+  proportional to the import graph, spent in the order of the modules. A long chain of imports
+  whose every module is an importer can use it up, as each report holds the rest of the chain. Past
+  it, the importers left get no report, and `heki check` gives a warning at the contract with the
+  number of importers judged, the number left, and the first of those left. The language server
+  logs the warning when it loads the project.
 - Definitions are not import targets: who may use a class or a function is a
   [`call-owners`](ownership.md#call-owners) or [`read-owners`](ownership.md#read-owners) contract.
 
@@ -153,7 +155,8 @@ app/domain/order.py:1:8: IMP201 (import-boundary-violation) [error] `<module>` i
 - A layer holds modules of the project only. A glob such as `"*.path"` does not name `os.path`,
   and a package without an `__init__.py` is no module of its own. The import of a module that no
   analyzed file defines is judged by its name where the statement names it whole
-  (`import app.api.views`); `from app.api import views` then counts as an import of `app.api` alone.
+  (`import app.api.views`), and in `from app.api import views` when the run leaves out a file of
+  the package `app.api` that defines it.
 - With `unresolved = "report"`, an import of which heki knows only the start of the name
   (`import_module("app." + name)`) is reported when a module of a higher layer that
   `allow-imports` does not list has a name that starts so.

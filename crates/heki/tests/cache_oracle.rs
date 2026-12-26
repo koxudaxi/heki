@@ -1686,8 +1686,9 @@ fn a_cached_run_names_an_imported_file_left_out_since() {
     let p = Project::new("cache_oracle_left_out");
     p.write(
         "heki.toml",
-        "[[import-boundaries]]\nname = \"w\"\nimporters = [\"c.a\"]\nforbid-imports = [\"json\"]\n",
+        "[[call-owners]]\nname = \"w\"\ntargets = [\"c.b.go\"]\nallowed-callers = []\n",
     )
+    .write("c/b.py", "def go() -> None: ...\n")
     .write(".hekiignore", "config.py\n")
     .write("c/__init__.py", "")
     .write("c/a.py", "import c.config\n");
@@ -1712,6 +1713,36 @@ fn a_cached_run_names_an_imported_file_left_out_since() {
         let ((_, _, err), way) = p.heki_incrementally(&cache, &["check"]);
         assert!(way.starts_with("warm"), "{way}: {err}");
         assert_eq!(err.contains(said), named, "{package}{importer}: {err}");
+    }
+}
+
+/// A contract on imports judges the module of a file left out, so one that comes or goes is a part
+/// of the result.
+#[test]
+fn a_cached_run_judges_the_import_of_a_file_left_out_since() {
+    for reach in ["statement", "all"] {
+        let p = Project::new(&format!("cache_oracle_left_out_{reach}"));
+        p.write(
+            "heki.toml",
+            &format!("[[import-boundaries]]\nname = \"w\"\nlayers = [\"*.api\", \"low\"]\nreach = \"{reach}\"\n"),
+        )
+        .write(".hekiignore", "api.py\n")
+        .write("pkg/__init__.py", "")
+        .write("low.py", "from pkg import api\n");
+        let cache = p.dir.join(".heki_cache");
+        let check = ["check", "--output-format", "concise"];
+        let judged = || {
+            let ((_, out, _), way) = p.heki_incrementally(&cache, &check);
+            (out.contains("IMP201"), way)
+        };
+        assert!(!judged().0);
+        p.write("pkg/api.py", "");
+        assert!(judged().0);
+        p.write("low.py", "from pkg import api\n\nused = api\n");
+        let (reported, way) = judged();
+        assert!(reported && way.starts_with("warm"), "{way}");
+        std::fs::remove_file(p.dir.join("pkg/api.py")).unwrap();
+        assert!(!judged().0);
     }
 }
 

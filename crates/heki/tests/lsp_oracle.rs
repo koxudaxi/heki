@@ -21382,6 +21382,11 @@ fn steps_left_out_import() -> Vec<Step> {
             "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"left\"\nimporters = [\"pkg.left_core\"]\nforbid-imports = [\"{forbidden}\"]\nreach = \"{reach}\"\n"
         )
     };
+    let layered = |reach: &str| {
+        format!(
+            "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"left\"\nlayers = [\"pkg.left_pkg.hidden\", \"pkg.left_core\"]\nreach = \"{reach}\"\n"
+        )
+    };
     let core: &[(&str, &str)] = &[("pkg/left_core.py", "IMP201")];
     vec![
         Step::new(
@@ -21489,6 +21494,38 @@ fn steps_left_out_import() -> Vec<Step> {
         Step::new(
             "it imports nothing",
             vec![save("pkg/left_pkg/__init__.py", "")],
+        )
+        .absent(core),
+        Step::new(
+            "a `from` import takes a name the package does not bind",
+            vec![
+                Action::Write(".hekiignore", "left_web.py\nhidden.py\n".to_owned()),
+                Action::Configure(layered("all")),
+                save("pkg/left_core.py", "from pkg.left_pkg import hidden\n"),
+            ],
+        )
+        .absent(core),
+        Step::new(
+            "the submodule of the name is created, and an ignore file leaves it out",
+            vec![Action::Create("pkg/left_pkg/hidden.py", String::new())],
+        )
+        .present(core),
+        Step::new(
+            "the submodule is gone",
+            vec![Action::Delete("pkg/left_pkg/hidden.py")],
+        )
+        .absent(core),
+        Step::new(
+            "a contract on statements has the submodule back",
+            vec![
+                Action::Configure(layered("statement")),
+                Action::Create("pkg/left_pkg/hidden.py", String::new()),
+            ],
+        )
+        .present(core),
+        Step::new(
+            "it is gone again",
+            vec![Action::Delete("pkg/left_pkg/hidden.py")],
         )
         .absent(core),
         Step::new(

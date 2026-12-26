@@ -3,8 +3,8 @@
 
 use super::places::RulesRead;
 use super::{
-    ExcludeSet, Project, ProjectEnv, ProjectError, display_path, exclude_set, is_excluded,
-    module_of, rel_posix, relative_path, walk_project,
+    ExcludeSet, Project, ProjectEnv, ProjectError, canonical_allowing_missing, display_path,
+    exclude_set, is_excluded, module_of, rel_posix, relative_path, walk_project,
 };
 use heki_effect::{ProjectTree, is_stub};
 use heki_ir::walk::Budget;
@@ -12,6 +12,45 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::PoisonError;
+
+/// The module an import finds in the file `name`, or in the extension module a build makes of it.
+pub(super) fn module_in(name: &str) -> Option<&str> {
+    let (module, suffixes) = name.split_once('.')?;
+    let source = ["py", "pyc", "pyx", "c", "cc", "cpp", "cxx"].contains(&suffixes);
+    // `fast.so`, `fast.abi3.so`, `fast.cp312-win_amd64.pyd`.
+    let built = [".so", ".pyd"].iter().any(|s| name.ends_with(s));
+    (source || built).then_some(module)
+}
+
+/// The modules in the directories of the packages among `files` (module names and paths) that no
+/// file of them defines, whatever leaves them out: an import finds them there.
+pub(super) fn modules_beside(files: &[(&str, &Path)], tree: &ProjectTree) -> Vec<String> {
+    let analyzed: FxHashSet<&str> = files.iter().map(|&(module, _)| module).collect();
+    let mut found = Vec::new();
+    for (package, file) in files
+        .iter()
+        .filter(|(_, file)| file.ends_with("__init__.py"))
+    {
+        let dir = Path::new(".").join(file.parent().unwrap_or(file));
+        let entries = canonical_allowing_missing(&dir).map(|dir| tree.entries(&dir));
+        for path in entries.unwrap_or_default() {
+            let name = path.file_name().and_then(|name| name.to_str());
+            let Some(name) = name.filter(|name| !name.starts_with("__init__.")) else {
+                continue;
+            };
+            let (module, file) = match module_in(name) {
+                Some(module) => (module, path.clone()),
+                None if name.contains('.') => continue,
+                None => (name, path.join("__init__.py")),
+            };
+            let module = format!("{package}.{module}");
+            if !analyzed.contains(module.as_str()) && tree.is_file(&file) {
+                found.push(module);
+            }
+        }
+    }
+    found
+}
 
 /// The Python files below `root` that [`collect_files`] over it finds and `analyzed` does not
 /// hold (by project-relative path), in the order of a walk sorted by name: at most `limit` of

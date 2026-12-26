@@ -323,6 +323,26 @@ impl Workspace {
         reading
     }
 
+    /// Look again for the modules that no file of the project defines and an import still finds
+    /// ([`data_directories`], with `tree`); returns the files whose checks that affects. A change
+    /// of files that are no modules, or the deletion of a module, can change them.
+    pub fn note_data_directories(&mut self, tree: &ProjectTree) -> Vec<PathBuf> {
+        let (selection, snapshot) = (&self.selection, self.snapshot.as_ref());
+        let held = data_directories(
+            &self.env,
+            selection,
+            snapshot,
+            modules_of(&self.files),
+            tree,
+        );
+        let change = self.decls.set_data_directories(held);
+        let reading: Vec<PathBuf> = self.check_reads.reading(&change).cloned().collect();
+        if !reading.is_empty() && walks_imports(&self.env.cfg, &self.selection) {
+            self.unjudge_shared();
+        }
+        reading
+    }
+
     /// The files of the modules an `import-boundaries` contract walking imports judges.
     fn walking_importers(&self) -> Vec<PathBuf> {
         let modules = (self.files.iter()).map(|(path, meta)| (meta.module_name.as_str(), path));

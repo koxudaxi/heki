@@ -687,7 +687,7 @@ impl Workspace {
             .chain(unread)
             .collect();
         decls.set_data_directories(data_directories(
-            &project.env.root,
+            &project.env,
             &selection,
             snapshot.as_ref(),
             modules_of(&files),
@@ -1407,17 +1407,6 @@ impl Workspace {
             .into_iter()
             .chain(self.import_report_files.iter().cloned())
             .collect()
-    }
-
-    /// Look again for the directories that `IMP107` may read as namespace packages
-    /// ([`data_directories`], with `tree`); returns the files whose checks that affects. A change
-    /// of files that are no modules, or the deletion of a module, can change them.
-    pub fn note_data_directories(&mut self, tree: &ProjectTree) -> Vec<PathBuf> {
-        let (selection, snapshot) = (&self.selection, self.snapshot.as_ref());
-        let files = modules_of(&self.files);
-        let held = data_directories(&self.env.root, selection, snapshot, files, tree);
-        let change = self.decls.set_data_directories(held);
-        self.check_reads.reading(&change).cloned().collect()
     }
 
     /// The directories of the modules the summary snapshot records and the project no longer

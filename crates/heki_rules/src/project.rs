@@ -46,6 +46,7 @@ pub use left_out::{
     IgnoredBy, IgnoredImport, LeftOutImport, ignored_imports, imports_left_out, loaded_left_out,
     paths_leave_out,
 };
+use left_out::{module_in, modules_beside};
 use names::modules_of;
 use places::{RulesRead, place_in, restored_files};
 pub use {places::own_path, settings::Settings};
@@ -719,15 +720,6 @@ fn walk_project(
     )
 }
 
-/// The module an import finds in the file `name`, or in the extension module a build makes of it.
-fn module_in(name: &str) -> Option<&str> {
-    let (module, suffixes) = name.split_once('.')?;
-    let source = ["py", "pyc", "pyx", "c", "cc", "cpp", "cxx"].contains(&suffixes);
-    // `fast.so`, `fast.abi3.so`, `fast.cp312-win_amd64.pyd`.
-    let built = [".so", ".pyd"].iter().any(|s| name.ends_with(s));
-    (source || built).then_some(module)
-}
-
 /// Of the modules and names `IMP107` compares with `snapshot` that no analyzed file (`files`:
 /// module names and paths) has, those an import still finds: [`ModuleFound::File`] when a file
 /// heki does not analyze gives the module ([`module_in`]), and [`ModuleFound::Namespace`] when
@@ -735,14 +727,16 @@ fn module_in(name: &str) -> Option<&str> {
 /// or not, and no bytecode. `exclude` does not count: it leaves files out of the analysis, not
 /// out of the project. What was a module is [`ModuleFound::Open`] when a `pyproject.toml` or a
 /// `setup.py` above it builds extension modules ([`heki_env::builds_extension_modules`]): it may
-/// be one of them. The project holds the files of `tree`.
-pub fn data_directories<'a>(
-    root: &Path,
+/// be one of them. The project holds the files of `tree`. With a contract of `env` on imports to
+/// judge, also the modules a contract cannot see in the analyzed files ([`modules_beside`]).
+pub fn data_directories<'a, C>(
+    env: &ProjectEnv<C>,
     selection: &RuleSelection,
     snapshot: Option<&SummarySnapshot>,
     files: impl Iterator<Item = (&'a str, &'a Path)>,
     tree: &ProjectTree,
 ) -> BTreeMap<String, ModuleFound> {
+    let (root, files) = (env.root.as_path(), files.collect::<Vec<_>>());
     let mut read = RulesRead::of(tree);
     let mut holds_file = |dir: &Path| {
         let source = |e: &ignore::DirEntry| e.file_name() != "__pycache__";
@@ -796,7 +790,8 @@ pub fn data_directories<'a>(
             (was_module(name) && may_be_built(dir)).then_some(ModuleFound::Open)
         }
     };
-    let asked = crate::snapshot::directories_asked(selection, snapshot, files);
+    let beside = crate::judges_imports(&env.cfg, selection).then(|| modules_beside(&files, tree));
+    let asked = crate::snapshot::directories_asked(selection, snapshot, files.into_iter());
     (asked.into_iter())
         .filter_map(|(name, dir)| {
             let dir = Path::new(".").join(dir);
@@ -804,6 +799,7 @@ pub fn data_directories<'a>(
             let found = found(&name, &held_in.join(dir.file_name()?))?;
             Some((name, found))
         })
+        .chain((beside.into_iter().flatten()).map(|name| (name, ModuleFound::File)))
         .collect()
 }
 
@@ -1407,7 +1403,7 @@ impl ProjectSources {
         let files = (self.files.iter()).map(|f| (f.module_name.as_str(), f.path.as_path()));
         let unread = (self.unread.iter()).map(|m| (m.module_name.as_str(), m.path.as_path()));
         let files = files.chain(unread);
-        self.data_directories = data_directories(&self.env.root, selection, snapshot, files, tree);
+        self.data_directories = data_directories(&self.env, selection, snapshot, files, tree);
     }
 
     /// The project's configuration with its catalogs, as [`Self::parse`] gives the project it
