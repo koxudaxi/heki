@@ -31,6 +31,7 @@ false ([Rule Precision](precision.md#certifications)). Without configuration, it
 - [`EFF109` (lock-reacquired-while-held)](rules/lock-reacquired-while-held.md)
 - [`EFF116` (generator-never-iterated)](rules/generator-never-iterated.md)
 - [`DATA101` (loop-carried-concat)](rules/loop-carried-concat.md)
+- [`IMP102` (circular-import-failure)](rules/circular-import-failure.md)
 - [`OPT101` (list-quadratic-concat)](rules/list-quadratic-concat.md)
 - [`OPT102` (set-dict-quadratic-merge)](rules/set-dict-quadratic-merge.md)
 
@@ -229,7 +230,7 @@ tests:
 
 ```console
 $ heki check
-Checked 4 file(s) (11 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
+Checked 4 file(s) (11 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, slow code in loops, and imports: no reports.
 Next: `heki check --select ALL` also runs the opt-in rules. `heki recommend` lists the ones worth turning on here and the parameter types the code already keeps.
 $ heki recommend
 heki recommend (experimental) on .: 4 file(s), 11 function(s); the rules of heki check make 0 report(s) now

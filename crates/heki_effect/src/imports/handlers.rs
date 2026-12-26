@@ -46,6 +46,9 @@ impl ImportFailure {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Raised {
     Failure(ImportFailure),
+    /// A plain `ImportError` no handler did anything with but raise it again: any other that may
+    /// match it counts as taking it.
+    Untouched,
     Other,
 }
 
@@ -66,15 +69,27 @@ enum Reached {
     PassedOn(Vec<(BlockId, Raised)>),
 }
 
+/// What the handlers around an import do with its failures.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Around {
+    /// The widest failure one takes ([`super::ImportSite::handled`]). A handler that passes a
+    /// missing module on but takes a plain `ImportError` (`except ModuleNotFoundError: raise`
+    /// before `except ImportError:`) counts as taking any import error.
+    pub(crate) handled: Option<ImportFailure>,
+    /// [`super::ImportSite::raised_again`].
+    pub(crate) raised_again: bool,
+    /// [`super::ImportSite::answered`].
+    pub(crate) answered: bool,
+}
+
 /// What the handlers of one function take of the failures of its imports, each handler walked
 /// once.
 pub(crate) struct ImportHandlers<'s, 'f> {
     shape: &'s FnShape<'f>,
     /// The builtins the module may rebind.
     shadowed: &'s BTreeSet<String>,
-    by_handler: RefCell<FxHashMap<BlockId, Option<ImportFailure>>>,
-    /// [`Self::raised_again_at`] by the handler block an import raises into.
-    raised_by_handler: RefCell<FxHashMap<BlockId, bool>>,
+    /// [`Self::around`] by the handler block an import raises into.
+    by_handler: RefCell<FxHashMap<BlockId, Around>>,
     /// Built for the functions whose imports a handler may take only.
     body_ends: OnceCell<BodyEnds>,
 }
@@ -85,75 +100,61 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
             shape,
             shadowed,
             by_handler: RefCell::default(),
-            raised_by_handler: RefCell::default(),
             body_ends: OnceCell::new(),
         }
     }
 
-    /// The widest failure of an import in block `bb` that a handler takes, so that the code
-    /// after the handler runs on; `None` when every failure leaves the function. A handler that
-    /// passes a missing module on but takes a plain `ImportError` (`except ModuleNotFoundError:
-    /// raise` before `except ImportError:`) counts as taking any import error.
-    pub(crate) fn taken_at(&self, bb: BlockId) -> Option<ImportFailure> {
-        let f = self.shape.f;
-        let handler = self.shape.raised_into(f.block(bb).exc_target?);
-        if let Some(&taken) = self.by_handler.borrow().get(&handler) {
-            return taken;
-        }
-        let taken = [ImportFailure::AnyImportError, ImportFailure::MissingModule]
-            .into_iter()
-            .find(|&failure| self.takes(handler, failure));
-        self.by_handler.borrow_mut().insert(handler, taken);
-        taken
-    }
-
-    /// Whether the first `except` clause that a missing module of an import in block `bb`
-    /// reaches and may match certainly matches it, names `ImportError` or `ModuleNotFoundError`,
-    /// and always raises: again, or an error of its own (an install hint). The project means the
-    /// import's failure to fail its module then. A clause of `Exception` or of any exception
-    /// raising again (one that logs) says nothing of imports. A `try` whose clauses name no
-    /// class the failure may match, or only a `finally` body, passes it on: the search goes on
-    /// at the `try` around it. A `with` exit is not followed.
-    pub(crate) fn raised_again_at(&self, bb: BlockId) -> bool {
-        let f = self.shape.f;
-        let Some(handler) = f.block(bb).exc_target.map(|h| self.shape.raised_into(h)) else {
-            return false;
+    /// What the handlers around an import in block `bb` do with its failures.
+    pub(crate) fn around(&self, bb: BlockId) -> Around {
+        let Some(handler) = self.shape.f.block(bb).exc_target else {
+            return Around::default();
         };
-        if let Some(&raised) = self.raised_by_handler.borrow().get(&handler) {
-            return raised;
-        }
-        let raised = self.raises_again(handler);
-        self.raised_by_handler.borrow_mut().insert(handler, raised);
-        raised
+        let handler = self.shape.raised_into(handler);
+        let around = || Around {
+            handled: [ImportFailure::AnyImportError, ImportFailure::MissingModule]
+                .into_iter()
+                .find(|&failure| self.takes(handler, Raised::Failure(failure))),
+            raised_again: self.raises_again(handler),
+            answered: self.takes(handler, Raised::Untouched),
+        };
+        *(self.by_handler.borrow_mut().entry(handler)).or_insert_with(around)
     }
 
-    /// [`Self::raised_again_at`] of an import raising into `handler`. The clauses are followed
-    /// through the walk engine, one step per clause test; an open answer reports nothing.
-    fn raises_again(&self, handler: BlockId) -> bool {
-        let f = self.shape.f;
-        let clause = |b: BlockId| match f.block(b).terminator {
-            Terminator::Branch {
-                then_bb, else_bb, ..
-            } => match f.block(then_bb).insts.first().map(|i| &i.kind) {
-                Some(InstKind::CatchException { exc_types, .. }) => {
-                    Some((then_bb, else_bb, exc_types.as_ref()))
-                }
-                _ => None,
-            },
+    /// The `except` clause whose test block `b` ends in: its body, the test after it, and its
+    /// classes.
+    fn clause(&self, b: BlockId) -> Option<(BlockId, BlockId, Option<&CaughtTypes>)> {
+        let Terminator::Branch {
+            then_bb, else_bb, ..
+        } = self.shape.f.block(b).terminator
+        else {
+            return None;
+        };
+        match &self.shape.f.block(then_bb).insts.first()?.kind {
+            InstKind::CatchException { exc_types, .. } => {
+                Some((then_bb, else_bb, exc_types.as_ref()))
+            }
             _ => None,
-        };
+        }
+    }
+
+    /// [`Around::raised_again`] of an import raising into `handler`. A clause of `Exception` or
+    /// of any exception raising again (one that logs) says nothing of imports. A `try` whose
+    /// clauses name no class the failure may match, or only a `finally` body, passes it on: the
+    /// search goes on at the `try` around it. A `with` exit is not followed. One step per clause
+    /// test; an open answer reports nothing.
+    fn raises_again(&self, handler: BlockId) -> bool {
         let missing = Raised::Failure(ImportFailure::MissingModule);
         reach(
             &Budget::unmetered("import_handlers"),
             [handler],
             |b, out| {
-                if let Some((_, else_bb, _)) = clause(b) {
+                if let Some((_, else_bb, _)) = self.clause(b) {
                     out.push(else_bb);
                 } else {
                     out.extend(self.passed_on(b));
                 }
             },
-            |b| match clause(b) {
+            |b| match self.clause(b) {
                 // The end of the clauses, or a `finally` body: what it raises again goes on
                 // to the handler around it ([`Self::passed_on`]).
                 None => Visit::Expand,
@@ -188,13 +189,13 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
             .collect()
     }
 
-    /// Whether `failure`, raised into `handler`, is taken there or by a handler it reaches
+    /// Whether `raised`, raised into `handler`, is taken there or by a handler it reaches
     /// ([`Self::reached`]). Unmetered: each handler block and clause test is a step once per
     /// [`Raised`].
-    fn takes(&self, handler: BlockId, failure: ImportFailure) -> bool {
+    fn takes(&self, handler: BlockId, raised: Raised) -> bool {
         reach(
             &Budget::unmetered("import_handlers"),
-            [(handler, Raised::Failure(failure))],
+            [(handler, raised)],
             |(b, raised), out| {
                 if let Reached::PassedOn(to) = self.reached(b, raised) {
                     out.extend(to);
@@ -217,22 +218,15 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
     /// handler around it. An exception past every `except*` clause is raised again: one that
     /// a clause matched was taken there.
     fn reached(&self, b: BlockId, raised: Raised) -> Reached {
-        let f = self.shape.f;
         if let Some(raise) = self.shape.group_rest(b) {
             return Reached::PassedOn(vec![(raise, raised)]);
         }
         if with_exit(self.shape, b).is_some() {
             return Reached::Taken;
         }
-        let block = f.block(b);
         let mut to = Vec::new();
-        let (body, matched) = if let Terminator::Branch {
-            then_bb, else_bb, ..
-        } = block.terminator
-            && let Some(InstKind::CatchException { exc_types, .. }) =
-                f.block(then_bb).insts.first().map(|i| &i.kind)
-        {
-            let matched = matches(exc_types.as_ref(), raised, self.shadowed);
+        let (body, matched) = if let Some((then_bb, else_bb, exc_types)) = self.clause(b) {
+            let matched = matches(exc_types, raised, self.shadowed);
             if matched != Match::Always {
                 to.push((else_bb, raised));
             }
@@ -243,7 +237,14 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
         };
         if matched != Match::Never {
             let ends = (self.body_ends).get_or_init(|| BodyEnds::of(self.shape));
-            if ends.completes[body.0 as usize] {
+            let block = self.shape.f.block(body);
+            // A test that is more than names may raise another exception before the body runs.
+            let raises_only = matches!(block.terminator, Terminator::Raise(None))
+                && (block.insts.iter()).all(|i| {
+                    matches!(&i.kind, InstKind::CatchException { exc_types, .. }
+                        if exc_types.iter().flat_map(|t| &t.classes).all(Option::is_some))
+                });
+            if ends.completes[body.0 as usize] || raised == Raised::Untouched && !raises_only {
                 return Reached::Taken;
             }
             to.extend((ends.raises[body.0 as usize].iter()).map(|r| {
@@ -369,6 +370,7 @@ fn matches(types: Option<&CaughtTypes>, raised: Raised, shadowed: &BTreeSet<Stri
     };
     let failure = match raised {
         Raised::Failure(failure) => Some(failure),
+        Raised::Untouched => Some(ImportFailure::AnyImportError),
         Raised::Other => None,
     };
     (types.classes.iter())

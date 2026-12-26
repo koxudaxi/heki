@@ -22,7 +22,6 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
 | `rule.EFF114` | rule | [`EFF114`](rules/recursion-error-as-value.md) | 0.2.4 | - |
 | `rule.EFF115` | rule | [`EFF115`](rules/async-def-as-sync-callback.md) | 0.2.5 | - |
 | `rule.IMP101` | rule | [`IMP101`](rules/import-cycle.md) | 0.2.7 | - |
-| `rule.IMP102` | rule | [`IMP102`](rules/circular-import-failure.md) | 0.3.0 | - |
 | `rule.IMP104` | rule | [`IMP104`](rules/development-code-import.md) | 0.3.0 | - |
 | `rule.IMP107` | rule | [`IMP107`](rules/public-api-removed.md) | 0.36.0 | - |
 | `rule.IMP202` | rule | [`IMP202`](rules/unresolved-guarded-import.md) | 0.2.7 | - |
@@ -127,14 +126,6 @@ The development corpus has no report of it, so its precision is not measured, an
 - **Since:** 0.2.7
 
 It is new: its reports are heuristic until a review of its reports on real code bases certifies its claim, and which imports count can still change.
-
-## `rule.IMP102`
-
-- **Kind:** rule
-- **Target:** [`IMP102`](rules/circular-import-failure.md)
-- **Since:** 0.3.0
-
-It is new: every report rests on established premises only, but its reports are heuristic until a review of its reports on real code bases certifies its claim, and which imports and code stop a run can still change.
 
 ## `rule.IMP104`
 

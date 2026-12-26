@@ -1,7 +1,6 @@
 //! The import graphs the rules of a check read, over what one state of the index and the
 //! declarations gives every graph: a check of one file builds none of it again.
 
-use super::circular::Circular;
 use super::dependencies::Extras;
 use super::shared_walk::ContractWalks;
 use super::{ImportContracts, Run, walks_imports};
@@ -32,8 +31,6 @@ pub(crate) struct ImportTables {
     walks: OnceLock<(Option<ContractWalks>, Arc<DeclKeys>)>,
     /// The names any module of the project may put a module under (read from the index alone).
     placed_anywhere: OnceLock<BTreeSet<Named>>,
-    /// What `IMP102` finds.
-    pub(super) circular: OncePerState<Circular>,
     /// Whether code the package may run loads modules dynamically (`IMP104`).
     pub(super) dynamic: OncePerState<bool>,
     /// What `IMP302` finds.
@@ -91,6 +88,15 @@ pub(crate) fn project_graph<'a>(cx: &CheckContext<'a>) -> ImportGraph<'a> {
     ImportGraph::with_targets(cx.index, modules(cx), &targets(cx).0)
 }
 
+/// [`project_graph`] for a rule judged once per state: its own when no check takes the shared
+/// targets, so that nothing of it outlives the judgment.
+pub(super) fn judged_graph<'a>(cx: &CheckContext<'a>) -> ImportGraph<'a> {
+    if (cx.shared_tables().imports.targets).get().is_some() {
+        return project_graph(cx);
+    }
+    ImportGraph::over(cx.index, Cow::Owned(ProjectModules::of(cx.index)), cx.decls)
+}
+
 /// What resolving the targets of [`project_graph`] read of the declarations.
 pub(super) fn project_graph_reads(cx: &CheckContext<'_>) -> Arc<DeclKeys> {
     Arc::clone(&targets(cx).1)
@@ -107,13 +113,14 @@ pub(super) fn checked_graph<'a>(cx: &CheckContext<'a>) -> ImportGraph<'a> {
 /// before the rules run when a rule over their graph will take them ([`crate::ProjectShared`]):
 /// no check then reads what resolving them reads. `kept`: the checks of the state record what
 /// they read, and an `import-boundaries` contract walking imports takes what resolving and
-/// walking them read as the check's own.
+/// walking them read as the check's own. `IMP102` reads the graph in no check
+/// ([`judged_graph`]).
 pub(crate) fn prepare_import_targets(
     cx: &CheckContext<'_>,
     snapshot: Option<&SummarySnapshot>,
     kept: bool,
 ) {
-    if GRAPH_RULES.iter().any(|code| cx.selection.is_enabled(code))
+    if (GRAPH_RULES.iter()).any(|&code| code != "IMP102" && cx.selection.is_enabled(code))
         || crate::snapshot::compares_interface(cx.selection, snapshot)
         || walks_imports(cx.config, cx.selection)
     {

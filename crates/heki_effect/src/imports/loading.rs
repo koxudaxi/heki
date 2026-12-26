@@ -1,22 +1,23 @@
 //! What the code that runs while a module loads may read of what its imports bind
 //! ([`super::ImportSite::read_while_loading`]).
 
-use super::{ANY_NAME, ImportForm, ImportSite, Named, ReadTime, Statement, Timing, class_bodies};
+use super::{ANY_NAME, ImportForm, ImportSite, ReadTime, Statement, Timing, class_bodies};
 use crate::lambdas::dotted_name;
-use crate::resolver::TypeCtx;
 use crate::resolver::public::{Listed, exported_names};
+use crate::resolver::{ProjectDecls, TypeCtx};
 use crate::{CallSite, CallTarget, ModuleInput};
 use heki_ast::Span;
 use heki_ast::raw_ast::Expr;
 use heki_ast::raw_ast::visitor::{Visitor, walk_expr};
 use heki_ir::small::SmallMap;
-use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
+use heki_ir::walk::{Answer, Budget, Closure, FnShape, KeySet, Visit, reach};
 use heki_ir::{FunctionId, InstKind, IrFunction, ModuleIr, Terminator, VarId};
 use heki_kb::{AnnotationsRead, StringAnnotations};
 use heki_semantic::{ModuleImport, NameResolution, Scope, ScopeId, ScopeKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 /// The module globals that code running while the module loads may read: the module body with
 /// the class bodies, comprehensions and type-parameter scopes it runs, where its decorators,
@@ -242,7 +243,7 @@ impl LoadReads<'_> {
         let read_while_loading = matches!(statement, Statement::Import(imp) if self.reads(imp));
         match site.timing {
             Answer::Known(Timing::TypeChecking) => None,
-            Answer::Known(Timing::Function) if !self.called.contains(site.qualname.as_str()) => {
+            Answer::Known(Timing::Function) if !self.called.contains(&*site.qualname) => {
                 Some(ReadTime::Later)
             }
             Answer::Known(Timing::Lazy) if !read_while_loading => Some(ReadTime::Later),
@@ -258,9 +259,13 @@ impl LoadReads<'_> {
     /// `a.b.Name`), also through a module global the module body binds to it, or, where that
     /// value goes anywhere else (an argument, a return, an element), any name of it, private
     /// ones included (`m.**`: `getattr(m, "_private")`, `mock.patch.object(m, "_private")`).
+    /// Of the modules `decls` declares, and off a name one of them may be under: nothing asks
+    /// what a module reads of the others. The names the module body's `from` statements take
+    /// are left to their sites ([`ImportSite::name_taken`]).
     pub(super) fn names_read<'a>(
         &self,
         ir: &'a ModuleIr,
+        decls: &ProjectDecls,
         statements: &[(Statement<'a>, &ImportSite)],
     ) -> SmallMap<String, ReadTime> {
         let mut read = NamesRead::default();
@@ -269,13 +274,17 @@ impl LoadReads<'_> {
         let mut bases: FxHashMap<Span, Node> = FxHashMap::default();
         let mut bound: FxHashMap<&'a str, Vec<Node>> = FxHashMap::default();
         for &(statement, site) in statements {
-            let Answer::Known(named) = &site.modules else {
+            let Some(module) = site.named_module() else {
                 continue;
             };
-            let [Named::Module(module)] = named.as_slice() else {
-                continue;
+            // The module whose names the statement hands on: `import a.b` binds `a`.
+            let from = match statement {
+                Statement::Import(imp) if !imp.is_from && !imp.has_alias => {
+                    module.split('.').next().unwrap_or(module)
+                }
+                _ => module,
             };
-            if module.is_empty() {
+            if module.is_empty() || !decls.holds_name(from) {
                 continue;
             }
             let Some(time) = self.time_of(statement, site) else {
@@ -291,11 +300,15 @@ impl LoadReads<'_> {
             let base = match &site.form {
                 ImportForm::From(name) => {
                     let base = format!("{module}.{name}");
-                    read.add(base.clone(), time);
+                    if site.timing != Answer::Known(Timing::Body) {
+                        read.add(base.clone(), time);
+                    }
+                    if !decls.holds_name(&base) {
+                        continue;
+                    }
                     base
                 }
-                _ if imp.has_alias => module.clone(),
-                _ => module.split('.').next().unwrap_or(module).to_owned(),
+                _ => from.to_owned(),
             };
             let base = held.name(base);
             if Some(imp.scope) == self.module_scope {
@@ -722,17 +735,10 @@ pub(super) fn read_by_annotations(
 ) -> FxHashSet<String> {
     let ir = cx.ir();
     let definitions = Definitions::new(cx, source);
-    // A text spelling none of the names as a word reads none of them.
-    let spells = |text: &str| {
-        (text.split(|c: char| !(c.is_alphanumeric() || c == '_'))).any(|w| names.contains(w))
-    };
     let mut out = FxHashSet::default();
     for g in (ir.functions.iter()).filter(|g| !g.qualname.contains("<locals>")) {
         let scope = std::cell::OnceCell::new();
-        for text in Definitions::texts(g)
-            .into_iter()
-            .filter(|text| spells(text))
-        {
+        for text in Definitions::texts_spelling(g, names) {
             let scope = *scope.get_or_init(|| definitions.scope(g));
             let bound = |name: &str| definitions.binds(g, scope, name);
             let read = annotation_reads(cx, text, ir.has_future_annotations, Reader::Maybe, &bound);
@@ -812,9 +818,18 @@ impl AnnotationLoads {
             })
         };
         let definitions = Definitions::new(cx, source);
+        let inherited = InheritedReaders::default();
+        // Nothing asks for the reads of other names.
+        let imported: FxHashSet<&str> = (cx.semantic.imports.iter())
+            .map(|imp| imp.bound_name.as_str())
+            .collect();
         for g in (ir.functions.iter()).filter(|g| !g.is_module_body) {
+            let texts = Definitions::texts_spelling(g, &imported);
+            if texts.is_empty() {
+                continue;
+            }
             let readers = if g.is_class_body {
-                let fields = field_readers(cx, g).into_iter();
+                let fields = field_readers(cx, g, &inherited).into_iter();
                 fields
                     .map(|reader| FunctionReader {
                         reader,
@@ -827,7 +842,6 @@ impl AnnotationLoads {
             if readers.is_empty() {
                 continue;
             }
-            let texts = Definitions::texts(g);
             let scope = definitions.scope(g);
             let bound = |name: &str| definitions.binds(g, scope, name);
             let mut read: BTreeMap<String, bool> = BTreeMap::new();
@@ -971,6 +985,22 @@ impl<'a, 'c> Definitions<'a, 'c> {
         }
     }
 
+    /// The [`Self::texts`] of `g` that may read one of `names`: those that spell it as a word,
+    /// and those Python may read one from that they do not spell: by an escape
+    /// (`"m\x6fdels.Base"`), in parts (`"mod" "els.Base"`), or in letters it takes for others.
+    fn texts_spelling<'g>(g: &'g IrFunction, names: &FxHashSet<&str>) -> Vec<&'g str> {
+        let in_parts = |text: &str| text.matches(['"', '\'']).nth(2).is_some();
+        let mut texts = Self::texts(g);
+        texts.retain(|text| {
+            text.contains('\\')
+                || !text.is_ascii()
+                || in_parts(text)
+                || (text.split(|c: char| !(c.is_alphanumeric() || c == '_')))
+                    .any(|w| names.contains(w))
+        });
+        texts
+    }
+
     /// The scope whose names the annotation scope of `g` sees first: the class body for its
     /// fields, and for a function its own scope, found by its name and the line of the `def` it
     /// shares, whose parent runs the `def`. None for the module body, which sees the module.
@@ -1005,10 +1035,20 @@ impl<'a, 'c> Definitions<'a, 'c> {
     }
 }
 
-/// The readers of the fields of the class body `body`: its decorators and the library classes of
-/// its MRO the catalog lists as reading the fields when the class is created. A base whose row
-/// reads only a class naming it among its own bases (`NamedTuple`) counts only there.
-fn field_readers(cx: &TypeCtx<'_>, body: &IrFunction) -> Vec<Reader> {
+/// By the name a `class` statement has for a base, the library classes the base is or derives
+/// from that the catalog lists as reading the fields of their subclasses. The class bodies of a
+/// module share what their common bases give.
+type InheritedReaders<'d> = Closure<&'d str, KeySet<String>>;
+
+/// The readers of the fields of the class body `body`: its decorators and the library classes it
+/// derives from ([`InheritedReaders`]) that the catalog lists as reading the fields when the
+/// class is created. A base whose row reads only a class naming it among its own bases
+/// (`NamedTuple`) counts only there.
+fn field_readers<'d>(
+    cx: &TypeCtx<'d>,
+    body: &IrFunction,
+    inherited: &InheritedReaders<'d>,
+) -> Vec<Reader> {
     let fields = |read: Option<AnnotationsRead>| read == Some(AnnotationsRead::Fields);
     let decorators = body
         .decorators
@@ -1017,12 +1057,29 @@ fn field_readers(cx: &TypeCtx<'_>, body: &IrFunction) -> Vec<Reader> {
     let decorators = decorators.filter(|s| fields(cx.kb.decorator_reads_annotations(s)));
     let class = format!("{}.{}", cx.module.module_name, body.qualname);
     let direct = cx.project.direct_bases(&class);
-    let bases = cx.project.mro_of(&class).into_iter();
-    let bases = bases.filter(|c| cx.project.class_decl(c).is_none());
-    let bases = bases.filter(|c| fields(cx.kb.base_reads_annotations(c)));
+    let own = |base: &str| {
+        let class = cx.project.canonical(base);
+        let reads = fields(cx.kb.base_reads_annotations(&class));
+        (reads && cx.project.class_decl(&class).is_none())
+            .then_some(class)
+            .into_iter()
+            .collect()
+    };
+    let next = |base: &'d str, out: &mut Vec<&'d str>| {
+        let class = cx.project.class_decl(base).into_iter();
+        out.extend(class.flat_map(|c| &c.bases).map(String::as_str));
+    };
+    // Unmetered: the walk visits each name once.
+    let budget = Budget::unmetered("import_annotation_readers");
+    let mut bases = BTreeSet::new();
+    for base in cx.project.class_decl(&class).iter().flat_map(|c| &c.bases) {
+        let found = inherited.ask(&budget, base.as_str(), own, next);
+        bases.extend(found.open_means(Rc::default()).iter().cloned());
+    }
     // A base whose class keeps no metaclass reading fields (`NamedTuple`) reads only the class
     // naming it.
-    let bases = bases.filter(|c| direct.contains(c) || !cx.kb.reads_direct_subclasses_only(c));
+    let bases = (bases.into_iter())
+        .filter(|c| direct.contains(c) || !cx.kb.reads_direct_subclasses_only(c));
     (decorators.chain(bases))
         .map(|s| Reader::AsDefined(cx.kb.annotation_strings(&s)))
         .collect()

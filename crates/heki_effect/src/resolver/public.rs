@@ -6,6 +6,7 @@
 
 use super::{
     Asker, DeclKeys, KeyKind, LazyListing, ModuleDecls, ProjectDecls, Search, Symbol, aliases_of,
+    member_fqn,
 };
 use crate::ModuleInput;
 use heki_ir::small::{SmallMap, SmallSet};
@@ -548,6 +549,50 @@ impl ProjectDecls {
                 .module(package)
                 .is_some_and(|m| !m.binds_unnamed && free(m, name) && free(m, "__getattr__"))
     }
+
+    /// Whether an import finds the names of the project module `module` as its own statements bind
+    /// them: no hook (`__getattr__`) answers for one, and nothing changes where the import system
+    /// looks below the module (`__path__`, `__spec__`, `__package__`, `__name__`), what its object
+    /// is (`__class__`), or what its functions import with (`__builtins__`). A star import may bind
+    /// each of these, and so may a store through `globals()` or from another module.
+    pub(crate) fn imports_plainly(&self, module: &str) -> bool {
+        self.module(module).is_some_and(|m| {
+            let bound = |name| {
+                m.may_bind(name) || m.unknown_globals.contains(name) || self.stored_on(m, name)
+            };
+            let hooks = [
+                "__getattr__",
+                "__path__",
+                "__spec__",
+                "__package__",
+                "__name__",
+                "__class__",
+                "__builtins__",
+            ];
+            !m.binds_unnamed && !hooks.into_iter().any(bound)
+        })
+    }
+
+    /// Whether `from module import name` of a project module, once it has loaded the module, loads
+    /// the submodule `name` or nothing: no store on the module object changes what it finds, and
+    /// Python looks for a submodule in a package only, when the package lacks the name. A name the
+    /// package binds may be unbound where the import runs, and the submodule one heki does not see
+    /// (a compiled one). heki reads no stores on a package without `__init__.py`.
+    pub(crate) fn gives_plainly(&self, module: &str, name: &str) -> bool {
+        self.module(module).is_some_and(|m| {
+            !self.stored_on(m, name) && (!m.is_package || self.leaves_to_submodule(module, name))
+        })
+    }
+
+    /// Whether code may store `name` on the object of the project module `m`: another module, by
+    /// its name or through a parameter it is handed to, or the module on itself (`import pkg`,
+    /// then `pkg.name = value` in `pkg/__init__.py`).
+    fn stored_on(&self, m: &ModuleDecls, name: &str) -> bool {
+        self.global_bound_elsewhere(&m.module_name, name, Asker::Production)
+            || self.param_stored(&m.module_name, name, Asker::Production)
+            || m.rebound_globals
+                .contains(&member_fqn(&m.module_name, name))
+    }
 }
 
 /// What `from module import name` finds in a project module at run time, whatever the module
@@ -624,11 +669,7 @@ pub(super) fn module_found(project: &ProjectDecls, name: &str) -> ModuleFound {
     if project.module(name).is_some() {
         return ModuleFound::File;
     }
-    let below = |m: &String| {
-        m.strip_prefix(name)
-            .is_some_and(|rest| rest.starts_with('.'))
-    };
-    if project.modules.keys().any(below) {
+    if project.modules.any_below(name) {
         return ModuleFound::Namespace;
     }
     let package = name.rsplit_once('.').map_or("", |(package, _)| package);

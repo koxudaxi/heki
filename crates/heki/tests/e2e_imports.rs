@@ -1178,6 +1178,55 @@ def _(value: mod_b.T): ...
     );
 }
 
+/// An annotation reads the names of its value, however it spells them: a string in parts, one with
+/// an escape, and letters Python takes for others. CPython 3.15 loads each module as `register`
+/// evaluates the annotation.
+#[test]
+fn an_annotation_reads_a_name_it_does_not_spell() {
+    let p = Project::new("imports_lazy_encoded_annotations");
+    p.write(
+        "dispatch.py",
+        &r#"from functools import singledispatch
+lazy import mod_a
+lazy import mod_b
+lazy import mod_c
+lazy import mod_d
+
+
+@singledispatch
+def show(value): ...
+
+
+@show.register
+def _(value: "mod_" "a.T"): ...
+
+
+@show.register
+def _(value: "m\x6fd_b.T"): ...
+
+
+@show.register
+def _(value: "WIDEod_c.T"): ...
+
+
+@show.register
+def _(value: "mod_e.T"): ...
+"#
+        .replace("WIDE", "\u{ff4d}"),
+    );
+    let (code, report, err) = imports(&p, "dispatch", &["--target-version", "py315"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        sites(&report, "dispatch")[1..],
+        strings(&[
+            "2 import body always -> mod_a",
+            "3 import body always -> mod_b",
+            "4 import body always -> mod_c",
+            "5 import lazy always -> mod_d",
+        ])
+    );
+}
+
 /// The annotations of a decorated function without parameters are evaluated in the block that
 /// runs its `def`, not in the function: a nested function's parameters and the function's own
 /// local `mod_a` do not shadow the module's `mod_a` (CPython 3.15 resolves `-> mod_a.T` to the
