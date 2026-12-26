@@ -258,7 +258,7 @@ impl<'a> Loaded<'a> {
             key,
             "{requires_python:?}|{project_name:?}|{workspaces:?}|{declared:?}|{build:?}|{:?}|\
              {configured}",
-            test_files.settings()
+            test_files.in_effect()
         )
         .expect("hashing a text does not fail");
         key.digest().as_bytes().to_vec()

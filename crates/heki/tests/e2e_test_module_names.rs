@@ -197,6 +197,15 @@ fn python_files_count_only_below_testpaths() {
 fn testpaths_that_find_nothing_leave_the_whole_project_to_python_files() {
     for (i, (testpaths, reports)) in [
         ("[\"nonexistent_*\"]", &[][..]),
+        // pytest imports the packages `--pyargs` names and searches nothing else.
+        (
+            "[\"suite.deep\"]\naddopts = [\"--pyargs\"]",
+            &[
+                "shop/check_db.py",
+                "suite/check_io.py",
+                "suite/deep/check_net.py",
+            ],
+        ),
         ("[\"nowhere\", \"shop/nowhere\", \"**/nowhere\"]", &[]),
         ("[\"nonexistent_*\", \"su*e\"]", &["shop/check_db.py"]),
         ("[\"**/deep\"]", &["shop/check_db.py", "suite/check_io.py"]),

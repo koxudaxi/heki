@@ -1,6 +1,7 @@
 //! The files of a project as its discovery and its module layout ask for them.
 
 use heki_ast::decode_source;
+use heki_env::pytest_settings::ProjectFiles;
 use std::collections::BTreeSet;
 use std::io;
 use std::ops::Bound;
@@ -178,5 +179,19 @@ impl ProjectTree {
         (on_disk.filter(|path| !self.lacks(path)))
             .chain(restored)
             .collect()
+    }
+}
+
+impl ProjectFiles for ProjectTree {
+    fn entries(&self, dir: &Path) -> BTreeSet<PathBuf> {
+        self.entries(dir)
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        self.is_dir(path)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        self.is_file(path) || self.is_dir(path)
     }
 }

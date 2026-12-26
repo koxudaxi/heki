@@ -2,6 +2,7 @@
 
 use super::{ProjectEnv, ProjectError, ProjectOptions};
 use crate::{RuleSelection, SelectionError, Selectors};
+use heki_effect::ProjectTree;
 use heki_env::{ConfigLayout, HekiConfig, TestFiles};
 use std::path::PathBuf;
 
@@ -43,7 +44,8 @@ impl ProjectOptions<'_> {
             return Err(ProjectError::RemovedForms(Box::new(problem)));
         }
         crate::eff_rules::validate_boundaries(&cfg).map_err(Box::new)?;
-        let test_files = TestFiles::read(&root);
+        let tree = self.tree.unwrap_or(ProjectTree::disk());
+        let test_files = TestFiles::read_in(&root, tree);
         Ok((root, config_file, HekiConfig { test_files, ..cfg }))
     }
 }

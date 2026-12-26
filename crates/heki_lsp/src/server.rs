@@ -252,11 +252,10 @@ impl Folder {
     /// folder was indexed with (`ModuleLayout`): module names under `src/`, or the imports of a
     /// root that is a package, change with it. So do the test files when what `testpaths` name
     /// came or went ([`heki_env::TestFiles::moved`]).
-    fn layout_changed(&self, deleted: &FxHashSet<PathBuf>) -> bool {
+    fn layout_changed(&self, tree: &ProjectTree) -> bool {
         self.workspace.as_ref().is_some_and(|ws| {
-            let tree = ProjectTree::without(deleted.iter().cloned());
-            ModuleLayout::detect_in(&ws.env.root, &ws.env.cfg, &tree) != ws.env.layout
-                || ws.env.cfg.test_files.moved(&ws.env.root)
+            ModuleLayout::detect_in(&ws.env.root, &ws.env.cfg, tree) != ws.env.layout
+                || ws.env.cfg.test_files.moved(&ws.env.root, tree)
         })
     }
 }
@@ -371,6 +370,13 @@ impl State {
         (pubs, errors, indexed)
     }
 
+    /// The files the projects of the folders have: those of the disk without the ones the editor
+    /// reported deleted. An open document is there.
+    fn tree(&self) -> ProjectTree {
+        let gone = (self.deleted.iter()).filter(|p| !self.analyzed_docs.contains_key(*p));
+        ProjectTree::without(gone.cloned())
+    }
+
     /// Index folder `i` (again, when its configuration or an ignore file changed), then publish
     /// the diagnostics of the files it showed or has now: open documents, files published
     /// before, the files that do not parse or decode, and, when it is indexed again, every file
@@ -385,8 +391,7 @@ impl State {
             .iter()
             .map(|(p, d)| (p.clone(), (*d.text).clone()))
             .collect();
-        let gone = (self.deleted.iter()).filter(|p| !self.analyzed_docs.contains_key(*p));
-        let tree = ProjectTree::without(gone.cloned());
+        let tree = self.tree();
         let paths = [self.folders[i].root.clone()];
         let config = self.folders[i].config.clone();
         // The root the load below finds, as `ProjectOptions` searches from the folder.
@@ -886,8 +891,9 @@ impl State {
             self.analyzed_docs.insert(path.to_path_buf(), doc);
         }
         let (mut pubs, mut errors) = (Vec::new(), Vec::new());
+        let tree = self.tree();
         let loaded: Vec<usize> = (0..self.folders.len())
-            .filter(|&i| self.folders[i].layout_changed(&self.deleted))
+            .filter(|&i| self.folders[i].layout_changed(&tree))
             .collect();
         if !loaded.is_empty() {
             self.stage_debouncing(&debouncing);
@@ -943,12 +949,13 @@ impl State {
                 self.deleted.remove(path);
             }
         }
+        let tree = self.tree();
         let loaded: Vec<usize> = (0..self.folders.len())
             .filter(|&i| {
                 let folder = &self.folders[i];
                 let included = folder.included_config_files();
                 changes.iter().any(|(p, _)| folder.reloads_on(p, &included))
-                    || folder.layout_changed(&self.deleted)
+                    || folder.layout_changed(&tree)
             })
             .collect();
         if !loaded.is_empty() {
