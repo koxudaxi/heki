@@ -6,7 +6,7 @@ use super::{Known, TypeCtx, call_operands, callee, decorator_value};
 use crate::ThroughDecorators::{self, RunsOnLoop, RunsOnWorker};
 use crate::consumption::resolve_inst;
 use crate::decorators::REGISTERS;
-use crate::resolver::{BoundArg, Callee, bound_arg, forwarded::Cells};
+use crate::resolver::{BoundArg, Callee, Chase, Val, bound_arg, forwarded::Cells};
 use heki_ir::walk::{Budget, FnShape, Use, Visit, reach};
 use heki_ir::{FunctionId, FunctionKind, InstKind, IrFunction, Terminator, VarId};
 
@@ -40,14 +40,20 @@ impl<'a> TypeCtx<'a> {
             let row = (d.as_ref()).is_some_and(|d| matches!(d.known, Some(Known::Library(..))));
             let value = decorator_value(self.ir, f, at)?;
             let (of, member) = callee(&scope.inst(value)?.kind).unwrap_or((value, None));
-            let method = member.map(|m| self.resolve_method(types.seen_val(of).as_ref(), m));
-            let registers = |m: &str| REGISTERS.split_whitespace().any(|c| m.starts_with(c));
-            if row || matches!(&method, Some(Callee::External(m)) if registers(m)) {
+            let (recv, value) = (types.seen_val(of), types.seen_val(value));
+            if row || member.is_some_and(|m| self.registers(recv.as_ref(), m)) {
                 continue;
             }
-            let (keys, bound) = self
-                .resolve_call(types.seen_val(value).as_ref())
-                .into_project()?;
+            let applied = self.resolve_call(value.as_ref());
+            // Another method, of a subclass, may give another decorator.
+            let every = member.is_none_or(|m| {
+                let method = self.resolve_method(recv.as_ref(), m);
+                self.method_targets_complete(recv.as_ref(), m, &method)
+            });
+            if !every || !self.call_targets_complete(value.as_ref(), &applied) {
+                return None;
+            }
+            let (keys, bound) = applied.into_project()?;
             let key = keys.first().filter(|_| keys.len() == 1)?;
             let itself = Some((bound.into(), None));
             if self.project.function_decl(key)?.returns_param != itself
@@ -57,6 +63,25 @@ impl<'a> TypeCtx<'a> {
             }
         }
         Some(RunsOnLoop)
+    }
+
+    /// Whether `method` of `recv` is that of a library class of [`REGISTERS`], on every class of
+    /// the project the object may be of.
+    fn registers(&self, recv: Option<&Val>, method: &str) -> bool {
+        let Some(Val::Inst(class, reach)) = recv else {
+            return false;
+        };
+        let project = self.project;
+        let listed = |c: &str| (REGISTERS.split_whitespace().any(|l| l == c)).then_some(());
+        let along = |mro: &[String]| {
+            (project.row_along(mro, method, listed, |_| None))
+                .filter(|()| !project.hooks_attribute_reads(mro))
+        };
+        let paths = project.mros_on_paths(class, Chase::Reexports);
+        !self.of_unknown_construction(recv)
+            && paths.all().iter().all(|mro| along(mro).is_some())
+            && (reach.is_exact()
+                || (project.row_of_every_value(class, self.asker(), along)).is_some())
     }
 
     /// Where `d` runs a coroutine function it decorates and hands to the functions it defines.

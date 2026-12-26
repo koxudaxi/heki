@@ -359,8 +359,9 @@ Its premises:
   `asyncio.run` on the thread of the call, or hands the function back, as heki reads in a decorator
   of the project and knows of `staticmethod`, `classmethod`, `contextlib`'s decorators, retries,
   `pytest.fixture` and the methods registering a function with an application of aiogram, aiohttp
-  (`RouteTableDef`), Cyclopts, discord.py, FastAPI, FastMCP, MCP, Quart and Typer. Open in a
-  heuristic report: any other decorator may run the body on another thread.
+  (`RouteTableDef`), Cyclopts, discord.py, FastAPI, FastMCP, MCP, Quart and Typer, also where a
+  class of the project inherits them. Open in a heuristic report: any other decorator may run the
+  body on another thread.
 - **Every return**: each function on the chain has made the next call on every path on which it
   returns normally, exception edges into handlers included. The last call counts as made also
   when it raised. Open in a heuristic report: one path that reaches the next call is enough, and

@@ -388,11 +388,11 @@ const FUNCTOOLS_CACHES: &[&str] = &["functools.cache", "functools.lru_cache"];
 
 /// The library classes each method of which that decorates a function registers it and hands it
 /// back (`return func`), or gives an object awaiting it on the event loop (`discord`'s commands).
-pub(crate) const REGISTERS: &str = "aiogram.Dispatcher. aiogram.Router. aiohttp.web.RouteTableDef. \
-    cyclopts.App. discord.Client. discord.app_commands.CommandTree. discord.ext.commands.Bot. \
-    fastapi.APIRouter. fastapi.FastAPI. fastmcp.FastMCP. mcp.server.MCPServer. \
-    mcp.server.fastmcp.FastMCP. mcp.server.mcpserver.MCPServer. quart.Blueprint. quart.Quart. \
-    quart_trio.QuartTrio. typer.Typer.";
+pub(crate) const REGISTERS: &str = "aiogram.Dispatcher aiogram.Router aiohttp.web.RouteTableDef \
+    cyclopts.App discord.Client discord.app_commands.CommandTree discord.ext.commands.Bot \
+    fastapi.APIRouter fastapi.FastAPI fastmcp.FastMCP mcp.server.MCPServer \
+    mcp.server.fastmcp.FastMCP mcp.server.mcpserver.MCPServer quart.Blueprint quart.Quart \
+    quart_trio.QuartTrio typer.Typer";
 
 /// Whether `decorator` is `functools.cache` or `functools.lru_cache`, applied directly or called
 /// with its options (`@lru_cache(maxsize=None)`).

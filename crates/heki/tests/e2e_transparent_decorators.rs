@@ -1114,6 +1114,197 @@ fn a_method_registering_a_coroutine_keeps_the_report() {
     check("deco_registers", "EFF101", &files);
 }
 
+/// A class of the project deriving from such an application registers as it does, while the method
+/// the call reaches is the library's: one defined in the project is judged by its own body, and a
+/// base heki does not know, before the library's, may define another.
+#[test]
+fn a_method_an_application_of_the_project_inherits_keeps_the_report() {
+    const APPS: &str = r#"import asyncio
+import threading
+
+import unknown
+from discord.ext import commands
+from fastapi import FastAPI
+
+HANDLERS = []
+
+
+class App(FastAPI):
+    version = "1"
+
+
+class Deeper(App):
+    def announce(self):
+        return self.version
+
+
+class MyBot(commands.Bot):
+    async def setup_hook(self):
+        self.ready = True
+
+
+class Keeps(FastAPI):
+    def get(self, path):
+        def add(fn):
+            HANDLERS.append((path, fn))
+            return fn
+
+        return add
+
+
+class InThread(FastAPI):
+    def get(self, path):
+        def add(fn):
+            def started(*args):
+                threading.Thread(target=lambda: asyncio.run(fn(*args))).start()
+
+            HANDLERS.append((path, started))
+            return started
+
+        return add
+
+
+class Asks(FastAPI):
+    def get(self, path):
+        return unknown.wrap(path)
+
+
+class Overridden(FastAPI):
+    pass
+
+
+class Overrides(Overridden):
+    def get(self, path):
+        return InThread.get(self, path)
+
+
+class Open(unknown.App):
+    pass
+
+
+class OpenKeeps(Open):
+    def get(self, path):
+        def add(fn):
+            return fn
+
+        return add
+
+
+class Behind(unknown.Mixin, FastAPI):
+    pass
+
+
+class GetMixin:
+    def get(self, path):
+        return unknown.wrap(path)
+
+
+class Mixed(GetMixin, FastAPI):
+    pass
+
+
+class Stored(FastAPI):
+    def __init__(self):
+        super().__init__()
+        self.get = unknown.wrap
+
+
+class Hooked(FastAPI):
+    def __getattribute__(self, name):
+        return unknown.wrap(name)
+
+
+def other(cls):
+    return unknown.wrap(cls)
+
+
+@other
+class Replaced(FastAPI):
+    pass
+
+
+if HANDLERS:
+
+    class Either(unknown.App):
+        pass
+
+else:
+
+    class Either(FastAPI):
+        pass
+
+
+class Holder:
+    def app(self) -> App:
+        return App()
+
+
+Holder.app = unknown.app
+
+app = App()
+"#;
+    let route = |made: &str, method: &str, i: usize, tier: &str| {
+        let comment = if tier.is_empty() { String::new() } else { format!("  # {tier} EFF101") };
+        format!("made{i} = {made}\n\n\n@made{i}{method}\nasync def load{i}():\n    time.sleep(5){comment}\n\n\n")
+    };
+    let get = ".get(\"/\")";
+    let routes = [
+        ("App()", get, "exact"),
+        ("apps.app", get, "exact"),
+        ("Deeper()", get, "exact"),
+        ("Overridden()", get, "exact"),
+        ("MyBot(\"!\")", ".event", "exact"),
+        ("MyBot(\"!\")", ".command()", "exact"),
+        ("Keeps()", get, "exact"),
+        ("InThread()", get, ""),
+        ("Asks()", get, "heuristic"),
+        ("Behind()", get, "heuristic"),
+        ("Mixed()", get, "heuristic"),
+        ("Stored()", get, "heuristic"),
+        ("Hooked()", get, "heuristic"),
+        ("Replaced()", get, "heuristic"),
+        ("Either()", get, "heuristic"),
+        ("Holder().app()", get, "heuristic"),
+    ];
+    let uses: String = (routes.iter().enumerate())
+        .map(|(i, (made, method, tier))| route(made, method, i, tier))
+        .collect();
+    let views = format!(
+        r#"import time
+
+from app import apps
+from app.apps import (
+    App, Asks, Behind, Deeper, Either, Holder, Hooked, InThread, Keeps, Mixed, MyBot, Open, Overridden, Replaced, Stored,
+)
+
+{uses}def attach(app: App, overridden: Overridden, unseen: Open, bot: MyBot | None = None):
+    if bot is None:
+        bot = MyBot("!")
+
+    @app.get("/")
+    async def on_a_parameter():
+        time.sleep(5)  # exact EFF101
+
+    @overridden.get("/")
+    async def a_subclass_may_be_given():
+        time.sleep(5)  # heuristic EFF101
+
+    @unseen.get("/")
+    async def its_base_may_be_run():
+        time.sleep(5)  # heuristic EFF101
+
+    @bot.event
+    async def on_either():
+        time.sleep(5)  # exact EFF101
+"#
+    );
+    check(
+        "deco_inherits",
+        "EFF101",
+        &[("app/apps.py", APPS), ("app/views.py", &views)],
+    );
+}
+
 /// The scope holding a `def` evaluates its decorators, when it runs the `def`: where a class body,
 /// a function around it, or a second statement of the module binds the name, before or after,
 /// another object may decorate.

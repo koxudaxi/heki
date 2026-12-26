@@ -7307,6 +7307,43 @@ fn steps_decorator_runs_a_coroutine() -> Vec<Step> {
     ]
 }
 
+/// Whether a method decorating a coroutine function is the one a class of another module inherits
+/// from a library, on every class of the project the object may be of (`TypeCtx::registers`).
+fn steps_decorating_method_is_inherited() -> Vec<Step> {
+    const APP: &str = "from fastapi import FastAPI\n\n\nclass App(FastAPI):\n    version = \"1\"\n";
+    const USE: &str = "import time\n\nfrom pkg.decoi_app import App\n\n\ndef attach(app: App):\n    @app.get(\"/\")\n    async def load(key):\n        time.sleep(1)\n";
+    const ELSEWHERE: &str = "\n    def get(self, path):\n        def add(fn):\n            def started(*args):\n                threading.Thread(target=lambda: asyncio.run(fn(*args))).start()\n\n            return started\n\n        return add\n";
+    let own = format!("import asyncio\nimport threading\n\n{APP}{ELSEWHERE}");
+    let sub = "from pkg.decoi_app import App\nfrom unknown import wrap\n\n\nclass Sub(App):\n    def get(self, path):\n        return wrap(path)\n";
+    let app = |label, text: &str| Step::new(label, vec![save("pkg/decoi_app.py", text)]);
+    let exact = |step: Step| step.reported("pkg/decoi_use.py", &[(9, "EFF101")]);
+    let open = |step: Step| step.reported("pkg/decoi_use.py", &[(9, "EFF101 [heuristic]")]);
+    vec![
+        exact(Step::new(
+            "the application inherits the method",
+            vec![
+                Action::Create("pkg/decoi_app.py", APP.to_owned()),
+                Action::Create("pkg/decoi_use.py", USE.to_owned()),
+            ],
+        )),
+        app("it defines the method itself, on a worker", &own)
+            .absent(&[("pkg/decoi_use.py", "EFF101")]),
+        exact(app("it inherits the method again", APP)),
+        open(Step::new(
+            "a subclass of another module defines it",
+            vec![Action::Create("pkg/decoi_sub.py", sub.to_owned())],
+        )),
+        exact(Step::new(
+            "the subclass goes",
+            vec![Action::Delete("pkg/decoi_sub.py")],
+        )),
+        open(app(
+            "the application derives from an unknown class",
+            &APP.replace("fastapi", "unknown"),
+        )),
+    ]
+}
+
 /// Whether a decorator of another module runs the function on every return (`Wrapper`).
 fn steps_decorator_runs_the_function() -> Vec<Step> {
     const ALWAYS: &str = "def traced(fn):\n    def wrapper(*args):\n        value = fn(*args)\n        return [value]\n\n    return wrapper\n";
@@ -22933,6 +22970,7 @@ sessions!(editing, Session::start, {
     library_state_handed: steps_library_state_handed,
     library_state_unfollowed: steps_library_state_unfollowed,
     decorator_runs_a_coroutine: steps_decorator_runs_a_coroutine,
+    decorating_method_is_inherited: steps_decorating_method_is_inherited,
     decorator_runs_the_function: steps_decorator_runs_the_function,
     decorator_name_bound_in_a_class: steps_decorator_name_bound_in_a_class,
     validators_of_a_model: steps_validators_of_a_model,
