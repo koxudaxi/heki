@@ -16,16 +16,13 @@ impl Engine<'_, '_> {
     /// too. False drops them unless a class has a custom metaclass. A value left with no instance
     /// is of unknown class ([`Narrowed`]). An instance false keeps excludes the tested project
     /// subclasses of its class ([`Obj::excluded`]).
-    ///
-    /// What true leaves is one candidate where the value may be of a class it does not name
-    /// (`ProjectDecls::admits_more`, `ProjectDecls::first_subclasses_of_both`).
     pub(super) fn narrow(
         &self,
         t: Option<&Ty>,
         classes: &[String],
         truth: bool,
     ) -> Option<Option<Ty>> {
-        let (project, kb, asker) = (self.cx.project, self.cx.kb, self.cx.asker());
+        let (project, kb) = (self.cx.project, self.cx.kb);
         let is_a = |c: &str| {
             classes
                 .iter()
@@ -33,20 +30,15 @@ impl Engine<'_, '_> {
         };
         let members = t.map_or(&[][..], Ty::members);
         if truth {
-            let candidate = |t: Ty, one: bool| t.opened_as(one.then_some(Opening::Candidate));
-            let whole = || Ty::of_members(classes.iter().map(|k| instance_of(k)));
-            let admits = classes.iter().any(|k| project.admits_more(k, kb, asker));
             if members.is_empty() || members.iter().any(|o| o.open > Some(Opening::Candidate)) {
-                return whole().map(|t| Some(candidate(t, admits)));
+                return Ty::of_members(classes.iter().map(|k| instance_of(k))).map(Some);
             }
-            let most = Ty::part_limit(members);
-            let (mut kept, others): (Vec<Obj>, Vec<Obj>) =
-                members.iter().cloned().partition(|o| is_a(&o.class));
+            let mut kept: Vec<Obj> = members.iter().filter(|o| is_a(&o.class)).cloned().collect();
             let none_passed = kept.is_empty();
             let mut open: Vec<&String> = Vec::new();
-            for o in &others {
+            for o in members.iter().filter(|o| !is_a(&o.class)) {
                 for k in classes {
-                    match self.also_instance_of(o, k, most) {
+                    match self.also_instance_of(o, k, Ty::part_limit(members)) {
                         Some(both) => kept.extend(both),
                         None => open.push(k),
                     }
@@ -60,23 +52,11 @@ impl Engine<'_, '_> {
             if kept.is_empty() {
                 return Some(None);
             }
-            let names = |c: &String| kept.iter().any(|m| project.always_derives(c, &m.class));
-            let left_out = |o: &Obj, k: &String| {
-                let class = project.canonical(&o.class);
-                let both = project.first_subclasses_of_both(&class, k, kb, asker);
-                both.is_none_or(|both| {
-                    both.len() > most + 1
-                        || !self.not_ruled_out(o, &both, most).into_iter().all(names)
-                })
-            };
-            let mut unnamed = classes.iter().filter(|k| !names(k));
-            let one = admits && !others.is_empty()
-                || unnamed.any(|k| others.iter().any(|o| left_out(o, k)));
             // The instances met make no type past `Ty::part_limit` classes. The tested classes
             // hold them all where none passes; the passing ones alone would leave out the rest.
             match Ty::of_part(kept, members) {
-                None if none_passed => whole().map(|t| candidate(t, admits)),
-                met => met.map(|t| candidate(t, one)),
+                None if none_passed => Ty::of_members(classes.iter().map(|k| instance_of(k))),
+                met => met,
             }
             .map(Some)
         } else {
@@ -98,6 +78,29 @@ impl Engine<'_, '_> {
                 Ty::of_part(kept, members).map(Some)
             }
         }
+    }
+
+    /// Whether an object of the type `t` may pass a test of `classes` and be none of the instances
+    /// `met` that [`Self::narrow`] leaves: by the test of a class that passes others, or by one of
+    /// a class `met` does not hold whole and `t` was not met with (`ProjectDecls::may_pass`).
+    pub(super) fn passes_unmet(&self, met: &Ty, t: Option<&Ty>, classes: &[String]) -> bool {
+        let (project, kb, asker) = (self.cx.project, self.cx.kb, self.cx.asker());
+        let members = t.map_or(&[][..], Ty::members);
+        let is_a = |o: &Obj, k: &String| o.class == *k || project.specializes(&o.class, k, kb);
+        let stays = |o: &&Obj| o.open.is_none() && classes.iter().any(|k| is_a(o, k));
+        let others = members
+            .iter()
+            .filter(|o| !stays(o) && o.class != "builtins.NoneType");
+        let others: Vec<&Obj> = others.collect();
+        let unmet = |o: &Obj, k: &str| {
+            let met = self.also_instance_of(o, k, Ty::part_limit(members));
+            o.open.is_some() || met.is_none() && project.may_pass(Some(&o.class), k, asker)
+        };
+        let whole = |k: &String| met.members().iter().any(|m| m.class == *k);
+        let open = |k: &String| {
+            project.may_pass(None, k, asker) || !whole(k) && others.iter().any(|o| unmet(o, k))
+        };
+        (members.is_empty() || !others.is_empty()) && classes.iter().any(open)
     }
 
     /// The instances an instance `o` that is no instance of the class `k` may be once
@@ -132,7 +135,7 @@ impl Engine<'_, '_> {
         let class = project.canonical(&o.class);
         if project.is_protocol(k) {
             let roots = project.protocol_implementers(k, asker)?;
-            let both = (project.first_subclasses_of_both(&class, k, kb, asker)).unwrap_or_default();
+            let both = project.first_subclasses_of_both(&class, k, asker)?;
             let first = self.not_ruled_out(o, &both, most);
             if first.is_empty() {
                 return Some(Vec::new());
@@ -148,7 +151,7 @@ impl Engine<'_, '_> {
             // A class implementing it is ruled out when no class the value may be derives from
             // it, below the classes kept too: the answers are kept per class, as `both` is.
             let may_be = |r: &String| {
-                (project.first_subclasses_of_both(&class, r, kb, asker))
+                (project.first_subclasses_of_both(&class, r, asker))
                     .is_none_or(|below| !self.not_ruled_out(o, &below, most).is_empty())
             };
             let excluded = Excluded::EMPTY.adding(roots.iter().filter(|r| !may_be(r)).cloned());
@@ -160,7 +163,7 @@ impl Engine<'_, '_> {
         if !none && !project.is_project_class(&class) {
             return None;
         }
-        let both = project.first_subclasses_of_both(&class, k, kb, asker)?;
+        let both = project.first_subclasses_of_both(&class, k, asker)?;
         let first: Vec<Obj> = (self.not_ruled_out(o, &both, most).into_iter())
             .map(|c| instance_of(c))
             .collect();

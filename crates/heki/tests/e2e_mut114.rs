@@ -6539,12 +6539,14 @@ def change_stacked():
 /// name or the bundled stubs do not hold, whose metaclass is unknown, and for one whose
 /// metaclass derives from a library metaclass heki does not read. An ordinary class, a generic
 /// one, one deriving from a standard library class made by `type` (also one the stubs derive
-/// from a builtin, as `OrderedDict` from `dict`), a plain mixin of an ABC, a
-/// class whose metaclass only makes its instances (a singleton) or only checks subclasses, and
-/// a class with its own `register` method keep the claim exact, and so do a function declared
-/// `-> TypeIs[C]`, whose declaration heki takes as an annotation, a failed test leaving an ABC,
-/// and a test of an ordinary class beside a test of an ABC on another branch. A failed test, or
-/// a true test of an ordinary class, past a true test of an ABC leaves the value open.
+/// from a builtin, as `OrderedDict` from `dict`), a plain mixin of an ABC, and a
+/// class whose metaclass only makes its instances (a singleton) keep the claim exact, and so do
+/// a function declared `-> TypeIs[C]`, whose declaration heki takes as an annotation, a failed
+/// test leaving an ABC, and a test of an ordinary class beside a test of an ABC on another
+/// branch. A failed test, or a true test of an ordinary class, past a true test of an ABC leaves
+/// the value open. So does a class the project calls `register` on or gives a metaclass that
+/// checks subclasses, which heki takes as a test other classes may pass without reading whether
+/// the class is an ABC.
 #[test]
 fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
     let p = Project::new("mut114_open_instance_tests");
@@ -6574,7 +6576,7 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
             ("made", "heuristic"),
             ("threaded", "exact"),
             ("ordered", "exact"),
-            ("subclass_checked", "exact"),
+            ("subclass_checked", "heuristic"),
             ("patched_meta", "heuristic"),
             ("abstract", "heuristic"),
             ("abstract_known", "heuristic"),
@@ -6588,7 +6590,7 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
             ("context", "heuristic"),
             ("inherited", "heuristic"),
             ("mixin", "exact"),
-            ("own_register", "exact"),
+            ("own_register", "heuristic"),
             ("tested_apart", "heuristic"),
             ("still_open", "heuristic"),
             ("open_then_ordinary", "heuristic"),

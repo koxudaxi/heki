@@ -13,11 +13,11 @@ crates/heki_effect/src/callgraph.rs 4400
 crates/heki_effect/src/dispatch.rs 2255
 crates/heki_effect/src/guards.rs 4612
 crates/heki_effect/src/imports.rs 2098
-crates/heki_effect/src/infer.rs 5687
+crates/heki_effect/src/infer.rs 5690
 crates/heki_effect/src/lib.rs 5545
 crates/heki_effect/src/order_flow.rs 3221
 crates/heki_effect/src/readonly.rs 2561
-crates/heki_effect/src/resolver.rs 24769
+crates/heki_effect/src/resolver.rs 24788
 crates/heki_effect/src/resolver/fields.rs 2853
 crates/heki_effect/src/resolver/fixtures.rs 2858
 crates/heki_effect/src/resolver/getattr_exports.rs 2550

@@ -8184,6 +8184,7 @@ fn steps_registered_classes() -> Vec<Step> {
     const PLUGINS: &str = "from pkg.passing_base import Svc\nfrom pkg.passing_quiet import Quiet\n\nSvc.register(Quiet)\n";
     const HOOK: &str = "from pkg.passing_base import Svc\n\n\nclass Hooked(Svc):\n    @classmethod\n    def __subclasshook__(cls, other):\n        return hasattr(other, \"fetch\")\n";
     const CACHE: &str = "from pkg.passing_base import Svc\n\n\nclass Cache(dict, Svc):\n    pass\n";
+    const SETUP: &str = "from pkg.passing_quiet import Quiet\n\n\ndef enable():\n    from pkg.passing_base import Svc\n\n    Svc.register(Quiet)\n";
     const PLAIN: Reported = &[(19, "EFF101"), (24, "EFF101 [heuristic]"), (29, "EFF101")];
     const PASSES: Reported = &[
         (19, "EFF101 [heuristic]"),
@@ -8259,6 +8260,11 @@ fn steps_registered_classes() -> Vec<Step> {
             )],
         )
         .reported("pkg/passing_use.py", PLAIN),
+        Step::new(
+            "a function of a new module imports the ABC and registers the class",
+            vec![Action::Create("pkg/passing_setup.py", SETUP.to_owned())],
+        )
+        .reported("pkg/passing_use.py", PASSES),
     ]
 }
 
@@ -28165,6 +28171,47 @@ fn lsp_diagnostics_equal_a_full_check_for_reads_of_a_guarded_class() {
             )],
         )
         .absent(reported),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
+// ------------------------------------------------- a class deriving from two library classes
+
+const LIBRARY_CONFIG: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+heuristic = true
+select = ["EFF101"]
+"#;
+
+const LIBRARY_API: &str = "import time\nfrom threading import Thread\n\n\nclass Api(Thread):\n    def fetch(self):\n        time.sleep(1)\n\n\nasync def run(x: Exception | Api):\n    if isinstance(x, Thread):\n        x.fetch()\n";
+const LIBRARY_POOL: &str = "from threading import Timer\n\n\nclass Pool(Timer, OSError):\n    def fetch(self):\n        return 1\n";
+
+/// Whether an `Exception` may pass the test of `Thread` is a question to every class with a
+/// library base: a class of a new module derives from both through two bases no class named
+/// before.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_while_a_class_takes_two_library_bases() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/api.py", LIBRARY_API.to_owned()),
+    ];
+    let mut s = Session::start_with("lsp_oracle_library_bases", LIBRARY_CONFIG, files, false);
+    let steps = [
+        Step::new("initial index", Vec::new()).reported("pkg/api.py", &[(12, "EFF101")]),
+        Step::new(
+            "a class of a new module derives from both",
+            vec![Action::Create("pkg/pool.py", LIBRARY_POOL.to_owned())],
+        )
+        .reported("pkg/api.py", &[(12, "EFF101 [heuristic]")]),
+        Step::new("the module goes", vec![Action::Delete("pkg/pool.py")])
+            .reported("pkg/api.py", &[(12, "EFF101")]),
     ];
     let mut failures = Vec::new();
     for step in &steps {

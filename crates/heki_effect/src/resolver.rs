@@ -77,7 +77,7 @@ mod getattr_exports;
 mod handed;
 mod init_containers;
 mod instance_tests;
-use instance_tests::{ABC_MODULES, FirstOfBoth, Registrations, outside_open};
+use instance_tests::{ABC_MODULES, FirstOfBoth, outside_open};
 mod models;
 mod own_changes;
 mod package_paths;
@@ -129,8 +129,7 @@ pub(crate) mod tables {
         pub(crate) HeldValues = "index ProjectDecls::held_values";
         pub(crate) ChangedPaths = "index ProjectDecls::changed_paths";
         pub(crate) DataDirectories = "index ProjectDecls::data_directories";
-        pub(crate) CopyRegistered = "index ProjectDecls::registered.copied";
-        pub(crate) Admitting = "index ProjectDecls::registered.admitting";
+        pub(crate) CopyRegistered = "index ProjectDecls::copy_registered";
         pub(crate) Families = "index ProjectDecls::families";
         pub(crate) Lines = "index ProjectDecls::lines";
         pub(crate) KeptAnswerReads = "index ProjectDecls kept answers";
@@ -211,7 +210,7 @@ struct Indexes {
     getattr_called: Metered<FxHashSet<String>, tables::GetattrCalled>,
     getattr_open: Metered<FxHashSet<String>, tables::GetattrOpen>,
     changed_paths: Metered<BTreeMap<String, PathChange>, tables::ChangedPaths>,
-    registered: Registrations,
+    copy_registered: Metered<FxHashSet<String>, tables::CopyRegistered>,
     families:
         Metered<FxHashMap<(ContainerKind, FamilyLevel, Asker), FamilyMembers>, tables::Families>,
     setstate_called: bool,
@@ -3189,7 +3188,8 @@ pub struct ModuleDecls {
     pub test_module: bool,
     /// The `__getattr__` of other modules this module loads, by the fqn its imports give it
     /// (`keys.__getattr__`, `from keys import __getattr__`): it may call the hook for a name
-    /// the hook's module binds ([`ProjectDecls::rebound_by_getattr`]).
+    /// the hook's module binds ([`ProjectDecls::rebound_by_getattr`]). And each `register` method
+    /// it calls on what an import of the module or of a function names (`svc.Svc.register`).
     #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
     pub getattr_loads: SmallSet<String>,
     /// The names the module binds stay fixed past its `__getattr__` only while Python alone
@@ -3357,7 +3357,8 @@ pub struct ModuleDecls {
     /// The classes the module registers with `copyreg` (`copyreg.pickle(C, reduce)`,
     /// `copyreg.dispatch_table[C] = reduce`), which `copy.deepcopy` then copies by the
     /// registered function, by the fqn the module's names give them; `*` for a class heki
-    /// cannot name ([`ProjectDecls::copy_registered`]).
+    /// cannot name ([`ProjectDecls::copy_registered`]). And the `register` methods of
+    /// [`Self::abc_registrations`] and [`Self::getattr_loads`], as `pkg.Svc.register Tests`.
     #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
     pub copy_registrations: SmallSet<String>,
     /// The classes the module registers with another class's `register` (`Mapping.register(C)`,
@@ -5789,7 +5790,9 @@ pub struct ProjectDecls {
     /// The names a caller asks about whose directories hold files of the project but no
     /// `__init__.py` ([`Self::set_data_directories`]).
     data_directories: Metered<FxHashMap<String, ModuleFound>, tables::DataDirectories>,
-    registered: Registrations,
+    /// The canonical fqns of the classes a project module registers with `copyreg`
+    /// (`ModuleDecls::copy_registrations`), with `*` when one names a class heki cannot.
+    copy_registered: Metered<FxHashSet<String>, tables::CopyRegistered>,
     /// For each family and level of the container families, the project classes a value may be
     /// in the code of each asker (`Self::family_members`).
     families:
@@ -6353,7 +6356,7 @@ impl ProjectDecls {
                     getattr_called,
                     getattr_open,
                     changed_paths,
-                    registered,
+                    copy_registered,
                     families,
                     setstate_called,
                     pytest_modules,
@@ -6395,7 +6398,7 @@ impl ProjectDecls {
             setstate_called,
             changed_paths,
             data_directories: Default::default(),
-            registered,
+            copy_registered,
             families,
             recorder: Default::default(),
             mros: Default::default(),
@@ -6459,6 +6462,7 @@ impl ProjectDecls {
                 || before.production_subclasses.get(class) != self.production_subclasses.get(class)
             {
                 out.insert(KeyKind::Subclasses, class);
+                out.insert(KeyKind::Subclasses, "*");
             }
         }
         fn differ<T: Tallied>(out: &mut DeclKeys, kind: KeyKind, a: &NameSet<T>, b: &NameSet<T>) {
@@ -6531,12 +6535,9 @@ impl ProjectDecls {
         differ(
             &mut out,
             KeyKind::ClassFact,
-            &before.registered.copied,
-            &self.registered.copied,
+            &before.copy_registered,
+            &self.copy_registered,
         );
-        let (old, new) = (&before.registered.admitting, &self.registered.admitting);
-        let changed = (old.keys().chain(new.keys())).filter(|c| old.get(*c) != new.get(*c));
-        changed.for_each(|class| out.insert(KeyKind::ClassFact, class));
         differ(
             &mut out,
             KeyKind::ReboundOwner,
@@ -6620,7 +6621,7 @@ impl ProjectDecls {
             getattr_called: self.getattr_called.clone(),
             getattr_open: self.getattr_open.clone(),
             changed_paths: self.changed_paths.clone(),
-            registered: self.registered.clone(),
+            copy_registered: self.copy_registered.clone(),
             families: self.families.clone(),
             setstate_called: self.setstate_called,
             pytest_modules: self.pytest_modules.clone(),
@@ -6723,7 +6724,6 @@ impl ProjectDecls {
         self.returning_names = Metered::new(returning_names);
         self.binding_names = Metered::new(binding_names);
         self.alias_names = Metered::new(alias_names);
-        self.registered.admitting = Metered::new(self.admitting());
         // Before the indexes below: `Self::value_classes` of a family's class reads it.
         self.families = Metered::new(self.family_members());
         self.forget_class_reads();
@@ -6786,7 +6786,7 @@ impl ProjectDecls {
         self.forget_class_reads();
         self.changed_paths = Metered::new(self.package_path_changes());
         self.public = PublicIndex::default();
-        self.registered.copied = self
+        self.copy_registered = self
             .modules
             .values()
             .flat_map(|m| &m.copy_registrations)
@@ -11349,7 +11349,7 @@ impl ProjectDecls {
             k.note(KeyKind::ClassFact, class);
             k.note(KeyKind::ClassFact, "*");
         });
-        self.registered.copied.contains(class) || self.registered.copied.contains("*")
+        self.copy_registered.contains(class) || self.copy_registered.contains("*")
     }
 
     /// What `copy.deepcopy` (`depth` deep, without a `memo`) or `copy.copy` (shallow) does with
@@ -11695,13 +11695,26 @@ impl ProjectDecls {
     pub(crate) fn library_object_may_be(&self, class: &str, family: &[String]) -> bool {
         let stubs = heki_kb::StubTable::embedded();
         let mro = stubs.class_mro(class).unwrap_or_default();
-        let forwards = |p: &&str| stubs.canonical(p) == stubs.canonical(class) || mro.contains(p);
+        let forwards = |p: &&str| [class, stubs.canonical(class)].contains(p) || mro.contains(p);
         of_any_class(class)
             || outside_open(stubs, class)
             || class.starts_with("builtins.")
             || mro.contains(&"builtins.type")
             || FORWARDING_PROXIES.iter().any(forwards)
-            || family.iter().any(|c| self.may_derive(c, class))
+            || family.iter().any(|c| self.leads_to(&self.mro(c), class))
+    }
+
+    /// Whether an instance of a class with the bases `mro` may be a `class`, as any object may be
+    /// an `object`, a protocol or a library's ABC, and one with a base heki names no class for.
+    fn leads_to(&self, mro: &[String], class: &str) -> bool {
+        let stubs = heki_kb::StubTable::embedded();
+        if self.is_project_class(class) {
+            return self.is_protocol(class) || mro.iter().any(|b| b == class || is_unknown_base(b));
+        }
+        let native = NATIVE_LOCAL.contains(&class).then_some(NATIVE_LOCAL);
+        let names = native.unwrap_or([class, stubs.canonical(class)]);
+        let along = |b: &String| !self.is_project_class(b) && outside_base_along(stubs, b, &names);
+        of_any_class(class) || outside_open(stubs, class) || mro.iter().any(along)
     }
 
     /// Every project class that (transitively) inherits from `class` whose instances the code
@@ -16283,6 +16296,10 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     sentinels::record_made_classes(input, &mut decls);
     decls.copy_registrations = sentinels::copy_registrations(input, &decls);
     decls.abc_registrations = sentinels::abc_registrations(input, &decls);
+    let seen_by = [Asker::of(decls.test_module), Asker::Tests];
+    let called = (decls.abc_registrations.keys()).map(|c| format!("{c}.register"));
+    let called = called.chain(decls.getattr_loads.iter().cloned());
+    (decls.copy_registrations).extend(called.flat_map(|m| seen_by.map(|by| format!("{m} {by:?}"))));
     returns::record_return_facts(input, &mut decls, kb);
     getattr_exports::record(input, &mut decls, kb);
     decls
@@ -16331,9 +16348,11 @@ fn foreign_grown_globals(
                         rebound.insert(format!("{module}.{attr}"));
                     }
                 }
-                InstKind::MethodCall { recv, method, .. } if method == "__getattr__" => {
+                InstKind::MethodCall { recv, method, .. }
+                    if method == "__getattr__" || method == "register" =>
+                {
                     if let Some(module) = imported_fqn(&ix, imports, *recv, 0) {
-                        getattr_loads.insert(format!("{module}.__getattr__"));
+                        getattr_loads.insert(format!("{module}.{method}"));
                     }
                 }
                 kind => {

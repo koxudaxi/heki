@@ -627,7 +627,7 @@ class RegistryReal(Registry):
 Registry.register(Free)
 
 
-async def register_of_no_abc(x: Free | RegistryReal):  # exact
+async def register_of_no_abc(x: Free | RegistryReal):  # heuristic
     if isinstance(x, Registry):
         x.fetch()
 
@@ -688,7 +688,7 @@ async def more_than_a_type_holds(x: Free | ManyReal):  # heuristic
 
 /// Beside `Real`, whose `fetch` waits, `Quiet` passes the test of the ABC it is registered with.
 /// Where the test fails the value may still be a `Quiet`: code may have run the test before the
-/// registration.
+/// registration. A `register` called on a class that may be no ABC counts too.
 #[test]
 fn a_registered_class_passes_the_test_of_its_abc() {
     check("registered_with_an_abc", &[("pkg/services.py", REGISTERED)]);
@@ -779,7 +779,7 @@ class OuterReal(Outer):
 Outer.register(Fetching)
 
 
-async def by_an_inherited_hook_of_a_subclass(x: Quiet | UpperReal):  # heuristic
+async def by_an_inherited_hook_of_a_subclass(x: Quiet | UpperReal):  # exact
     if isinstance(x, Upper):
         x.fetch()
 
@@ -810,7 +810,8 @@ async def by_the_class_alone(x: Quiet | SingleReal):  # exact
 "#;
 
 /// A `__subclasshook__` and a metaclass's `__instancecheck__` pass a value of a class that names
-/// the tested one nowhere. A metaclass that only makes the instances passes none.
+/// the tested one nowhere. A metaclass that only makes the instances passes none, and a hook a
+/// subclass inherits from another base is none of the subclass's own.
 #[test]
 fn a_hook_or_a_metaclass_of_the_project_may_pass_any_class() {
     check("registered_by_a_hook", &[("pkg/decided.py", DECIDED)]);
@@ -877,4 +878,470 @@ fn a_registration_of_another_module_counts_unless_a_test_makes_it() {
     project("pkg/plugins.py", USE);
     let by_a_test = USE.replacen("# heuristic", "# exact", 1);
     project("tests/test_plugins.py", &by_a_test);
+}
+
+/// Shapes in which a class that may pass a test makes the report heuristic, each a project: none
+/// takes a report away, and none makes one exact that the classes listed do not decide.
+const SHAPES: &[(&str, &[(&str, &str)])] = &[
+    (
+        "tested_before_the_registration",
+        &[(
+            "pkg/use.py",
+            r#"import asyncio
+import time
+from abc import ABC
+
+
+class Svc(ABC): ...
+
+
+class Quiet:
+    def fetch(self): ...
+
+
+class Slow:
+    def fetch(self):
+        time.sleep(1)
+
+
+async def run(x: Quiet | Slow):  # heuristic
+    if not isinstance(x, Svc):
+        x.fetch()
+
+
+asyncio.run(run(Quiet()))
+Svc.register(Quiet)
+"#,
+        )],
+    ),
+    (
+        "a_registered_class_on_one_path",
+        &[(
+            "pkg/use.py",
+            r#"import sys
+import time
+from abc import ABC
+
+
+class Svc(ABC): ...
+
+
+class Reg:
+    def fetch(self): ...
+
+
+class Quiet:
+    def fetch(self): ...
+
+
+Svc.register(Reg)
+
+if sys.platform == "linux":
+
+    class Child(Quiet): ...
+
+else:
+
+    class Child(Reg): ...
+
+
+class Slow:
+    def fetch(self):
+        time.sleep(1)
+
+
+class Real(Svc):
+    def fetch(self):
+        time.sleep(1)
+
+
+async def failed(x: Child | Slow):  # heuristic
+    if not isinstance(x, Svc):
+        x.fetch()
+
+
+async def run(x: Child | Real):  # heuristic
+    if isinstance(x, Svc):
+        x.fetch()
+"#,
+        )],
+    ),
+    (
+        "a_tested_class_made_again",
+        &[(
+            "pkg/use.py",
+            r#"import time
+from abc import ABC
+
+
+class Svc(ABC): ...
+
+
+class Quiet:
+    def fetch(self): ...
+
+
+Svc.register(Quiet)
+
+if time.time() > 1:
+
+    class Svc(ABC): ...
+
+
+class Slow:
+    def fetch(self):
+        time.sleep(1)
+
+
+async def failed(x: Quiet | Slow):  # heuristic
+    if not isinstance(x, Svc):
+        x.fetch()
+"#,
+        )],
+    ),
+    (
+        "a_registered_class_with_a_hook_that_rejects",
+        &[(
+            "pkg/use.py",
+            r#"import time
+from abc import ABC
+
+
+class Svc(ABC): ...
+
+
+class Reg(ABC):
+    @classmethod
+    def __subclasshook__(cls, other):
+        return False
+
+
+class Child(Reg):
+    def fetch(self): ...
+
+
+Svc.register(Reg)
+
+
+class Slow:
+    def fetch(self):
+        time.sleep(1)
+
+
+async def failed(x: Child | Slow):  # heuristic
+    if not isinstance(x, Svc):
+        x.fetch()
+"#,
+        )],
+    ),
+    (
+        "a_class_registered_with_two",
+        &[(
+            "pkg/use.py",
+            r#"import time
+from abc import ABC
+
+
+class Svc(ABC): ...
+
+
+class Other(ABC): ...
+
+
+class Quiet:
+    def fetch(self): ...
+
+
+Svc.register(Quiet)
+Other.register(Quiet)
+
+
+class Real(Svc):
+    def fetch(self):
+        time.sleep(1)
+
+
+async def run(x: Real):  # exact
+    if isinstance(x, (Svc, Other)):
+        x.fetch()
+"#,
+        )],
+    ),
+    (
+        "two_tests",
+        &[(
+            "pkg/use.py",
+            r#"import time
+from abc import ABC
+
+
+class Local:
+    def fetch(self): ...
+
+
+class Quiet(Local):
+    def fetch(self): ...
+
+
+class Svc(ABC):
+    def fetch(self): ...
+
+
+Svc.register(Quiet)
+
+if time.time() > 1:
+
+    class Branch(Local): ...
+
+else:
+
+    class Branch: ...
+
+
+class Loud(Svc, Branch):
+    def fetch(self):
+        time.sleep(1)
+
+
+async def run(x):  # heuristic
+    if isinstance(x, Svc) and isinstance(x, Local):
+        x.fetch()
+"#,
+        )],
+    ),
+    (
+        "two_tests_of_plain_bases",
+        &[(
+            "pkg/use.py",
+            r#"import time
+from abc import ABC
+
+
+class Local:
+    def fetch(self): ...
+
+
+class Quiet(Local):
+    def fetch(self): ...
+
+
+class Svc(ABC): ...
+
+
+Svc.register(Quiet)
+
+
+class Loud(Svc, Local):
+    def fetch(self):
+        time.sleep(1)
+
+
+async def run(x):  # heuristic
+    if isinstance(x, Svc) and isinstance(x, Local):
+        x.fetch()
+"#,
+        )],
+    ),
+    (
+        "an_abc_on_one_path",
+        &[(
+            "pkg/use.py",
+            r#"import time
+from abc import ABC
+
+
+class Local:
+    def fetch(self): ...
+
+
+class Quiet(Local):
+    def fetch(self): ...
+
+
+if time.time() > 1:
+
+    class Svc(ABC): ...
+
+    class Branch(Svc): ...
+
+    Svc.register(Quiet)
+
+else:
+
+    class Svc: ...
+
+    class Branch: ...
+
+
+class Loud(Local, Branch):
+    def fetch(self):
+        time.sleep(1)
+
+
+class Real(Svc):
+    def fetch(self):
+        time.sleep(1)
+
+
+async def run(x: Local):  # heuristic
+    if isinstance(x, Svc):
+        x.fetch()
+
+
+async def member(x: Quiet | Real):  # heuristic
+    if isinstance(x, Svc):
+        x.fetch()
+"#,
+        )],
+    ),
+    (
+        "imports_of_a_function",
+        &[
+            (
+                "pkg/base.py",
+                "from abc import ABC\n\n\nclass Svc(ABC): ...\n\n\nclass Other(ABC): ...\n",
+            ),
+            ("pkg/quiet.py", QUIET),
+            (
+                "pkg/setup_all.py",
+                r#"from pkg.quiet import Quiet
+
+
+def enable():
+    from pkg.base import Svc
+
+    Svc.register(Quiet)
+
+
+def enable_other():
+    from pkg import base
+
+    base.Other.register(Quiet)
+"#,
+            ),
+            (
+                "pkg/use.py",
+                r#"import time
+
+from pkg.base import Other, Svc
+from pkg.quiet import Quiet
+
+
+class Real(Svc):
+    def fetch(self):
+        time.sleep(1)
+
+
+class OtherReal(Other):
+    def fetch(self):
+        time.sleep(1)
+
+
+async def run(x: Quiet | Real):  # heuristic
+    if isinstance(x, Svc):
+        x.fetch()
+
+
+async def of_a_module(x: Quiet | OtherReal):  # heuristic
+    if isinstance(x, Other):
+        x.fetch()
+"#,
+            ),
+        ],
+    ),
+    (
+        "a_protocol_an_iterable_may_implement",
+        &[(
+            "pkg/use.py",
+            r#"import time
+from collections.abc import Iterable
+from typing import Protocol, runtime_checkable
+
+
+@runtime_checkable
+class Provider(Protocol):
+    def fetch(self): ...
+
+
+class Job(Iterable):
+    def fetch(self):
+        time.sleep(1)
+
+
+async def run(x: Iterable):  # heuristic
+    if isinstance(x, Provider):
+        x.fetch()
+"#,
+        )],
+    ),
+    (
+        "a_hook_a_test_combines",
+        &[
+            (
+                "pkg/use.py",
+                r#"import time
+from abc import ABC
+
+
+class Has(ABC):
+    @classmethod
+    def __subclasshook__(cls, other):
+        return hasattr(other, "fetch")
+
+
+class Svc(ABC): ...
+
+
+class Real(Svc):
+    def fetch(self):
+        time.sleep(1)
+
+
+class Quiet:
+    def fetch(self): ...
+
+
+async def run(x: Quiet | Real):  # exact
+    if isinstance(x, Svc):
+        x.fetch()
+"#,
+            ),
+            (
+                "tests/test_use.py",
+                "from pkg.use import Has, Svc\n\n\nclass Mock(Has, Svc): ...\n",
+            ),
+        ],
+    ),
+    (
+        "a_class_of_a_test",
+        &[
+            (
+                "pkg/use.py",
+                r#"import time
+from threading import Thread
+
+
+class Api(Thread):
+    def fetch(self):
+        time.sleep(1)
+
+
+async def run(x: list | Api):  # exact
+    if isinstance(x, Thread):
+        x.fetch()
+"#,
+            ),
+            (
+                "tests/test_use.py",
+                "from threading import Thread\n\n\nclass Mock(list, Thread):\n    def fetch(self): ...\n",
+            ),
+        ],
+    ),
+];
+
+#[test]
+fn a_class_that_may_pass_only_makes_a_report_heuristic() {
+    for (name, files) in SHAPES {
+        check(&format!("registered_{name}"), files);
+    }
 }

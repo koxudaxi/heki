@@ -147,9 +147,10 @@ set that a cached function returned:
   subscript, an unpacking, a loop, a pattern, `get`), an attribute, what another call returns,
   a closure cell, a global, a parameter with no annotation or one naming a class another class
   may pass (an ABC, a protocol, a class whose metaclass may decide the test), and a value a true
-  test of such a class narrows. What code put into a container, an attribute or a return decides
-  their class, and that code may be code heki does not follow. An annotation holds whatever
-  reaches the parameter, a value read from an object an ABC test let through included (R2).
+  test narrows of such a class, or of one the project calls `register` on. What code put into a
+  container, an attribute or a return decides their class, and that code may be code heki does
+  not follow. An annotation holds whatever reaches the parameter, a value read from an object an
+  ABC test let through included (R2).
 - the line is an in-place change of a container of that kind: an item store or delete on a list
   or dict, a method that changes it (`append`, `update`, `pop`, `add`, ...), or an augmented
   assignment that changes it in place (`+=` on a list, `|=` on a dict or set), and no project

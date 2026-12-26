@@ -840,6 +840,34 @@ fn a_file_keeps_its_reports_when_another_of_its_module_is_deleted() {
     }
 }
 
+/// A class of a new file derives from two library classes no class named before, and so passes a
+/// test in a file that names none of them: that file is checked again.
+#[test]
+fn a_test_of_a_library_class_is_judged_again_for_a_class_of_a_new_file() {
+    let api = "import time\nfrom threading import Thread\n\n\nclass Api(Thread):\n    def fetch(self):\n        time.sleep(1)\n\n\nasync def run(x: Exception | Api):\n    if isinstance(x, Thread):\n        x.fetch()\n";
+    let pool = "from threading import Timer\n\n\nclass Pool(Timer, OSError):\n    def fetch(self):\n        return 1\n";
+    let p = Project::new("cache_oracle_library_bases");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF101\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/api.py", api);
+    let cache = p.dir.join(".heki_cache");
+    let reported = || {
+        let ((_, out, _), way) = p.heki_incrementally(&cache, &["check", "--heuristic"]);
+        assert!(out.contains("pkg/api.py:12:"), "{out}");
+        (out.contains("[warning, heuristic]"), way)
+    };
+    let (heuristic, way) = reported();
+    assert!(!heuristic && way.starts_with("cold"), "{way}");
+    p.write("pkg/pool.py", pool);
+    let (heuristic, way) = reported();
+    assert!(heuristic && way.starts_with("warm"), "{way}");
+    std::fs::remove_file(p.dir.join("pkg/pool.py")).unwrap();
+    assert!(!reported().0);
+}
+
 /// The same edits with the analysis on one thread: the order a refresh re-analyzes files in
 /// does not show in the output.
 #[test]

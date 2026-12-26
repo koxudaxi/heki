@@ -1437,17 +1437,23 @@ pub(super) fn copy_registrations(input: &ModuleInput<'_>, decls: &ModuleDecls) -
 /// [`ModuleDecls::abc_registrations`]: by the fqn of the class registered with, the classes a
 /// `register` call names in any function of the module (`Mapping.register(C)`) and those a
 /// class decorator registers (`@Mapping.register`), `*` for an argument heki cannot name. A
-/// receiver heki names no global or attribute chain for (a local, `self`) is not read.
+/// receiver heki names no global or attribute chain for (a local, `self`) is not read. A class
+/// deciding the tests of itself stands with none.
 pub(super) fn abc_registrations(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
 ) -> SmallMap<String, SmallSet<String>> {
     let mut out: SmallMap<String, SmallSet<String>> = SmallMap::new();
     for (qualname, class) in &decls.classes {
+        let fqn = format!("{}.{qualname}", decls.module_name);
+        let checks = ["__subclasshook__", "__instancecheck__", "__subclasscheck__"];
+        let binds = |n: &&str| class.members.contains(*n) || class.extra_members.contains(*n);
+        if checks.iter().any(binds) {
+            out.entry(fqn.clone()).or_default();
+        }
         for dec in &class.decorators {
             if let Some(receiver) = dec.head.strip_suffix(".register") {
-                (out.entry(receiver.to_owned()).or_default())
-                    .insert(format!("{}.{qualname}", decls.module_name));
+                (out.entry(receiver.to_owned()).or_default()).insert(fqn.clone());
             }
         }
     }

@@ -15726,8 +15726,8 @@ fn check_registered(name: &str, more: impl Fn(usize) -> String, tested: impl Fn(
     assert_eq!(tiers, ["heuristic"; 400]);
 }
 
-/// Which ABCs let registered classes through is one set of the project
-/// (`ProjectDecls::admitting`): many tests of one ABC with many registrations, and tests of
+/// Whether an ABC lets registered classes through is asked once
+/// (`ProjectDecls::may_pass`): many tests of one ABC with many registrations, and tests of
 /// each class of a chain registered with the one before.
 #[test]
 fn the_abcs_with_registrations_are_found_once_for_every_test() {
@@ -15743,8 +15743,42 @@ fn the_abcs_with_registrations_are_found_once_for_every_test() {
     check_registered("chain", registered, |i| format!("R{i}"));
 }
 
-/// The classes that may be both a `dict` and a `Client` are listed once
-/// (`ProjectDecls::first_subclasses_of_both`), however many functions test it.
+/// Whether a class a test may pass is another is asked below the class each function names
+/// (`ProjectDecls::may_pass`), not below the many the tested one has, and a test of more classes
+/// than a type holds asks nothing.
+#[test]
+fn a_test_of_many_classes_or_subclasses_asks_for_each_once() {
+    let wide = |n: usize| {
+        let mut text = String::from("import time\n\n\nclass Base:\n    pass\n");
+        for i in 0..n {
+            text.push_str(&format!(
+                "\n\nclass Own{i}:\n    pass\n\n\nclass Last{i}(Base):\n    def fetch(self):\n        time.sleep(1)\n\n\n\
+                 async def run{i}(x: Own{i} | Last{i}):\n    if isinstance(x, Base):\n        x.fetch()\n"
+            ));
+        }
+        let every: Vec<String> = (0..n).map(|i| format!("Last{i}")).collect();
+        text.push_str(&format!(
+            "\n\nasync def run(x: int):\n    if isinstance(x, ({})):\n        x.fetch()\n",
+            every.join(", ")
+        ));
+        let p = Project::new(&format!("bounds_tested_classes_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF101\"]\n",
+        )
+        .write("m.py", &text);
+        p
+    };
+    let diags = check_linear(400, wide);
+    let tiers: Vec<&str> = (diags.iter())
+        .filter(|d| d["rule_code"] == "EFF101")
+        .map(|d| d["certainty"].as_str().unwrap())
+        .collect();
+    assert_eq!(tiers, ["exact"; 400]);
+}
+
+/// Whether a class is both a `dict` and a `Client` is asked once (`ProjectDecls::may_pass`),
+/// however many functions test it.
 #[test]
 fn the_classes_of_two_tested_classes_are_listed_once_for_every_test() {
     let shape = |n: usize| {
