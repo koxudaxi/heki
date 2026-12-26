@@ -1179,12 +1179,15 @@ pub(super) fn pydantic_models() -> Vec<(Vec<String>, EcosystemEntry)> {
             FieldValues::default(),
         ),
         parses("pydantic.v1.BaseModel.parse_obj", &["parse_obj"], of_obj),
-        (
-            s(&[
-                "pydantic.v1.BaseModel.parse_raw",
-                "pydantic.v1.BaseModel.parse_file",
-            ]),
-            returning(SELF_RETURN_TYPE, entry(&[])),
+        parses(
+            "pydantic.v1.BaseModel.parse_raw",
+            &["parse_raw", "parse_obj"],
+            FieldValues::default(),
+        ),
+        parses(
+            "pydantic.v1.BaseModel.parse_file",
+            &["parse_file", "parse_obj"],
+            FieldValues::default(),
         ),
     ]
 }

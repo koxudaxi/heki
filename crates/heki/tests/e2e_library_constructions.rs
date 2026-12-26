@@ -436,8 +436,7 @@ fn a_pydantic_builder_from_a_text_constructs_its_receivers_class() {
 }
 
 /// The methods of pydantic 1, which pydantic 2 keeps, build an instance too: `parse_obj` from a
-/// dict, or of version 1 from any object, `parse_raw` and `parse_file` from a text. Of version 1,
-/// heki knows no more of those two than what they return.
+/// dict, or of version 1 from any object, `parse_raw` and `parse_file` from a text.
 #[test]
 fn a_method_of_pydantic_1_constructs_its_receivers_class() {
     let models = "from pydantic import BaseModel\nfrom pydantic.v1 import BaseModel as OldModel\n\n\nclass User(BaseModel):\n    email: str = \"\"\n\n\nclass Old(OldModel):\n    email: str = \"\"\n";
@@ -469,11 +468,11 @@ def old_of_anything(value):
 
 
 def old_of_a_text(text):
-    return Old.parse_raw(text)
+    return Old.parse_raw(text)  # built
 
 
 def old_of_a_file(path):
-    return Old.parse_file(path)
+    return Old.parse_file(path)  # built
 "#;
     check_built("library_constructions_pydantic_old", models, uses);
 }

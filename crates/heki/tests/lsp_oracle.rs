@@ -4998,6 +4998,8 @@ fn steps_whose_objects() -> Vec<Step> {
     const PUT: &str =
         "from pkg.obj_table import Table\n\n\ndef put(table: Table):\n    table.rows.append(1)\n";
     const MADE: &str = "SEEN = []\n\n\nclass Base:\n    def __new__(cls, name):\n        SEEN.append(name)\n        return super().__new__(cls)\n\n\nclass Order(Base):\n    pass\n";
+    const BY_POST_INIT: &str = "from dataclasses import dataclass\n\nSEEN = []\n\n\n@dataclass\nclass Base:\n    name: str\n\n    def __post_init__(self):\n        SEEN.append(self.name)\n\n\nclass Order(Base):\n    pass\n";
+    const MODEL: &str = "from pydantic import BaseModel\n\nSEEN = []\n\n\nclass Order(BaseModel):\n    def __init__(self, **data):\n        SEEN.append(data)\n";
     const BY_META: &str = "from pkg.obj_meta import Meta\n\n\nclass Base(metaclass=Meta):\n    pass\n\n\nclass Order(Base):\n    pass\n";
     const ITEMS: &str = "class Base:\n    pass\n\n\nclass Order(Base):\n    pass\n";
     const ITERATED: &str = "SEEN = []\n\n\nclass Base:\n    def __iter__(self):\n        SEEN.append(1)\n        yield 1\n\n\nclass Order(Base):\n    pass\n";
@@ -5152,10 +5154,62 @@ fn steps_whose_objects() -> Vec<Step> {
         Step::new("it does again", vec![save("pkg/obj_made.py", MADE)])
             .reported("pkg/obj_make.py", RUNS),
         Step::new(
+            "the base is a dataclass with a `__post_init__`",
+            vec![save("pkg/obj_made.py", BY_POST_INIT)],
+        )
+        .reported("pkg/obj_make.py", RUNS),
+        Step::new(
+            "the decorator generates no `__init__`",
+            vec![save(
+                "pkg/obj_made.py",
+                &BY_POST_INIT.replace("@dataclass", "@dataclass(init=False)"),
+            )],
+        )
+        .reported("pkg/obj_make.py", &[]),
+        Step::new(
+            "the class has an `__init__` of its own that calls the generated one",
+            vec![save(
+                "pkg/obj_made.py",
+                &BY_POST_INIT.replace(
+                    "    pass",
+                    "    def __init__(self, name):\n        super().__init__(name)",
+                ),
+            )],
+        )
+        .reported("pkg/obj_make.py", RUNS),
+        Step::new(
+            "it calls none",
+            vec![save(
+                "pkg/obj_made.py",
+                &BY_POST_INIT.replace("    pass", "    def __init__(self, name):\n        pass"),
+            )],
+        )
+        .reported("pkg/obj_make.py", &[]),
+        Step::new(
+            "a library method calls the class, a model with an `__init__`",
+            vec![
+                save("pkg/obj_made.py", MODEL),
+                save(
+                    "pkg/obj_make.py",
+                    &MAKE.replace("Order(", "Order.model_validate_json("),
+                ),
+            ],
+        )
+        .reported("pkg/obj_make.py", RUNS),
+        Step::new(
+            "the model has no `__init__`",
+            vec![save(
+                "pkg/obj_made.py",
+                &MODEL.replace("__init__(", "start("),
+            )],
+        )
+        .reported("pkg/obj_make.py", &[]),
+        Step::new(
             "the base names a metaclass of a third file, which defines no `__call__`",
             vec![
                 create("pkg/obj_meta.py", "class Meta(type):\n    pass\n"),
                 save("pkg/obj_made.py", BY_META),
+                save("pkg/obj_make.py", MAKE),
             ],
         )
         .reported("pkg/obj_make.py", &[]),

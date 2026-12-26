@@ -300,6 +300,7 @@ fn extract_module(
         ..FileSummary::default()
     };
     let named_capacities = RefCell::new(capacity::NamedCapacityCollector::default());
+    let post_inits = validators::PostInits::new();
     if opt_in.raises {
         let guards = (input.semantic.guards.iter())
             .filter(|g| g.kind == heki_semantic::GuardKind::MainGuard)
@@ -451,6 +452,7 @@ fn extract_module(
             &cell_aliases,
         )
         .with_named_capacities(&named_capacities)
+        .with_post_inits(&post_inits)
         .with_passed_values(passed_values(f.id))
         .with_forwarding(passed_lambdas.contains(&f.id))
         .run();
@@ -491,6 +493,7 @@ fn extract_module(
                 &cell_aliases,
             )
             .with_named_capacities(&named_capacities)
+            .with_post_inits(&post_inits)
             .with_passed_values(passed_values(body_id))
             .run();
             record_passed(body_id, facts.passed_functions);
@@ -1862,6 +1865,7 @@ struct Extractor<'a> {
     /// Cached DDL-statement classification per IR variable.
     ddl_cache: RefCell<FxHashMap<VarId, bool>>,
     named_capacities: Option<&'a RefCell<capacity::NamedCapacityCollector>>,
+    post_inits: Option<&'a validators::PostInits>,
     around: OnceCell<Vec<Vec<&'a NaturalLoop>>>,
     lock_held: OnceCell<FxHashSet<Position>>,
     thread_locks: OnceCell<guarded::LockPoints>,
@@ -2539,6 +2543,7 @@ impl<'a> Extractor<'a> {
             ints: OnceCell::new(),
             capacity_walks: RefCell::default(),
             named_capacities: None,
+            post_inits: None,
             around: OnceCell::new(),
             lock_blocks: SmallMap::new(),
             ddl_cache: RefCell::new(FxHashMap::default()),
@@ -4255,14 +4260,6 @@ impl<'a> Extractor<'a> {
             }
             _ => None,
         }
-    }
-
-    /// The project class calling `callee` constructs (`Model`, `cls` in a class method).
-    fn class_called(&self, callee: VarId) -> Option<String> {
-        self.val(callee)?
-            .tied()
-            .class_object(self.cx.project)
-            .map(str::to_owned)
     }
 
     /// [`Self::fresh`]: the results of constructing a project class
@@ -11465,9 +11462,9 @@ impl<'a> Extractor<'a> {
         if self.one_of.is_none() && !matches!(callee, Callee::Project(..)) {
             self.called_by_declaration(name, call);
         }
-        let built = (call.constructs.as_deref()).map(|class| self.calls_of_new(class, call));
+        let built = self.calls_of_building(&callee, call);
         let closed = self.call_of_close(bb, &callee, call);
-        for (callee, call) in self.noted(bb, built.into_iter().flatten().chain(closed)) {
+        for (callee, call) in self.noted(bb, built.into_iter().chain(closed)) {
             self.apart(|s| s.call(bb, &callee, &call));
         }
         let sites_before = self.sites.len();
