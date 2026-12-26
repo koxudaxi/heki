@@ -294,6 +294,8 @@ mod tests {
             ("{tests,src}", false),
             ("{tests,src}*", false),
             ("x{y}*", true),
+            ("x[{]y[}]", true),
+            ("x[!{]y}", false),
             // A class that is not closed is a name.
             ("a[", false),
         ] {
@@ -323,6 +325,8 @@ mod tests {
             ("suite-?", "suite-éé/check_a.py", false),
             ("{a,b}", "a/check_a.py", false),
             ("{a,b}", "{a,b}/check_a.py", true),
+            ("[{]suite", "{suite/check_a.py", true),
+            ("[{]suite", "suite/check_a.py", false),
         ] {
             assert_eq!(Entry::of(entry).holds(path), expected, "{entry} {path}");
         }
