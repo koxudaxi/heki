@@ -13984,6 +13984,39 @@ fn repeated_star_imports_before_a_failing_import_stay_linear() {
     assert_eq!(reported, [(&json!("f/b.py"), &json!("heuristic"))]);
 }
 
+/// Many pairs of modules that fail apart from each other, in a package whose `__init__` imports a
+/// long chain of modules, the last with a hook: the module that is not plain, named in the reports of
+/// all of them, is looked for once.
+#[test]
+fn the_module_that_leaves_many_runs_open_is_found_once() {
+    let n = 1_024;
+    let hook = "def __getattr__(name):\n    raise AttributeError(name)\n";
+    let found = check_linear(n, |n| {
+        let chain = (0..n).map(|i| {
+            let next = format!("import app.step{}\n", i + 1);
+            let text = if i + 1 == n { hook.to_owned() } else { next };
+            (format!("app/step{i}.py"), text)
+        });
+        let pairs = (0..n / 8).flat_map(|i| {
+            [
+                (
+                    format!("app/left{i}.py"),
+                    format!("import app.right{i}\n\nx = 1\n"),
+                ),
+                (
+                    format!("app/right{i}.py"),
+                    format!("from app.left{i} import x\n"),
+                ),
+            ]
+        });
+        let files = chain.chain(pairs).collect();
+        let p = files_under_rules("not_plain_once", "[\"IMP102\"]", n, files);
+        p.write("app/__init__.py", "import app.step0\n");
+        p
+    });
+    assert_eq!(found.len(), n / 8, "{:#?}", found.first());
+}
+
 /// Every module of the ring is an entry, and each run walks the ring: the runs share one budget
 /// proportional to the import graph, which the full ring spends; the runs before it report.
 #[test]

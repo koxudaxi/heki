@@ -22,7 +22,7 @@ use super::{
     CycleGroup, ImportFailure, ImportForm, ImportGraph, ImportHop, ModuleRef, Named, Target, Timing,
 };
 use crate::resolver::{Asker, ProjectDecls};
-use heki_ir::walk::{Answer, BitSet, Budget, Closure, Visit, reach};
+use heki_ir::walk::{Answer, BitSet, Budget, Closure, Greatest};
 use rustc_hash::FxHashMap;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -163,6 +163,7 @@ impl ImportGraph<'_> {
             certain: Closure::new(),
             late: OnceCell::new(),
             special: RefCell::default(),
+            special_loaded: Closure::new(),
             budget,
         };
         let mut found: BTreeMap<(u32, usize), CircularFailure> = BTreeMap::new();
@@ -393,6 +394,8 @@ struct Reach<'r, 'i> {
     late: OnceCell<BitSet>,
     /// [`Reach::first_special`] by module.
     special: RefCell<FxHashMap<u32, Option<usize>>>,
+    /// [`Reach::special_module`]'s.
+    special_loaded: Closure<u32, Greatest<u32>>,
     budget: &'r Budget,
 }
 
@@ -488,12 +491,10 @@ impl Reach<'_, '_> {
 
     /// A module that does more than plain steps among `m` and those loading it may load.
     fn special_module(&self, m: u32) -> u32 {
+        let own = |m| Greatest(self.first_special(m).map(|_| m));
         let next = |m, out: &mut Vec<u32>| self.loads_while_loading(m, out);
-        let found = reach(self.budget, [m], next, |m| match self.first_special(m) {
-            Some(_) => Visit::Stop(m),
-            None => Visit::Expand,
-        });
-        found.open_means(None).unwrap_or(m)
+        let found = self.special_loaded.ask(self.budget, m, own, next);
+        found.map(|found| found.0).open_means(None).unwrap_or(m)
     }
 
     fn own(&self, m: u32) -> BitSet {
