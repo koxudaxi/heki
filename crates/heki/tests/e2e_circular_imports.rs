@@ -1611,6 +1611,11 @@ fn an_import_under_a_test_of_another_value_than_the_flag_may_run() {
             0,
         ),
         (
+            "an attribute of an attribute of a module",
+            "import app\nif app.settings.TYPE_CHECKING:\n    import pkg.b\n",
+            0,
+        ),
+        (
             "an exception",
             "try:\n    raise ValueError\nexcept ValueError as flag:\n    if flag:\n        import pkg.b\n",
             0,
