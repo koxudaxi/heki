@@ -15695,6 +15695,153 @@ fn the_implementers_of_a_container_abc_are_listed_once_through_long_chains() {
     assert_eq!(tiers, ["heuristic"]);
 }
 
+/// A module of `n` classes registered with one ABC, and of `n` functions testing it, `tested(i)`
+/// the class the `i`th tests, with what `more(i)` adds; each call past a test is heuristic.
+fn check_registered(name: &str, more: impl Fn(usize) -> String, tested: impl Fn(usize) -> String) {
+    let shape = |n: usize| {
+        let mut text = String::from(
+            "import time\nfrom abc import ABC\n\n\nclass D(ABC):\n    pass\n\n\nclass R0(ABC):\n    pass\n",
+        );
+        for i in 0..n {
+            let k = tested(i);
+            text.push_str(&format!(
+                "\n\nclass Own{i}:\n    pass\n\n\nD.register(Own{i})\n{}\n\n\
+                 class Last{i}({k}):\n    def fetch(self):\n        time.sleep(1)\n\n\n\
+                 async def run{i}(x: Own{i} | Last{i}):\n    if isinstance(x, {k}):\n        x.fetch()\n",
+                more(i)
+            ));
+        }
+        let p = Project::new(&format!("bounds_registered_{name}_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF101\"]\n",
+        )
+        .write("m.py", &text);
+        p
+    };
+    let diags = check_linear(400, shape);
+    let tiers: Vec<&str> = (diags.iter())
+        .filter(|d| d["rule_code"] == "EFF101")
+        .map(|d| d["certainty"].as_str().unwrap())
+        .collect();
+    assert_eq!(tiers, ["heuristic"; 400]);
+}
+
+/// Whether an ABC lets registered classes through is asked once
+/// (`ProjectDecls::may_pass`): many tests of one ABC with many registrations, and tests of
+/// each class of a chain registered with the one before.
+#[test]
+fn the_abcs_with_registrations_are_found_once_for_every_test() {
+    let none = |_| String::new();
+    check_registered("one", none, |_| "D".to_owned());
+    let registered = |i: usize| {
+        format!(
+            "\n\nclass R{}(ABC):\n    pass\n\n\nR{i}.register(R{})\n",
+            i + 1,
+            i + 1
+        )
+    };
+    check_registered("chain", registered, |i| format!("R{i}"));
+}
+
+/// Whether a class a test may pass is another is asked below the class each function names
+/// (`ProjectDecls::may_pass`), not below the many the tested one has, and a test of more classes
+/// than a type holds asks nothing.
+#[test]
+fn a_test_of_many_classes_or_subclasses_asks_for_each_once() {
+    let wide = |n: usize| {
+        let mut text = String::from("import time\n\n\nclass Base:\n    pass\n");
+        for i in 0..n {
+            text.push_str(&format!(
+                "\n\nclass Own{i}:\n    pass\n\n\nclass Last{i}(Base):\n    def fetch(self):\n        time.sleep(1)\n\n\n\
+                 async def run{i}(x: Own{i} | Last{i}):\n    if isinstance(x, Base):\n        x.fetch()\n"
+            ));
+        }
+        let every: Vec<String> = (0..n).map(|i| format!("Last{i}")).collect();
+        text.push_str(&format!(
+            "\n\nasync def run(x: int):\n    if isinstance(x, ({})):\n        x.fetch()\n",
+            every.join(", ")
+        ));
+        let p = Project::new(&format!("bounds_tested_classes_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF101\"]\n",
+        )
+        .write("m.py", &text);
+        p
+    };
+    let diags = check_linear(400, wide);
+    let tiers: Vec<&str> = (diags.iter())
+        .filter(|d| d["rule_code"] == "EFF101")
+        .map(|d| d["certainty"].as_str().unwrap())
+        .collect();
+    assert_eq!(tiers, ["exact"; 400]);
+}
+
+/// Whether a class is both a `dict` and a `Client` is asked once (`ProjectDecls::may_pass`),
+/// however many functions test it.
+#[test]
+fn the_classes_of_two_tested_classes_are_listed_once_for_every_test() {
+    let shape = |n: usize| {
+        let mut text = String::from(
+            "import time\n\n\nclass Client:\n    pass\n\n\nclass Last(Client):\n    def fetch(self):\n        time.sleep(1)\n",
+        );
+        for i in 0..n {
+            text.push_str(&format!(
+                "\n\nclass Both{i}(dict, Client):\n    pass\n\n\n\
+                 async def run{i}(x: dict | Last):\n    if isinstance(x, Client):\n        x.fetch()\n"
+            ));
+        }
+        let p = Project::new(&format!("bounds_of_two_classes_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF101\"]\n",
+        )
+        .write("m.py", &text);
+        p
+    };
+    let diags = check_linear(400, shape);
+    let tiers: Vec<&str> = (diags.iter())
+        .filter(|d| d["rule_code"] == "EFF101")
+        .map(|d| d["certainty"].as_str().unwrap())
+        .collect();
+    assert_eq!(tiers, ["heuristic"]);
+}
+
+/// The classes deriving from a tested one are gathered once (`ProjectDecls::below`), whatever
+/// other class each function holds beside: one of a library heki does not know, which each may
+/// be, and one of the project, which none is.
+#[test]
+fn the_subclasses_of_a_tested_class_are_gathered_once_for_every_other_class() {
+    let shape = |n: usize| {
+        let mut text = String::from("import time\nfrom threading import Thread\n");
+        for i in 0..n {
+            text.push_str(&format!("\nfrom external import E{i}\n"));
+        }
+        for i in 0..n {
+            text.push_str(&format!(
+                "\n\nclass Own{i}:\n    pass\n\n\n\
+                 class Api{i}(Thread):\n    def fetch(self):\n        time.sleep(1)\n\n\n\
+                 async def unread{i}(x: E{i} | Api{i}):\n    if isinstance(x, Thread):\n        x.fetch()\n\n\n\
+                 async def read{i}(x: Own{i} | Api{i}):\n    if isinstance(x, Thread):\n        x.fetch()\n"
+            ));
+        }
+        let p = Project::new(&format!("bounds_beside_a_tested_class_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF101\"]\n",
+        )
+        .write("m.py", &text);
+        p
+    };
+    let diags = check_linear(400, shape);
+    let of = |tier: &str| {
+        let found = diags.iter().filter(|d| d["rule_code"] == "EFF101");
+        found.filter(|d| d["certainty"] == tier).count()
+    };
+    assert_eq!((of("heuristic"), of("exact")), (400, 400));
+}
+
 /// The project of `common::panels`, with the edits applied.
 fn panels_project(name: &str, edits: &[(&str, &str, &str)]) -> Project {
     let p = Project::new(name);

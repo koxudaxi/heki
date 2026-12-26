@@ -266,6 +266,8 @@ pub(super) struct KeptAttrRead {
 pub(super) struct KeptInstances {
     /// Of [`ProjectDecls::outside_instances`], by class.
     pub(super) outside: KeptAnswers<String, Option<Arc<[String]>>>,
+    /// Of [`ProjectDecls::below`], by class.
+    pub(super) below: KeptAnswers<(String, Asker), super::instance_tests::Below>,
     /// Of [`ProjectDecls::special_method_owner`], by class and name.
     pub(super) special_methods: KeptAnswers<(String, String), MethodOwner>,
     /// Of [`ProjectDecls::instances_share`], by class and name.
