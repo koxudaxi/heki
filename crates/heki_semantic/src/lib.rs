@@ -293,8 +293,6 @@ struct ScopeBuilder {
     enclosing_class_name: Option<String>,
     bindings: Vec<Binding>,
     bound_names: FxHashSet<String>,
-    /// In the module scope, the names a guard may test, as the last statement binding each does.
-    guard_names: FxHashMap<String, GuardName>,
     /// Names bound exclusively as PEP 709 inlined comprehension targets (lexically isolated).
     comp_target_bindings: Vec<(String, Span)>,
     /// The PEP 709 inlined comprehensions open at the current point of this scope's body
@@ -348,7 +346,6 @@ impl ScopeBuilder {
             enclosing_class_name,
             bindings: Vec::new(),
             bound_names: FxHashSet::default(),
-            guard_names: FxHashMap::default(),
             comp_target_bindings: Vec::new(),
             open_comp_regions: Vec::new(),
             annotation_scope: None,
@@ -382,7 +379,6 @@ impl ScopeBuilder {
         is_lazy_import: bool,
     ) {
         let name = self.mangle(raw_name);
-        self.guard_names.remove(&name);
         if name == LAZY_MODULES {
             self.lazy_modules_bindings = self.lazy_modules_bindings.saturating_add(1).min(2);
         }
@@ -468,15 +464,13 @@ impl ScopeBuilder {
     }
 }
 
-/// What a module global a `TYPE_CHECKING` guard may test holds.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum GuardName {
-    /// `typing.TYPE_CHECKING` itself (`from typing import TYPE_CHECKING as TC`, a re-export of
-    /// it), or `TYPE_CHECKING = False`: false whenever the program runs.
+/// What a module-scope binding makes a name, for `TYPE_CHECKING` guards.
+enum GuardBinding {
+    /// `typing.TYPE_CHECKING` itself, or `False`.
     TypeChecking,
-    /// Any other imported name, which `X.TYPE_CHECKING` guards read through
-    /// (`typing.TYPE_CHECKING`); a class attribute of that name is no guard.
+    /// Any other imported name (a module whose `TYPE_CHECKING` attribute a guard may read).
     Import,
+    Other,
 }
 
 struct Analyzer<'a> {
@@ -492,6 +486,12 @@ struct Analyzer<'a> {
     imports: Vec<ModuleImport>,
     classes: Vec<ClassInfo>,
     in_type_checking: bool,
+    /// Module names holding `typing.TYPE_CHECKING` (`from typing import TYPE_CHECKING as TC`,
+    /// a re-export of it, or `TYPE_CHECKING = False`): false whenever the program runs.
+    type_checking_names: FxHashSet<String>,
+    /// Module names bound by an import, which `X.TYPE_CHECKING` guards read through
+    /// (`typing.TYPE_CHECKING`); a class attribute of that name is no guard.
+    imported_names: FxHashSet<String>,
     /// `from m import *` (only allowed at module level).
     has_star_import: bool,
     star_imports: Vec<StarImport>,
@@ -549,6 +549,8 @@ impl<'a> Analyzer<'a> {
             imports: Vec::new(),
             classes: Vec::new(),
             in_type_checking: false,
+            type_checking_names: FxHashSet::default(),
+            imported_names: FxHashSet::default(),
             has_star_import: false,
             star_imports: Vec::new(),
             guards: Vec::new(),
@@ -646,10 +648,10 @@ impl<'a> Analyzer<'a> {
                 cur.add_binding(n.id.as_str(), Span::from(n.range), false, false);
                 cur.add_global(n.id.as_str());
             } else {
-                let module = &mut self.scopes[cur_sid.0 as usize];
-                let mangled = module.mangle(n.id.as_str());
-                module.guard_names.remove(&mangled);
-                module.module_walrus_globals.insert(mangled);
+                let mangled = self.scopes[cur_sid.0 as usize].mangle(n.id.as_str());
+                self.scopes[cur_sid.0 as usize]
+                    .module_walrus_globals
+                    .insert(mangled);
             }
         } else if target_sid == cur_sid {
             self.scopes[cur_sid.0 as usize].add_binding(
@@ -816,30 +818,36 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    /// Note what the statement binding `name` binds it to, in the module body: another statement
-    /// binding it leaves no guard ([`ScopeBuilder::add_binding`]), nor does a function that may
-    /// ([`Stmt::Global`]).
-    fn note_guard_name(&mut self, name: &str, holds: GuardName) {
-        if self.cur_scope_id() == ScopeId(0) {
-            self.scopes[0].guard_names.insert(name.to_owned(), holds);
+    /// Record what a module-scope statement binds `name` to, for the `TYPE_CHECKING` guards
+    /// later statements test.
+    fn note_guard_binding(&mut self, name: &str, binding: GuardBinding) {
+        if self.cur_scope_id() != ScopeId(0) {
+            return;
+        }
+        self.type_checking_names.remove(name);
+        self.imported_names.remove(name);
+        match binding {
+            GuardBinding::TypeChecking => {
+                self.type_checking_names.insert(name.to_owned());
+            }
+            GuardBinding::Import => {
+                self.imported_names.insert(name.to_owned());
+            }
+            GuardBinding::Other => {}
         }
     }
 
     /// The value an `if` test has when the program runs, when it is a `TYPE_CHECKING` guard:
     /// `TYPE_CHECKING` is false, `not TYPE_CHECKING` true.
     fn runtime_guard_value(&self, test: &Expr) -> Option<bool> {
-        // A parameter, a local or a class attribute of the name hides the module's.
-        let reads = |name: &str, holds: GuardName| {
-            let hides = |s: &ScopeId| self.scopes[s.0 as usize].bound_names.contains(name);
-            let holds = self.scopes[0].guard_names.get(name) == Some(&holds);
-            (holds && !self.scope_stack.iter().skip(1).any(hides)).then_some(false)
-        };
         match test {
-            Expr::Name(n) => reads(&n.id, GuardName::TypeChecking),
-            Expr::Attribute(a) if a.attr.as_str() == "TYPE_CHECKING" => match a.value.as_ref() {
-                Expr::Name(m) => reads(&m.id, GuardName::Import),
-                _ => None,
-            },
+            Expr::Name(n) => self
+                .type_checking_names
+                .contains(n.id.as_str())
+                .then_some(false),
+            Expr::Attribute(a) => (a.attr.as_str() == "TYPE_CHECKING"
+                && matches!(a.value.as_ref(), Expr::Name(m) if self.imported_names.contains(m.id.as_str())))
+            .then_some(false),
             Expr::UnaryOp(u) if u.op == ast::UnaryOp::Not => {
                 self.runtime_guard_value(&u.operand).map(|v| !v)
             }
@@ -847,13 +855,30 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    /// Note the guard an assignment makes: `TYPE_CHECKING = False` holds its run-time value.
-    fn note_assigned_guard(&mut self, target: &Expr, value: &Expr) {
-        if let (Expr::Name(n), Expr::BooleanLiteral(b)) = (target, value)
-            && n.id.as_str() == "TYPE_CHECKING"
-            && !b.value
-        {
-            self.note_guard_name(&n.id, GuardName::TypeChecking);
+    /// The names an assignment binds, for [`Self::note_guard_binding`]: `TYPE_CHECKING = False`
+    /// holds the guard's run-time value.
+    fn note_assignment_guards(&mut self, target: &Expr, value: Option<&Expr>) {
+        match target {
+            Expr::Name(n) => {
+                let false_flag = n.id.as_str() == "TYPE_CHECKING"
+                    && matches!(value, Some(Expr::BooleanLiteral(b)) if !b.value);
+                let binding = if false_flag {
+                    GuardBinding::TypeChecking
+                } else {
+                    GuardBinding::Other
+                };
+                self.note_guard_binding(n.id.as_str(), binding);
+            }
+            Expr::Tuple(t) => t
+                .elts
+                .iter()
+                .for_each(|e| self.note_assignment_guards(e, None)),
+            Expr::List(l) => l
+                .elts
+                .iter()
+                .for_each(|e| self.note_assignment_guards(e, None)),
+            Expr::Starred(st) => self.note_assignment_guards(&st.value, None),
+            _ => {}
         }
     }
 
@@ -938,7 +963,7 @@ impl<'a> Analyzer<'a> {
             Stmt::Assign(assign) => {
                 for t in &assign.targets {
                     self.visit_expr(t);
-                    self.note_assigned_guard(t, &assign.value);
+                    self.note_assignment_guards(t, Some(&assign.value));
                 }
                 self.visit_expr(&assign.value);
             }
@@ -958,8 +983,8 @@ impl<'a> Analyzer<'a> {
             }
             Stmt::AnnAssign(aa) => {
                 self.visit_ann_assign_target(aa);
-                if let Some(value) = &aa.value {
-                    self.note_assigned_guard(&aa.target, value);
+                if aa.value.is_some() {
+                    self.note_assignment_guards(&aa.target, aa.value.as_deref());
                 }
                 self.visit_variable_annotation(&aa.annotation);
                 if let Some(val) = &aa.value {
@@ -1100,7 +1125,7 @@ impl<'a> Analyzer<'a> {
                         false,
                         imp.is_lazy,
                     );
-                    self.note_guard_name(&bound, GuardName::Import);
+                    self.note_guard_binding(&bound, GuardBinding::Import);
                     self.imports.push(ModuleImport {
                         scope,
                         module: None,
@@ -1144,12 +1169,12 @@ impl<'a> Analyzer<'a> {
                         false,
                         imp.is_lazy,
                     );
-                    let holds = if alias.name.as_str() == "TYPE_CHECKING" {
-                        GuardName::TypeChecking
+                    let binding = if alias.name.as_str() == "TYPE_CHECKING" {
+                        GuardBinding::TypeChecking
                     } else {
-                        GuardName::Import
+                        GuardBinding::Import
                     };
-                    self.note_guard_name(&bound, holds);
+                    self.note_guard_binding(&bound, binding);
                     self.imports.push(ModuleImport {
                         scope,
                         module: module.clone(),
@@ -1171,7 +1196,6 @@ impl<'a> Analyzer<'a> {
             Stmt::Global(g) => {
                 for name in &g.names {
                     self.cur_scope_mut().add_global(name.as_str());
-                    self.scopes[0].guard_names.remove(name.as_str());
                 }
             }
             Stmt::Nonlocal(nl) => {
@@ -1220,6 +1244,7 @@ impl<'a> Analyzer<'a> {
             false,
             false,
         );
+        self.note_guard_binding(func.name.as_str(), GuardBinding::Other);
         if let Some(cid) = self.cur_class_body()
             && !self.binds_global(func.name.as_str())
         {
@@ -1289,6 +1314,7 @@ impl<'a> Analyzer<'a> {
             false,
             false,
         );
+        self.note_guard_binding(cls.name.as_str(), GuardBinding::Other);
 
         let has_type_params =
             self.push_type_params_scope(cls.type_params.as_deref(), cls.name.as_str(), line);

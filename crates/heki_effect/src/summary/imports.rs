@@ -909,6 +909,7 @@ impl Extractor<'_> {
             handled: around.handled,
             raised_again: around.raised_again,
             answered: around.answered,
+            under_renamed_flag: false,
             unconditional,
             top_level: false,
             lazy: false,

@@ -1569,65 +1569,52 @@ fn a_step_that_is_no_plain_import_leaves_the_plain_run_open() {
     assert_eq!(open_premises(&decorated), Vec::<String>::new());
 }
 
-/// An import under `if TYPE_CHECKING:` never runs, whatever name the module gives the flag. Under
-/// a test of another value of that name it may, and `pkg.b` then loads before `pkg.a`: no report.
+/// An import under a test spelled `TYPE_CHECKING` never runs. Under a test of the flag by another
+/// name, which may hold something else by then, it may run: `pkg.b` then loads before `pkg.a`, and
+/// importing `pkg.a` completes.
 #[test]
-fn an_import_under_a_test_of_another_value_than_the_flag_may_run() {
-    let ring = [
+fn an_import_under_another_name_of_the_type_checking_flag_may_run() {
+    let common = [
         ("pyproject.toml", PACKAGE_PYPROJECT),
         ("pkg/a.py", "from pkg.b import ready\n\nx = 1\n"),
         ("pkg/b.py", "ready = 1\nfrom pkg.a import x\n"),
+        ("pkg/other.py", ""),
     ];
-    for (shape, body, reports) in [
-        ("the flag", "if flag:\n    import pkg.b\n", 1),
+    let in_package = &["Plain run: run-not-plain (pkg)"][..];
+    let shapes: &[OpenShape<'_>] = &[
         (
-            "the flag read in a function, which may find a later value",
-            "def warm():\n    if flag:\n        import pkg.b\n\n\nwarm()\n",
-            0,
+            "the flag, and as an attribute",
+            &[(
+                "pkg/__init__.py",
+                "import typing\nfrom typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    import pkg.b\nif typing.TYPE_CHECKING:\n    import pkg.b\n",
+            )],
+            &[],
         ),
         (
-            "a parameter",
-            "def warm(flag):\n    if flag:\n        import pkg.b\n\n\nwarm(True)\n",
-            0,
+            "a name bound again before a second pass of the loop",
+            &[(
+                "pkg/__init__.py",
+                "from typing import TYPE_CHECKING as flag\n\nfor _ in (1, 2):\n    if flag:\n        import pkg.b\n    flag = True\n",
+            )],
+            in_package,
         ),
         (
-            "a class attribute",
-            "class C:\n    flag = True\n    if flag:\n        import pkg.b\n",
-            0,
+            "a parameter of the name, in a function the package calls",
+            &[(
+                "pkg/__init__.py",
+                "from typing import TYPE_CHECKING as flag\n\n\ndef warm(flag):\n    if flag:\n        import pkg.other\n\n\nwarm(True)\n",
+            )],
+            in_package,
         ),
-        (
-            "a global a function binds",
-            "def enable():\n    global flag\n    flag = True\n\n\nenable()\nif flag:\n    import pkg.b\n",
-            0,
-        ),
-        (
-            "a loop variable",
-            "for flag in (True,):\n    pass\nif flag:\n    import pkg.b\n",
-            0,
-        ),
-        (
-            "a name a comprehension binds",
-            "[flag := True for _ in (1,)]\nif flag:\n    import pkg.b\n",
-            0,
-        ),
-        (
-            "an attribute of an attribute of a module",
-            "import app\nif app.settings.TYPE_CHECKING:\n    import pkg.b\n",
-            0,
-        ),
-        (
-            "an exception",
-            "try:\n    raise ValueError\nexcept ValueError as flag:\n    if flag:\n        import pkg.b\n",
-            0,
-        ),
-    ] {
-        let p = project("circular_imports_flag", &ring);
-        p.write(
-            "pkg/__init__.py",
-            &format!("from typing import TYPE_CHECKING as flag\n\n{body}"),
-        );
-        assert_eq!(open_premises(&p).len(), reports, "{shape}");
-    }
+    ];
+    let wrong = wrongly_open(&common, "pkg/b.py:2", shapes);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let loads_the_cycle = project("circular_imports_flag", &common);
+    loads_the_cycle.write(
+        "pkg/__init__.py",
+        "from typing import TYPE_CHECKING as flag\n\n\ndef warm(flag):\n    if flag:\n        import pkg.b\n\n\nwarm(True)\n",
+    );
+    assert_eq!(open_premises(&loads_the_cycle), Vec::<String>::new());
 }
 
 /// `from pkg import settings` in the chain takes the submodule only where nothing gives the

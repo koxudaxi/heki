@@ -3,7 +3,7 @@
 
 use super::{ANY_NAME, Answer, ImportForm, ImportGraph, ImportSite, Named, ReadTime, Timing};
 use crate::{ExternalAccess, FuncKey, ProjectIndex, module_precedence};
-use heki_semantic::RootPackage;
+use heki_semantic::{RootPackage, SemanticModel};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
@@ -74,7 +74,13 @@ impl<'i> ImportGraph<'i> {
 
 /// `sites` as a file keeps them, in source order and one next to the other sharing its texts: the
 /// names one statement takes come from one module, and most sites of a file are in its body.
-pub(super) fn stored(mut sites: Vec<ImportSite>) -> Vec<ImportSite> {
+pub(super) fn stored(mut sites: Vec<ImportSite>, semantic: &SemanticModel) -> Vec<ImportSite> {
+    let renames_flag = (semantic.imports.iter())
+        .any(|imp| imp.imported_name == "TYPE_CHECKING" && imp.bound_name != "TYPE_CHECKING");
+    for site in &mut sites {
+        let guarded = site.timing == Answer::Known(Timing::TypeChecking);
+        site.under_renamed_flag = renames_flag && guarded;
+    }
     sites.sort_by_key(|s| s.span.start);
     for i in 1..sites.len() {
         let (before, rest) = sites.split_at_mut(i);

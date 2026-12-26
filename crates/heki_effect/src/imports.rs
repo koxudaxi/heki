@@ -203,6 +203,10 @@ pub struct ImportSite {
     /// module importing it may take.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub answered: bool,
+    /// Under a test heki takes for `TYPE_CHECKING`, in a module that imports the flag under another
+    /// name too (`from typing import TYPE_CHECKING as flag`), which may hold another value by then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub under_renamed_flag: bool,
     /// The site runs on every path through its function's body to a normal return, outside
     /// loops; never established in a class body.
     pub unconditional: bool,
@@ -939,7 +943,7 @@ pub(crate) fn module_imports(
         }
     }
     let sites = placed.into_iter().map(|(_, site)| site).chain(by_name);
-    let sites = modules::stored(sites.collect());
+    let sites = modules::stored(sites.collect(), input.semantic);
     let order = BodyOrder::of(input.ir, &sites);
     Some(ModuleImports {
         bound_before: order.bound_before,
@@ -1230,6 +1234,7 @@ fn statement_site(
         handled: around.handled,
         raised_again: around.raised_again,
         answered: around.answered,
+        under_renamed_flag: false,
         unconditional,
         top_level: input.semantic.top_level.holds_import(span),
         lazy: is_lazy,

@@ -76,14 +76,16 @@ fn always_loads(site: &super::ImportSite, target: &Target) -> bool {
 }
 
 /// Whether the site may run after the module body has passed it: in a function, or a lazy
-/// import, which loads at a read of its name, maybe in a function. A function may test another
-/// value under the name of a `TYPE_CHECKING` guard than the one bound above it.
+/// import, which loads at a read of its name, maybe in a function.
 fn may_run_later(site: &super::ImportSite) -> bool {
-    match site.timing {
-        Answer::Known(Timing::TypeChecking) => &*site.qualname != "<module>",
-        Answer::Known(Timing::Body) => site.lazy,
-        Answer::Known(Timing::Function | Timing::Lazy) | Answer::Open => true,
+    if matches!(site.timing, Answer::Known(Timing::TypeChecking)) {
+        return false;
     }
+    site.lazy
+        || matches!(
+            site.timing,
+            Answer::Known(Timing::Function | Timing::Lazy) | Answer::Open
+        )
 }
 
 impl CircularFailure {
@@ -408,7 +410,8 @@ impl Reach<'_, '_> {
                 return Some(0);
             }
             sites.position(|(site, target)| {
-                may_run_while_loading(site.timing) && !self.is_plain(site, target)
+                let runs = may_run_while_loading(site.timing) || site.under_renamed_flag;
+                runs && !self.is_plain(site, target)
             })
         };
         *self.special.borrow_mut().entry(m).or_insert_with(find)
@@ -424,7 +427,8 @@ impl Reach<'_, '_> {
             Target::PackageOrSubmodule { package, .. } if package.project().is_none() => *package,
             _ => return false,
         };
-        (site.named_module()).is_some_and(|written| !writes_private_name(site, written))
+        !site.under_renamed_flag
+            && (site.named_module()).is_some_and(|written| !writes_private_name(site, written))
             && match site.name_taken() {
                 Some((module, name)) => {
                     loaded.project().is_none() || self.decls.gives_plainly(module, name)
@@ -555,7 +559,8 @@ impl Reach<'_, '_> {
         let mut loads = Vec::new();
         for m in 0..self.graph.module_count() {
             for (j, (site, target)) in self.graph.sites(m).into_iter().flatten().enumerate() {
-                if !may_run_later(site) {
+                let in_function = &*site.qualname != "<module>";
+                if !(may_run_later(site) || site.under_renamed_flag && in_function) {
                     continue;
                 }
                 if !self.is_plain(site, target) {
