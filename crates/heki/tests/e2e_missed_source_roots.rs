@@ -1211,7 +1211,12 @@ fn a_directory_that_an_import_by_name_reaches_from_the_root_stays_out() {
         ),
     ] {
         let p = api_beside(&format!("missed_roots_by_{case}"), &files);
-        let reason = format!("`api.svc.db` in {spelled_in} {NO_MODULE}");
+        let text = if case == "relative" {
+            "api.svc"
+        } else {
+            "api.svc.db"
+        };
+        let reason = format!("`{text}` in {spelled_in} {NO_MODULE}");
         assert_eq!(kept_out_for(&p, "api"), Some(reason), "{case}");
         let reports = || {
             let (_, out, _) = p.heki(&["check", "--output-format", "concise"]);
@@ -1231,11 +1236,21 @@ fn a_directory_that_an_import_by_name_reaches_from_the_root_stays_out() {
             &format!("missed_roots_below_{case}"),
             &[("job.py", &plugin)],
         );
-        let reason = format!("`api.svc.db` in job.py {NO_MODULE}");
+        let reason = format!("`{start}` in job.py {NO_MODULE}");
         assert_eq!(kept_out_for(&p, "api"), Some(reason), "{case}");
         let (_, advice, err) = p.heki(&["recommend", "api", "--all"]);
         assert!(advice.contains(NO_MODULE), "{advice}{err}");
-    }
+    } // The key would rename only some of the modules a text starts.
+    let p = Project::new("missed_roots_below_nested");
+    p.write("a/first.py", "")
+        .write("a/b/c.py", "")
+        .write("a/b/run.py", "import c\n")
+        .write(
+            "job.py",
+            "import importlib\n\n\ndef load(name):\n    return importlib.import_module(\"a.\" + name)\n",
+        );
+    let reason = "`a.` in job.py would name no project module, not a/b/c.py";
+    assert_eq!(kept_out_for(&p, "a/b").as_deref(), Some(reason));
 }
 
 /// Names that the key leaves as they are, and texts no import takes.

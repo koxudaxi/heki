@@ -10645,19 +10645,19 @@ one before, never by a weight: the keys of each list are given with it below.
   does, and takes the directory into the block only when the imports it was tried for name its
   own files, no two files of one kind then define one module unless just those files did before,
   every import that names a module of the project now, and every import a directory already
-  taken was taken for, still names the same module of the same file, every text an import by name
-  may take still does too (below), no baseline entry spells a
+  taken was taken for, still names the same module of the same file, no text an import by name
+  may take names a module whose name would change (below), no baseline entry spells a
   module whose name would change, and no entry of a contract can name code of a file whose module
   name would change, by the old name or by the new one. The text of an entry before its first
   wildcard decides that: `app.db.*` can name code of `app.db`, and `*.db`, or a selector table
   without `modules`, code of every module. To add such a directory all the same, set `src` by hand
   and compare `heki inspect --contracts` before and after: an entry may match nothing then, and a
-  contract that lost its code reports nothing. The texts are those that spell a module by its
-  dotted name (`import_module("api.svc.db")`, `import_module(".db", "api.svc")`), or start one
-  (`f"api.plugins.{name}"`): every text of a file that uses `import_module` or `__import__`, and
-  the texts of module and class bodies in the others, which another module may read as constants.
-  heki does not follow each of them to an import, so a text that is no module's name for the
-  program can keep a directory out too. The block is then checked whole: when an import would name
+  contract that lost its code reports nothing. The texts are those that spell a module or a
+  package by its dotted name (`import_module("api.svc.db")`, `import_module(".db", "api.svc")`),
+  or start one (`f"api.plugins.{name}"`): every text of a file that uses `import_module` or
+  `__import__`, and the texts of module and class bodies in the others, which another module may
+  read as constants. heki does not follow each of them to an import, so a text that is no
+  module's name for the program can keep a directory out too. The block is then checked whole: when an import would name
   a file of a directory although Python has a module of that name built into it
   (`backend/time.py`, with `import time` in `backend/main.py`), the directory stays out, since
   Python finds the built-in module first. Which modules are built in depends on the build of

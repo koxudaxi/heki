@@ -20,7 +20,7 @@ use heki_effect::{
 };
 use heki_env::HekiConfig;
 use heki_ir::{ConstLiteral, InstKind};
-use heki_semantic::{ModuleImport, StarImport, resolve_relative_module};
+use heki_semantic::{ModuleImport, StarImport};
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -319,28 +319,18 @@ impl LeftOutFile {
 
 /// The dotted names among the texts of `file` that an import by name may take: every one where the
 /// file imports so, else those of module and class bodies, which another module reads as constants.
-/// One that only starts a name (`f"api.plugins.{name}"`) ends with a dot, and a relative one is
-/// below the package the next text gives (`import_module(".db", "api.svc")`).
+/// One that only starts a name (`f"api.plugins.{name}"`) ends with a dot.
 pub fn spelled_modules(file: &ParsedFile) -> Vec<String> {
-    let imports = ["import_module", "__import__"]
-        .iter()
-        .any(|name| file.source.contains(name));
+    let imports = ["import_module", "__import__"].map(|name| file.source.contains(name));
+    let imports = imports.contains(&true);
     let mut out: Vec<String> = Vec::new();
     let functions = file.ir.functions.iter();
     for f in functions.filter(|f| imports || f.is_module_body || f.is_class_body) {
-        let mut before = "";
         for inst in f.blocks.iter().flat_map(|b| &b.insts) {
             if let InstKind::Const { literal, .. } = &inst.kind
                 && let ConstLiteral::Str(text) = literal
             {
-                let rest = before.trim_start_matches('.');
-                let level = u32::try_from(before.len() - rest.len()).unwrap_or(0);
-                if level > 0 && !rest.is_empty() {
-                    let named = resolve_relative_module(text, true, level, Some(rest), false);
-                    out.extend(named);
-                }
                 out.extend(text.contains('.').then(|| text.clone()));
-                before = text;
             }
         }
         let heads = f.str_heads.iter();
@@ -704,22 +694,13 @@ impl<'p> Missed<'p> {
             ..SourceRoots::default()
         };
         let (tree, listed) = (&self.tree, &self.listed);
-        // The project module a text names: the first below it when more of the name follows.
-        let module_of = |text: String| {
-            if !text.ends_with('.') {
-                return self.current.target(&text).map(|_| text.clone());
-            }
-            let mut modules = self.current.files.iter().map(|(module, _)| module);
-            (modules.find(|m| format!("{m}.").starts_with(&text))).cloned()
-        };
         let spelled = tree.iter().enumerate().flat_map(|(i, f)| {
             let texts = match &f.read {
                 Read::Analyzed(f) => spelled_modules(f),
                 Read::LeftOut(facts) => facts.spelled.clone(),
                 Read::Unread => Vec::new(),
             };
-            let named = texts.into_iter().filter_map(module_of);
-            named.map(move |name| (i, name))
+            texts.into_iter().map(move |text| (i, text))
         });
         let trial = SourceRootTrial {
             missed: &self,
@@ -800,7 +781,7 @@ impl<'p> Missed<'p> {
 /// and the baseline.
 struct SourceRootTrial<'t> {
     missed: &'t Missed<'t>,
-    /// The project modules that the texts of each file name now, as the imports by name do.
+    /// The texts of each file that may name modules ([`spelled_modules`]).
     spelled: Vec<(usize, String)>,
     baseline: Option<&'t RatchetBaseline>,
     shown: &'t dyn Fn(&Path) -> String,
@@ -914,10 +895,9 @@ impl SourceRootTrial<'_> {
         // a candidate was taken for name: a later, deeper source root may rename those files. A
         // prefix still being a module is not enough (`backend` of `backend.lib.config.env` once
         // `backend/lib` is a source root): heki would follow the name into another file.
-        let imports = (kept.iter())
-            .filter_map(|&(i, k)| Some((i, prev.imported(tree, i, k)?, next.imported(tree, i, k))));
-        let spelled = (self.spelled.iter()).map(|(i, name)| (*i, name.clone(), Some(name.clone())));
-        let moved = imports.chain(spelled).find_map(|(i, name, moved)| {
+        let moved = kept.iter().find_map(|&(i, k)| {
+            let name = prev.imported(tree, i, k)?;
+            let moved = next.imported(tree, i, k);
             let was = prev.target(&name);
             let now = moved.as_deref().and_then(|n| next.target(n));
             (now != was).then(|| {
@@ -930,8 +910,28 @@ impl SourceRootTrial<'_> {
             })
         });
         moved
+            .or_else(|| self.text_change(next))
             .or_else(|| self.contract_change(next, layout))
             .or_else(|| self.baseline_change(next))
+    }
+
+    /// The first text that names a module of a file `next` renames, or a package it is below.
+    fn text_change(&self, next: &Names) -> Option<String> {
+        let (tree, current, shown) = (&self.missed.tree, &self.missed.current, self.shown);
+        let is_renamed = |&n: &usize| next.files[n].0 != current.files[n].0;
+        self.spelled.iter().find_map(|(i, text)| {
+            let name = text.trim_end_matches('.');
+            let is_below = |n: usize| current.files[n].0.strip_prefix(name)?.strip_prefix('.');
+            let file = match current.target(name) {
+                Some(target) => Some(target.file).filter(is_renamed),
+                None => (0..tree.len()).find(|n| is_below(*n).is_some() && is_renamed(n)),
+            }?;
+            let (importer, file) = (shown(&tree[*i].path), shown(&tree[file].path));
+            let then = Target::describe(next.target(name), tree, shown);
+            Some(format!(
+                "`{text}` in {importer} would name {then}, not {file}"
+            ))
+        })
     }
 
     /// The first entry of a contract that can name code of a file `next` renames, by its old name
