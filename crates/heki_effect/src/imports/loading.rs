@@ -986,11 +986,18 @@ impl<'a, 'c> Definitions<'a, 'c> {
         }
     }
 
-    /// The [`Self::texts`] of `g` that spell one of `names` as a word: the others read none.
+    /// The [`Self::texts`] of `g` that may read one of `names`: those that spell it as a word,
+    /// and those Python may read one from that they do not spell: by an escape
+    /// (`"m\x6fdels.Base"`), in parts (`"mod" "els.Base"`), or in letters it takes for others.
     fn texts_spelling<'g>(g: &'g IrFunction, names: &FxHashSet<&str>) -> Vec<&'g str> {
+        let in_parts = |text: &str| text.matches(['"', '\'']).nth(2).is_some();
         let mut texts = Self::texts(g);
         texts.retain(|text| {
-            (text.split(|c: char| !(c.is_alphanumeric() || c == '_'))).any(|w| names.contains(w))
+            text.contains('\\')
+                || !text.is_ascii()
+                || in_parts(text)
+                || (text.split(|c: char| !(c.is_alphanumeric() || c == '_')))
+                    .any(|w| names.contains(w))
         });
         texts
     }
