@@ -3581,8 +3581,7 @@ impl<'e, 'a> Engine<'e, 'a> {
 
     /// What a call of a function declared with the predicate `p` being `truth` gives the value
     /// `value` names (its first positional argument): what `isinstance(value, T)` being `truth`
-    /// gives, where a false `TypeGuard` gives nothing, nor does a false `TypeIs` where the
-    /// project registers a class with `T`: it is no subclass, and may be the value's.
+    /// gives, where a false `TypeGuard` gives nothing.
     fn narrow_predicate(
         &self,
         n: &Narrowing<'_>,
@@ -3592,10 +3591,8 @@ impl<'e, 'a> Engine<'e, 'a> {
         from: BlockId,
         out: &mut Narrowed,
     ) {
-        let passing = |k: &String| self.cx.project.passing(k, self.cx.kb, self.cx.asker());
         if (truth || p.narrows_false)
             && let Some(classes) = predicate_classes(self.cx.project, p, truth)
-            && (truth || classes.iter().all(|k| passing(k).is_empty()))
         {
             self.narrow_value(n, value, (&classes, truth, false, false), from, out);
         }

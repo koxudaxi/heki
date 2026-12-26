@@ -77,7 +77,7 @@ mod getattr_exports;
 mod handed;
 mod init_containers;
 mod instance_tests;
-use instance_tests::{ABC_MODULES, FirstOfBoth, RegisteredWith, Registrations, outside_open};
+use instance_tests::{ABC_MODULES, FirstOfBoth, Registrations, outside_open};
 mod models;
 mod own_changes;
 mod package_paths;
@@ -130,7 +130,7 @@ pub(crate) mod tables {
         pub(crate) ChangedPaths = "index ProjectDecls::changed_paths";
         pub(crate) DataDirectories = "index ProjectDecls::data_directories";
         pub(crate) CopyRegistered = "index ProjectDecls::registered.copied";
-        pub(crate) Registered = "index ProjectDecls::registered.with";
+        pub(crate) Admitting = "index ProjectDecls::registered.admitting";
         pub(crate) Families = "index ProjectDecls::families";
         pub(crate) Lines = "index ProjectDecls::lines";
         pub(crate) KeptAnswerReads = "index ProjectDecls kept answers";
@@ -3361,11 +3361,10 @@ pub struct ModuleDecls {
     #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
     pub copy_registrations: SmallSet<String>,
     /// The classes the module registers with another class's `register` (`Mapping.register(C)`,
-    /// `@Mapping.register`), by the fqn the module's names give the class registered with, each
-    /// with whether every run of the module body makes it; `*` for a class heki cannot name
-    /// ([`ProjectDecls::implementers`], [`ProjectDecls::passing`]).
+    /// `@Mapping.register`), by the fqn the module's names give the class registered with; `*`
+    /// for a class heki cannot name ([`ProjectDecls::implementers`]).
     #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
-    pub abc_registrations: SmallMap<String, SmallMap<String, bool>>,
+    pub abc_registrations: SmallMap<String, SmallSet<String>>,
     /// What the module binds its globals to (in its body, and in functions declaring them
     /// `global`), for the globals one binding of which is a queue: the join of every binding
     /// (`crate::capacity`). Any other global has an unknown capacity.
@@ -5790,7 +5789,6 @@ pub struct ProjectDecls {
     /// The names a caller asks about whose directories hold files of the project but no
     /// `__init__.py` ([`Self::set_data_directories`]).
     data_directories: Metered<FxHashMap<String, ModuleFound>, tables::DataDirectories>,
-    /// The classes the project registers with `copyreg` and with ABCs.
     registered: Registrations,
     /// For each family and level of the container families, the project classes a value may be
     /// in the code of each asker (`Self::family_members`).
@@ -6536,9 +6534,9 @@ impl ProjectDecls {
             &before.registered.copied,
             &self.registered.copied,
         );
-        if before.registered.with != self.registered.with {
-            out.insert(KeyKind::ClassFact, instance_tests::REGISTRATIONS_KEY);
-        }
+        let (old, new) = (&before.registered.admitting, &self.registered.admitting);
+        let changed = (old.keys().chain(new.keys())).filter(|c| old.get(*c) != new.get(*c));
+        changed.for_each(|class| out.insert(KeyKind::ClassFact, class));
         differ(
             &mut out,
             KeyKind::ReboundOwner,
@@ -6725,7 +6723,7 @@ impl ProjectDecls {
         self.returning_names = Metered::new(returning_names);
         self.binding_names = Metered::new(binding_names);
         self.alias_names = Metered::new(alias_names);
-        self.registered.with = self.registered_with();
+        self.registered.admitting = Metered::new(self.admitting());
         // Before the indexes below: `Self::value_classes` of a family's class reads it.
         self.families = Metered::new(self.family_members());
         self.forget_class_reads();
@@ -10954,19 +10952,37 @@ impl ProjectDecls {
 
     /// [`Self::implementers`] of every family and level.
     fn family_members(&self) -> FxHashMap<(ContainerKind, FamilyLevel, Asker), FamilyMembers> {
+        // What each class is registered with: the receivers named by a class of the table or
+        // of the project (a `register` of another object is no ABC's).
+        let mut registered: FxHashMap<String, SmallSet<String>> = FxHashMap::default();
+        for m in self.modules.values() {
+            for (receiver, classes) in &m.abc_registrations {
+                let receiver = self.canonical(receiver);
+                if ContainerFamily::of(&receiver).is_some() || self.is_project_class(&receiver) {
+                    let classes = classes.iter().map(|c| {
+                        if c == "*" {
+                            c.clone()
+                        } else {
+                            self.canonical(c)
+                        }
+                    });
+                    registered.entry(receiver).or_default().extend(classes);
+                }
+            }
+        }
         let mut out = FxHashMap::default();
         for kind in [ContainerKind::List, ContainerKind::Dict, ContainerKind::Set] {
             for level in FamilyLevel::EVERY {
-                let registered = (level != FamilyLevel::Builtin).then_some(&self.registered.with);
+                let registrations = (level != FamilyLevel::Builtin).then_some(&registered);
                 // A class of the table no project class derives from, and that nothing is
                 // registered with, adds no member.
                 let roots = ContainerFamily::within(kind, level).filter(|c| {
                     self.subclasses.contains_key(*c)
-                        || registered.is_some_and(|r| r.contains_key(*c))
+                        || registrations.is_some_and(|r| r.contains_key(*c))
                 });
                 let roots: Vec<String> = roots.map(str::to_owned).collect();
                 for asker in [Asker::Production, Asker::Tests] {
-                    let members = self.members_from(roots.iter().cloned(), registered, asker);
+                    let members = self.members_from(roots.iter().cloned(), registrations, asker);
                     out.insert((kind, level, asker), members);
                 }
             }
@@ -10981,7 +10997,7 @@ impl ProjectDecls {
     fn members_from(
         &self,
         roots: impl Iterator<Item = String>,
-        registered: Option<&RegisteredWith>,
+        registered: Option<&FxHashMap<String, SmallSet<String>>>,
         asker: Asker,
     ) -> FamilyMembers {
         let budget = Budget::unmetered("heki_effect::resolver::ProjectDecls::members_from");
@@ -11006,10 +11022,10 @@ impl ProjectDecls {
                 );
             }
             for r in registered.and_then(|r| r.get(&class)).into_iter().flatten() {
-                if r.class == "*" {
+                if r == "*" {
                     open.get_or_insert_with(|| FamilyOpen::Register(class.clone()));
                 } else {
-                    next.push((r.class.clone(), true));
+                    next.push((r.clone(), true));
                 }
             }
             for (c, lists) in next {
@@ -11685,7 +11701,7 @@ impl ProjectDecls {
             || class.starts_with("builtins.")
             || mro.contains(&"builtins.type")
             || FORWARDING_PROXIES.iter().any(forwards)
-            || (family.iter()).any(|c| self.library_derives(c, class) != Some(false))
+            || family.iter().any(|c| self.may_derive(c, class))
     }
 
     /// Every project class that (transitively) inherits from `class` whose instances the code

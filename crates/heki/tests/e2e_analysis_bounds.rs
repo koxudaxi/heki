@@ -15694,30 +15694,71 @@ fn the_implementers_of_a_container_abc_are_listed_once_through_long_chains() {
     assert_eq!(tiers, ["heuristic"]);
 }
 
-/// The classes that pass an `isinstance` test of an ABC are listed by one walk
-/// (`ProjectDecls::passing`) over its subclasses and the classes registered with them, each
-/// visited at most twice: a chain of subclasses, a chain of classes each registered with the one
-/// before, and as many registered with the ABC itself.
-#[test]
-fn the_classes_registered_with_an_abc_are_listed_once_through_long_chains() {
+/// A module of `n` classes registered with one ABC, and of `n` functions testing it, `tested(i)`
+/// the class the `i`th tests, with what `more(i)` adds; each call past a test is heuristic.
+fn check_registered(name: &str, more: impl Fn(usize) -> String, tested: impl Fn(usize) -> String) {
     let shape = |n: usize| {
         let mut text = String::from(
-            "import time\nfrom abc import ABC\n\n\nclass D(ABC):\n    pass\n\n\nclass R(ABC):\n    pass\n\n\nD.register(R)\n",
+            "import time\nfrom abc import ABC\n\n\nclass D(ABC):\n    pass\n\n\nclass R0(ABC):\n    pass\n",
         );
-        let (mut derived, mut registered) = ("D".to_owned(), "R".to_owned());
+        for i in 0..n {
+            let k = tested(i);
+            text.push_str(&format!(
+                "\n\nclass Own{i}:\n    pass\n\n\nD.register(Own{i})\n{}\n\n\
+                 class Last{i}({k}):\n    def fetch(self):\n        time.sleep(1)\n\n\n\
+                 async def run{i}(x: Own{i} | Last{i}):\n    if isinstance(x, {k}):\n        x.fetch()\n",
+                more(i)
+            ));
+        }
+        let p = Project::new(&format!("bounds_registered_{name}_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF101\"]\n",
+        )
+        .write("m.py", &text);
+        p
+    };
+    let diags = check_linear(400, shape);
+    let tiers: Vec<&str> = (diags.iter())
+        .filter(|d| d["rule_code"] == "EFF101")
+        .map(|d| d["certainty"].as_str().unwrap())
+        .collect();
+    assert_eq!(tiers, ["heuristic"; 400]);
+}
+
+/// Which ABCs let registered classes through is one set of the project
+/// (`ProjectDecls::admitting`): many tests of one ABC with many registrations, tests of each
+/// class of a chain registered with the one before, and of each class of a chain of subclasses
+/// each something is registered with.
+#[test]
+fn the_abcs_with_registrations_are_found_once_for_every_test() {
+    let none = |_| String::new();
+    check_registered("one", none, |_| "D".to_owned());
+    let registered = |i: usize| {
+        format!(
+            "\n\nclass R{}(ABC):\n    pass\n\n\nR{i}.register(R{})\n",
+            i + 1,
+            i + 1
+        )
+    };
+    check_registered("chain", registered, |i| format!("R{i}"));
+}
+
+/// The classes that may be both a `dict` and a `Client` are listed once
+/// (`ProjectDecls::first_subclasses_of_both`), however many functions test it.
+#[test]
+fn the_classes_of_two_tested_classes_are_listed_once_for_every_test() {
+    let shape = |n: usize| {
+        let mut text = String::from(
+            "import time\n\n\nclass Client:\n    pass\n\n\nclass Last(Client):\n    def fetch(self):\n        time.sleep(1)\n",
+        );
         for i in 0..n {
             text.push_str(&format!(
-                "\n\nclass D{i}({derived}):\n    pass\n\n\nclass R{i}(ABC):\n    pass\n\n\n\
-                 {registered}.register(R{i})\n\n\nclass Own{i}:\n    pass\n\n\n\
-                 D.register(Own{i})\n"
+                "\n\nclass Both{i}(dict, Client):\n    pass\n\n\n\
+                 async def run{i}(x: dict | Last):\n    if isinstance(x, Client):\n        x.fetch()\n"
             ));
-            (derived, registered) = (format!("D{i}"), format!("R{i}"));
         }
-        text.push_str(
-            "\n\nclass Last(D):\n    def fetch(self):\n        time.sleep(1)\n\n\n\
-             async def run(x: R | Last):\n    if isinstance(x, D):\n        x.fetch()\n",
-        );
-        let p = Project::new(&format!("bounds_abc_registrations_{n}"));
+        let p = Project::new(&format!("bounds_of_two_classes_{n}"));
         p.write(
             "pyproject.toml",
             "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF101\"]\n",

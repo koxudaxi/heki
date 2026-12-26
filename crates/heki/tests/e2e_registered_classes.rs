@@ -1,8 +1,8 @@
 //! The classes that pass an `isinstance` test beside the subclasses of the tested one: a project
 //! class deriving from the tested class and from the other class the value may be, a class
 //! registered with an ABC, and one a hook or a metaclass of the project accepts. A call on the
-//! value is no certain call of what the subclasses alone run. A failed test rules out a class
-//! that is surely registered, and no other.
+//! value is no certain call of what the subclasses alone run. A failed test rules out none of
+//! them.
 
 mod common;
 
@@ -54,12 +54,10 @@ fn check(name: &str, files: &[(&str, &str)]) {
 }
 
 const OF_BOTH: &str = r#"import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable, Mapping
-from threading import Thread
+from threading import Thread, Timer
 from typing import Any
-
-from third_party import Base
 
 
 class Client:
@@ -73,19 +71,6 @@ class Slow(Client):
 
 
 class Cache(OrderedDict, Client): ...
-
-
-class Remote:
-    def fetch(self):
-        return 1
-
-
-class SlowRemote(Remote):
-    def fetch(self):
-        time.sleep(1)
-
-
-class Unread(Base, Remote): ...
 
 
 class Failure(Exception):
@@ -110,6 +95,36 @@ class Api(Thread):
 
 class Batch(list, Thread):
     def fetch(self): ...
+
+
+class Delayed(Timer):
+    def fetch(self): ...
+
+
+class Pool(deque, Timer):
+    def fetch(self): ...
+
+
+class Local:
+    def fetch(self): ...
+
+
+if time.time() > 1:
+
+    class Sometimes(Local): ...
+
+else:
+
+    class Sometimes(Client): ...
+
+
+if time.time() > 1:
+
+    class Mixed(Local, Client): ...
+
+else:
+
+    class Mixed(Local): ...
 
 
 async def of_dict(x: dict | Slow):  # heuristic
@@ -137,11 +152,6 @@ async def of_str_pattern(x: str | Slow):  # exact
     match x:
         case Client():
             x.fetch()
-
-
-async def of_a_base_not_read(x: dict | SlowRemote):  # heuristic
-    if isinstance(x, Remote):
-        x.fetch()
 
 
 async def of_none(x: Slow | None):  # exact
@@ -174,6 +184,26 @@ async def of_list_tested_with_a_library_class(x: list | Api):  # heuristic
         x.fetch()
 
 
+async def of_deque_through_two_library_classes(x: deque | Api):  # heuristic
+    if isinstance(x, Thread):
+        x.fetch()
+
+
+async def of_a_class_through_a_library_class(x: Delayed | Api):  # heuristic
+    if isinstance(x, Thread):
+        x.fetch()
+
+
+async def of_a_class_on_one_path(x: Sometimes | Slow):  # heuristic
+    if isinstance(x, Client):
+        x.fetch()
+
+
+async def of_a_subclass_on_one_path(x: Local | Slow):  # heuristic
+    if isinstance(x, Client):
+        x.fetch()
+
+
 async def of_a_library_subclass(x: OSError | Failure):  # heuristic
     if isinstance(x, Exception):
         x.fetch()
@@ -190,10 +220,54 @@ async def of_a_library_abc(x: dict | Rows):  # heuristic
 "#;
 
 /// `Cache` is a `dict` and a `Client`, so a `dict` may pass the test of `Client`. No class
-/// derives from `str` and `Client`. `Base` may be a `dict`, as far as heki knows.
+/// derives from `str` and `Client`.
 #[test]
 fn a_library_class_passes_the_test_of_a_class_a_project_class_derives_from_too() {
     check("registered_of_both", &[("pkg/both.py", OF_BOTH)]);
+}
+
+const UNREAD: &str = r#"import time
+
+from third_party import Base
+
+
+class Remote:
+    def fetch(self): ...
+
+
+class Slow(Remote):
+    def fetch(self):
+        time.sleep(1)
+
+
+class Unread(Base, Remote): ...
+
+
+class Model(Base):
+    def fetch(self):
+        time.sleep(1)
+
+
+async def of_the_tested_class(x: dict | Slow):  # heuristic
+    if isinstance(x, Remote):
+        x.fetch()
+
+
+async def of_the_class_kept(x: str | Model):  # exact
+    if isinstance(x, Model):
+        x.fetch()
+
+
+async def of_a_tested_base_not_read(x: str | Model):  # heuristic
+    if isinstance(x, Base):
+        x.fetch()
+"#;
+
+/// `Base` may be a `dict`, as far as heki knows. A `str` that passes the test of `Model` is a
+/// `Model`, whatever the base of it is.
+#[test]
+fn a_base_heki_does_not_read_may_derive_from_the_library_class() {
+    check("registered_unread_base", &[("pkg/unread.py", UNREAD)]);
 }
 
 const REGISTERED: &str = r#"import atexit
@@ -271,34 +345,34 @@ async def of_any_class(x: object):  # heuristic
         x.fetch()
 
 
-async def not_registered(x: Free | Real):  # exact
+async def not_registered(x: Free | Real):  # heuristic
     if isinstance(x, Svc):
         x.fetch()
 
 
-async def not_registered_pattern(x: Free | Real):  # exact
+async def not_registered_pattern(x: Free | Real):  # heuristic
     match x:
         case Svc():
             x.fetch()
 
 
-async def failed(x: Quiet | Slow):  # exact
+async def failed(x: Quiet | Slow):  # heuristic
     if not isinstance(x, Svc):
         x.fetch()
 
 
-async def failed_decorated(x: Marked | Slow):  # exact
+async def failed_decorated(x: Marked | Slow):  # heuristic
     if not isinstance(x, Svc):
         x.fetch()
 
 
-async def failed_child(x: QuietChild | Slow):  # exact
+async def failed_child(x: QuietChild | Slow):  # heuristic
     if isinstance(x, Svc):
         return
     x.fetch()
 
 
-async def failed_pattern(x: Quiet | Slow):  # exact
+async def failed_pattern(x: Quiet | Slow):  # heuristic
     match x:
         case Svc():
             pass
@@ -507,8 +581,61 @@ class PluginReal(Plugins):
 Plugins.register(Free)
 
 
-async def own_register(x: Free | PluginReal):  # exact
+async def own_register(x: Free | PluginReal):  # heuristic
     if isinstance(x, Plugins):
+        x.fetch()
+
+
+class Registry:
+    @classmethod
+    def register(cls, plugin): ...
+
+
+class RegistryReal(Registry):
+    def fetch(self):
+        time.sleep(1)
+
+
+Registry.register(Free)
+
+
+async def register_of_no_abc(x: Free | RegistryReal):  # exact
+    if isinstance(x, Registry):
+        x.fetch()
+
+
+class Declared(Svc):
+    register: object
+
+
+class DeclaredReal(Declared):
+    def fetch(self):
+        time.sleep(1)
+
+
+Declared.register(Free)
+
+
+async def declared_register(x: Free | DeclaredReal):  # heuristic
+    if isinstance(x, Declared):
+        x.fetch()
+
+
+class Pair(ABC): ...
+
+
+class PairReal(Pair):
+    def fetch(self):
+        time.sleep(1)
+
+
+async def every_member_passes(x: Real | OuterReal):  # exact
+    if isinstance(x, (Svc, Outer)):
+        x.fetch()
+
+
+async def of_an_abc_without_registrations(x: Free | PairReal):  # exact
+    if isinstance(x, Pair):
         x.fetch()
 
 
@@ -532,15 +659,15 @@ async def more_than_a_type_holds(x: Free | ManyReal):  # heuristic
 "#;
 
 /// Beside `Real`, whose `fetch` waits, `Quiet` passes the test of the ABC it is registered with.
-/// Where the test fails the value is no `Quiet`, unless the registration may not have run. A
-/// function declared `-> TypeIs[Svc]` may be false for a `Quiet`, which is no subclass.
+/// Where the test fails the value may still be a `Quiet`: code may have run the test before the
+/// registration.
 #[test]
 fn a_registered_class_passes_the_test_of_its_abc() {
     check("registered_with_an_abc", &[("pkg/services.py", REGISTERED)]);
 }
 
 const DECIDED: &str = r#"import time
-from abc import ABC
+from abc import ABC, ABCMeta
 
 
 class Quiet:
@@ -587,6 +714,56 @@ class Single(metaclass=Made): ...
 class SingleReal(Single):
     def fetch(self):
         time.sleep(1)
+
+
+class Upper(ABC): ...
+
+
+class UpperReal(Upper):
+    def fetch(self):
+        time.sleep(1)
+
+
+class Lower(Fetching, Upper): ...
+
+
+class Asked(ABCMeta):
+    def __subclasscheck__(cls, other):
+        return hasattr(other, "fetch")
+
+
+class Loud(metaclass=Asked): ...
+
+
+class LoudReal(Loud):
+    def fetch(self):
+        time.sleep(1)
+
+
+class Outer(ABC): ...
+
+
+class OuterReal(Outer):
+    def fetch(self):
+        time.sleep(1)
+
+
+Outer.register(Fetching)
+
+
+async def by_an_inherited_hook_of_a_subclass(x: Quiet | UpperReal):  # heuristic
+    if isinstance(x, Upper):
+        x.fetch()
+
+
+async def by_a_subclass_check(x: Quiet | LoudReal):  # heuristic
+    if isinstance(x, Loud):
+        x.fetch()
+
+
+async def by_the_hook_of_a_registered_class(x: Quiet | OuterReal):  # heuristic
+    if isinstance(x, Outer):
+        x.fetch()
 
 
 async def by_a_hook(x: Quiet | FetchingReal):  # heuristic
@@ -654,26 +831,22 @@ async def fails(x: Quiet | Slow):  # heuristic
         x.fetch()
 "#;
 
-/// A module that registers a class of another one may not have run where the test fails, and
-/// the module of a test never does in production code. The module defining the class has.
+/// A registration counts in whatever module it is made. The module of a test never runs in
+/// production code.
 #[test]
-fn a_registration_counts_for_a_failed_test_where_its_module_has_run() {
-    let project = |plugins: &str, quiet: &str, source: &str| {
+fn a_registration_of_another_module_counts_unless_a_test_makes_it() {
+    let project = |plugins: &str, source: &str| {
         check(
             "registered_elsewhere",
             &[
                 ("pkg/base.py", BASE),
                 (plugins, PLUGINS),
-                ("pkg/quiet.py", quiet),
+                ("pkg/quiet.py", QUIET),
                 ("pkg/use.py", source),
             ],
         );
     };
-    project("pkg/plugins.py", QUIET, USE);
+    project("pkg/plugins.py", USE);
     let by_a_test = USE.replacen("# heuristic", "# exact", 1);
-    project("tests/test_plugins.py", QUIET, &by_a_test);
-    let quiet = format!("from pkg.base import Svc\n\n\n@Svc.register\n{QUIET}");
-    let head = "async def fails(x: Quiet | Slow):  # ";
-    let ruled_out = USE.replace(&format!("{head}heuristic"), &format!("{head}exact"));
-    project("pkg/plugins.py", &quiet, &ruled_out);
+    project("tests/test_plugins.py", &by_a_test);
 }

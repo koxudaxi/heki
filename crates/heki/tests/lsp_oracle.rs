@@ -8173,10 +8173,9 @@ fn steps_sentinel_identity() -> Vec<Step> {
 }
 
 /// Which classes pass an `isinstance` test of an ABC changes with other files: a registration
-/// in a module that names both classes makes the call past a true test heuristic, and in the
-/// module of the registered class also the call past a failed one exact, where every run of the
-/// module makes it. So do a hook of a subclass, and a class deriving from the ABC and from the
-/// library class the value may be.
+/// in a module that names both classes, or in the module of the registered class, makes the
+/// calls past a true test heuristic. So do a hook of a subclass, and a class deriving from the
+/// ABC and from the library class the value may be.
 fn steps_registered_classes() -> Vec<Step> {
     const BASE: &str =
         "from abc import ABC\n\n\nclass Svc(ABC):\n    def fetch(self):\n        return 1\n";
@@ -8189,11 +8188,9 @@ fn steps_registered_classes() -> Vec<Step> {
     const PASSES: Reported = &[
         (19, "EFF101 [heuristic]"),
         (24, "EFF101 [heuristic]"),
-        (29, "EFF101"),
+        (29, "EFF101 [heuristic]"),
     ];
-    const SURELY: Reported = &[(19, "EFF101 [heuristic]"), (24, "EFF101"), (29, "EFF101")];
     let own = format!("from pkg.passing_base import Svc\n\n\n{QUIET}\n\nSvc.register(Quiet)\n");
-    let on_one_path = own.replace("\nSvc.reg", "\nif __debug__:\n    Svc.reg");
     vec![
         Step::new(
             "calls past the tests of an ABC nothing is registered with",
@@ -8223,11 +8220,6 @@ fn steps_registered_classes() -> Vec<Step> {
             "the edit is saved",
             vec![save("pkg/passing_quiet.py", &own)],
         )
-        .reported("pkg/passing_use.py", SURELY),
-        Step::new(
-            "the registration is made on one path, saved",
-            vec![save("pkg/passing_quiet.py", &on_one_path)],
-        )
         .reported("pkg/passing_use.py", PASSES),
         Step::new(
             "the module registers nothing again",
@@ -8238,14 +8230,7 @@ fn steps_registered_classes() -> Vec<Step> {
             "a subclass of the ABC in a new module binds a hook",
             vec![Action::Create("pkg/passing_hook.py", HOOK.to_owned())],
         )
-        .reported(
-            "pkg/passing_use.py",
-            &[
-                (19, "EFF101 [heuristic]"),
-                (24, "EFF101 [heuristic]"),
-                (29, "EFF101 [heuristic]"),
-            ],
-        ),
+        .reported("pkg/passing_use.py", PASSES),
         Step::new(
             "the hook is another method",
             vec![save(
