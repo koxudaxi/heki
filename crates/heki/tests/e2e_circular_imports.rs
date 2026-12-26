@@ -896,6 +896,49 @@ fn a_failure_in_package_code_leaves_no_premise_open() {
     assert!(open_premises(&suppressed).is_empty());
 }
 
+/// A run without a selection reports a failure that leaves no premise open as an error, and
+/// withholds one that leaves some, which `--heuristic` and the rule's code show as a warning.
+/// `ignore` and `per-file-ignores` turn the rule off, and `severity` makes a warning of its errors.
+#[test]
+fn a_default_run_reports_the_failures_it_establishes() {
+    let found = |p: &Project, args: &[&str]| -> (i32, Vec<String>) {
+        let all = [&["check", "--output-format", "json"][..], args].concat();
+        let (code, out, err) = p.heki(&all);
+        let reports: Vec<Value> =
+            serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {err}"));
+        let shown = ["path", "rule_code", "certainty", "severity"];
+        let line = |d: &Value| shown.map(|key| d[key].as_str().unwrap()).join(" ");
+        (code, reports.iter().map(line).collect())
+    };
+    let exact = |severity: &str| vec![format!("pkg/b.py IMP102 exact {severity}")];
+    let p = tier_project(&[]);
+    assert_eq!(found(&p, &[]), (1, exact("error")));
+    assert_eq!(found(&p, &["--select", "IMP"]), (1, exact("error")));
+    assert_eq!(found(&p, &["--ignore", "IMP102"]), (0, Vec::new()));
+    let lint = |setting: &str| format!("{PACKAGE_PYPROJECT}\n[tool.heki.lint]\n{setting}\n");
+    p.write("pyproject.toml", &lint("ignore = [\"IMP102\"]"));
+    assert_eq!(found(&p, &[]), (0, Vec::new()));
+    let in_package = "per-file-ignores = { \"pkg/**\" = [\"IMP102\"] }";
+    p.write("pyproject.toml", &lint(in_package));
+    assert_eq!(found(&p, &[]), (0, Vec::new()));
+    p.write(
+        "pyproject.toml",
+        &lint("severity = { IMP102 = \"warning\" }"),
+    );
+    assert_eq!(found(&p, &[]), (0, exact("warning")));
+    // The build of a project of another name leaves out the package.
+    p.write("pyproject.toml", "[project]\nname = \"other\"\n");
+    assert_eq!(found(&p, &[]), (0, Vec::new()));
+    let (_, _, stderr) = p.heki(&["check"]);
+    assert!(
+        stderr.contains("Not shown: 1 heuristic report(s)"),
+        "{stderr}"
+    );
+    let heuristic = vec!["pkg/b.py IMP102 heuristic warning".to_owned()];
+    assert_eq!(found(&p, &["--heuristic"]), (0, heuristic.clone()));
+    assert_eq!(found(&p, &["--select", "IMP102"]), (0, heuristic));
+}
+
 /// The premises a report always establishes, each stripped from the exact report of
 /// [`tier_project`] by one file: no report is left, and one is once heki takes the premise as
 /// established. In CPython `import pkg.a` then completes, but for "Not loaded before", which heki

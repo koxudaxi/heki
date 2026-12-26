@@ -190,7 +190,7 @@ differ is reported again. A change of imports reaches further:
 | ---------- | ---------------- | ------- |
 | an `import-boundaries` contract with `reach`, when a file's imports change | every module the contract judges | an importer's report follows the imports of every module its walk reaches, and the walks share one budget |
 | `IMP101` selected, when a file's imports change | the files reporting a cycle before and after the change | which modules import each other, and which import closes a group's cycle, depend on the imports of every module |
-| `IMP102` selected, when a file's imports, or what its body binds and runs between them, change | the files reporting a failing import before and after the change | which import fails, and for which modules imported first, depends on the imports and the order of the module bodies of every module of the cycle |
+| `IMP102`, when a file's imports, or what its body binds and runs between them, change | the files reporting a failing import before and after the change | which import fails, and for which modules imported first, depends on the imports and the order of the module bodies of every module of the cycle |
 | `IMP104` selected, when a file's imports change | the package modules importing development code before and after the change | whether a report is exact depends on whether any module of the package loads modules dynamically or switches imports to lazy ones |
 | `IMP302` selected, when a file's imports change | the files reporting an import of a distribution declared only in extras before and after the change | whether a base module loads the import depends on the imports of every module on the way |
 

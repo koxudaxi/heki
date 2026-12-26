@@ -419,6 +419,10 @@ fn check_past_budgets(n: usize, owners: &[&str], shape: impl Fn(usize) -> Projec
     past_budgets(n, owners, shape, check_counted)
 }
 
+/// The budget one large import cycle spends: `IMP102` imports each module of the cycle first in
+/// turn, and these runs share it.
+const FAILURE_RUNS: [&str; 1] = ["import_failures"];
+
 /// [`check_past_budgets`] of what `counted` runs and counts the steps of.
 fn past_budgets<T>(
     n: usize,
@@ -13961,7 +13965,7 @@ fn failing_ring(modules: usize) -> Project {
 #[test]
 fn the_runs_of_the_entries_of_one_cycle_share_one_budget() {
     let modules = 10_000;
-    let diags = check_past_budgets(modules, &["import_failures"], failing_ring);
+    let diags = check_past_budgets(modules, &FAILURE_RUNS, failing_ring);
     let reports: Vec<&Value> = (diags.iter())
         .filter(|d| d["rule_code"] == "IMP102")
         .collect();
@@ -26026,7 +26030,7 @@ fn repeated_self_avoiding_named_cuts_memoize_dead_subgraphs() {
         stderr.contains("`allow-imports` entry `common.X`"),
         "expected unused allowance error, got:\n{stderr}"
     );
-    let _ = check_linear(300, shape);
+    let _ = check_past_budgets(300, &FAILURE_RUNS, shape);
 }
 
 /// Repeated aliased named cuts when both `Many` witnesses lie on the breach chain and a third
@@ -26074,7 +26078,7 @@ fn repeated_aliased_named_cuts_memoize_reverse_witness_search() {
         !stderr.contains("`allow-imports` entry `a.X`"),
         "`a.X` should be marked used via third importer `c`, got:\n{stderr}"
     );
-    let _ = check_linear(320, shape);
+    let _ = check_past_budgets(320, &FAILURE_RUNS, shape);
 }
 
 /// Distinct importing modules along a chain when all importers (including an extra third
@@ -26110,7 +26114,7 @@ fn distinct_modules_on_chain_keep_reverse_witness_search_linear() {
         stderr.contains("`allow-imports` entry `a.X`"),
         "expected unused allowance error, got:\n{stderr}"
     );
-    let _ = check_linear(600, shape);
+    let _ = check_past_budgets(600, &FAILURE_RUNS, shape);
 }
 
 /// Positive `search_avoiding_self` verdicts must be memoized by `(m, w)` so many distinct modules
@@ -26154,7 +26158,7 @@ fn positive_self_avoiding_named_cuts_memoize_across_distinct_modules() {
         stderr.contains("`allow-imports` entry `unused.U`"),
         "expected unused allowance error for `unused.U`, got:\n{stderr}"
     );
-    let _ = check_linear(520, shape);
+    let _ = check_past_budgets(520, &FAILURE_RUNS, shape);
 }
 
 /// When only one importer `a` reaches many distinct named cuts `w_i.X` whose breach paths all
@@ -26188,7 +26192,7 @@ fn sole_reaching_importer_named_cuts_skip_self_held_group_walk() {
         stderr.contains("`allow-imports` entry `w*.X`"),
         "expected unused allowance error for `w*.X`, got:\n{stderr}"
     );
-    let _ = check_linear(250, shape);
+    let _ = check_past_budgets(250, &FAILURE_RUNS, shape);
 }
 
 /// Positive counterpart to `distinct_modules_on_chain_keep_reverse_witness_search_linear`:
@@ -26231,7 +26235,7 @@ fn distinct_modules_on_chain_reuse_positive_reverse_witness() {
         !stderr.contains("`allow-imports` entry `a.X`"),
         "`a.X` should be marked used via third importer `c`, got:\n{stderr}"
     );
-    let _ = check_linear(400, shape);
+    let _ = check_past_budgets(400, &FAILURE_RUNS, shape);
 }
 
 /// High fan-in module `s` imported by `a`, `b`, `c`, and `n` other reachable modules while
@@ -26277,7 +26281,7 @@ fn high_fan_in_named_cuts_reuse_third_importer_across_targets() {
         !stderr.contains("`allow-imports` entry `w*.X`"),
         "`w*.X` should be marked used via third importer `c`, got:\n{stderr}"
     );
-    let _ = check_linear(400, shape);
+    let _ = check_past_budgets(400, &FAILURE_RUNS, shape);
 }
 
 /// Negative counterpart to `high_fan_in_named_cuts_reuse_third_importer_across_targets`:
@@ -26324,7 +26328,7 @@ fn high_fan_in_named_cuts_cache_absent_third_importer_across_targets() {
         stderr.contains("`allow-imports` entry `unused.Y`"),
         "expected unused allowance error for `unused.Y`, got:\n{stderr}"
     );
-    let _ = check_linear(400, shape);
+    let _ = check_past_budgets(400, &FAILURE_RUNS, shape);
 }
 
 /// Extending cached witness chains along a chain of importers `h0 <- h1 <- ... <- hN` shares
@@ -26441,7 +26445,7 @@ fn high_fan_in_named_cuts_cache_blocked_third_importer_across_targets() {
         stderr.contains("`allow-imports` entry `unused.Y`"),
         "expected unused allowance error for `unused.Y`, got:\n{stderr}"
     );
-    let _ = check_linear(400, shape);
+    let _ = check_past_budgets(400, &FAILURE_RUNS, shape);
 }
 
 /// Many distinct parent-package groups with two importers each reaching `s` where `z.X` precedes
@@ -26623,7 +26627,7 @@ fn shared_fan_in_hub_stays_linear_across_distinct_witness_pairs() {
         stderr.contains("`allow-imports` entry `c*.X`"),
         "expected unused allowance error for `c*.X`, got:\n{stderr}"
     );
-    let _ = check_linear(240, shape);
+    let _ = check_past_budgets(240, &FAILURE_RUNS, shape);
 }
 
 /// Editing an unrelated file that sorts before all importers on a warm cached check with
@@ -26866,7 +26870,7 @@ fn overflow_reaching_hub_avoids_rescanning_helpers_across_targets() {
         stderr.contains("`allow-imports` entry `w*.X`"),
         "expected unused allowance error for `w*.X`, got:\n{stderr}"
     );
-    let _ = check_linear(300, shape);
+    let _ = check_past_budgets(300, &FAILURE_RUNS, shape);
 }
 
 /// Many attribute writes inside one private helper called many times from one caller: own writes

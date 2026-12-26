@@ -523,6 +523,38 @@ fn watch_reports_what_check_reports() {
     assert_eq!(json(&watch.stdout), json(check.as_bytes()));
 }
 
+/// A failing circular import of the default rules comes and goes with the edits of the other
+/// module of the cycle.
+#[test]
+fn watch_rechecks_the_module_a_circular_import_fails_in() {
+    let p = Project::new("watch_circular_import");
+    let failing = "from pkg.b import helper_b\n\n\ndef helper_a():\n    return 1\n";
+    p.write("pyproject.toml", "[project]\nname = \"pkg\"\n")
+        .write("pkg/__init__.py", "")
+        .write("pkg/a.py", failing)
+        .write(
+            "pkg/b.py",
+            "def helper_b():\n    return 2\n\n\nfrom pkg.a import helper_a\n",
+        );
+    let (child, rx) = spawn_watch(&p, &["--output-format", "concise"], "2");
+    wait_for(&rx, "[heki watch] 1 diagnostic(s) in 3 file(s)");
+    p.write(
+        "pkg/a.py",
+        "def helper_a():\n    return 1\n\n\nfrom pkg.b import helper_b\n",
+    );
+    wait_for(&rx, "[heki watch] 0 diagnostic(s) in 3 file(s)");
+    p.write("pkg/a.py", failing);
+    wait_for(&rx, "[heki watch] 1 diagnostic(s) in 3 file(s)");
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(
+        stdout.matches("pkg/b.py:5:19: IMP102 [error] ").count(),
+        2,
+        "{stdout}"
+    );
+}
+
 /// `--output-format json` writes the result of each check on a line of its own, an empty one too.
 #[test]
 fn watch_writes_one_line_of_json_per_check() {

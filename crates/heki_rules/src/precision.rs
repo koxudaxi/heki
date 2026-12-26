@@ -305,6 +305,7 @@ const CERTIFIED: &[(&str, &str, [u32; 2], [u32; 2])] = &[
     ("EFF102", "0.12.0", [54, 0], [30, 0]),
     ("IMP107", "0.34.0", [61, 0], [14, 0]),
     ("IMP201", "0.36.0", [962_640, 0], [1_103_801, 0]),
+    ("IMP102", "0.40.0", [0, 0], [1, 0]),
 ];
 
 /// The harm of the exact reports of a certification's census and holdout run, for the rules whose
@@ -336,7 +337,7 @@ pub const AWAITING_CERTIFICATION: &[&str] = &[
 
 /// The real bugs a rule with fewer than 10 exact reports found, as the number of bugs two
 /// reviewers class as confirmed (docs/precision.md, "Rare failures").
-const REAL_BUGS: &[(&str, u32)] = &[("EFF109", 7)];
+const REAL_BUGS: &[(&str, u32)] = &[("EFF109", 7), ("IMP102", 4)];
 
 /// The latest measurement of each measured rule, in the order the table lists them: the round,
 /// the date of the build it measured, and the sampled reports as confirmed, plausible, benign,

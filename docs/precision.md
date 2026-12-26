@@ -45,13 +45,13 @@ def fetch(url, refresh):
 
 ```console
 $ heki check .
-Checked 1 file(s) (3 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
+Checked 1 file(s) (3 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, slow code in loops, and imports: no reports.
 Not shown: 1 heuristic report(s), which may be wrong about the code (`--heuristic` lists them).
 ...
 $ heki check --heuristic .
 app.py:11:12: EFF101 (async-blocking-call) [warning, heuristic] `handler` reaches the blocking call `requests.get` on the event loop
 ...
-Checked 1 file(s) (3 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no errors, 1 warning(s) (1 heuristic).
+Checked 1 file(s) (3 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, slow code in loops, and imports: no errors, 1 warning(s) (1 heuristic).
 
 heki check does not fail on 1 report(s) shown now: warnings. `fail-on = "warning"` in the lint settings makes them fail it.
 ...
@@ -68,7 +68,7 @@ async def handler(url, callback):
 
 ```console
 $ heki check --heuristic .
-Checked 1 file(s) (2 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
+Checked 1 file(s) (2 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, slow code in loops, and imports: no reports.
 ...
 $ heki recommend --all .
 ...
@@ -101,8 +101,8 @@ open: an `OPT` rewrite heki could not prove safe, a size-dependent `OPT` rewrite
 trip count the data does not decide (the code fixes or caps it, or the loop's items are not a
 parameter, the rows of a query, the lines of a file, or the entries of a directory), an `OPT113`
 join whose rule page premises do not all hold, or
-an `EFF101`, `EFF102`, `EFF103`, `EFF105`, `EFF109`, `EFF116`, `DATA101`, `IMP201`, `MUT110`, `MUT114`,
-or `MUT119` report whose rule page premises are not all established. A call heki resolved through a
+an `EFF101`, `EFF102`, `EFF103`, `EFF105`, `EFF109`, `EFF116`, `DATA101`, `IMP102`, `IMP201`, `MUT110`,
+`MUT114`, or `MUT119` report whose rule page premises are not all established. A call heki resolved through a
 declaration of the project's Python environment
 ([Library types](configuration.md#library-types-toolhekilibrary-types)) does not establish its
 targets: nothing pins the declaration, so a report resting on the call is heuristic. The same
@@ -132,7 +132,7 @@ and every violation of a declared contract, the heuristic ones included.
   text, JSON, SARIF, GitHub annotations and editors show, and an `error` fails the run.
 
 See [Rule selection](configuration.md#rule-selection-toolhekilint). `EFF101`, `EFF102`,
-`EFF103`, `EFF105`, `EFF109`, `EFF116`, `DATA101`, `IMP107`, `MUT101`, `MUT110`, `MUT111`, `MUT114`, `MUT119`, the proven tier of the eight `OPT`
+`EFF103`, `EFF105`, `EFF109`, `EFF116`, `DATA101`, `IMP102`, `IMP107`, `MUT101`, `MUT110`, `MUT111`, `MUT114`, `MUT119`, the proven tier of the eight `OPT`
 rewrite rules, and the exact tier of `OPT113` are exact (certified below); the other rules are
 heuristic. `MUT101`, `MUT111`, `OPT113`, and the six size-dependent `OPT` rules (`OPT103`, `OPT110`,
 `OPT111`, `OPT120`, `OPT121`, `OPT130`) are exact and opt-in, for their share of real harm
@@ -434,6 +434,17 @@ import statement of the report with Python's `ast` module and looked up the modu
 project's files. One reader read 60 reports of each run, drawn at random with at most five of one
 project.
 
+`IMP102` is certified by [Rare failures](#rare-failures). Its holdout run was not on the frozen corpus but
+on projects nobody had looked at before: a draw of 600 and one of 4,208, of which heki could not analyze
+one within 10 GB of memory. They have one exact report, so finished code rarely has one: about one in 4,800
+projects. The real bugs come from pull requests that fix such an import, each checked out before and
+after the fix. All 42 reports of the draws and of those pull requests, exact and heuristic, were run in
+CPython: each module a report names was imported first in a fresh interpreter, and every one raised the
+`ImportError` at the reported line. The 42 reports are 18 defects. 26 of them, of 6 defects, are exact.
+Somebody had met the failure in 7 of the 18 defects, and 4 of these have exact reports. In the other 11
+every known entry of the project loads another module of the cycle first, so the report is true but the
+failure stays hidden until someone imports the modules in another order.
+
 The row of `EFF103` counts reports over items the data decides. A run on 97 repositories
 (2026-12-22) measured the reports over any other items: 186, in 14 repositories. All were
 read, and in each the call named runs on every iteration that completes. 56 of them were also
@@ -466,6 +477,7 @@ judged by the classes above: 0 C / 18 P / 38 B / 0 F.
 | `EFF102` | 0.12.0 | 54 / 0 | 30 / 0 | - |
 | `IMP107` | 0.34.0 (experimental) | 61 / 0 | 14 / 0 | - |
 | `IMP201` | 0.36.0 | 962640 / 0 | 1103801 / 0 | - |
+| `IMP102` | 0.40.0 | 0 / 0 | 1 / 0 | 4 |
 
 <!-- End of the generated certifications. -->
 

@@ -358,11 +358,12 @@ const CHAIN_MID: &str = "from pkg.chain_low import book, peek, stamp\n\n\ndef re
 const CHAIN_TOP: &str = "from pkg.chain_mid import relay\n\n\nclass Store:\n    def run(self, r, v, l):\n        return relay(r, v, l)\n\n\ndef outside(r, v, l):\n    return None\n";
 
 // The index across files: two modules drive each other's private coroutine by hand
-// (`sync_driven_only`), a coroutine a sync function drives calls a blocking helper in another
-// module, two functions in two modules call each other (one is a boundary's scope function),
-// and a boundary allowing `requests.get` reaches a helper making two calls of it.
+// (`sync_driven_only`; one imports the other in its function, so that both load first), a
+// coroutine a sync function drives calls a blocking helper in another module, two functions in
+// two modules call each other (one is a boundary's scope function), and a boundary allowing
+// `requests.get` reaches a helper making two calls of it.
 const DRIVE_A: &str = "from pkg.drive_b import _cb\n\n\nasync def _ca():\n    return 1\n\n\ndef drive_b():\n    _cb().send(None)\n";
-const DRIVE_B: &str = "from pkg.drive_a import _ca\n\n\nasync def _cb():\n    return 1\n\n\ndef drive_a():\n    _ca().send(None)\n";
+const DRIVE_B: &str = "async def _cb():\n    return 1\n\n\ndef drive_a():\n    from pkg.drive_a import _ca\n\n    _ca().send(None)\n";
 const SLOW_LEAF: &str = "import time\n\n\ndef block():\n    time.sleep(1)\n";
 const WORKER: &str = "from pkg.slow_leaf import block\n\n\nasync def _work():\n    block()\n";
 const WORKER_DRIVER: &str =
@@ -22483,7 +22484,7 @@ impl Session {
             );
         }
         if let Some((file, expected)) = step.leaves_open {
-            let (code, json, err) = self.p.heki(&["dump-open-premises", "."]);
+            let (code, json, err) = self.p.heki(&["dump-open-premises", "--heuristic", "."]);
             assert_eq!(code, 0, "step `{}`: {err}", step.name);
             let dump: Value = serde_json::from_str(&json).unwrap();
             let reports = dump["reports"].as_array().unwrap().iter();
@@ -26129,8 +26130,11 @@ fn group_baseline(target: &str) -> String {
 
 // ------------------------------------------------------------------ circular imports that fail
 
-const FAILURES_CONFIG: &str =
-    "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"IMP102\"]\n";
+/// The configurations the sessions of `IMP102` run with: its code alone, and no selection.
+const FAILURES_LINT: [(&str, &str); 2] = [
+    ("selected", "\n[tool.heki.lint]\nselect = [\"IMP102\"]\n"),
+    ("default", ""),
+];
 const FAILING_A: &str = "import pkg.b\n\n\ndef helper_a():\n    return 1\n";
 
 /// `IMP102` reads the imports and the order of the module bodies of every module: an edit of one
@@ -26149,7 +26153,6 @@ fn lsp_diagnostics_equal_a_full_check_through_circular_imports() {
         ("pkg/a.py", FAILING_A.to_owned()),
         ("pkg/b.py", "import json\n".to_owned()),
     ];
-    let s = Session::start_with("lsp_oracle_circular_imports", FAILURES_CONFIG, files, false);
     let steps = [
         Step::new("a module imports another", Vec::new()).absent(&[("pkg/b.py", "IMP102")]),
         Step::new(
@@ -26304,7 +26307,14 @@ fn lsp_diagnostics_equal_a_full_check_through_circular_imports() {
         .present(&[("pkg/b.py", "IMP102")])
         .leaves_open("pkg/b.py", &[NOT_PACKAGE_CODE]),
     ];
-    run_steps(s, &steps);
+    for (selection, lint) in FAILURES_LINT {
+        let name = format!("lsp_oracle_circular_imports_{selection}");
+        let config = format!("[project]\nname = \"t\"\n{lint}");
+        run_steps(
+            Session::start_with(&name, &config, files.clone(), false),
+            &steps,
+        );
+    }
 }
 
 const NOT_PACKAGE_CODE: &str = "Installed names: not-package-code";
@@ -26317,19 +26327,6 @@ const NOT_SPELLED: &str = "Spelled names: not-spelled";
 /// the report's file again.
 #[test]
 fn lsp_diagnostics_equal_a_full_check_through_application_module_names() {
-    let files = vec![
-        ("pkg/__init__.py", String::new()),
-        (
-            "pkg/a.py",
-            "from .b import helper_b\n\n\ndef helper_a():\n    return 1\n".to_owned(),
-        ),
-        (
-            "pkg/b.py",
-            "def helper_b():\n    return 2\n\n\nfrom .a import helper_a\n".to_owned(),
-        ),
-    ];
-    let config = "[tool.heki.lint]\nselect = [\"IMP102\"]\n";
-    let s = Session::start_with("lsp_oracle_application_names", config, files, false);
     let steps = [
         Step::new(
             "the package's modules import each other by relative names",
@@ -26362,6 +26359,63 @@ fn lsp_diagnostics_equal_a_full_check_through_application_module_names() {
         .present(&[("pkg/b.py", "IMP102")])
         .leaves_open("pkg/b.py", &[NOT_SPELLED])
         .checks_again(&["pkg/b.py"]),
+    ];
+    for (selection, lint) in FAILURES_LINT {
+        let name = format!("lsp_oracle_application_names_{selection}");
+        run_steps(
+            Session::start_with(&name, lint, relative_ring(), false),
+            &steps,
+        );
+    }
+}
+
+/// `pkg.a` and `pkg.b` of an application, which import each other by relative names: `pkg.a`,
+/// imported first, fails in `pkg/b.py`.
+fn relative_ring() -> Vec<(&'static str, String)> {
+    let (a, b) = (
+        "from .b import helper_b\n\n\ndef helper_a():\n    return 1\n",
+        "def helper_b():\n    return 2\n\n\nfrom .a import helper_a\n",
+    );
+    vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/a.py", a.to_owned()),
+        ("pkg/b.py", b.to_owned()),
+    ]
+}
+
+/// In a project that configures nothing, an editor shows a failing circular import while it is
+/// exact: once a script fixes the names of the modules, and no longer when that script goes.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_through_exact_circular_imports() {
+    let p = Project::new("lsp_oracle_exact_circular_imports");
+    p.write("pyproject.toml", "");
+    let s = Session {
+        options: &[],
+        ..Session::start_by(p, None, relative_ring(), false, Lsp::start_as_configured)
+    };
+    let steps = [
+        Step::new("nothing fixes the names of the modules", Vec::new())
+            .absent(&[("pkg/b.py", "IMP102")]),
+        Step::new(
+            "a script imports the package by its name",
+            vec![Action::Create("main.py", "from pkg import a\n".to_owned())],
+        )
+        .present(&[("pkg/b.py", "IMP102")]),
+        Step::new(
+            "the first module binds the name before its import",
+            vec![save(
+                "pkg/a.py",
+                "def helper_a():\n    return 1\n\n\nfrom .b import helper_b\n",
+            )],
+        )
+        .absent(&[("pkg/b.py", "IMP102")]),
+        Step::new(
+            "the first module binds the name after its import again",
+            vec![save("pkg/a.py", &relative_ring()[1].1)],
+        )
+        .present(&[("pkg/b.py", "IMP102")]),
+        Step::new("the script is deleted", vec![Action::Delete("main.py")])
+            .absent(&[("pkg/b.py", "IMP102")]),
     ];
     run_steps(s, &steps);
 }

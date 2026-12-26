@@ -111,7 +111,7 @@ Imports a contract does not allow, modules importing each other, and code or dep
 | Code | Name | Message | |
 | ---- | ---- | ------- | ------: |
 | IMP101 | [import-cycle](import-cycle.md) | Project modules that import each other while they load (an import cycle), reported once per group at the import closing a shortest cycle. | ≈ 🔌 🧪 |
-| IMP102 | [circular-import-failure](circular-import-failure.md) | A `from M import name` that raises `ImportError` when a module of its import cycle is imported before the others, because `M` is still loading and has not bound `name`. | ≈ 🔌 🧪 |
+| IMP102 | [circular-import-failure](circular-import-failure.md) | A `from M import name` that raises `ImportError` when a module of its import cycle is imported before the others, because `M` is still loading and has not bound `name`. |  |
 | IMP104 | [development-code-import](development-code-import.md) | A module of the package the project distributes imports test code, or a module outside the source roots of a src layout, by an import that runs. | ≈ 🔌 🧪 |
 | IMP105 | [lazy-name-listed-twice](lazy-name-listed-twice.md) | A module with a `__getattr__` (PEP 562) whose `__dir__`, or another module function, returns its namespace and the table of lazy names joined as a list, while the hook or a submodule import binds a lazy name in the module: once read, the name is listed twice. | ≈ 🔌 |
 | IMP106 | [lazy-name-missing-from-dir](lazy-name-missing-from-dir.md) | A literal `__all__` listing a name that only the module's `__getattr__` (PEP 562) serves, in a module with no `__dir__`: `dir()` of the module leaves the name out. | ≈ 🔌 |

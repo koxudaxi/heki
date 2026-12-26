@@ -2,17 +2,9 @@
 
 # circular-import-failure (IMP102)
 
-Family: Imports (IMP) · Heuristic · Opt-in · Experimental · Severity `error` (a bug) · No automatic fix
+Family: Imports (IMP) · Exact · Default · Severity `error` (a bug) · No automatic fix
 
 A `from M import name` that raises `ImportError` when a module of its import cycle is imported before the others, because `M` is still loading and has not bound `name`.
-
-!!! note "Heuristic"
-
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. It has not been measured yet. See [Rule Precision](../precision.md).
-
-!!! warning "Experimental"
-
-    It is new: every report rests on established premises only, but its reports are heuristic until a review of its reports on real code bases certifies its claim, and which imports and code stop a run can still change. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable, and a prefix and `ALL` select it too. See [Experimental Features](../experimental.md).
 
 ## What it does
 Reports a `from M import name` that raises `ImportError` when a module of its import cycle is
@@ -144,8 +136,10 @@ in code heki cannot tell is package code of a build it reads leaves **Installed 
 (`not-package-code`), a report in an application whose imports do not fix a module's name leaves
 **Spelled names** open (`not-spelled`, or `test-module` for a test module), and one in a project
 whose package may load modules dynamically leaves **No dynamic loading** open (`dynamic-loading`).
-The rule is experimental, and all its reports are heuristic until a review of its reports certifies
-the claim (see [precision](../precision.md)).
+
+A report with no premise open is exact. It is an error, and a default run shows it. A report with one
+open is heuristic: `--heuristic` shows it, and so does selecting the rule by its code or name.
+`heki dump-open-premises` lists what each report leaves open.
 
 The claim also assumes that no library loads a module of the project on its own while the cycle
 loads, as a plugin manager that loads entry points may, and that none changes what the project's
@@ -155,6 +149,19 @@ doing either, or handing a table to code that may, leaves **No dynamic loading**
 
 A report says which module, imported first, fails: importing another module of the cycle first
 may load them in an order that works.
+
+## How often it reports
+Finished code rarely has an exact report: about one in 4,800 projects. Somebody meets the failure and
+mends it, or every way into the project happens to import the modules in an order that works. The rule
+is for code that is being changed: the editor, a hook, and the check of a pull request see the import
+before anybody meets the failure.
+
+It was measured on 4,808 projects nobody had looked at before, and on pull requests that fix such an
+import. All 42 reports, exact and heuristic, were run in CPython by importing the named module first, and
+every one raised the `ImportError` at the reported line. They are 18 defects. In 7 of them somebody had
+met the failure. In the other 11 every known entry of the project imports another module of the cycle
+first, so the failure is real but hidden. 26 of the reports, of 6 defects, are exact
+([precision](../precision.md#certifications)).
 
 ## Why is this bad?
 A package whose modules import names from each other works only while it is imported through
@@ -221,7 +228,9 @@ bind the name before the import of the cycle.
 No automatic fix.
 
 ## Options
-- Its reports are errors: `lint.severity = { IMP102 = "warning" }` makes them warnings.
+- The rule runs by default. `lint.ignore = ["IMP102"]` turns it off, and
+  `lint.per-file-ignores = { "app/**" = ["IMP102"] }` does so for some files.
+- Its exact reports are errors: `lint.severity = { IMP102 = "warning" }` makes them warnings.
 
 ## Known limitations
 - Imports heki does not see (`exec`, `runpy`, a module loaded from a file path, an import a
@@ -231,3 +240,6 @@ No automatic fix.
 - A run stops, and reports nothing from that point on, at the first code that may load a module
   of the cycle out of order. An import under `if __name__ == "__main__":`, which never runs when
   the module is imported, counts as an import on a branch.
+- The runs of a project share one budget, which grows with its modules and imports. A project with
+  thousands of modules in one import cycle can spend it. The modules heki has not imported by then
+  get no report.
