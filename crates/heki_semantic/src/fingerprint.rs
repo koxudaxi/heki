@@ -26,11 +26,13 @@ use std::hash::{Hash, Hasher};
 /// TYPE_CHECKING:` counts in full inside a function or a class: Python compiles it with the code
 /// around it, so that a name bound only there is a local variable, and a `yield` there makes a
 /// generator. So does one in the module body when `TYPE_CHECKING`, or the module it is read from,
-/// is imported lazily: the test loads that module. A field of a t-string counts as it is written,
+/// is imported lazily: the test loads that module (`sys.set_lazy_imports`, which makes every import
+/// lazy, is not looked for). A field of a t-string counts as it is written,
 /// and so does the text of a field with `=`, comments included. Some rare spellings that Python
 /// reads alike have two hashes, such as `f"{x=}"` and `f"x={x!r}"`, an f-string with and without
 /// an empty part (`""` beside it, an escaped line break before its first field), an integer over
-/// 64 bits in two bases, or a string with a lone surrogate or U+FFFD in other quotes or escapes.
+/// 64 bits in two bases, `u"a"` and `"a"`, or a string with a lone surrogate or U+FFFD in other
+/// quotes or escapes.
 ///
 /// Equal hashes do not prove that a program that looks at itself behaves the same: a docstring
 /// read through `__doc__` (`argparse`, `click`, FastAPI, `doctest`) can change with the hash
@@ -225,7 +227,11 @@ impl<'a> Visitor<'a> for SourceTexts<'_> {
         visitor::walk_t_string(self, t_string);
     }
 
+    /// An annotation that `from __future__ import annotations` keeps as text keeps the `u`.
     fn visit_string_literal(&mut self, literal: &'a ast::StringLiteral) {
+        if literal.flags.prefix().is_unicode() {
+            self.text(literal.range);
+        }
         self.surrogates(&literal.value, literal.range);
     }
 
@@ -374,6 +380,8 @@ mod tests {
             ("x = b'''a\r\nb'''", "x = b'a\\r\\nb'"),
             ("x = f'''{y}\r\n'''", "x = f'{y}\\r\\n'"),
             ("x = '\\ud800'", "x = '\\udfff'"),
+            // Annotations kept as text show the `u`.
+            ("def f(x: u'A'): ...", "def f(x: 'A'): ..."),
             ("x = f'\\ud800{y}'", "x = f'\\udfff{y}'"),
             ("x = (y,)", "x = [y]"),
             ("f'{x}'", "f'{x!r}'"),

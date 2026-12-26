@@ -6,7 +6,7 @@ use heki_ast::raw_ast::{self as ast, Expr, Number, Operator, Stmt};
 use heki_ast::{
     ParsedModule, Ranged, Span, TextRange, dotted_name, fstring_head, interpolated_expressions,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// What a [`LoadHint`] is passed to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -91,7 +91,8 @@ impl SemanticModel {
         };
         finder.visit_body(module.suite());
         finder.found.sort_by_key(|hint| hint.span);
-        finder.found.dedup();
+        let mut listed = FxHashSet::default();
+        (finder.found).retain(|hint| listed.insert(hint.clone()));
         finder.found
     }
 
@@ -177,6 +178,14 @@ impl Finder<'_> {
 
     /// Those of [`FUNCTIONS`] that `callee` may be.
     fn functions(&self, callee: &Expr) -> Vec<(&'static str, LoadKind)> {
+        // No name of a function has more than two attributes, and that of a long chain is long.
+        let within = |expr: &Expr| {
+            expr.as_attribute_expr()
+                .is_none_or(|a| a.value.is_name_expr())
+        };
+        if !within(callee) && !callee.as_attribute_expr().is_some_and(|a| within(&a.value)) {
+            return Vec::new();
+        }
         let dotted = dotted_name(callee).unwrap_or_default();
         let name = dotted.split('.').next().unwrap_or_default();
         let Some(imported) = self.imported.get(name) else {
@@ -241,7 +250,11 @@ fn hint<'e>(
             path(arguments.args.iter().chain(parts))?
         }
         LoadKind::Resource => {
-            hint.span = Span::from(whole);
+            // The other functions return what is in the file, or a path of the file system.
+            let joins = function.ends_with(".files");
+            if joins {
+                hint.span = Span::from(whole);
+            }
             hint.anchor = argument(&["anchor", "package"], 0).and_then(literal);
             // Before Python 3.13 the encoding of a text could follow its one name by position.
             let encoded =
@@ -250,7 +263,7 @@ fn hint<'e>(
             let names = names.take(if encoded { 1 } else { usize::MAX });
             let named = ["resource", "name"].map(|name| arguments.find_keyword(name));
             let named = named.into_iter().flatten().map(|keyword| &keyword.value);
-            path(names.chain(named).chain(parts))?
+            path(names.chain(named).chain(parts.filter(|_| joins)))?
         }
     };
     let (HintText::Literal(text) | HintText::Prefix(text)) = &hint.text;
@@ -435,6 +448,7 @@ resources.read_text(\"pkg\", \"g\", \"h.txt\", encoding=\"utf-8\")
 resources.open_binary(package=\"pkg\", resource=\"i.bin\")
 resources.path(\"pkg\", \"j\")
 resources.is_resource(package=\"pkg\", name=\"k\")
+resources.read_text(\"pkg\", \"l\") / files(\"pkg\").joinpath(\"m\")
 
 files(\"pkg\"), files(\"pkg\") / name, resources.contents(\"pkg\")
 ";
@@ -449,8 +463,25 @@ files(\"pkg\"), files(\"pkg\") / name, resources.contents(\"pkg\")
                 resource("i.bin", Some("pkg")),
                 resource("j", Some("pkg")),
                 resource("k", Some("pkg")),
+                resource("l", Some("pkg")),
+                resource("m", Some("pkg")),
             ]
         );
+    }
+
+    #[test]
+    fn a_hint_is_listed_once_for_all_that_a_name_may_be() {
+        let source = "\
+def f():
+    from importlib.resources import open_binary as read
+def g():
+    from importlib.resources import open_text as read
+def h():
+    from importlib.resources import read_binary as read
+read(\"pkg\", \"a\", \"b\")
+importlib.resources.x.files(\"pkg\").joinpath(\"c\")
+";
+        assert_eq!(texts(source), ["a/b", "a"]);
     }
 
     /// One name can be several things in a module: a call by it counts as each import says.
