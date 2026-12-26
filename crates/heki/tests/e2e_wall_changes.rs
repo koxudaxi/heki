@@ -365,7 +365,8 @@ fn every_other_setting_is_refused_by_its_key() {
     r.edit(&[("pyproject.toml", &format!("{project}{ruff}"))]);
     r.refuses(&[&setting("extend-exclude")]);
     r.edit(&[("pytest.ini", "[pytest]\npython_files = shop/web/*.py\n")]);
-    r.refuses(&["this change edits which files the pytest settings of `HEAD` name as tests"]);
+    let tests = "this change edits which files the pytest settings of `HEAD` name as tests";
+    r.refuses(&[tests]);
     // What the metadata says about the names of modules and the files that are shipped.
     let with = |table: &str| format!("{project}\n{table}\n");
     let ships = "this change edits which files a build of `HEAD` ships";
@@ -409,6 +410,15 @@ fn every_other_setting_is_refused_by_its_key() {
     r.edit(&[("heki.toml", &report)]).commit("report");
     r.edit(&[("heki.toml", STATUS)]);
     r.refuses(&[&setting("lint.inline-suppressions")]);
+    // What `testpaths` say counts, not whether they find anything today.
+    let starts_at =
+        |path: &str| format!("[pytest]\npython_files = check_*.py\ntestpaths = {path}\n");
+    r.edit(&[("pytest.ini", &starts_at("suite_a"))])
+        .commit("suite");
+    r.edit(&[("pytest.ini", &starts_at("suite_b"))]);
+    r.refuses(&[tests]);
+    r.edit(&[("suite_a/check_db.py", "")]);
+    r.passes();
 }
 
 #[test]

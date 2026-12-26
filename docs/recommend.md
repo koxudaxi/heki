@@ -351,10 +351,10 @@ set by design among them, so review its targets first.
 
 No candidate is drawn from a module holding test code, as `relax-async-in-tests` finds it: a
 test file (Django's `tests.py` and the files the project's pytest `python_files` setting names
-included, below `testpaths` when it is set), nor from examples and documentation code, vendored code (as "What heki
-cannot see" finds them), or a top-level folder of scripts (`scripts/`, `tools/`, `benchmarks/`)
-that the distribution does not ship: none of them is the program's code. Its classes get no ownership
-contract and its functions no boundary. Nor
+included, below its `testpaths` when one of them finds something), nor from examples and
+documentation code, vendored code (as "What heki cannot see" finds them), or a top-level folder of
+scripts (`scripts/`, `tools/`, `benchmarks/`) that the distribution does not ship: none of them is
+the program's code. Its classes get no ownership contract and its functions no boundary. Nor
 is one drawn from a module whose name, taken from its path, has a character a pattern cannot
 spell literally: a `:`, or glob syntax (`routes/[id].py`). Nor is a candidate proposed when any
 entry of its contract (including entries inherited from a `*-defaults` table) would be rejected

@@ -148,6 +148,8 @@ The checks a change passes, each described in the sections below.
 ```bash
 cargo fmt --all -- --check crates/heki/tests/*.rs
 cargo clippy --workspace --all-targets -- -D warnings
+# The crates another tool can use without heki's configuration and contracts, built as it builds them.
+cargo clippy -p heki_env -p heki_semantic -p heki_ir --no-default-features --all-targets -- -D warnings
 cargo test --workspace --profile ci
 # Every line is covered except three parser-rejected arms (Coverage above).
 CARGO_INCREMENTAL=1 cargo llvm-cov --workspace --profile ci-coverage --summary-only --fail-uncovered-lines 3
