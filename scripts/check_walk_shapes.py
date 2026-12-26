@@ -1202,14 +1202,14 @@ FAMILIES = [
         size=CELL_BINDINGS,
     ),
     Family("read_only_value_handed_to_calls", read_only_value_handed_to_calls),
-    # At the default limit this family failed the gate by timing noise alone on the Ryzen: its heap
-    # grows linearly (1.99x), and its cached run took up to 1.10 times the scaled limit. The limit is
-    # that peak plus a quarter.
+    # Its cached run took 3.67 s of a 3.46 s limit on a CI runner, 2.97 s scaled to the machine of
+    # the limits, by timing noise alone: 2.2 s is the median of 15 CI runs, and its heap grows
+    # linearly (1.99x). The limit leaves a quarter above that peak.
     Family(
         "calls_between_invalidators",
         calls_between_invalidators,
         placements=("method",),
-        limit_seconds=2.8,
+        limit_seconds=3.7,
     ),
     Family("calls_under_branches", calls_under_branches),
     # Every call site is reported, standing for every access: the cost of the reports shows at a
@@ -1335,15 +1335,15 @@ FAMILIES = [
     # Three loops the bounds tests hold, each at its test's size: a scan of a local table per member
     # (no allocation, so the heap does not see it), a lookup per state of what a class's MRO holds,
     # and a copy of the call's constants per argument.
-    # Its cached run took 4.38 s of a 4.62 s limit on a CI runner and 3.07 s of 3.03 s on a local machine, 2.63 s
-    # scaled to the machine of the limits, with a heap that grows linearly (2.01x). The limit leaves a quarter above
-    # that.
+    # Its cached run took 4.84 s of a 5.22 s limit on a CI runner, 3.06 s scaled to the machine of the
+    # limits (2.8 s is the median of 15 CI runs), with a heap that grows linearly (2.01x). The limit
+    # leaves a quarter above that peak.
     Family(
         "ring_closed_by_overrides",
         project=ring_closed_by_overrides,
         placements=("project",),
         size=2000,
-        limit_seconds=3.3,
+        limit_seconds=3.8,
     ),
     Family(
         "unrelated_classes_guarding_one_attribute",
