@@ -48,11 +48,10 @@ impl ModuleTable {
     pub(super) fn remove(&mut self, name: &str) -> Option<Arc<ModuleDecls>> {
         let gone = self.by_name.remove(name)?;
         for package in packages_above(name) {
-            if let Some(modules) = self.below.get_mut(package) {
-                *modules -= 1;
-                if *modules == 0 {
-                    self.below.remove(package);
-                }
+            let modules = self.below.get_mut(package).expect("counted when inserted");
+            *modules -= 1;
+            if *modules == 0 {
+                self.below.remove(package);
             }
         }
         Some(gone)
