@@ -1,9 +1,7 @@
 //! What the import graph takes from the project's files alone, whatever their imports load: the
 //! same for every graph over one state of the index, so the checks of the state share it.
 
-use super::{
-    ANY_NAME, Answer, ImportForm, ImportGraph, ImportSite, ModuleImports, Named, ReadTime, Timing,
-};
+use super::{ANY_NAME, Answer, ImportForm, ImportGraph, ImportSite, Named, ReadTime, Timing};
 use crate::{ExternalAccess, FuncKey, ProjectIndex, module_precedence};
 use heki_semantic::RootPackage;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -74,8 +72,8 @@ impl<'i> ImportGraph<'i> {
     }
 }
 
-/// `sites` as a file keeps them, in source order and one next to the other sharing its texts: the names one
-/// statement takes come from one module, and most sites of a file are in its module body.
+/// `sites` as a file keeps them, in source order and one next to the other sharing its texts: the
+/// names one statement takes come from one module, and most sites of a file are in its body.
 pub(super) fn stored(mut sites: Vec<ImportSite>) -> Vec<ImportSite> {
     sites.sort_by_key(|s| s.span.start);
     for i in 1..sites.len() {
@@ -92,18 +90,21 @@ pub(super) fn stored(mut sites: Vec<ImportSite>) -> Vec<ImportSite> {
     sites
 }
 
-impl ModuleImports {
-    /// The names the `from` statements the module body runs take while the module loads, each
-    /// after its module.
-    fn names_taken(&self) -> impl Iterator<Item = (&str, &str)> {
-        let in_body = |site: &&ImportSite| site.timing == Answer::Known(Timing::Body);
-        (self.sites.iter().filter(in_body)).filter_map(|site| match (&site.form, &site.modules) {
-            (ImportForm::From(name), Answer::Known(named)) => match &**named {
-                [Named::Module(module)] => Some((module.as_str(), &**name)),
-                _ => None,
-            },
+impl ImportSite {
+    /// The module the site names, where it names one, as each statement does.
+    pub fn named_module(&self) -> Option<&str> {
+        match self.modules.as_ref().map(|named| &**named) {
+            Answer::Known([Named::Module(module)]) => Some(module),
             _ => None,
-        })
+        }
+    }
+
+    /// The module a `from` statement names, and the name it takes from it.
+    pub fn name_taken(&self) -> Option<(&str, &str)> {
+        match &self.form {
+            ImportForm::From(name) => self.named_module().zip(Some(name)),
+            _ => None,
+        }
     }
 }
 
@@ -159,7 +160,12 @@ impl ProjectModules {
                         *earliest = (*earliest).min(time);
                     }
                 };
-                for (module, name) in facts.names_taken() {
+                // What the statements the module body runs take is left to their sites
+                // ([`super::ModuleImports::names_read`]).
+                let in_body = |site: &&ImportSite| site.timing == Answer::Known(Timing::Body);
+                for (module, name) in
+                    (facts.sites.iter().filter(in_body)).filter_map(ImportSite::name_taken)
+                {
                     add(module, name, ReadTime::Loading);
                 }
                 for (dotted, &time) in &facts.names_read {

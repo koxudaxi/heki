@@ -306,7 +306,8 @@ pub struct ModuleImports {
     /// What the module reads of the namespaces of the modules its statements import, by dotted
     /// name (`m.Name`; `m.*` for every public name; `m.**` for any name, private ones included;
     /// [`ANY_NAME`] for any name of any module), each with the earliest time it does
-    /// ([`loading::LoadReads::names_read`]), besides [`Self::names_taken`].
+    /// ([`loading::LoadReads::names_read`]), besides the names the statements of the
+    /// module body take ([`ImportSite::name_taken`]).
     #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
     pub names_read: SmallMap<String, ReadTime>,
     /// What code of the module, anywhere in it, may do to the import system.

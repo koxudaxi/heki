@@ -1,7 +1,7 @@
 //! What the code that runs while a module loads may read of what its imports bind
 //! ([`super::ImportSite::read_while_loading`]).
 
-use super::{ANY_NAME, ImportForm, ImportSite, Named, ReadTime, Statement, Timing, class_bodies};
+use super::{ANY_NAME, ImportForm, ImportSite, ReadTime, Statement, Timing, class_bodies};
 use crate::lambdas::dotted_name;
 use crate::resolver::public::{Listed, exported_names};
 use crate::resolver::{ProjectDecls, TypeCtx};
@@ -261,7 +261,7 @@ impl LoadReads<'_> {
     /// ones included (`m.**`: `getattr(m, "_private")`, `mock.patch.object(m, "_private")`).
     /// Of the modules `decls` declares, and off a name one of them may be under: nothing asks
     /// what a module reads of the others. The names the module body's `from` statements take
-    /// are left to their sites ([`super::ModuleImports::names_taken`]).
+    /// are left to their sites ([`ImportSite::name_taken`]).
     pub(super) fn names_read<'a>(
         &self,
         ir: &'a ModuleIr,
@@ -274,10 +274,7 @@ impl LoadReads<'_> {
         let mut bases: FxHashMap<Span, Node> = FxHashMap::default();
         let mut bound: FxHashMap<&'a str, Vec<Node>> = FxHashMap::default();
         for &(statement, site) in statements {
-            let Answer::Known(named) = &site.modules else {
-                continue;
-            };
-            let [Named::Module(module)] = &**named else {
+            let Some(module) = site.named_module() else {
                 continue;
             };
             // The module whose names the statement hands on: `import a.b` binds `a`.
