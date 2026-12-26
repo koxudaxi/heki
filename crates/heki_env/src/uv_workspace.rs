@@ -1,22 +1,27 @@
 //! uv's workspaces: the root above a directory and the packages its `[tool.uv.workspace]` table
 //! takes in. The rules are those of uv 0.13 (`uv workspace list --paths`), read from its source:
 //! the nearest `pyproject.toml` above a project decides alone, `exclude` wins over `members`, and
-//! the patterns are those of the `glob` crate. uv is never run.
+//! the patterns are those of the `glob` crate, compared with a path as uv writes it. uv is never
+//! run.
 
 use crate::{normalize_distribution, settings_files};
 use ::glob::{MatchOptions, Pattern, PatternError};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use toml::Value;
 
 const MANIFEST: &str = "pyproject.toml";
+
+/// The name in a pattern that stands for any number of directories.
+const ANY_DEPTH: &str = "**";
 
 /// A uv workspace ([`discover`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {
     /// The directory whose `pyproject.toml` holds the `[tool.uv.workspace]` table.
     pub root: PathBuf,
-    /// The packages, by their directory. The root is one when it has a `[project]` table.
+    /// The packages, by their directory, each once. The root is one when it has a `[project]` table.
     pub members: Vec<Member>,
     /// Each reason found for which uv refuses to work with the workspace. The members are those
     /// that could be read in spite of them. An empty list does not prove that uv accepts the
@@ -27,7 +32,8 @@ pub struct Workspace {
 /// A package of a uv workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
-    /// The directory of its `pyproject.toml`, without `.` and `..`. Links are not resolved.
+    /// The directory of its `pyproject.toml`, without `.` and `..`. Links are resolved only where a
+    /// `..` behind one leads elsewhere than the names say.
     pub root: PathBuf,
     /// Its `[project] name`, normalized ([`normalize_distribution`]).
     pub name: String,
@@ -36,6 +42,7 @@ pub struct Member {
 /// Why uv refuses a workspace.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Fault {
+    /// A `pyproject.toml`, or a directory the patterns look into.
     #[error("cannot read {}: {why}", file.display())]
     Unreadable { file: PathBuf, why: String },
     #[error("the workspace pattern `{pattern}` is invalid: {why}")]
@@ -65,6 +72,10 @@ pub enum Fault {
 /// `None` does not prove that uv accepts the project itself, whose `[project]` table is not
 /// checked then. The error is the fault of a file that decides this. The cache directory of uv,
 /// which uv leaves out of the members, is not known here.
+///
+/// The patterns follow links as uv does, but each link once, so that one to a directory above it
+/// ends the search. uv goes round until the system stops it, and refuses the packages it finds
+/// twice on the way.
 pub fn discover(start: &Path) -> Result<Option<Workspace>, Fault> {
     let start = std::path::absolute(start).unwrap_or_else(|_| start.to_path_buf());
     let start = without_parents(&start);
@@ -78,43 +89,40 @@ pub fn discover(start: &Path) -> Result<Option<Workspace>, Fault> {
         return Ok(None);
     }
     if manifest.workspace().is_some() {
-        return Workspace::at(project, &manifest).map(Some);
+        let patterns = Patterns::read(project, &manifest)?;
+        return Ok(Some(Workspace::at(project, &manifest, &patterns, None)));
     }
     let Some(root) = projects.next().filter(|_| manifest.has_project()) else {
         return Ok(None);
     };
     let manifest = Manifest::read(root)?;
-    let takes_in = |globs: &[Glob]| globs.iter().any(|glob| glob.takes_in(project));
-    match manifest.workspace() {
-        Some(table) if takes_in(&globs(root, table, "members")?) => {
-            let excluded = globs(root, table, "exclude")?;
-            if excluded.iter().any(|glob| glob.excludes(project)) {
-                return Ok(None);
-            }
-            Workspace::at(root, &manifest).map(Some)
-        }
-        _ => Ok(None),
+    if manifest.workspace().is_none() {
+        return Ok(None);
     }
+    let patterns = Patterns::read(root, &manifest)?;
+    let at = || Workspace::at(root, &manifest, &patterns, Some(project));
+    Ok(patterns.take_in(project).then(at))
 }
 
 impl Workspace {
-    /// The workspace the `manifest` of the directory `root` declares.
-    fn at(root: &Path, manifest: &Manifest) -> Result<Self, Fault> {
-        let list =
-            |key: &str| (manifest.workspace()).map_or(Ok(Vec::new()), |t| globs(root, t, key));
-        let (members, exclude) = (list("members")?, list("exclude")?);
+    /// The workspace the `manifest` of the directory `root` declares, with the project the
+    /// `patterns` were found to take in.
+    fn at(root: &Path, manifest: &Manifest, patterns: &Patterns, project: Option<&Path>) -> Self {
         let mut workspace = Self {
             root: root.to_path_buf(),
             members: Vec::new(),
             faults: Vec::new(),
         };
+        let mut found = patterns.directories(&mut workspace.faults);
+        found.extend(project.map(Path::to_path_buf));
         if manifest.has_project() {
             workspace.add(root, manifest);
         }
-        for dir in directories(&members, &exclude) {
+        for dir in found {
             if dir == root && manifest.has_project() {
                 continue;
             }
+            let dir = resolved(dir);
             match Manifest::read(&dir) {
                 Ok(manifest) if manifest.unmanaged() => {}
                 Ok(manifest) => {
@@ -123,7 +131,7 @@ impl Workspace {
                     }
                     workspace.add(&dir, &manifest);
                 }
-                Err(_) if !settings_files::exists(&dir.join(MANIFEST)) => {
+                Err(_) if is_missing(&dir.join(MANIFEST)) => {
                     if !is_left_over(&dir) {
                         workspace.faults.push(Fault::NoManifest { dir });
                     }
@@ -144,7 +152,9 @@ impl Workspace {
                 first.insert(name, root);
             }
         }
-        Ok(workspace)
+        // One directory by two spellings, as `../root` has for the root.
+        workspace.members.dedup();
+        workspace
     }
 
     fn add(&mut self, dir: &Path, manifest: &Manifest) {
@@ -158,6 +168,11 @@ impl Workspace {
             }),
         }
     }
+}
+
+/// Whether there is no `file`: one in a directory that lets nobody in may be there.
+fn is_missing(file: &Path) -> bool {
+    !settings_files::exists(file) && file.try_exists().is_ok()
 }
 
 /// Whether uv passes over the directory `dir` a pattern names, which has no `pyproject.toml`: a
@@ -209,23 +224,6 @@ impl Manifest {
     }
 }
 
-/// The patterns `key` lists in the workspace `table` of the directory `root`.
-fn globs(root: &Path, table: &Value, key: &str) -> Result<Vec<Glob>, Fault> {
-    let patterns = (table
-        .get(key)
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten())
-    .filter_map(Value::as_str);
-    let glob = |pattern: &str| {
-        Glob::new(root, pattern).map_err(|e| Fault::Pattern {
-            pattern: pattern.to_owned(),
-            why: e.msg.to_owned(),
-        })
-    };
-    patterns.map(glob).collect()
-}
-
 /// The absolute `path` after every `..` in it, by its names alone, as uv takes it.
 fn without_parents(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
@@ -238,130 +236,191 @@ fn without_parents(path: &Path) -> PathBuf {
     out
 }
 
-/// The directory a workspace `pattern` starts at and the names below it, after every `.` and
-/// `..` in it: `root`, unless the pattern leaves it.
-fn anchored<'p>(root: &Path, pattern: &'p str) -> (PathBuf, Vec<&'p str>) {
-    let mut base = root.to_path_buf();
-    let mut below = Vec::new();
-    for component in Path::new(pattern).components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if below.pop().is_none() {
-                    base.pop();
-                }
-            }
-            Component::Normal(name) => below.extend(name.to_str()),
-            Component::Prefix(_) | Component::RootDir => base.push(component),
-        }
+/// The `members` and `exclude` of the workspace at `root`.
+struct Patterns {
+    root: PathBuf,
+    members: Vec<Glob>,
+    exclude: Vec<Glob>,
+}
+
+impl Patterns {
+    fn read(root: &Path, manifest: &Manifest) -> Result<Self, Fault> {
+        let list = |key: &str| -> Result<Vec<Glob>, Fault> {
+            let patterns = manifest.workspace().and_then(|table| table.get(key));
+            (patterns.and_then(Value::as_array).into_iter().flatten())
+                .filter_map(Value::as_str)
+                .map(|pattern| {
+                    Glob::new(pattern).map_err(|e| Fault::Pattern {
+                        pattern: pattern.to_owned(),
+                        why: e.msg.to_owned(),
+                    })
+                })
+                .collect()
+        };
+        Ok(Self {
+            root: root.to_path_buf(),
+            members: list("members")?,
+            exclude: list("exclude")?,
+        })
     }
-    (base, below)
+
+    /// Whether `dir`, written as uv writes it, is a member. In a pattern of `members` a `*` stays
+    /// within a name. In one of `exclude` it crosses separators: `old*` leaves out everything below
+    /// `old` too.
+    fn take_in(&self, dir: &Path) -> bool {
+        self.any_names(&self.members, dir, true) && !self.any_names(&self.exclude, dir, false)
+    }
+
+    /// Whether one of the `globs` names `dir`.
+    fn any_names(&self, globs: &[Glob], dir: &Path, require_literal_separator: bool) -> bool {
+        let options = MatchOptions {
+            require_literal_separator,
+            ..MatchOptions::new()
+        };
+        (globs.iter()).any(|glob| {
+            let written = match glob.top {
+                Some(_) => Some(dir),
+                None => dir.strip_prefix(&self.root).ok(),
+            };
+            written.is_some_and(|dir| glob.whole.matches_path_with(dir, options))
+        })
+    }
+
+    /// The directories that are members, whether they hold a package or not, as uv writes them.
+    fn directories(&self, faults: &mut Vec<Fault>) -> BTreeSet<PathBuf> {
+        let mut found = BTreeSet::new();
+        for glob in &self.members {
+            found.append(&mut glob.search(&self.root, faults));
+        }
+        found.retain(|dir| !self.any_names(&self.exclude, dir, false));
+        found
+    }
+}
+
+/// `dir` without `..`: by its names alone, unless there is a link before a `..` and they lead
+/// elsewhere.
+fn resolved(dir: PathBuf) -> PathBuf {
+    let plain = without_parents(&dir);
+    if plain == dir || plain.canonicalize().ok() == dir.canonicalize().ok() {
+        return plain;
+    }
+    dir.canonicalize().unwrap_or(plain)
 }
 
 /// A pattern of `members` or `exclude`, in the syntax of the `glob` crate: `*`, `?`, `[a-z]`,
 /// `[!a-z]`, and `**` as a whole name for any number of directories. Braces and backslashes have
 /// no meaning of their own.
 struct Glob {
-    base: PathBuf,
-    below: Pattern,
-    /// The names of `below`, each as a pattern.
+    /// Where an absolute pattern starts. Another one starts at the root of the workspace.
+    top: Option<PathBuf>,
+    /// The names of the pattern, each as one. A `..` is left at the start alone.
     names: Vec<Pattern>,
+    whole: Pattern,
 }
 
 impl Glob {
-    fn new(root: &Path, pattern: &str) -> Result<Self, PatternError> {
-        let (base, names) = anchored(root, pattern);
+    fn new(pattern: &str) -> Result<Self, PatternError> {
+        let mut top = PathBuf::new();
+        let mut names: Vec<&str> = Vec::new();
+        for component in Path::new(pattern).components() {
+            match component {
+                Component::CurDir => {}
+                Component::ParentDir if names.last().is_some_and(|name| *name != "..") => {
+                    names.pop();
+                }
+                Component::ParentDir => names.push(".."),
+                Component::Normal(name) => names.extend(name.to_str()),
+                Component::Prefix(_) | Component::RootDir => top.push(component),
+            }
+        }
+        names.dedup_by(|name, before| *name == ANY_DEPTH && before == name);
         Ok(Self {
-            base,
-            below: Pattern::new(&names.join("/"))?,
+            whole: Pattern::new(&format!("{}{}", top.display(), names.join("/")))?,
             names: (names.into_iter().map(Pattern::new)).collect::<Result<_, _>>()?,
+            top: Some(top).filter(|top| top.has_root()),
         })
     }
 
-    /// Whether the pattern of a member names `dir`: a `*` stays within a name.
-    fn takes_in(&self, dir: &Path) -> bool {
-        let options = MatchOptions {
-            require_literal_separator: true,
-            ..MatchOptions::new()
-        };
-        (dir.strip_prefix(&self.base)).is_ok_and(|dir| self.below.matches_path_with(dir, options))
-    }
-
-    /// Whether the pattern of an exclusion names `dir`: a `*` crosses separators, so `old*` leaves
-    /// out everything below `old` too.
-    fn excludes(&self, dir: &Path) -> bool {
-        (dir.strip_prefix(&self.base)).is_ok_and(|dir| self.below.matches_path(dir))
-    }
-}
-
-/// The directories the `members` patterns name and no `exclude` pattern does, whether they hold a
-/// package or not. Only `**` looks below the directories a pattern spells out, and it does not
-/// follow links, which may loop (uv follows them): a link it finds is a directory of its own.
-fn directories(members: &[Glob], exclude: &[Glob]) -> BTreeSet<PathBuf> {
-    let mut search = Search::default();
-    for glob in members {
-        search.seen.clear();
-        if glob.base.is_dir() {
-            search.below(&glob.base, &glob.names);
-        }
-    }
-    let mut found = search.found;
-    found.retain(|dir| !exclude.iter().any(|glob| glob.excludes(dir)));
-    found
-}
-
-/// The search for the directories of one pattern.
-#[derive(Default)]
-struct Search {
-    /// Each directory looked at, with the number of names left to match there: several `**` reach
-    /// a directory on several ways.
-    seen: BTreeSet<(PathBuf, usize)>,
-    found: BTreeSet<PathBuf>,
-}
-
-impl Search {
-    fn below(&mut self, dir: &Path, names: &[Pattern]) {
-        if !self.seen.insert((dir.to_path_buf(), names.len())) {
-            return;
-        }
-        let Some((name, rest)) = names.split_first() else {
-            self.found.insert(dir.to_path_buf());
-            return;
-        };
-        if name.as_str() == "**" {
-            if !rest.is_empty() {
-                self.below(dir, rest);
+    /// The directories the pattern names from `root`, each written as the pattern spells it.
+    fn search(&self, root: &Path, faults: &mut Vec<Fault>) -> BTreeSet<PathBuf> {
+        let start = self.top.as_deref().unwrap_or(root).to_path_buf();
+        let mut found = BTreeSet::new();
+        let (mut searched, mut followed) = (BTreeSet::new(), BTreeSet::new());
+        let mut todo = VecDeque::from([(start, self.names.as_slice())]);
+        while let Some((dir, names)) = todo.pop_front() {
+            let Some((name, rest)) = names.split_first() else {
+                found.insert(dir);
+                continue;
+            };
+            let any_depth = name.as_str() == ANY_DEPTH;
+            if any_depth && !searched.insert((dir.clone(), names.len())) {
+                continue;
             }
-            for child in directories_in(dir) {
-                if rest.is_empty() {
-                    self.found.insert(child.clone());
+            if any_depth && !rest.is_empty() {
+                todo.push_back((dir.clone(), rest));
+            }
+            let literal = !name.as_str().contains(['*', '?', '[']);
+            let children = if literal {
+                let child = dir.join(name.as_str());
+                let link = child.is_symlink();
+                Ok(child
+                    .is_dir()
+                    .then_some((child, link))
+                    .into_iter()
+                    .collect())
+            } else {
+                directories_in(&dir)
+            };
+            let children = children.unwrap_or_else(|e| {
+                let (file, why) = (dir.clone(), e.to_string());
+                let fault = Fault::Unreadable { file, why };
+                if !faults.contains(&fault) {
+                    faults.push(fault);
                 }
-                if !child.is_symlink() {
-                    self.below(&child, names);
+                Vec::new()
+            });
+            // A name with a dot at its start also names these two, but not behind a `**`.
+            let before = self.names[..self.names.len() - names.len()].last();
+            let own = !literal && before.is_none_or(|before| before.as_str() != ANY_DEPTH);
+            if own && name.as_str().starts_with('.') {
+                for (own, child) in [(".", dir.clone()), ("..", dir.join(".."))] {
+                    if name.matches(own) {
+                        todo.push_back((child, rest));
+                    }
                 }
             }
-        } else if name.as_str().contains(['*', '?', '[']) {
-            for child in directories_in(dir) {
-                let named = child.file_name().and_then(|n| n.to_str());
-                if named.is_some_and(|n| name.matches(n)) {
-                    self.below(&child, rest);
+            for (child, link) in children {
+                let file = child.file_name().unwrap_or_default();
+                if !literal && !any_depth && !file.to_str().is_some_and(|file| name.matches(file)) {
+                    continue;
+                }
+                if any_depth && rest.is_empty() {
+                    found.insert(child.clone());
+                }
+                let names = if any_depth { names } else { rest };
+                // A link may lead to a directory above it, from where the search comes back.
+                let place = || dir.canonicalize().unwrap_or_default().join(file);
+                if !link || names.is_empty() || followed.insert((place(), names.len())) {
+                    todo.push_back((child, names));
                 }
             }
-        } else {
-            let child = dir.join(name.as_str());
-            if child.is_dir() {
-                self.below(&child, rest);
-            }
         }
+        found
     }
 }
 
-/// The directories in `dir`, and the links to one.
-fn directories_in(dir: &Path) -> BTreeSet<PathBuf> {
-    (dir.read_dir().into_iter().flatten().flatten())
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
-        .collect()
+/// The directories in `dir` and the links to one, by path, and whether each is a link.
+fn directories_in(dir: &Path) -> io::Result<Vec<(PathBuf, bool)>> {
+    let mut found = Vec::new();
+    for entry in dir.read_dir()? {
+        let entry = entry?;
+        let (path, kind) = (entry.path(), entry.file_type()?);
+        if kind.is_dir() || kind.is_symlink() && path.is_dir() {
+            found.push((path, kind.is_symlink()));
+        }
+    }
+    found.sort();
+    Ok(found)
 }
 
 #[cfg(test)]
@@ -520,7 +579,8 @@ mod tests {
             ("libs/x/y/pyproject.toml", "[project]\nname = \"y\"\n"),
             ("libs/.z/pyproject.toml", "[project]\nname = \"z\"\n"),
         ];
-        let cases: [(&str, &[&str]); 14] = [
+        let stars = format!("members = [\"{}**\"]", "**/".repeat(50_000));
+        let cases: [(&str, &[&str]); 18] = [
             ("members = [\"libs/*\"]", &["", "libs/.z", "libs/x"]),
             (
                 "members = [\"libs/**\"]",
@@ -535,7 +595,14 @@ mod tests {
                 &["", "libs/.z", "libs/x/y"],
             ),
             ("members = [\"**/y\", \"**/**/y\"]", &["", "libs/x/y"]),
+            (&stars, &["", "libs", "libs/.z", "libs/x", "libs/x/y"]),
             ("members = [\"libs/[!x]?\"]", &["", "libs/.z"]),
+            ("members = [\"libs/.[!.]*\"]", &["", "libs/.z"]),
+            ("members = [\"**/.*\"]", &["", "libs/.z"]),
+            (
+                "members = [\"**/*/**\"]",
+                &["", "libs/.z", "libs/x", "libs/x/y"],
+            ),
             ("members = [\"libs/[w-y]\"]", &["", "libs/x"]),
             ("members = [\"libs/{x,.z}\"]", &[""]),
             ("members = [\"./libs/none/../x/\", \".\"]", &["", "libs/x"]),
@@ -572,11 +639,41 @@ mod tests {
             expected
         );
         assert_eq!(
-            member("members = [\"../*\"]\nexclude = [\"../l*\"]".to_owned()),
+            member("members = [\"../*\"]\nexclude = [\"../l*\", \"../ws\"]".to_owned()),
             ["ws top"]
         );
-        let absolute = toml::Value::from(absolute.to_str().unwrap());
-        assert_eq!(member(format!("members = [{absolute}]")), expected);
+        // An exclusion is compared with the path as it is written, from the root.
+        let inner = above.0.join("ws/inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("pyproject.toml"), B).unwrap();
+        for (exclude, expected) in [
+            ("../*", &["ws top", "ws/inner b"][..]),
+            ("*/lib", &["ws top", "ws/inner b"]),
+            ("inner", &["lib pkg-a", "ws top"]),
+        ] {
+            let members = format!("members = [\"inner\", \"../lib\"]\nexclude = [\"{exclude}\"]");
+            assert_eq!(member(members), expected, "{exclude}");
+        }
+        assert_eq!(
+            member("members = [\"../ws/inner\"]".to_owned()),
+            ["ws top", "ws/inner b"]
+        );
+        assert_eq!(above.workspace("ws/inner"), None);
+        for twice in ["../w*", "inner/.*"] {
+            member(format!("members = [\"{twice}\"]"));
+            let (_, _, faults) = above.workspace("ws").unwrap();
+            assert!(
+                matches!(&faults[..], [Fault::SameName { name, .. }] if name == "top"),
+                "{faults:?}"
+            );
+        }
+        let [lib, inner] =
+            [absolute, inner].map(|dir| toml::Value::from(dir.to_str().unwrap()).to_string());
+        assert_eq!(member(format!("members = [{lib}]")), expected);
+        let both = format!("members = [{lib}, \"inner\"]");
+        member(both.clone());
+        assert!(above.workspace("ws/inner").is_some());
+        assert_eq!(member(format!("{both}\nexclude = [{inner}]")), expected);
     }
 
     #[test]
@@ -657,6 +754,7 @@ mod tests {
                 ("pyproject.toml", &top("members = [\"a**\"]")),
                 ("a/pyproject.toml", A),
                 ("b/pyproject.toml", "= 1\n"),
+                ("c/pyproject.toml", B),
             ],
         );
         for (settings, start, expected) in [
@@ -673,7 +771,8 @@ mod tests {
             ),
         ] {
             std::fs::write(project.0.join("pyproject.toml"), top(settings)).unwrap();
-            for start in ["", start] {
+            // The pattern is at fault also for a project that no pattern takes in.
+            for start in ["", start, "c"] {
                 let fault = discover(&project.0.join(start)).unwrap_err();
                 assert_eq!(fault.to_string(), expected);
             }
@@ -687,31 +786,84 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn two_stars_follow_no_link() {
+    fn links_are_followed_once() {
         let project = Project::new(
             "links",
             &[
-                ("pyproject.toml", &top("members = [\"packages/**\"]")),
-                ("packages/a/pyproject.toml", A),
-                ("elsewhere/pyproject.toml", B),
-                (
-                    "elsewhere/below/pyproject.toml",
-                    "[project]\nname = \"c\"\n",
-                ),
+                ("ws/packages/a/item/pyproject.toml", A),
+                ("elsewhere/item/pyproject.toml", B),
+                ("far/x.py", ""),
             ],
         );
         let link = |target: &str, at: &str| {
             std::os::unix::fs::symlink(target, project.0.join(at)).unwrap();
         };
-        link("../elsewhere", "packages/link");
-        link("nowhere", "packages/dead");
-        assert_eq!(project.members(), ["", "packages/a", "packages/link"]);
-        link("..", "elsewhere/up");
-        let settings = top("members = [\"packages/**/below\"]");
-        std::fs::write(project.0.join("pyproject.toml"), settings).unwrap();
-        assert_eq!(project.members(), [""]);
-        let settings = top("members = [\"packages/*/below\"]");
-        std::fs::write(project.0.join("pyproject.toml"), settings).unwrap();
-        assert_eq!(project.members(), ["", "packages/link/below"]);
+        let set = |settings: &str| {
+            std::fs::write(project.0.join("ws/pyproject.toml"), top(settings)).unwrap();
+        };
+        link("../../elsewhere", "ws/packages/link");
+        link("nowhere", "ws/packages/dead");
+        let linked = "ws/packages/link/item b";
+        let all = ["ws top", "ws/packages/a/item pkg-a", linked];
+        for pattern in ["packages/*/item", "packages/**/item"] {
+            set(&format!("members = [\"{pattern}\"]"));
+            // What the start is taken for is one of the members.
+            for start in ["ws", "ws/packages/link/item"] {
+                let (root, members, faults) = project.workspace(start).unwrap();
+                assert_eq!((root.as_str(), faults), ("ws", Vec::new()));
+                assert_eq!(members, all, "{pattern} {start}");
+            }
+        }
+        // The names behind a link to a root do not say where its `..` leads.
+        link("../ws", "far/root");
+        set("members = [\"../elsewhere/item\"]");
+        let found = discover(&project.0.join("far/root")).unwrap().unwrap();
+        let item = project.0.join("elsewhere/item").canonicalize().unwrap();
+        assert_eq!(found.members[0].root, item);
+
+        link("..", "ws/packages/a/up");
+        link("../../elsewhere", "ws/packages/second");
+        set("members = [\"packages/**/item\"]");
+        let (_, members, faults) = project.workspace("ws").unwrap();
+        let twice = [
+            "ws top",
+            "ws/packages/a/item pkg-a",
+            "ws/packages/a/up/a/item pkg-a",
+            linked,
+            "ws/packages/second/item b",
+        ];
+        assert_eq!(members, twice);
+        assert_eq!(faults.len(), 2, "{faults:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_that_cannot_be_read_is_a_fault() {
+        use std::os::unix::fs::PermissionsExt;
+        let project = Project::new(
+            "locked",
+            &[
+                ("pyproject.toml", &top("members = [\"*/*\", \"**/x\"]")),
+                ("open/a/pyproject.toml", A),
+                ("open/locked/pyproject.toml", B),
+                ("shut/b/pyproject.toml", B),
+            ],
+        );
+        let mode = |mode: u32| {
+            for dir in ["open/locked", "shut"] {
+                let mode = std::fs::Permissions::from_mode(mode);
+                std::fs::set_permissions(project.0.join(dir), mode).unwrap();
+            }
+        };
+        mode(0);
+        let (_, members, faults) = project.workspace("").unwrap();
+        mode(0o755);
+        assert_eq!(members, [" top", "open/a pkg-a"]);
+        let files = ["shut", "open/locked", "open/locked/pyproject.toml"];
+        assert_eq!(faults.len(), files.len(), "{faults:?}");
+        for (fault, file) in faults.iter().zip(files) {
+            let start = format!("cannot read {}: ", project.0.join(file).display());
+            assert!(fault.to_string().starts_with(&start), "{fault}");
+        }
     }
 }
