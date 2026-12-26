@@ -760,7 +760,8 @@ fn recompute(
     let mut self_calls: Vec<(&CallSite, &EffectSummary)> = Vec::new();
     let mut body_writes = write_sites::WriteSiteCollector::default();
     let mut result_writes = write_sites::WriteSiteCollector::default();
-    let mut taken = crate::locks::TakenFrom::default();
+    // Those that bring lock facts to the function's body, and to its result.
+    let mut lock_calls: [Vec<RunTarget<'_>>; 2] = Default::default();
     for (site_path, i) in sites {
         let site = &index.files[site_path].call_sites[*i];
         // `MUT106`: the call consumes what every function it may run consumes.
@@ -787,7 +788,7 @@ fn recompute(
                 own_templates,
                 &mut s,
                 (&mut body_writes, &mut result_writes),
-                &mut taken,
+                &mut lock_calls,
                 local,
                 func,
                 site,
@@ -837,9 +838,13 @@ fn recompute(
     if index.opt_in.must_effects {
         must_through_calls(index, sites, &mut s);
     }
-    if index.opt_in.locks {
-        crate::locks::must_takes_through_calls(index, sites, &mut s);
-        crate::locks::share_acquisitions(&mut s, taken);
+    let [body, result] = &lock_calls;
+    if !body.is_empty() {
+        let once = !s.must_exec.as_ref().is_some_and(|m| m.bound_twice);
+        crate::locks::take_through_calls(index, local, &mut s, body, once);
+    }
+    if let Some(iterated) = s.iterated.as_deref_mut().filter(|_| !result.is_empty()) {
+        crate::locks::take_through_calls(index, local, iterated, result, false);
     }
     if index.opt_in.path_changes {
         crate::fs_paths::must_changes_through_calls(index, sites, &mut s);
@@ -1855,9 +1860,11 @@ fn must_through_calls(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut 
     }
 }
 
-/// One implementation a call runs whenever it is made ([`ProjectIndex::must_targets`]): the
-/// facts its body gives the caller, and the hops leading to it.
-pub struct MustTarget<'s> {
+/// One project callee a call runs: the facts running it gives the caller, and the hops leading
+/// to it.
+pub struct RunTarget<'s> {
+    pub(crate) path: &'s Path,
+    pub(crate) site: &'s CallSite,
     pub bc: &'s BoundCallee,
     pub facts: &'s EffectSummary,
     pub lead: Vec<SharedHop>,
@@ -1874,9 +1881,9 @@ impl ProjectIndex {
     /// step fails.
     pub fn must_targets<'s>(
         &'s self,
-        path: &Path,
+        path: &'s Path,
         site: &'s CallSite,
-    ) -> Option<Vec<MustTarget<'s>>> {
+    ) -> Option<Vec<RunTarget<'s>>> {
         if !site.runs_targets_here() || !site.complete {
             return None;
         }
@@ -1893,7 +1900,9 @@ impl ProjectIndex {
                 return None;
             }
             let d = (self.delivery(site, callee)).filter(|d| d.into == crate::Facts::Body)?;
-            out.push(MustTarget {
+            out.push(RunTarget {
+                path,
+                site,
                 bc,
                 facts: callee.facts(d.from)?,
                 lead: lead_hops(site, path, &bc.callee, d.via),
@@ -2894,20 +2903,20 @@ struct Edge<'e> {
 /// takes only when every candidate of the call consumes them).
 #[allow(clippy::too_many_arguments)]
 fn apply_edge<'i>(
-    index: &ProjectIndex,
+    index: &'i ProjectIndex,
     own_templates: &write_sites::OwnTemplates,
     s: &mut EffectSummary,
     (body_writes, result_writes): (
         &mut write_sites::WriteSiteCollector,
         &mut write_sites::WriteSiteCollector,
     ),
-    taken: &mut crate::locks::TakenFrom<'i>,
+    lock_calls: &mut [Vec<RunTarget<'i>>; 2],
     local: &EffectSummary,
     caller: &FuncKey,
-    site: &CallSite,
-    bc: &BoundCallee,
+    site: &'i CallSite,
+    bc: &'i BoundCallee,
     callee: &'i EffectSummary,
-    path: &Path,
+    path: &'i Path,
     resolver: &Resolver<'_>,
     drops: &[CallDrop],
 ) -> u64 {
@@ -2950,10 +2959,6 @@ fn apply_edge<'i>(
         drops,
     };
     transfer(index, target, local, &edge, &lead, rewrite);
-    let acquires = &facts.lock_facts().acquires;
-    if !acquires.is_empty() {
-        taken[usize::from(d.into == Facts::Result)].push((lead.clone(), acquires));
-    }
     target.join_removes_kept(facts.removes_kept());
     if index.typed_writes == crate::TypedWrites::Propagated
         && !site.passes_copies()
@@ -2986,6 +2991,16 @@ fn apply_edge<'i>(
             here,
             contexts,
         );
+    }
+    if !facts.lock_facts().acquires.is_empty() {
+        lock_calls[usize::from(d.into == Facts::Result)].push(RunTarget {
+            path,
+            site,
+            bc,
+            facts,
+            lead,
+            rewrite,
+        });
     }
     consumed
 }
@@ -3292,27 +3307,9 @@ fn transfer(
     // A generator passed to a callee that iterates it runs there.
     t.iterates_params |= caller_params(facts.iterates_params, bc);
 
-    // d. The locks the callee takes on the caller's thread or task, in the caller's names,
-    //    behind the tests of state on every path to the call too; and the names it may bind.
+    // d. The names the callee may bind and the locks it may give back. Those it takes are joined
+    //    with what the other calls take ([`crate::locks::take_through_calls`]).
     if let Some(callee) = facts.locks.as_deref() {
-        for (lock, acq) in callee.acquires.iter() {
-            if let Some((lock, mut acq)) = crate::locks::through_call(
-                site,
-                &tested,
-                lock,
-                acq,
-                lead,
-                rewrite,
-                &local.mutated_param_paths,
-                &index.param_capacities,
-            ) {
-                if let Some(tests) = &site.state_tests {
-                    crate::locks::add_owner_tests(&mut acq, &lock, tests);
-                }
-                let acquires = t.lock_facts_mut().acquires.own_mut();
-                crate::locks::add_acquisition(acquires, lock, acq);
-            }
-        }
         if !callee.rebinds.is_empty() {
             t.lock_facts_mut().rebinds.join(&callee.rebinds);
         }

@@ -8,6 +8,7 @@
 //! them in, so equal maps write equal tokens. The tokens read back into the value they were
 //! written from.
 
+use crate::hops::Numbered;
 use heki_ast::Span;
 use serde::de::{self, DeserializeOwned, IntoDeserializer, Visitor};
 use serde::ser::{self, Serialize};
@@ -136,33 +137,46 @@ pub fn places<T: Serialize + ?Sized>(value: &T, root: &Path) -> Option<Vec<Span>
     Some(own.map(|place| place.span).collect())
 }
 
-/// `value`, a fact of the file at `root`, with the places it holds in `file` moved as
-/// `relocation` says: `Some(None)` when none moves, `None` when it holds an offset of `file`
-/// that `relocation` does not.
-pub fn relocated<T: Serialize + DeserializeOwned>(
-    value: &T,
-    root: &Path,
-    file: &Path,
-    relocation: &Relocation,
-) -> Option<Option<T>> {
-    let mut tokens = Tokens::of(value, None)?;
-    let in_file: Vec<bool> = (tokens.files().into_iter())
-        .map(|f| f.unwrap_or(root) == file)
-        .collect();
-    let mut moved = false;
-    for tok in &mut tokens.toks {
-        if let Tok::Span(p) = tok
-            && in_file[p.frame]
-        {
-            let to = relocation.span(p.span)?;
-            moved |= to != p.span;
-            p.span = to;
+/// Values moved one after another as one edit moved the places of a file. The facts several of
+/// them share ([`crate::Reached`]) are moved once, and they share them again.
+pub struct Moving<'r> {
+    file: &'r Path,
+    relocation: &'r Relocation,
+    shared: Numbered,
+}
+
+impl<'r> Moving<'r> {
+    pub fn new(file: &'r Path, relocation: &'r Relocation) -> Self {
+        Self {
+            file,
+            relocation,
+            shared: Numbered::default(),
         }
     }
-    if !moved {
-        return Some(None);
+
+    /// `value`, a fact of the file at `root`, with its places moved: `Some(None)` when none
+    /// moved, `None` when it holds an offset of the file that the relocation does not. The batch
+    /// ends there, as its later values could hold facts by numbers that were not read.
+    pub fn relocated<T>(&mut self, value: &T, root: &Path) -> Option<Option<T>>
+    where
+        T: Serialize + DeserializeOwned + PartialEq,
+    {
+        let mut tokens = self.shared.during(|| Tokens::of(value, None))?;
+        let in_file: Vec<bool> = (tokens.files().into_iter())
+            .map(|f| f.unwrap_or(root) == self.file)
+            .collect();
+        for tok in &mut tokens.toks {
+            if let Tok::Span(p) = tok
+                && in_file[p.frame]
+            {
+                p.span = self.relocation.span(p.span)?;
+            }
+        }
+        // Read where nothing moved too: later values hold what it does by the numbers. Unmoved, it
+        // stays itself, as a copy holds hops of its own.
+        let moved = self.shared.during(|| tokens.read::<T>())?;
+        Some((moved != *value).then_some(moved))
     }
-    tokens.read().map(Some)
 }
 
 /// `value` with the offsets of every place it holds moved by `by` (any file's).
@@ -1140,13 +1154,16 @@ mod tests {
         let other = Path::new("other.py");
         let held = every(10, vec![hop(FILE, 20), hop("other.py", 20)]);
         assert_eq!(
-            relocated(&held, other, file, &moved),
+            Moving::new(file, &moved).relocated(&held, other),
             Some(Some(every(10, vec![hop(FILE, 23), hop("other.py", 20)])))
         );
         let elsewhere = every(10, vec![hop("other.py", 20)]);
-        assert_eq!(relocated(&elsewhere, other, file, &moved), Some(None));
+        assert_eq!(
+            Moving::new(file, &moved).relocated(&elsewhere, other),
+            Some(None)
+        );
         let unplaced = every(10, vec![hop(FILE, 21)]);
-        assert_eq!(relocated(&unplaced, other, file, &moved), None);
+        assert_eq!(Moving::new(file, &moved).relocated(&unplaced, other), None);
     }
 
     #[test]

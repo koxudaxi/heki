@@ -10420,35 +10420,96 @@ fn callers_of_many_locks(n: usize) -> String {
     lines.extend((0..n).map(|i| format!("    take_{i}()")));
     lines.extend((0..n).map(|i| format!("def caller_{i}():\n    take_all()")));
     let last = n - 1;
-    lines.push(format!("def held():\n    with _LOCK_{last}:\n        caller_{last}()\n"));
+    lines.push(format!(
+        "def held():\n    with _LOCK_{last}:\n        caller_{last}()\n"
+    ));
     lines.join("\n")
 }
 
 /// Each caller of [`callers_of_many_locks`] reaches the same locks and globals. The cache holds
-/// them once, so its size grows no faster than the module, and a run after an edit reads them back
-/// and reports what the first run reported.
+/// them once, so its size grows no faster than the module: after a first run, and after an edit
+/// that moves every place in the module. The runs after an edit read the entries back and report
+/// what the first run reported.
 #[test]
 fn the_cache_of_many_callers_holds_the_locks_they_reach_once() {
     let [small, large] = [40, 40 * SCALE].map(|n| {
         let name = format!("bounds_cache_of_lock_callers_{n}");
-        let p = module_project(&name, "", &callers_of_many_locks(n));
+        let source = callers_of_many_locks(n);
+        let p = module_project(&name, "", &source);
         p.write("other.py", "");
         let cache = p.dir.join("cache");
-        let args = ["check", "--select", "EFF109", "."];
+        let args = [
+            "check",
+            "--select",
+            "EFF109",
+            "--output-format",
+            "json",
+            ".",
+        ];
         let ((_, cold, err), _) = p.heki_incrementally(&cache, &args);
-        assert_eq!(cold.matches("EFF109").count(), 1, "{cold}{err}");
-        let size = size_of_folder(&cache);
-        p.write("other.py", "# a comment\n");
-        let ((_, after, _), way) = p.heki_incrementally(&cache, &args);
-        assert!(way.starts_with("warm"), "{way}");
-        assert_eq!(after, cold);
-        size
+        assert_eq!(cold.matches("\"EFF109\"").count(), 1, "{cold}{err}");
+        let first = size_of_folder(&cache);
+        let warm = |file: &str, source: &str| {
+            p.write(file, source);
+            let ((_, after, _), way) = p.heki_incrementally(&cache, &args);
+            assert!(way.starts_with("warm"), "{way}");
+            after
+        };
+        assert_eq!(warm("other.py", "# a comment\n"), cold);
+        let moved = warm("m.py", &format!("# a comment\n{source}"));
+        assert_ne!(moved, cold);
+        let after_move = size_of_folder(&cache);
+        assert_eq!(warm("other.py", "# another\n"), moved);
+        [first, after_move]
     });
-    let growth = large as f64 / small as f64;
-    assert!(
-        (2.0..=SCALE as f64).contains(&growth),
-        "{small} bytes, then {large}"
+    for (small, large) in small.into_iter().zip(large) {
+        let growth = large as f64 / small as f64;
+        assert!(
+            (2.0..=SCALE as f64).contains(&growth),
+            "{small} bytes, then {large}"
+        );
+    }
+}
+
+/// A chain of calls longer than the nesting a cache entry may have, whose first functions each
+/// bind a name more than the one before: what each holds beside its callee's facts is less than
+/// the callee does. The entries read back, and the lock at the end is still found.
+#[test]
+fn the_cache_of_a_deep_chain_of_calls_reads_back() {
+    const DEPTH: usize = 1_100;
+    let mut lines = vec!["import threading\n_LOCK = threading.Lock()".to_owned()];
+    for i in 1..=DEPTH {
+        lines.push(format!("def f{i}():"));
+        if i <= DEPTH / 2 {
+            let names: Vec<String> = (0..i).map(|j| format!("v{i}_{j}")).collect();
+            lines.push(format!("    global {}", names.join(", ")));
+            lines.push(format!("    {} = 0", names.join(" = ")));
+        }
+        lines.push(match i {
+            DEPTH => "    with _LOCK:\n        pass".to_owned(),
+            _ => format!("    f{}()", i + 1),
+        });
+    }
+    let p = module_project("bounds_cache_of_a_deep_chain", "", &lines.join("\n"));
+    p.write("other.py", "").write(
+        "held.py",
+        "from m import _LOCK, f1\ndef held():\n    with _LOCK:\n        f1()\n",
     );
+    let cache = p.dir.join("cache");
+    let args = [
+        "check",
+        "--select",
+        "EFF109",
+        "--output-format",
+        "concise",
+        ".",
+    ];
+    let ((_, cold, err), _) = p.heki_incrementally(&cache, &args);
+    assert_eq!(cold.matches("EFF109").count(), 1, "{cold}{err}");
+    p.write("other.py", "# a comment\n");
+    let ((_, after, _), way) = p.heki_incrementally(&cache, &args);
+    assert!(way.starts_with("warm"), "{way}");
+    assert_eq!(after, cold);
 }
 
 /// The bytes of the files below `folder`.

@@ -19,7 +19,7 @@
 //! A report is exact when its premises (`crate::premises::of_rule`) are established: the
 //! lock's class is one no project class changes the acquisition of ([`non_reentrant`]), and the
 //! reported call attempts the acquisition whenever it returns, through every implementation
-//! of each call on the way ([`heki_effect::ProjectIndex::site_must_take`]), and no suspension of
+//! of each call on the way ([`heki_effect::ProjectIndex::site_must_takes`]), and no suspension of
 //! a generator holding the lock comes between ([`Suspensions`]). Same lock holds for every
 //! report, and so does Held but for those suspensions: an acquisition is reported only where the
 //! lock is held on every path and both sides name it the same way.
@@ -38,7 +38,7 @@ use heki_ir::walk::{Answer, FnShape};
 use heki_ir::{BlockId, FunctionKind, Inst, InstKind, IrFunction, VarId};
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::cell::Cell;
+use std::cell::{Cell, LazyCell};
 use std::collections::BTreeSet;
 
 /// A function's lock steps, in the blocks a run reaches (`live`).
@@ -364,7 +364,7 @@ struct Retake {
     chain: Vec<heki_effect::CallHop>,
     /// The lock's catalog class there.
     class: String,
-    /// `inst` attempts the acquisition whenever it returns ([`ProjectIndex::site_must_take`]):
+    /// `inst` attempts the acquisition whenever it returns ([`ProjectIndex::site_must_takes`]):
     /// always for its own; `chain` is then that way.
     on_every_return: bool,
 }
@@ -392,22 +392,18 @@ fn retakes(
     }
     if anchors_call_site(&inst.kind) {
         for site in sites.at(&key.qualname, inst.span) {
+            let every_return = LazyCell::new(|| cx.index.site_must_takes(&unit.input.path, site));
             for found in cx.index.site_locks(&unit.input.path, site) {
                 if holder.guards(cx, &found) {
                     continue;
                 }
-                let must = cx.index.site_must_take(&unit.input.path, site, &found.lock);
-                let retake = match must {
-                    Some(taken) => Retake {
-                        chain: heki_effect::owned_chain(&taken.chain),
-                        class: taken.class,
-                        on_every_return: true,
-                    },
-                    None => Retake {
-                        chain: found.chain,
-                        class: found.class,
-                        on_every_return: false,
-                    },
+                let every = every_return.get(&found.lock);
+                let chain = every.map_or(found.chain, |chain| heki_effect::owned_chain(chain));
+                let retake = Retake {
+                    // Its last hop leads to the lock's class.
+                    class: (chain.last()).map_or_else(String::new, |hop| hop.callee.clone()),
+                    chain,
+                    on_every_return: every.is_some(),
                 };
                 out.push((found.lock, retake));
             }

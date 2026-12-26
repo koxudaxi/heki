@@ -1152,12 +1152,12 @@ impl crate::ProjectIndex {
     /// those every implementation names the same, with the first one's chain.
     pub fn site_path_changes<'s, K: PartialEq>(
         &'s self,
-        path: &Path,
+        path: &'s Path,
         site: &'s crate::CallSite,
         in_caller: impl Fn(&crate::BoundCallee, &PathName) -> Option<K>,
     ) -> Vec<SitePathChange<'s, K>> {
         let targets = self.must_targets(path, site).unwrap_or_default();
-        let changes = |t: &crate::callgraph::MustTarget<'s>| {
+        let changes = |t: &crate::callgraph::RunTarget<'s>| {
             (t.facts.path_changes.as_deref().into_iter())
                 .flat_map(|p| &p.0)
                 .filter(|(name, _)| !locks::may_rebind(t.facts, &name.obj))
@@ -1204,7 +1204,7 @@ pub(crate) fn must_changes_through_calls(
         }
         let in_caller = |bc: &crate::BoundCallee, name: &PathName| {
             Some(PathName {
-                obj: name.obj.through(bc)?,
+                obj: name.obj.through(bc)?.into_owned(),
                 below: name.below.clone(),
                 kind: name.kind,
             })

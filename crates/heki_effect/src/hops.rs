@@ -63,26 +63,49 @@ impl SharedHop {
     }
 }
 
-/// The hops met so far in a value written or read, numbered from 0 as they were first met.
+type Shared = Arc<dyn Any + Send + Sync>;
+
+/// The hops and the other shared values met so far in a value written or read, each kind
+/// numbered from 0 as they were first met.
 #[derive(Default)]
-struct Numbered {
+pub(crate) struct Numbered {
     read: Vec<SharedHop>,
     /// By value, so that what is written does not tell which equal hops shared their memory.
     written: FxHashMap<SharedHop, u64>,
     /// By address, with the hop: while it is held, no other hop takes the address. At most
     /// [`MAX_MET`], as facts moved with their text can hold equal hops of their own per chain.
     met: FxHashMap<usize, (SharedHop, u64)>,
-    /// The other shared values ([`write_once`]), as `read` and `met` hold the hops.
-    values_read: Vec<Arc<dyn Any + Send + Sync>>,
-    values_met: FxHashMap<usize, (Arc<dyn Any + Send + Sync>, usize)>,
+    /// The other shared values written, and the number of each by its address: while it is held,
+    /// no other takes the address.
+    values: Vec<Shared>,
+    numbers: FxHashMap<usize, usize>,
+    /// The other shared values read.
+    read_values: Vec<Shared>,
+    /// Hops are written in full ([`Self::during`]).
+    whole_hops: bool,
 }
 
 /// The addresses [`Numbered`] keeps, at most. A hop met past them is found by its value.
 const MAX_MET: usize = 1 << 16;
 
 impl Numbered {
+    /// What `run` gives, going on from the numbers met before. Only values that are in no
+    /// unordered map have numbers here, not the hops: [`crate::positions`] orders the entries of
+    /// a map after they are written, so a number could be read before its hop.
+    pub(crate) fn during<T>(&mut self, run: impl FnOnce() -> T) -> T {
+        self.whole_hops = true;
+        with_table(Some(std::mem::take(self)), || {
+            let out = run();
+            *self = HOPS.take().unwrap_or_default();
+            out
+        })
+    }
+
     /// The number of a hop to write, or none the first time, when it is to be written in full.
     fn number(&mut self, hop: &SharedHop) -> Option<u64> {
+        if self.whole_hops {
+            return None;
+        }
         let address = Arc::as_ptr(&hop.0).addr();
         if let Some((_, number)) = self.met.get(&address) {
             return Some(*number);
@@ -129,54 +152,39 @@ pub(crate) fn numbered() -> bool {
     HOPS.with_borrow(Option::is_some)
 }
 
-/// A shared value as [`write_once`] writes it.
-#[derive(Serialize, serde::Deserialize)]
-enum Once<T> {
-    Whole(T),
-    /// The number of one written before.
-    Met(usize),
-}
-
-/// Write `value`, inside [`numbered_hops`]: in full once, then its number.
-pub(crate) fn write_once<T, S>(value: &Arc<T>, serializer: S) -> Result<S::Ok, S::Error>
-where
-    T: Serialize + Send + Sync + 'static,
-    S: Serializer,
-{
+/// The number of `value` inside [`numbered_hops`], once it is [`wrote`].
+pub(crate) fn number_of<T>(value: &Arc<T>) -> Option<usize> {
     let address = Arc::as_ptr(value).addr();
-    if let Some(n) = HOPS.with_borrow(|t| Some(t.as_ref()?.values_met.get(&address)?.1)) {
-        return Once::<&T>::Met(n).serialize(serializer);
-    }
-    let written = Once::Whole(&**value).serialize(serializer)?;
-    // Numbered once it is whole, after the values it holds, as it is read.
-    HOPS.with_borrow_mut(|t| {
-        t.iter_mut().for_each(|t| {
-            let n = t.values_met.len();
-            t.values_met.insert(address, (value.clone(), n));
-        })
-    });
-    Ok(written)
+    HOPS.with_borrow(|t| t.as_ref()?.numbers.get(&address).copied())
 }
 
-/// Read what [`write_once`] wrote: the value shared with those read before under its number.
-pub(crate) fn read_once<'de, T, D>(deserializer: D) -> Result<Arc<T>, D::Error>
-where
-    T: Deserialize<'de> + Send + Sync + 'static,
-    D: Deserializer<'de>,
-{
-    match Once::<T>::deserialize(deserializer)? {
-        Once::Whole(value) => {
-            let value = Arc::new(value);
-            HOPS.with_borrow_mut(|t| {
-                (t.iter_mut()).for_each(|t| t.values_read.push(value.clone()))
-            });
-            Ok(value)
+/// Give `value`, written in full, the next number.
+pub(crate) fn wrote<T: Send + Sync + 'static>(value: Arc<T>) {
+    HOPS.with_borrow_mut(|t| {
+        if let Some(t) = t {
+            (t.numbers).insert(Arc::as_ptr(&value).addr(), t.values.len());
+            t.values.push(value);
         }
-        Once::Met(n) => HOPS
-            .with_borrow(|t| t.as_ref()?.values_read.get(n).cloned())
-            .and_then(|value| value.downcast().ok())
-            .ok_or_else(|| de::Error::custom("the number of no value read before")),
-    }
+    });
+}
+
+/// Give `value`, read in full, the next number. The value written under that number in the same
+/// table stays instead when it is the `same`.
+pub(crate) fn read<T: Send + Sync + 'static>(value: Arc<T>, same: fn(&T, &T) -> bool) -> Arc<T> {
+    HOPS.with_borrow_mut(|t| {
+        let Some(t) = t else { return value };
+        let written = t.values.get(t.read_values.len()).cloned();
+        let written = written.and_then(|written| written.downcast().ok());
+        let value = written.filter(|w| same(w, &value)).unwrap_or(value);
+        t.read_values.push(value.clone());
+        value
+    })
+}
+
+/// The value read under `number`, when it is a `T`.
+pub(crate) fn read_as<T: Send + Sync + 'static>(number: usize) -> Option<Arc<T>> {
+    let value = HOPS.with_borrow(|t| t.as_ref()?.read_values.get(number).cloned())?;
+    value.downcast().ok()
 }
 
 impl Serialize for SharedHop {
@@ -210,7 +218,7 @@ impl<'de> Deserialize<'de> for SharedHop {
                 Ok(hop)
             }
         }
-        if HOPS.with_borrow(Option::is_none) {
+        if HOPS.with_borrow(|t| t.as_ref().is_none_or(|t| t.whole_hops)) {
             return CallHop::deserialize(deserializer).map(Self::from);
         }
         deserializer.deserialize_any(HopOrNumber)

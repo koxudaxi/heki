@@ -180,9 +180,6 @@ KNOWN_HEAP: dict[tuple[str, str], str] = {
     },
     ("initialization_steps", "project"): "n methods each run a helper of n statements, so the "
     "initializer's callees hold n^2 facts (3.3 times per doubling)",
-    ("callers_of_many_locks", "project"): "the locks each of n callers takes are found in full, one "
-    "caller at a time, before those a callee holds are dropped (`locks::Reached::share`; 3.3 times per "
-    "doubling)",
     ("container_subclass_chain", "project"): "3.2 times per doubling, cause not found",
     ("namespace_reads_on_subclasses", "project"): "3.1 times per doubling, cause not found",
 }

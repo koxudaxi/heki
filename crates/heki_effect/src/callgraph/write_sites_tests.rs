@@ -318,14 +318,10 @@ fn without_locations_preserves_origin_count_and_relocation_shifts_cross_file_ori
         &shifted.delegated[0].origins,
     )
     .expect("monotonic shift produces relocation");
-    let moved = positions::relocated(
-        &before,
-        Path::new("caller.py"),
-        Path::new("helper.py"),
-        &reloc,
-    )
-    .expect("relocation succeeds")
-    .expect("origins in helper.py moved");
+    let moved = (positions::Moving::new(Path::new("helper.py"), &reloc))
+        .relocated(&before, Path::new("caller.py"))
+        .expect("relocation succeeds")
+        .expect("origins in helper.py moved");
     assert_eq!(moved, shifted);
 }
 

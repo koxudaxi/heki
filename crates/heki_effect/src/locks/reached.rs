@@ -1,92 +1,153 @@
 //! What a function reaches through its calls under the names of locks, held once for the
 //! functions that reach the same.
 
-use super::{LockAcquire, ObjRef};
+use super::ObjRef;
 use crate::{SharedChain, SharedHop, hops};
 use heki_ir::small::SmallMap;
-use serde::de::{Deserialize, DeserializeOwned, Deserializer};
+use serde::de::{self, Deserialize, DeserializeOwned, Deserializer};
 use serde::{Serialize, Serializer};
+use std::borrow::Cow;
 use std::sync::Arc;
 
 /// Facts by name ([`crate::LockFacts`]). A function reaches what its callees reach, so it holds
 /// the facts that differ from those of one of them, and that one's for the rest. It reads,
-/// compares, and is written outside a cache entry as the map of all the facts.
+/// compares, and is written outside a cache entry as the map of all the facts. Each fact is with
+/// its chain, the calls to what it is of: a `C`, which takes no space where no fact has one.
 #[derive(Debug, Clone)]
-pub struct Reached<V>(Option<Arc<Layer<V>>>);
+pub struct Reached<V, C = SharedChain>(Option<Arc<Layer<V, C>>>);
 
-#[derive(Debug, Clone, Serialize, serde::Deserialize)]
-#[serde(bound = "V: Behind")]
-struct Layer<V> {
+type Facts<V, C> = SmallMap<ObjRef, (V, C)>;
+
+/// A part of a layer: compared, and written to and read from a cache entry.
+pub trait Part: Clone + Eq + Serialize + DeserializeOwned + Send + Sync + 'static {}
+impl<T: Clone + Eq + Serialize + DeserializeOwned + Send + Sync + 'static> Part for T {}
+
+/// What holds a chain.
+pub trait Chain: Part + AsRef<[SharedHop]> + TryFrom<SharedChain> {
+    fn holding(chain: SharedChain) -> Self {
+        (Self::try_from(chain).ok()).expect("facts without chains are behind no hops")
+    }
+}
+impl Chain for SharedChain {}
+impl Chain for [SharedHop; 0] {}
+
+#[derive(Debug, Clone)]
+struct Layer<V, C> {
     /// These hide the facts below under the same names.
-    own: SmallMap<ObjRef, V>,
-    /// A callee's facts, their chains behind the hops of the call. They hold more facts of
-    /// their own than this layer, so a lookup takes few steps.
-    below: Option<(SharedChain, Reached<V>)>,
+    own: Facts<V, C>,
+    /// The hops of the call to the callee whose facts are below, in front of their chains.
+    lead: SharedChain,
+    /// More than twice as many facts of their own, so a lookup takes few steps.
+    below: Reached<V, C>,
 }
 
-/// A fact as the caller of its function holds it.
-pub trait Behind: Clone + Eq + Send + Sync + Serialize + DeserializeOwned + 'static {
-    /// The fact with `lead` in front of its chain.
-    fn behind(&self, lead: &[SharedHop]) -> Self;
+/// A fact where it is held: its chain is behind the hops of the layers above.
+#[derive(Debug)]
+pub(crate) struct Held<'f, V, C = SharedChain> {
+    pub(crate) name: &'f ObjRef,
+    pub(crate) fact: &'f V,
+    chain: &'f C,
+    top: &'f Reached<V, C>,
+    /// The layers above, and the hops they put in front.
+    above: usize,
+    led: usize,
 }
 
-impl Behind for () {
-    fn behind(&self, _: &[SharedHop]) {}
-}
+impl<'f, V, C: Chain> Held<'f, V, C> {
+    /// How many hops the whole chain has.
+    pub(crate) fn hop_count(&self) -> usize {
+        self.led + self.chain.as_ref().len()
+    }
 
-impl Behind for LockAcquire {
-    fn behind(&self, lead: &[SharedHop]) -> Self {
-        Self {
-            chain: [lead, &self.chain].concat(),
-            ..self.clone()
+    fn hops(&self) -> impl Iterator<Item = &'f SharedHop> {
+        let above = self.top.layers().take(self.above);
+        (above.flat_map(|layer| &layer.lead)).chain(self.chain.as_ref())
+    }
+
+    /// The whole chain.
+    pub(crate) fn chain(&self) -> Cow<'f, [SharedHop]> {
+        if self.led == 0 {
+            return Cow::Borrowed(self.chain.as_ref());
         }
+        let mut chain = Vec::with_capacity(self.hop_count());
+        chain.extend(self.hops().cloned());
+        Cow::Owned(chain)
     }
 }
 
-impl<V: Behind> Reached<V> {
-    fn layers(&self) -> impl Iterator<Item = &Layer<V>> {
-        std::iter::successors(self.0.as_deref(), |layer| {
-            layer.below.as_ref()?.1.0.as_deref()
-        })
+impl<V: PartialEq, C: Chain> PartialEq for Held<'_, V, C> {
+    fn eq(&self, other: &Self) -> bool {
+        (self.name, self.fact, self.hop_count()) == (other.name, other.fact, other.hop_count())
+            && self.hops().eq(other.hops())
+    }
+}
+
+impl<V, C> Reached<V, C> {
+    /// The facts `own`, all held here.
+    pub(crate) fn of(own: Facts<V, C>) -> Self {
+        let (lead, below) = Default::default();
+        Self(Some(Arc::new(Layer { own, lead, below })))
+    }
+
+    fn layers(&self) -> impl Iterator<Item = &Arc<Layer<V, C>>> {
+        std::iter::successors(self.0.as_ref(), |layer| layer.below.0.as_ref())
+    }
+
+    /// Where the facts are held. Held in the same place, they are the same.
+    fn at(&self) -> Option<*const Layer<V, C>> {
+        self.0.as_ref().map(Arc::as_ptr)
     }
 
     pub fn is_empty(&self) -> bool {
         self.layers().all(|layer| layer.own.is_empty())
     }
 
-    pub fn contains(&self, name: &ObjRef) -> bool {
-        (self.layers()).any(|layer| layer.own.contains_key(name))
+    /// The facts of the layers, hidden ones too.
+    pub(crate) fn len(&self) -> usize {
+        self.layers().map(|layer| layer.own.len()).sum()
     }
 
-    /// The facts in the order of their names, each with how many of the hops, given first, its
-    /// chain is behind.
-    fn facts(&self) -> (SharedChain, Vec<(&ObjRef, &V, usize)>) {
-        let mut lead = SharedChain::new();
-        let mut facts = Vec::new();
-        for layer in self.layers() {
-            let led = lead.len();
-            facts.extend((layer.own.iter()).map(|(name, fact)| (name, fact, led)));
-            lead.extend(layer.below.iter().flat_map(|(hops, _)| hops).cloned());
-        }
-        // Stable: of the facts under one name, the uppermost stays.
-        facts.sort_by_key(|(name, ..)| *name);
-        facts.dedup_by_key(|(name, ..)| *name);
-        (lead, facts)
+    /// Every name, in no order, once per layer that holds it.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &ObjRef> {
+        self.layers().flat_map(|layer| layer.own.keys())
+    }
+
+    pub fn contains(&self, name: &ObjRef) -> bool {
+        self.layers().any(|layer| layer.own.contains_key(name))
     }
 
     /// The facts in the order of their names.
-    pub fn iter(&self) -> impl Iterator<Item = (&ObjRef, V)> {
-        let (lead, facts) = self.facts();
-        (facts.into_iter()).map(move |(name, fact, led)| (name, fact.behind(&lead[..led])))
+    pub(crate) fn facts(&self) -> Vec<Held<'_, V, C>> {
+        let (mut facts, mut led) = (Vec::with_capacity(self.len()), 0);
+        for (above, layer) in self.layers().enumerate() {
+            facts.extend(layer.own.iter().map(|(name, (fact, chain))| Held {
+                name,
+                fact,
+                chain,
+                top: self,
+                above,
+                led,
+            }));
+            led += layer.lead.len();
+        }
+        // Stable, and quick on sorted runs: of the facts under one name, the uppermost stays.
+        if !facts.is_sorted_by_key(|held| held.name) {
+            facts.sort_by_key(|held| held.name);
+        }
+        facts.dedup_by_key(|held| held.name);
+        facts
     }
+}
 
-    /// The facts `own`, all held here.
-    pub(crate) fn of(own: SmallMap<ObjRef, V>) -> Self {
-        Self(Some(Arc::new(Layer { own, below: None })))
+impl<V: Clone, C: Chain> Reached<V, C> {
+    /// The facts in the order of their names, with their whole chains.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&ObjRef, (V, C))> {
+        let whole = |held: &Held<'_, V, C>| C::holding(held.chain().into_owned());
+        (self.facts().into_iter()).map(move |h| (h.name, (h.fact.clone(), whole(&h))))
     }
 
     /// The facts, all held here, to change.
-    pub(crate) fn own_mut(&mut self) -> &mut SmallMap<ObjRef, V> {
+    pub(crate) fn own_mut(&mut self) -> &mut Facts<V, C> {
         if self.layers().count() != 1 {
             *self = Self::of(self.iter().map(|(n, fact)| (n.clone(), fact)).collect());
         }
@@ -95,99 +156,91 @@ impl<V: Behind> Reached<V> {
     }
 
     /// The facts `own`, and for other names those `below` holds behind `lead`.
-    fn on(mut own: SmallMap<ObjRef, V>, mut lead: SharedChain, mut below: Self) -> Self {
+    pub(crate) fn on(mut own: Facts<V, C>, mut lead: SharedChain, mut below: Self) -> Self {
         while let Some(layer) = &below.0
-            && layer.own.len() <= own.len()
+            && layer.own.len() <= 2 * own.len()
         {
-            for (name, fact) in &layer.own {
-                (own.entry(name.clone())).or_insert_with(|| fact.behind(&lead));
+            for (name, (fact, rest)) in &layer.own {
+                let whole = || C::holding([&*lead, rest.as_ref()].concat());
+                (own.entry(name.clone())).or_insert_with(|| (fact.clone(), whole()));
             }
-            let (hops, next) = layer.below.clone().unwrap_or_default();
-            lead.extend(hops);
-            below = next;
+            lead.extend_from_slice(&layer.lead);
+            below = layer.below.clone();
         }
         if own.is_empty() && lead.is_empty() {
             return below;
         }
-        let below = (!below.is_empty()).then_some((lead, below));
-        Self(Some(Arc::new(Layer { own, below })))
+        Self(Some(Arc::new(Layer { own, lead, below })))
     }
 }
 
-impl Reached<()> {
+impl Reached<(), [SharedHop; 0]> {
     /// Add the names of `other`.
     pub(crate) fn join(&mut self, other: &Self) {
-        let len = |names: &Self| names.layers().map(|layer| layer.own.len()).sum::<usize>();
-        let (more, few) = match len(self) < len(other) {
+        let (more, few) = match self.len() < other.len() {
             true => (other.clone(), &*self),
             false => (self.clone(), other),
         };
-        let names = few.layers().flat_map(|layer| layer.own.keys());
-        let rest = names.filter(|name| !more.contains(name));
-        let rest = rest.map(|name| (name.clone(), ())).collect();
+        let rest = few.names().filter(|name| !more.contains(name));
+        let rest = rest.map(|name| (name.clone(), ((), []))).collect();
         *self = Self::on(rest, SharedChain::new(), more);
     }
 }
 
-impl Reached<LockAcquire> {
-    /// Hold as one of `callees`, each behind the hops of its call, holds them the facts that
-    /// are the same there: those of the callee that leaves the fewest to hold here.
-    pub(crate) fn share(&mut self, callees: Vec<(SharedChain, &Self)>) {
-        let all = std::mem::take(self.own_mut());
-        let mut best = (Vec::new(), SharedChain::new(), &Self(None));
-        for (lead, callee) in callees {
-            let mut same = Vec::new();
-            let (inner, facts) = callee.facts();
-            let only_mine = facts.into_iter().all(|(name, theirs, led)| {
-                all.get(name).is_some_and(|mine| {
-                    if mine.is_behind([&lead, &inner[..led]], theirs) {
-                        same.push(name);
-                    }
-                    true
-                })
-            });
-            if only_mine && same.len() > best.0.len() {
-                best = (same, lead, callee);
-            }
-        }
-        let (same, lead, callee) = best;
-        let rest = (all.into_iter()).filter(|(name, _)| same.binary_search(&name).is_err());
-        *self = Self::on(rest.collect(), lead, callee.clone());
-    }
-}
-
-impl<V> Default for Reached<V> {
+impl<V, C> Default for Reached<V, C> {
     fn default() -> Self {
         Self(None)
     }
 }
 
-impl<V: Behind> PartialEq for Reached<V> {
+impl<V: PartialEq, C: Chain> PartialEq for Reached<V, C> {
     fn eq(&self, other: &Self) -> bool {
-        let at = |facts: &Self| facts.0.as_ref().map(Arc::as_ptr);
-        at(self) == at(other) || self.iter().eq(other.iter())
+        // Facts found anew mostly differ by a layer a callee brought: one name of each tells.
+        let some_held = |a: &Self, b: &Self| {
+            (a.layers().filter_map(|layer| layer.own.keys().next())).all(|name| b.contains(name))
+        };
+        self.at() == other.at()
+            || some_held(self, other) && some_held(other, self) && self.facts() == other.facts()
     }
 }
 
-impl<V: Behind> Eq for Reached<V> {}
+impl<V: Eq, C: Chain> Eq for Reached<V, C> {}
 
-/// Inside [`crate::numbered_hops`] each layer is written once, elsewhere the map of the facts.
-impl<V: Behind> Serialize for Reached<V> {
+/// Inside [`crate::numbered_hops`] the list of the layers from the uppermost down, and the number
+/// of the first written before; elsewhere the map of the facts.
+impl<V: Part, C: Chain> Serialize for Reached<V, C> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match &self.0 {
-            _ if !hops::numbered() => serializer.collect_map(self.iter()),
-            Some(layer) => hops::write_once(layer, serializer),
-            None => Self::of(SmallMap::new()).serialize(serializer),
+        if !hops::numbered() {
+            return serializer.collect_map(self.iter());
         }
+        let new = |layer: &&Arc<_>| hops::number_of(layer).is_none();
+        let whole: Vec<_> = self.layers().take_while(new).collect();
+        let met = self.layers().nth(whole.len()).and_then(hops::number_of);
+        let parts: Vec<_> = (whole.iter().map(|l| (&l.own, &l.lead))).collect();
+        let written = (parts, met).serialize(serializer)?;
+        // From the lowest up, as they are read.
+        (whole.into_iter().rev()).for_each(|layer| hops::wrote(layer.clone()));
+        Ok(written)
     }
 }
 
-impl<'de, V: Behind> Deserialize<'de> for Reached<V> {
+impl<'de, V: Part, C: Chain> Deserialize<'de> for Reached<V, C> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if hops::numbered() {
-            return hops::read_once(deserializer).map(|layer| Self(Some(layer)));
+        if !hops::numbered() {
+            return SmallMap::deserialize(deserializer).map(Self::of);
         }
-        SmallMap::deserialize(deserializer).map(Self::of)
+        let (whole, met): (Vec<(_, _)>, Option<usize>) = Deserialize::deserialize(deserializer)?;
+        let known =
+            |n| hops::read_as(n).ok_or_else(|| de::Error::custom("no layer has the number"));
+        let mut facts = Self(met.map(known).transpose()?);
+        for (own, lead) in whole.into_iter().rev() {
+            let below = facts;
+            let layer = Arc::new(Layer { own, lead, below });
+            facts = Self(Some(hops::read(layer, |a, b| {
+                a.below.at() == b.below.at() && a.lead == b.lead && a.own == b.own
+            })));
+        }
+        Ok(facts)
     }
 }
 

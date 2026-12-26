@@ -908,7 +908,7 @@ fn absorb_class_body(
     join_waits(into, body.waits.as_deref());
     let mut locks = body.locks;
     for l in locks.iter_mut().filter(|l| !l.acquires.is_empty()) {
-        (l.acquires.own_mut().values_mut()).for_each(|a| a.on_every_return &= ran.returned);
+        (l.acquires.own_mut().values_mut()).for_each(|(a, _)| a.on_every_return &= ran.returned);
     }
     into.absorb_lock_facts(locks);
     // A change the body makes whenever it returns is one the function makes when the body has
@@ -9322,7 +9322,7 @@ impl<'a> Extractor<'a> {
         let def = |v: VarId| self.defs.get(&v).copied();
         let name = locks::rebound_name(self.cx, self.f, self.key, &self.types, &def, kind);
         if let Some(name @ (ObjRef::Global(_) | ObjRef::Cell { .. })) = name {
-            (self.summary.lock_facts_mut().rebinds.own_mut()).insert(name, ());
+            (self.summary.lock_facts_mut().rebinds.own_mut()).insert(name, ((), []));
         }
     }
 
@@ -9386,7 +9386,7 @@ impl<'a> Extractor<'a> {
             .collect();
         let acquires = self.summary.lock_facts_mut().acquires.own_mut();
         for (lock, tests) in found {
-            let acq = acquires
+            let (acq, _) = acquires
                 .get_mut(&lock)
                 .expect("a lock with acquiring blocks was taken");
             acq.tests = tests;
