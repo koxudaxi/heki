@@ -1,0 +1,184 @@
+//! The clauses of `if` statements that `TYPE_CHECKING` and `__name__ == "__main__"` decide.
+
+use crate::SemanticModel;
+use heki_ast::raw_ast::statement_visitor::{StatementVisitor, walk_stmt};
+use heki_ast::raw_ast::{self as ast, Expr, Stmt};
+use heki_ast::{ParsedModule, Ranged, Span, TextRange};
+use serde::{Deserialize, Serialize};
+
+/// What a [`Guard`] clause is guarded by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuardKind {
+    TypeChecking,
+    MainGuard,
+}
+
+/// A clause of an `if` statement that a guard decides, by where its code stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Guard {
+    pub kind: GuardKind,
+    pub span: Span,
+}
+
+/// A clause of an `if` statement a guard decides, with its header ([`SemanticModel::dead_clauses`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeadClause {
+    pub kind: GuardKind,
+    /// From the `if`, `elif`, or `else` of the clause to the end of its body, a `;` ending the
+    /// body included; the whole statement when the guard decides each of its clauses. A comment
+    /// between the header and the end of the body is inside, one after it is not.
+    pub span: Span,
+    /// The text to put in the place of `span` so that the source stays valid Python: `pass` for a
+    /// whole statement (which may be the only one of its suite), nothing for an `elif` or `else`
+    /// clause, and `if False: pass` for the first clause of a statement whose later clauses stay.
+    /// Every clause of a module can be replaced at once. A function whose replaced code binds a
+    /// name or holds a `yield` can still run differently: Python takes the name for a local of
+    /// the function, and the function for a generator, whether or not that code runs.
+    pub stand_in: &'static str,
+}
+
+impl SemanticModel {
+    /// The clauses of [`Self::guards`] with their headers, by position, for a report on lines or
+    /// a tool that takes the code out. `module` is the module the model was built from. Computed
+    /// by a walk over its statements, and only when there is a guard.
+    ///
+    /// A clause of [`GuardKind::TypeChecking`] runs in no program, as long as `TYPE_CHECKING` is
+    /// the one of `typing`: heki takes any imported name `TYPE_CHECKING` for it, and does not look
+    /// at a parameter or a local variable of that name. A clause of [`GuardKind::MainGuard`] is
+    /// dead only for an import of the module: it runs when the module runs as a script. Its `else`
+    /// is live, and not listed.
+    ///
+    /// Of the clauses of one kind none is inside another; a clause of one kind can be inside, or
+    /// the same as, one of the other kind.
+    pub fn dead_clauses(&self, module: &ParsedModule) -> Vec<DeadClause> {
+        let mut found = DeadClauses {
+            model: self,
+            module,
+            found: Vec::new(),
+        };
+        if !self.guards.is_empty() {
+            found.visit_body(module.suite());
+        }
+        found.found
+    }
+
+    /// Whether a guard of `kind` decides the clause of an `if` statement with this body, and none
+    /// around the statement does already.
+    pub(crate) fn guards_body(&self, kind: GuardKind, body: &[Stmt]) -> bool {
+        let start = body.first().map(|first| first.start().to_u32());
+        let guard = |g: &Guard| (g.kind, Some(g.span.start));
+        self.guards
+            .binary_search_by_key(&(kind, start), guard)
+            .is_ok()
+    }
+
+    /// Whether the code at offset `at` stands under `if TYPE_CHECKING:` ([`GuardKind::TypeChecking`]).
+    pub fn in_type_checking(&self, at: u32) -> bool {
+        self.in_guard(GuardKind::TypeChecking, at)
+    }
+
+    /// Whether the code at offset `at` stands under `if __name__ == "__main__":`
+    /// ([`GuardKind::MainGuard`]).
+    pub fn in_main_guard(&self, at: u32) -> bool {
+        self.in_guard(GuardKind::MainGuard, at)
+    }
+
+    fn in_guard(&self, kind: GuardKind, at: u32) -> bool {
+        let from = self.guards.partition_point(|g| g.kind < kind);
+        let to = self.guards.partition_point(|g| g.kind <= kind);
+        let run = &self.guards[from..to];
+        let i = run.partition_point(|g| g.span.end <= at);
+        run.get(i).is_some_and(|g| g.span.start <= at)
+    }
+}
+
+/// Collects [`SemanticModel::dead_clauses`].
+struct DeadClauses<'m> {
+    model: &'m SemanticModel,
+    module: &'m ParsedModule,
+    found: Vec<DeadClause>,
+}
+
+impl DeadClauses<'_> {
+    fn of_statement(&mut self, stmt: &ast::StmtIf, kind: GuardKind) {
+        let dead = |body: &[Stmt]| self.model.guards_body(kind, body);
+        let whole = if_clauses(stmt).all(|clause| dead(clause.body));
+        let clauses = if whole {
+            vec![(stmt.range, "pass")]
+        } else {
+            let stand_ins = std::iter::once("if False: pass").chain(std::iter::repeat(""));
+            if_clauses(stmt)
+                .zip(stand_ins)
+                .filter(|(clause, _)| dead(clause.body))
+                .map(|(clause, stand_in)| (clause.range, stand_in))
+                .collect()
+        };
+        self.found
+            .extend(clauses.into_iter().map(|(range, stand_in)| {
+                let mut span = Span::from(range);
+                span.end = self.module.past_semicolon(span.end);
+                DeadClause {
+                    kind,
+                    span,
+                    stand_in,
+                }
+            }));
+    }
+}
+
+impl<'a> StatementVisitor<'a> for DeadClauses<'_> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        if let Stmt::If(stmt) = stmt {
+            self.of_statement(stmt, GuardKind::TypeChecking);
+            self.of_statement(stmt, GuardKind::MainGuard);
+        }
+        walk_stmt(self, stmt);
+    }
+}
+
+/// A clause of an `if` statement: `if`, `elif`, or `else`.
+pub(crate) struct IfClause<'a> {
+    /// From its keyword to the end of its body.
+    pub range: TextRange,
+    /// `None` for an `else`.
+    pub test: Option<&'a Expr>,
+    pub body: &'a [Stmt],
+}
+
+/// The clauses of `stmt` in their order, which is the one Python tests them in.
+pub(crate) fn if_clauses(stmt: &ast::StmtIf) -> impl Iterator<Item = IfClause<'_>> {
+    let end = stmt.body.last().map_or(stmt.end(), Ranged::end);
+    let first = IfClause {
+        range: TextRange::new(stmt.start(), end),
+        test: Some(&stmt.test),
+        body: &stmt.body,
+    };
+    let later = stmt.elif_else_clauses.iter().map(|clause| IfClause {
+        range: clause.range,
+        test: clause.test.as_ref(),
+        body: &clause.body,
+    });
+    std::iter::once(first).chain(later)
+}
+
+/// `guards` ordered by kind, then by position ([`SemanticModel::guards`]).
+pub(crate) fn sorted_guards(mut guards: Vec<Guard>) -> Vec<Guard> {
+    guards.sort_by_key(|g| (g.kind, g.span.start));
+    guards
+}
+
+/// `__name__ == "__main__"`, either way round: true only when the module runs as a script.
+pub(crate) fn is_main_guard(test: &Expr) -> bool {
+    let Expr::Compare(compare) = test else {
+        return false;
+    };
+    let is_name = |e: &Expr| matches!(e, Expr::Name(n) if n.id.as_str() == "__name__");
+    let is_main = |e: &Expr| matches!(e, Expr::StringLiteral(s) if s.value.to_str() == "__main__");
+    match (&*compare.ops, &*compare.operands) {
+        ([ast::CmpOp::Eq], [left, right]) => {
+            (is_name(left) && is_main(right)) || (is_main(left) && is_name(right))
+        }
+        _ => false,
+    }
+}
