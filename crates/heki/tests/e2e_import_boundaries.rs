@@ -3292,3 +3292,25 @@ forbid-imports = ["pkg.sub.deep", "pkg.lex"]
         "{stderr}"
     );
 }
+
+/// A library the catalog knows is no misspelled module of the project, though its name is like
+/// one's and no file imports it. A name of no such library is one.
+#[test]
+fn a_known_library_is_no_misspelled_project_module() {
+    let warned = |name: &str, entry: &str| {
+        let p = project(
+            name,
+            &format!(
+                "[[tool.heki.import-boundaries]]\nname = \"http\"\nimporters = [\"app.*\"]\nforbid-imports = [\"{entry}\"]\n"
+            ),
+        );
+        p.write("app/__init__.py", "import json\n")
+            .write("tests/__init__.py", "")
+            .write("tests/test_app.py", "import app\n");
+        p.check(&[])
+            .2
+            .contains("names no module in the analyzed files; `tests.*` exists")
+    };
+    assert!(!warned("imp_known_library", "requests.*"));
+    assert!(warned("imp_unknown_library", "testss.*"));
+}

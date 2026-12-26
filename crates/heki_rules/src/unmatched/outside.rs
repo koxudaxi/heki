@@ -16,7 +16,8 @@ use rustc_hash::FxHashSet;
 
 /// What `entry` names none of when it looks like code outside the project
 /// ([`ProjectNames::names_outside`]) and is a misspelling: no analyzed file imports its first
-/// name, and an entry like it, with the name of a project module there, names something.
+/// name, it is no library the catalog knows, and an entry like it, with the name of a project
+/// module there, names something.
 pub(super) fn misspelled<'a>(
     cx: &CheckContext<'a>,
     names: &mut ProjectNames<'a>,
@@ -25,7 +26,8 @@ pub(super) fn misspelled<'a>(
     entry: &str,
 ) -> Result<Option<Missing>, RuleConfigError> {
     let first = first_name(entry);
-    if !JUDGED_BY_FIRST_NAME.contains(&context) || first == entry || names.is_known_outside(first) {
+    let known = names.is_known_outside(first) || cx.kb.is_opaque_to_layer3(first);
+    if !JUDGED_BY_FIRST_NAME.contains(&context) || first == entry || known {
         return Ok(None);
     }
     // The verdict has a bound of its own, so that it is the same wherever the entry stands: the
