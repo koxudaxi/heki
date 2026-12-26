@@ -356,13 +356,13 @@ Its premises:
   `staticmethod`, `classmethod`, `property`, `functools.cached_property`, `typing.override`, the
   decorators of `contextlib`, `pytest.fixture`, Django's `transaction.atomic`, spans of
   OpenTelemetry, and the retries of tenacity, backoff and stamina. It knows it of a function of the
-  project whose wrapper awaits the coroutine before each return, or that only returns the function,
-  awaits a call of it in the `async def` it returns, passes it to `functools.wraps`, or reads its
-  name, module or docstring. The methods that register it are the routes, handlers, commands and
+  project that only returns the function, awaits a call of it in the `async def` it returns (also
+  as `request = fn()`, then `await request`), passes it to `functools.wraps`, or reads its name,
+  module or docstring. The methods that register it are the routes, handlers, commands and
   tools of aiogram, aiohttp (`RouteTableDef`), Cyclopts, discord.py, FastAPI, FastMCP, MCP and
   Quart, on an object the same scope makes, also of a project class that replaces none of them.
   Open in a heuristic report: any other decorator may run the body on another thread, as one that
-  passes `asyncio.run` to a worker does.
+  passes `asyncio.run` to a worker does, also one that awaits the coroutine besides.
 - **Every return**: each function on the chain has made the next call on every path on which it
   returns normally, exception edges into handlers included. The last call counts as made also
   when it raised. Open in a heuristic report: one path that reaches the next call is enough, and

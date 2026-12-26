@@ -43,6 +43,15 @@ def awaited(fn):
     return wrapper
 
 
+def awaited_and_kept(fn):
+    async def wrapper(*args):
+        value = await fn(*args)
+        HANDLERS.append(fn)
+        return value
+
+    return wrapper
+
+
 def passed_on(fn):
     def wrapper(*args):
         print("start")
@@ -220,7 +229,7 @@ fn a_query_in_a_loop_is_followed_through_a_decorator() {
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from app.decorators import awaited, logged, passed_on
+from app.decorators import awaited, awaited_and_kept, logged, passed_on
 
 
 @logged
@@ -235,6 +244,11 @@ async def load(db: AsyncSession, key: int):
 
 @passed_on
 async def load_later(db: AsyncSession, key: int):
+    await db.execute(select(key))
+
+
+@awaited_and_kept
+async def load_and_keep(db: AsyncSession, key: int):
     await db.execute(select(key))
 
 
@@ -258,6 +272,8 @@ async def run_async(db: AsyncSession, keys: list[int]):
         await load(db, key)  # exact EFF103
     for key in keys:
         await load_later(db, key)  # exact EFF103
+    for key in keys:
+        await load_and_keep(db, key)  # exact EFF103
     for key in keys:
         await logged_only(db, key)  # exact EFF103
 
@@ -738,12 +754,10 @@ async def handler(flow) -> None:
 }
 
 /// The body runs on an event loop wherever the function is called: the decorator hands the function
-/// back, or gives a coroutine function awaiting it. A wrapper awaiting it before each return blocks
-/// the caller's loop whatever else it does.
+/// back, or gives a coroutine function awaiting it, at once or under a name bound for that.
 #[test]
 fn a_decorator_running_a_coroutine_on_the_loop_keeps_the_report() {
-    const DECORATORS: &str = r#"import asyncio
-import functools
+    const DECORATORS: &str = r#"import functools
 import time
 
 CACHE = {}
@@ -786,13 +800,27 @@ def unless_cached(fn):
     return wrapper
 
 
-def awaited_first(fn):
+def made_first(fn):
     async def wrapper(*args):
-        value = await fn(*args)
-        await asyncio.to_thread(lambda: asyncio.run(fn(*args)))
-        return value
+        request = fn(*args)
+        if args:
+            return await request
 
     return wrapper
+
+
+def timed(name):
+    def decorate(fn):
+        @functools.wraps(fn)
+        async def wrapper(*args):
+            request = fn(*args)
+            response = await request
+            print(name, response)
+            return response
+
+        return wrapper
+
+    return decorate
 
 
 "#;
@@ -801,12 +829,13 @@ def awaited_first(fn):
         "cached(\"k\")",
         "described",
         "unless_cached",
-        "awaited_first",
+        "made_first",
+        "timed(\"k\")",
         "plain\n@cached(\"k\")\n@described",
     ];
     let uses = blocking_below(&names, "exact");
     let far = format!(
-        "import time\n\nfrom app.loops import awaited_first, cached, described, plain, unless_cached\n\n\n{uses}"
+        "import time\n\nfrom app.loops import cached, described, made_first, plain, timed, unless_cached\n\n\n{uses}"
     );
     check(
         "deco_loop",
@@ -820,6 +849,7 @@ def awaited_first(fn):
 
 /// Every other use of the function leaves open where its body runs, also one that runs it on the
 /// loop: a task, `asyncio.run`, a list, `inspect`, `__call__`, a default, an object that decorates.
+/// So does one beside an `await` on every path: the body may have run elsewhere too.
 #[test]
 fn a_decorator_using_the_function_otherwise_leaves_the_report_heuristic() {
     const DECORATORS: &str = r#"import asyncio
@@ -840,6 +870,79 @@ def on_both(fn):
         return await asyncio.to_thread(lambda: asyncio.run(fn(*args)))
 
     return wrapper
+
+
+def awaited_first(fn):
+    async def wrapper(*args):
+        value = await fn(*args)
+        await asyncio.to_thread(lambda: asyncio.run(fn(*args)))
+        return value
+
+    return wrapper
+
+
+def made_for_a_worker(fn):
+    def wrapper(*args):
+        job = fn(*args)
+        ThreadPoolExecutor().submit(asyncio.run, job).result()
+        return job
+
+    return wrapper
+
+
+def made_for_both(fn):
+    async def wrapper(*args):
+        job = fn(*args)
+        if args:
+            return await job
+        return await asyncio.to_thread(asyncio.run, job)
+
+    return wrapper
+
+
+def made_for_another_name(fn):
+    async def wrapper(*args):
+        job = fn(*args)
+        again = job
+        return await again
+
+    return wrapper
+
+
+def unwrapped(fn):
+    @functools.wraps(fn)
+    async def wrapper(*args):
+        return await asyncio.to_thread(lambda: asyncio.run(wrapper.__wrapped__(*args)))
+
+    return wrapper
+
+
+def unwrapped_at_once(fn):
+    @functools.wraps(fn)
+    async def wrapper(*args):
+        return await fn(*args)
+
+    HANDLERS.append(wrapper.__wrapped__)
+    return wrapper
+
+
+def decorating(fn):
+    async def wrapper(*args):
+        @fn
+        def job():
+            return None
+
+        return await fn(*args)
+
+    return wrapper
+
+
+def decorating_at_once(fn):
+    @fn
+    def job():
+        return None
+
+    return fn
 
 
 def handed(fn):
@@ -1063,6 +1166,14 @@ bus = Bus()
 "#;
     let names = [
         "on_both",
+        "awaited_first",
+        "made_for_a_worker",
+        "made_for_both",
+        "made_for_another_name",
+        "unwrapped",
+        "unwrapped_at_once",
+        "decorating",
+        "decorating_at_once",
         "handed",
         "handed_to_itself",
         "to_a_worker",
@@ -1210,6 +1321,24 @@ fn a_method_registering_a_coroutine_keeps_the_report() {
             ".unlisted(\"/\")",
             "heuristic",
         ),
+        (
+            "from fastapi import APIRouter",
+            "APIRouter()",
+            ".middleware(\"http\")",
+            "heuristic",
+        ),
+        (
+            "from quart import Blueprint",
+            "Blueprint(\"a\", \"a\")",
+            ".before_serving",
+            "heuristic",
+        ),
+        (
+            "import discord",
+            "discord.Client()",
+            ".listen()",
+            "heuristic",
+        ),
         ("import typer", "typer.Typer()", ".command()", "heuristic"),
     ];
     let module = |(import, made, method, tier): &(&str, &str, &str, &str)| {
@@ -1229,7 +1358,8 @@ fn a_method_registering_a_coroutine_keeps_the_report() {
 /// listed method is the library's: the one called may call another one on the object.
 #[test]
 fn a_method_an_application_of_the_project_inherits_keeps_the_report() {
-    const APPS: &str = r#"import unknown
+    const APPS: &str = r#"import discord
+import unknown
 from discord.ext import commands
 from fastapi import APIRouter, FastAPI
 
@@ -1301,6 +1431,15 @@ class Mixed(GetMixin, FastAPI):
     pass
 
 
+class Commands:
+    def command(self):
+        return unknown.wrap(self)
+
+
+class Client(discord.Client, Commands):
+    pass
+
+
 class Stored(FastAPI):
     def __init__(self):
         super().__init__()
@@ -1367,6 +1506,8 @@ app = App()
         ("New()", get, "heuristic"),
         ("Behind()", get, "heuristic"),
         ("Mixed()", get, "heuristic"),
+        ("Client()", ".command()", "heuristic"),
+        ("Client()", ".event", "exact"),
         ("Stored()", get, "heuristic"),
         ("Hooked()", get, "heuristic"),
         ("Replaced()", get, "heuristic"),
@@ -1383,7 +1524,7 @@ app = App()
 
 from app import apps
 from app.apps import (
-    Adds, App, Behind, Deeper, Delegates, Holder, Hooked, Keeps, Mixed, MyBot, New, OneBase, OneBody,
+    Adds, App, Behind, Client, Deeper, Delegates, Holder, Hooked, Keeps, Mixed, MyBot, New, OneBase, OneBody,
     Overridden, Replaced, Routes, Stored,
 )
 
@@ -1401,6 +1542,93 @@ from app.apps import (
         "EFF101",
         &[("app/apps.py", APPS), ("app/views.py", &views)],
     );
+}
+
+/// A function or class of the project that has the name of an application's class makes other
+/// objects, also as the base of a class.
+#[test]
+fn an_application_class_of_the_project_leaves_the_report_heuristic() {
+    const APPS: &str = "import unknown\n\n\ndef FastAPI():\n    return unknown.app\n\n\nclass APIRouter:\n    pass\n";
+    const VIEWS: &str = r#"import time
+
+from fastapi import APIRouter, FastAPI
+
+app = FastAPI()
+router = APIRouter()
+
+
+class App(FastAPI):
+    pass
+
+
+made = App()
+
+
+@app.get("/")
+async def on_the_app():
+    time.sleep(5)  # heuristic EFF101
+
+
+@router.get("/")
+async def on_the_router():
+    time.sleep(5)  # heuristic EFF101
+
+
+@made.get("/")
+async def on_a_class():
+    time.sleep(5)  # heuristic EFF101
+"#;
+    let files = [("fastapi.py", APPS), ("views.py", VIEWS)];
+    check("deco_project_application", "EFF101", &files);
+}
+
+/// The method of an object a module holds is its class's, and a library decorator that takes a
+/// callable by position decorates that one, which the function is then handed to.
+#[test]
+fn a_library_decorator_keeps_a_coroutine_on_the_loop_by_its_row() {
+    const TELEMETRY: &str =
+        "from opentelemetry import trace\n\ntracer = trace.get_tracer(__name__)\n";
+    const HEAD: &str = r#"import asyncio
+import time
+
+import backoff
+import tenacity
+from django.db import transaction
+from opentelemetry import trace
+
+import telemetry
+import unknown
+
+tracer = trace.get_tracer(__name__)
+spans = unknown.get_tracer(__name__)
+
+
+def offload(fn):
+    return asyncio.to_thread(lambda: asyncio.run(fn()))
+
+
+"#;
+    let on_loop = [
+        "tracer.start_as_current_span(\"load\")",
+        "telemetry.tracer.start_as_current_span(\"load\")",
+        "tenacity.retry(retry_error_callback=offload)",
+        "backoff.on_exception(backoff.expo, OSError, max_tries=telemetry.TRIES)",
+        "transaction.atomic(\"replica\")",
+    ];
+    let open = [
+        "tenacity.retry(offload)",
+        "tenacity.retry(*unknown.options)",
+        "transaction.atomic(offload)",
+        "tracer.start_span(\"load\")",
+        "spans.start_as_current_span(\"load\")",
+    ];
+    let views = format!(
+        "{HEAD}{}{}",
+        blocking_below(&on_loop, "exact"),
+        blocking_below(&open, "heuristic")
+    );
+    let files = [("telemetry.py", TELEMETRY), ("views.py", &*views)];
+    check("deco_library_rows", "EFF101", &files);
 }
 
 /// The scope holding a `def` evaluates its decorators, when it runs the `def`: where a class body,

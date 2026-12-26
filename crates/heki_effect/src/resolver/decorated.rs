@@ -14,7 +14,7 @@ use super::{
 use crate::decorators;
 use crate::types::Ty;
 use heki_ir::walk::{FnShape, Use};
-use heki_ir::{FunctionKind, InstKind, IrFunction, ModuleIr, Terminator, VarId};
+use heki_ir::{ConstLiteral, FunctionKind, InstKind, IrFunction, ModuleIr, Terminator, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
@@ -252,7 +252,8 @@ fn hands_on_arguments(g: &IrFunction, name: &str, decls: &ModuleDecls) -> bool {
 }
 
 /// Whether the function of `shape` binds its cell `name` nowhere, and `allowed` holds for each
-/// instruction using a value it reads there.
+/// use of a value it reads there. A statement uses one no instruction does (`@fn`), and what
+/// `__wrapped__` reads from the wrapper may be another way to it.
 pub(super) fn uses_cell_only(
     shape: &FnShape<'_>,
     name: &str,
@@ -260,10 +261,19 @@ pub(super) fn uses_cell_only(
 ) -> bool {
     let f = shape.f;
     (f.blocks.iter().flat_map(|b| &b.insts)).all(|i| match &i.kind {
-        InstKind::LoadDeref { dst, name: n } if n == name => shape.readers(*dst).iter().all(
-            |u| matches!(*u, Use::Inst(b, i) if allowed(*dst, &f.block(b).insts[i as usize].kind)),
-        ),
+        InstKind::LoadDeref { dst, name: n } if n == name => {
+            let uses = shape.readers(*dst);
+            !uses.is_empty() && uses.iter().all(|u| {
+                matches!(*u, Use::Inst(b, i) if allowed(*dst, &f.block(b).insts[i as usize].kind))
+            })
+        }
         InstKind::StoreDeref { name: n, .. } => n != name,
+        InstKind::AttrLoad { attr: read, .. }
+        | InstKind::MethodCall { method: read, .. }
+        | InstKind::Const {
+            literal: ConstLiteral::Str(read),
+            ..
+        } => read != "__wrapped__",
         _ => true,
     })
 }
@@ -301,7 +311,10 @@ impl ProjectDecls {
                 Symbol::Function(_, d) => d,
                 // `@traced()`: the instance a call of the class makes.
                 Symbol::Class(_) => return u.called && self.is_context_decorator(&object),
-                _ => return offloads || self.held_method_keeps_arguments(&object, u.called),
+                _ => {
+                    let method = self.method_of_held(&object).unwrap_or_default();
+                    return offloads || decorators::keeps_arguments(&method, u.called);
+                }
             };
             let hands_on = match d.hands_call_on {
                 Some(HandsCallOn::Decorator) => !u.called && d.called_as_defined,
@@ -329,17 +342,16 @@ impl ProjectDecls {
         })
     }
 
-    /// Whether `method`, a method of the object the module global `object` names holds
-    /// (`app.tracer.start_as_current_span`), is a decorator of the table that keeps the
-    /// arguments, applied as written (`called`): the global holds an instance of a library class.
-    fn held_method_keeps_arguments(&self, method: &str, called: bool) -> bool {
-        // `method` is a dotted name under a module, so it always has a head.
-        let (global, name) = method.rsplit_once('.').unwrap_or((method, ""));
-        let Symbol::Global(Ty::Inst(obj)) = self.symbol(global) else {
-            return false;
-        };
-        !self.is_project_class(&obj.class)
-            && decorators::keeps_arguments(&format!("{}.{name}", obj.class), called)
+    /// The method of its class that `method`, one of an object a module global holds
+    /// (`app.tracer.start_as_current_span`), names, when that is an instance of a library class.
+    pub(super) fn method_of_held(&self, method: &str) -> Option<String> {
+        let (global, name) = method.rsplit_once('.')?;
+        match self.symbol(global) {
+            Symbol::Global(Ty::Inst(obj)) if !self.is_project_class(&obj.class) => {
+                Some(format!("{}.{name}", obj.class))
+            }
+            _ => None,
+        }
     }
 }
 

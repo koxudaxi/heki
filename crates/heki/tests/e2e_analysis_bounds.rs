@@ -28960,6 +28960,35 @@ fn whether_an_iterator_is_spent_takes_linear_time() {
     assert_eq!(found.len(), 1 + 399 + 1 + 399 + 399);
 }
 
+/// `n` handlers registered by a method of an application whose class ends a chain of `n`: that the
+/// class registers as its library does is decided once for it.
+#[test]
+fn what_registers_a_coroutine_is_decided_once_for_its_class() {
+    let found = check_linear(400, |n| {
+        let p = Project::new(&format!("bounds_registering_{n}"));
+        let class = |i: usize| {
+            let base = i.checked_sub(1);
+            let base = base.map_or("FastAPI".to_owned(), |b| format!("App{b}"));
+            format!("\n\nclass App{i}({base}):\n    version = \"{i}\"\n")
+        };
+        let handler = |i| {
+            format!("\n\n@register\nasync def handler{i}(request, error):\n    time.sleep(1)\n")
+        };
+        p.write(
+            "app.py",
+            &format!(
+                "import time\n\nfrom fastapi import FastAPI\n{}\n\napp = App{}()\nregister = app.exception_handler(ValueError)\n{}",
+                (0..n).map(class).collect::<String>(),
+                n - 1,
+                (0..n).map(handler).collect::<String>(),
+            ),
+        );
+        p
+    });
+    // One finding, with the other calls of `time.sleep` in it.
+    assert_eq!(found.len(), 1);
+}
+
 /// Decorators whose wrapper uses the coroutine function `n` times, awaiting it and making tasks of
 /// it, and as many handlers under each and under a route of the project's application: what a
 /// decorator does with the function is read once for all of them.
@@ -28968,7 +28997,7 @@ fn what_a_decorator_does_with_a_coroutine_takes_linear_time() {
     let found = check_linear(400, |n| {
         let p = Project::new(&format!("bounds_event_loop_{n}"));
         let decorator = |name: &str, used: &str| {
-            let used = format!("        if args:\n            {used}\n").repeat(n);
+            let used = format!("        if args:\n{used}").repeat(n);
             format!(
                 "\n\ndef {name}(fn):\n    async def wrapper(*args):\n{used}\n    return wrapper\n"
             )
@@ -28981,8 +29010,8 @@ fn what_a_decorator_does_with_a_coroutine_takes_linear_time() {
             "app.py",
             &format!(
                 "import asyncio\nimport time\n\nfrom fastapi import FastAPI\n\n\nclass App(FastAPI):\n    version = \"1\"\n\n\napp = App()\n{}{}{}{}{}",
-                decorator("often", "await fn(*args)"),
-                decorator("tasks", "asyncio.create_task(fn(*args))"),
+                decorator("often", "            job = fn(*args)\n            await job\n"),
+                decorator("tasks", "            asyncio.create_task(fn(*args))\n"),
                 below("awaited", "@often"),
                 below("started", "@tasks"),
                 below("routed", "@app.get(\"/\")"),

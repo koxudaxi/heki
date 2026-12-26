@@ -79,7 +79,7 @@ impl<'a> TypeCtx<'a> {
     /// stays on the event loop up to a decorator not known to leave it there but by registering it.
     pub(crate) fn through_decorators(&self, f: &IrFunction) -> ThroughDecorators {
         if self.all_keep(f, |row| row.keeps_return) {
-            return ThroughDecorators::AsWritten;
+            return ThroughDecorators::default();
         }
         let known = (self.applied(f).iter()).map(|d| d.as_ref()?.known.as_ref());
         let runs = |(at, d): (usize, Option<&Known>)| match (d, f.kind) {
@@ -89,28 +89,29 @@ impl<'a> TypeCtx<'a> {
             (None, _) => false,
         };
         let has_body = matches!(f.kind, FunctionKind::Sync | FunctionKind::Async);
-        if has_body && known.enumerate().all(runs) {
-            return ThroughDecorators::RunsBody;
-        }
+        let on_a_loop = matches!(f.kind, FunctionKind::Async | FunctionKind::AsyncGenerator);
         let other = (self.applied(f).iter()).rfind(|d| !d.as_ref().is_some_and(|d| d.on_loop));
-        if other.is_none_or(|d| d.as_ref().is_some_and(|d| d.registers)) {
-            ThroughDecorators::RunsOnLoop
-        } else {
-            ThroughDecorators::MayReplace
+        ThroughDecorators {
+            may_replace: true,
+            may_skip: !(has_body && known.enumerate().all(runs)),
+            may_leave_loop: on_a_loop
+                && other.is_some_and(|d| !d.as_ref().is_some_and(|d| d.registers)),
         }
     }
 
-    /// Whether `method` of what calling `class` makes registers what it decorates: each of
-    /// [`decorators::registering_methods`], which may call one another, is the library's own.
-    fn registers(&self, class: &str, method: &str) -> bool {
+    /// The methods of what calling `class` makes that register what they decorate: those of
+    /// [`decorators::registering_methods`], which may call one another, each the library's own.
+    fn registering(&self, class: &str) -> Option<&'static str> {
         let (project, mro) = (self.project, self.project.mro(class));
-        let methods = |m| project.row_along(&mro, m, decorators::registering_methods, |_| None);
-        methods(method).is_some_and(|all| {
-            let mut all = all.split_whitespace();
-            all.clone().any(|m| m == method) && all.all(|m| methods(m).is_some())
-        }) && project.known_by_last_statements(class, class)
-            && !project.hooks_attribute_reads(&mro)
-            && !project.construction_unknown(class, self.asker())
+        let external = |c: &str| matches!(self.called_symbol(c), Symbol::External);
+        let library = |c: &str| decorators::registering_methods(c).filter(|_| external(c));
+        let own = |m| project.row_along(&mro, m, library, |_| None).is_some();
+        (mro.iter().find_map(|c| library(c))).filter(|all| {
+            all.split_whitespace().all(own)
+                && project.known_by_last_statements(class, class)
+                && !project.hooks_attribute_reads(&mro)
+                && !project.construction_unknown(class, self.asker())
+        })
     }
 
     /// Whether each decorator of `f` is a row of the table that has `keep`.
@@ -154,6 +155,7 @@ impl<'a> TypeCtx<'a> {
         let stores = GlobalStores::of(&self.ir.functions);
         let module = FnShape::new(self.ir.function(self.ir.module_fn));
         let bound_again = names_bound_again(&module, &stores);
+        let objects = RefCell::default();
         let mut scopes = FxHashMap::default();
         let decorated = (self.ir.functions.iter()).filter(|f| !f.decorators.is_empty());
         let read = |f: &'a IrFunction| {
@@ -170,6 +172,7 @@ impl<'a> TypeCtx<'a> {
                 runs,
                 stores: &stores,
                 bound_again: &bound_again,
+                objects: &objects,
             };
             let apply = |at| match decorator_value(self.ir, f, at) {
                 Some(value) => names.decorators(value),
@@ -200,12 +203,11 @@ impl<'a> TypeCtx<'a> {
                 });
                 let runs = one.map(|(w, name)| runs_wrapped(w, name, ir));
                 let (runs_plain, runs_coroutine) = runs.unwrap_or_default();
-                let on_loop = runs_coroutine || self.leaves_on_loop(f);
-                let gives_on_loop = returned(f, ir).is_some_and(|(_, all)| {
-                    (all.iter())
-                        .all(|r| matches!(r, Returned::Defined(d) if self.leaves_on_loop(d)))
-                });
-                (runs_plain || on_loop || gives_on_loop).then(|| Wrapper {
+                let on_loop = self.leaves_on_loop(f);
+                let given = |r| matches!(r, Returned::Defined(d) if self.leaves_on_loop(d));
+                let gives_on_loop =
+                    returned(f, ir).is_some_and(|(_, all)| all.into_iter().all(given));
+                (runs_plain || runs_coroutine || on_loop || gives_on_loop).then(|| Wrapper {
                     decorator: f.qualname.as_str().into(),
                     runs_plain,
                     runs_coroutine,
@@ -225,8 +227,9 @@ impl<'a> TypeCtx<'a> {
 
     /// Whether a call of what `d` gives for a coroutine function runs its body on the thread of an
     /// event loop, if at all: each use of the function is `return fn`, `await fn(...)` in the one
-    /// `async def` `d` gives, `functools.wraps(fn)` on that, or a read of what describes it. Any
-    /// other may hand it to code that runs it elsewhere, as a default or a second wrapper may.
+    /// `async def` `d` gives (of a name bound for that alone, too), `functools.wraps(fn)` on that,
+    /// or a read of what describes it. Any other may hand it to code that runs it elsewhere, as a
+    /// default, a second wrapper, or a read of it from the wrapper (`__wrapped__`) may.
     fn leaves_on_loop(&self, d: &IrFunction) -> bool {
         let Some((Some(handed), all)) = returned(d, self.ir) else {
             return false;
@@ -251,20 +254,28 @@ impl<'a> TypeCtx<'a> {
                 k => describes(k) || k.dst().is_some_and(|v| gives(&|w| wraps(w) == Some(v))),
             },
         };
-        let awaits = |v: VarId, k: &InstKind| {
-            matches!(k, InstKind::Call { callee_var: Some(f), is_awaited: true, .. } if *f == v)
-                && k.operands().iter().filter(|o| **o == v).count() == 1
-        };
         let used_below = |g: &IrFunction| {
+            let shape = FnShape::new(g);
+            let use_of = |k: &InstKind| match shape.readers(k.dst()?) {
+                [Use::Inst(b, i)] => Some(&g.block(*b).insts[*i as usize].kind),
+                _ => None,
+            };
+            let awaits = |v: VarId, k: &InstKind| {
+                let named = use_of(k).filter(|used| matches!(used, InstKind::Copy { .. }));
+                matches!(k, InstKind::Call { callee_var: Some(f), .. } if *f == v)
+                    && matches!(use_of(named.unwrap_or(k)), Some(InstKind::Await { .. }))
+                    && k.operands().iter().filter(|o| **o == v).count() == 1
+            };
             let runs = gives(&|w| w.id == g.id && w.kind == FunctionKind::Async);
             let allowed = |v, k: &InstKind| describes(k) || runs && awaits(v, k);
-            uses_cell_only(&FnShape::new(g), &handed.name, allowed)
+            uses_cell_only(&shape, &handed.name, allowed)
         };
-        let nested = |g: &&IrFunction| self.ir.enclosing_functions(g).any(|o| o.id == d.id);
-        let after = &self.ir.functions[d.id.0 as usize + 1..];
+        let around = |g| self.ir.enclosing_functions(g).any(|o| o.id == d.id);
+        let from_d = self.ir.functions[d.id.0 as usize..].iter();
         (d.decorators.is_empty() && another.is_none())
             && (FnShape::new(d).readers(handed.var).iter()).all(used_in_d)
-            && after.iter().take_while(nested).all(used_below)
+            && (self.ir.statement_uses_of(d.id)).all(|(v, _)| v != handed.var)
+            && (from_d.take_while(|g| g.id == d.id || around(g))).all(used_below)
     }
 }
 
@@ -277,6 +288,8 @@ struct Names<'c, 'a> {
     runs: &'c RefCell<FxHashMap<VarId, bool>>,
     stores: &'c GlobalStores<'a>,
     bound_again: &'c FxHashSet<&'a str>,
+    /// Of each object, [`ProjectDecls::call_rebound`] and [`TypeCtx::registering`].
+    objects: &'c RefCell<FxHashMap<String, (bool, Option<&'static str>)>>,
 }
 
 impl Names<'_, '_> {
@@ -319,29 +332,38 @@ impl Names<'_, '_> {
             let maker = self.made(instance).filter(|k| call_operands(k).is_some());
             let (class, member) = maker.and_then(callee)?;
             let (class, certain) = self.named_object(class, member)?;
-            Some(certain && self.cx.registers(&class, method?))
+            let (_, registering) = self.objects.borrow()[&class];
+            Some(certain && registering?.split_whitespace().any(|m| Some(m) == method))
         }) == Some(true);
-        let named = self.named_object(name, member);
-        let (object, certain) = named.or(registers.then(Default::default))?;
+        let named = || self.named_object(name, member);
+        let (object, certain) = registers.then(Default::default).or_else(named)?;
         let runs = |row| {
             let find = || self.library_runs(&object, call, row);
             *(self.runs.borrow_mut().entry(self.scope.copy_root(value))).or_insert_with(find)
         };
         let wrapper = self.cx.project.wrapper(&object).filter(|_| certain);
-        let known = match self.cx.called_symbol(&object) {
+        let held = self.cx.project.method_of_held(&object);
+        let symbol = held.as_deref().unwrap_or(&object);
+        let known = match self.cx.called_symbol(symbol) {
             _ if !certain => None,
-            Symbol::External => decorators::applied_symbol(&object, call.is_some())
+            Symbol::External => decorators::applied_symbol(symbol, call.is_some())
                 .map(|row| Known::Library(row, runs(row))),
             _ if call.is_none() => wrapper.cloned().map(Known::Project),
             _ => None,
         };
+        let (_, args, options, _) = call.and_then(call_operands).unwrap_or_default();
+        let constant = |v: &VarId| matches!(self.made(*v), Some(InstKind::Const { .. }));
         let on_loop = match &known {
+            // `@retry(offload)` decorates `offload`, and what that gives is handed the function.
+            Some(Known::Library(row, _)) if matches!(row.name, "atomic" | "retry") => {
+                args.iter().all(constant)
+            }
             Some(Known::Library(row, _)) => row.modules.is_some(),
             _ => wrapper.is_some_and(|w| [w.on_loop, w.gives_on_loop][usize::from(call.is_some())]),
         };
-        let validates = call.filter(|_| object.starts_with("pydantic"));
-        let (_, args, options, _) = validates.and_then(call_operands).unwrap_or_default();
+        let validates = object.starts_with("pydantic");
         let passed = (args.iter().map(|v| (None, *v))).chain(options.iter().cloned());
+        let passed = passed.filter(|_| validates);
         let text = |(name, v)| Some((name, self.scope.str_const(v)?.to_owned()));
         Some(Applied {
             object,
@@ -391,9 +413,12 @@ impl Names<'_, '_> {
         }
         let held = f.var_name(v).filter(|_| f.is_module_body);
         let once = ([held, Some(name)].iter().flatten()).all(|n| !self.bound_again.contains(*n));
-        let project = self.cx.project;
+        let (project, asker) = (self.cx.project, self.cx.asker());
+        let find = |o: &String| (project.call_rebound(o, asker), self.cx.registering(o));
+        let mut objects = self.objects.borrow_mut();
+        let (rebound, _) = *objects.entry(read.clone()).or_insert_with_key(find);
         let certain = (!self.stores.binds(name) && read.strip_prefix("builtins.") == Some(name))
-            || once && project.is_only(&spelled, !name.is_empty(), &read, self.cx.asker());
+            || once && !rebound && project.is_only(&spelled, !name.is_empty(), &read, asker);
         Some((read, certain))
     }
 
@@ -472,7 +497,6 @@ impl ProjectDecls {
     /// it, `bare` for a name of the module that reads it ([`Chase::Exact`]).
     fn is_only(&self, spelled: &str, bare: bool, object: &str, asker: Asker) -> bool {
         (self.follow(spelled, Chase::Exact(asker, bare))).is_some_and(|f| f.name == object)
-            && !self.call_rebound(object, asker)
     }
 
     /// What the module function `function` gives for a function it decorates.

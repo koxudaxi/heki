@@ -22,8 +22,8 @@ use crate::{
     GuardTest, InputGuard, Keep, KeptBy, LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom,
     NewKind, Origins, PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ParamCall, ParamChange, Prior,
     ProjectIndex, ProtectedReturn, ReturnsHolding, ReturnsNew, Runner, SharedChain, SharedHop,
-    SharedState, SiteRole, Slot, ThroughDecorators, TypedFieldWriteSite, UnresolvedWriteSite,
-    WayFact, WriteKind, cache_flow, readonly,
+    SharedState, SiteRole, Slot, TypedFieldWriteSite, UnresolvedWriteSite, WayFact, WriteKind,
+    cache_flow, readonly,
 };
 use heki_ast::Span;
 use heki_ir::small::{SmallMap, SmallSet};
@@ -2210,7 +2210,7 @@ fn target_steps<G: FnMut(MustGap) -> ControlFlow<()>>(
                     }
                     continue;
                 }
-                if callee.is_some_and(|c| c.through_decorators > ThroughDecorators::RunsBody)
+                if callee.is_some_and(|c| c.through_decorators.may_skip)
                     && steps.stops_at(MustGap::Decorated(key()))
                 {
                     return None;

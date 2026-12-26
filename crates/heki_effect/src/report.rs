@@ -3,7 +3,7 @@
 
 use crate::callgraph::{HopGap, MustExplainer, MustGap, site_must_steps};
 use crate::summary::BLOCKING_EFFECTS;
-use crate::{CallHop, CallSite, FuncKey, ProjectIndex, SiteMust, SiteRole, ThroughDecorators};
+use crate::{CallHop, CallSite, FuncKey, ProjectIndex, SiteMust, SiteRole};
 use heki_ast::Span;
 use heki_kb::ExecEffectKind;
 use std::collections::BTreeMap;
@@ -148,7 +148,7 @@ fn boundary_steps(
     gaps: &mut impl FnMut(MustGap) -> ControlFlow<()>,
 ) -> ControlFlow<(), bool> {
     let caller = index.summary(&site.caller);
-    let mut open = caller.is_some_and(|c| c.through_decorators == ThroughDecorators::MayReplace);
+    let mut open = caller.is_some_and(|c| c.through_decorators.may_leave_loop);
     if open {
         gaps(MustGap::CallerDecorated)?;
     }

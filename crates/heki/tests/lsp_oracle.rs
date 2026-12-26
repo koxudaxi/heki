@@ -7288,6 +7288,11 @@ fn steps_decorator_runs_a_coroutine() -> Vec<Step> {
         "await asyncio.to_thread(lambda: asyncio.run(fn(*args)))",
     );
     let unknown = AWAITS.replace("await fn(*args)", "await limited.pool.run(fn, *args)");
+    let made_first = AWAITS.replace(
+        "return await fn(*args)",
+        "job = fn(*args); return await job",
+    );
+    let on_both = made_first.replace("return await job", "asyncio.run(job); return await job");
     let itself = "def limited(fn):\n    return fn\n\n\ndef named(name):\n    return limited\n";
     let deco = |label, text: &str| Step::new(label, vec![save("pkg/decoro_deco.py", text)]);
     let exact = |step: Step| step.reported("pkg/decoro_use.py", &[(8, "EFF101"), (13, "EFF101")]);
@@ -7313,6 +7318,11 @@ fn steps_decorator_runs_a_coroutine() -> Vec<Step> {
             &[(8, "EFF101"), (13, "EFF101 [heuristic]")],
         ),
         open(deco("the wrappers hand it to unknown code", &unknown)),
+        exact(deco(
+            "the wrappers await a coroutine they name",
+            &made_first,
+        )),
+        open(deco("the wrappers hand that to a worker", &on_both)),
         exact(deco("the wrappers await it again", AWAITS)),
     ]
 }
@@ -7348,6 +7358,29 @@ fn steps_decorating_method_is_inherited() -> Vec<Step> {
             "the application derives from an unknown class",
             &APP.replace("fastapi", "unknown"),
         )),
+    ]
+}
+
+/// Whether the object of another module whose method decorates a coroutine function is a tracer.
+fn steps_decorating_object_is_held() -> Vec<Step> {
+    const TRACER: &str = "from opentelemetry import trace\n\ntracer = trace.get_tracer(__name__)\n";
+    const USE: &str = "import time\n\nfrom pkg.decoh_tracer import tracer\n\n\n@tracer.start_as_current_span(\"load\")\nasync def load(key):\n    time.sleep(1)\n";
+    let tracer = |label, text: &str| Step::new(label, vec![save("pkg/decoh_tracer.py", text)]);
+    let exact = |step: Step| step.reported("pkg/decoh_use.py", &[(8, "EFF101")]);
+    vec![
+        exact(Step::new(
+            "the module holds a tracer",
+            vec![
+                Action::Create("pkg/decoh_tracer.py", TRACER.to_owned()),
+                Action::Create("pkg/decoh_use.py", USE.to_owned()),
+            ],
+        )),
+        tracer(
+            "it holds an object of an unknown library",
+            &TRACER.replace("opentelemetry", "unknown"),
+        )
+        .reported("pkg/decoh_use.py", &[(8, "EFF101 [heuristic]")]),
+        exact(tracer("it holds a tracer again", TRACER)),
     ]
 }
 
@@ -22978,6 +23011,7 @@ sessions!(editing, Session::start, {
     library_state_unfollowed: steps_library_state_unfollowed,
     decorator_runs_a_coroutine: steps_decorator_runs_a_coroutine,
     decorating_method_is_inherited: steps_decorating_method_is_inherited,
+    decorating_object_is_held: steps_decorating_object_is_held,
     decorator_runs_the_function: steps_decorator_runs_the_function,
     decorator_name_bound_in_a_class: steps_decorator_name_bound_in_a_class,
     validators_of_a_model: steps_validators_of_a_model,
