@@ -1022,6 +1022,16 @@ def unwrapped(fn):
     return wrapper
 
 
+def unwrapped_by_its_name(fn):
+    @functools.wraps(fn)
+    async def wrapper(*args):
+        if args:
+            await asyncio.to_thread(lambda: asyncio.run(HANDLERS[0].__wrapped__()))
+        return await fn(*args)
+
+    return wrapper
+
+
 def unwrapped_at_once(fn):
     @functools.wraps(fn)
     async def wrapper(*args):
@@ -1274,6 +1284,7 @@ bus = Bus()
         "started_by_a_helper",
         "started_as_a_plain_function",
         "unwrapped_by_inspect",
+        "unwrapped_by_its_name",
         "kept_on_a_condition",
         "decorating_with_the_wrapper",
         "returned_by_a_coroutine",

@@ -283,10 +283,16 @@ impl<'a> TypeCtx<'a> {
                     && [returned, awaited][usize::from(g.kind == FunctionKind::Async)]
             };
             let allowed = |v, k: &InstKind| describes(k) || is_given(Some(g.id)) && runs(v, k);
-            // A statement uses a value no instruction does (`@fn`).
-            let open = |k: &InstKind| {
-                matches!(k, InstKind::LoadDeref { dst, name } if names.contains(&**name)
-                    || *name == handed.name && shape.readers(*dst).is_empty())
+            // A statement uses a value no instruction does (`@fn`), and `functools.wraps` leaves the
+            // function in the wrapper, which other names give too.
+            let open = |k: &InstKind| match k {
+                InstKind::LoadDeref { dst, name } => {
+                    names.contains(&**name)
+                        || *name == handed.name && shape.readers(*dst).is_empty()
+                }
+                InstKind::AttrLoad { attr: read, .. }
+                | InstKind::MethodCall { method: read, .. } => **read == *"__wrapped__",
+                _ => false,
             };
             !(g.blocks.iter().flat_map(|b| &b.insts)).any(|i| open(&i.kind))
                 && uses_cell_only(&shape, &handed.name, allowed)
