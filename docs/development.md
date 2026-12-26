@@ -417,12 +417,14 @@ $ python3 scripts/check_memory.py --heki target/release/heki
   mode suffices. The total of the bytes allocated is printed next to it.
 - Each budget is the peak on Linux when it was set, plus 25 %. Another machine reads a few
   hundred bytes more or less, from the length of the generated project's path. The heap budgets
-  were last set on 2026-12-06, from peaks of 71.86 (`check`), 81.30 (`watch`), 85.98 (`owners`),
-  98.46 (`recommend`) and 99.30 MiB (`recommend --owners`). The margin is 25 % because a few
+  were last set on 2026-12-26, from peaks of 59.36 (`check`), 52.36 (`watch`), 74.79 (`owners`),
+  89.81 (`recommend`) and 91.12 MiB (`recommend --owners`). The margin is 25 % because a few
   percent made every change to the analysis fail the gate on noise. The gate is there for a large
-  regression. The release build's `check` and `owners` budgets were set from main at 410c17b2
-  (Linux 90.3 and 106.3 MiB, macOS 75.4 and 94.6 MiB), and its Linux `watch` budget on 2026-12-06
-  from 177.6 MiB (macOS from 82.7 MiB at 410c17b2).
+  regression. The release build's Linux budgets were set the same day, from the highest of the
+  last three runs on main (`check` 133.5, `watch` 126.7, `owners` 151.5 MiB), and its macOS `check`
+  budget from 97.1 MiB.
+  The macOS `watch` and `owners` budgets stay at 104 and 151 MiB, less than 25 % above their
+  peaks of 90.1 and 124.6 MiB.
 - A budget changes, down or up, only with the owner's decision. A change that would exceed one
   first finds what grew (below) and removes it where it lives. When the growth is the cost of
   facts a default rule needs, the measurements go to the owner.
