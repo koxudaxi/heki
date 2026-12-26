@@ -1035,48 +1035,20 @@ impl<'a, 'c> Definitions<'a, 'c> {
     }
 }
 
-/// The library classes a class derives from that the catalog lists as reading the fields of
-/// their subclasses. The class bodies of a module share what their common bases give.
-#[derive(Default)]
-struct InheritedReaders {
-    /// The classes asked about, each by its place, and the places by class.
-    classes: RefCell<(Vec<String>, FxHashMap<String, usize>)>,
-    readers: Closure<usize, KeySet<String>>,
-}
-
-impl InheritedReaders {
-    fn place(&self, class: String) -> usize {
-        let (classes, places) = &mut *self.classes.borrow_mut();
-        *places.entry(class).or_insert_with_key(|class| {
-            classes.push(class.clone());
-            classes.len() - 1
-        })
-    }
-
-    fn of(&self, cx: &TypeCtx<'_>, class: &str) -> Vec<String> {
-        let class_at = |place: usize| self.classes.borrow().0[place].clone();
-        let own = |place| {
-            let class = class_at(place);
-            let reads = cx.kb.base_reads_annotations(&class) == Some(AnnotationsRead::Fields)
-                && cx.project.class_decl(&class).is_none();
-            reads.then_some(class).into_iter().collect()
-        };
-        let next = |place, out: &mut Vec<usize>| {
-            let bases = cx.project.direct_bases(&class_at(place));
-            out.extend(bases.into_iter().map(|base| self.place(base)));
-        };
-        // Unmetered: the walk visits each class once.
-        let budget = Budget::unmetered("import_annotation_readers");
-        let found = (self.readers).ask(&budget, self.place(class.to_owned()), own, next);
-        found.open_means(Rc::default()).iter().cloned().collect()
-    }
-}
+/// By the name a `class` statement has for a base, the library classes the base is or derives
+/// from that the catalog lists as reading the fields of their subclasses. The class bodies of a
+/// module share what their common bases give.
+type InheritedReaders<'d> = Closure<&'d str, KeySet<String>>;
 
 /// The readers of the fields of the class body `body`: its decorators and the library classes it
 /// derives from ([`InheritedReaders`]) that the catalog lists as reading the fields when the
 /// class is created. A base whose row reads only a class naming it among its own bases
 /// (`NamedTuple`) counts only there.
-fn field_readers(cx: &TypeCtx<'_>, body: &IrFunction, inherited: &InheritedReaders) -> Vec<Reader> {
+fn field_readers<'d>(
+    cx: &TypeCtx<'d>,
+    body: &IrFunction,
+    inherited: &InheritedReaders<'d>,
+) -> Vec<Reader> {
     let fields = |read: Option<AnnotationsRead>| read == Some(AnnotationsRead::Fields);
     let decorators = body
         .decorators
@@ -1085,10 +1057,29 @@ fn field_readers(cx: &TypeCtx<'_>, body: &IrFunction, inherited: &InheritedReade
     let decorators = decorators.filter(|s| fields(cx.kb.decorator_reads_annotations(s)));
     let class = format!("{}.{}", cx.module.module_name, body.qualname);
     let direct = cx.project.direct_bases(&class);
-    let bases = inherited.of(cx, &class).into_iter();
+    let own = |base: &str| {
+        let class = cx.project.canonical(base);
+        let reads = fields(cx.kb.base_reads_annotations(&class));
+        (reads && cx.project.class_decl(&class).is_none())
+            .then_some(class)
+            .into_iter()
+            .collect()
+    };
+    let next = |base: &'d str, out: &mut Vec<&'d str>| {
+        let class = cx.project.class_decl(base).into_iter();
+        out.extend(class.flat_map(|c| &c.bases).map(String::as_str));
+    };
+    // Unmetered: the walk visits each name once.
+    let budget = Budget::unmetered("import_annotation_readers");
+    let mut bases = BTreeSet::new();
+    for base in cx.project.class_decl(&class).iter().flat_map(|c| &c.bases) {
+        let found = inherited.ask(&budget, base.as_str(), own, next);
+        bases.extend(found.open_means(Rc::default()).iter().cloned());
+    }
     // A base whose class keeps no metaclass reading fields (`NamedTuple`) reads only the class
     // naming it.
-    let bases = bases.filter(|c| direct.contains(c) || !cx.kb.reads_direct_subclasses_only(c));
+    let bases = (bases.into_iter())
+        .filter(|c| direct.contains(c) || !cx.kb.reads_direct_subclasses_only(c));
     (decorators.chain(bases))
         .map(|s| Reader::AsDefined(cx.kb.annotation_strings(&s)))
         .collect()
