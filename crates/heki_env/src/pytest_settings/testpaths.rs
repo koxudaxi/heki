@@ -153,13 +153,18 @@ impl Entry {
         false
     }
 
-    /// Whether the entry finds something in `files` from `root`. `false` does not prove that it
-    /// finds nothing: the lookup ends undecided after [`MOST_PATHS`].
-    pub(super) fn finds(&self, root: &Path, files: &dyn ProjectFiles) -> bool {
-        self.finds_within(MOST_PATHS, root, files)
+    /// Whether the entry finds nothing in `files` from `root`. `false` does not prove that it
+    /// finds something: the lookup ends undecided after [`MOST_PATHS`].
+    pub(super) fn finds_nothing(&self, root: &Path, files: &dyn ProjectFiles) -> bool {
+        self.finds_nothing_within(MOST_PATHS, root, files)
     }
 
-    fn finds_within(&self, mut paths_left: usize, root: &Path, files: &dyn ProjectFiles) -> bool {
+    fn finds_nothing_within(
+        &self,
+        mut paths_left: usize,
+        root: &Path,
+        files: &dyn ProjectFiles,
+    ) -> bool {
         let mut links = HashSet::new();
         // The nearest first, each directory once.
         let mut directories = VecDeque::from([(root.to_path_buf(), Reached::from([0]))]);
@@ -171,7 +176,7 @@ impl Entry {
                 paths_left -= 1;
                 let reached = self.step(&reached, &name);
                 if self.finds_at(&reached, || files.is_dir(&path)) {
-                    return true;
+                    return false;
                 }
                 // A link to a directory above it leads around: the second time says nothing new.
                 let mut leads_on = || {
@@ -183,7 +188,7 @@ impl Entry {
                 }
             }
         }
-        false
+        true
     }
 
     /// The paths in `dir` that the next parts of the entry may match, by name. A name is looked
@@ -218,7 +223,7 @@ mod tests {
 
     /// Whether `entry` finds something on the disk.
     fn finds(root: &Path, entry: &str) -> bool {
-        Entry::of(entry).finds(root, &Disk)
+        !Entry::of(entry).finds_nothing(root, &Disk)
     }
 
     /// A folder of its own holding `files`.
@@ -367,21 +372,24 @@ mod tests {
         };
         let root = Path::new("p");
         let entry = Entry::of("**/*/nope");
-        assert!(!entry.finds(root, &project));
+        assert!(entry.finds_nothing(root, &project));
         let once = ["p", "p/a", "p/a/b", "p/a/c"].map(PathBuf::from);
         assert_eq!(project.read.take(), once);
         // Six paths are below the root, `p/a/b/suite` the fifth.
         let entry = Entry::of("**/suite");
-        for (paths, expected) in [(4, false), (5, true)] {
+        assert!(!entry.finds_nothing_within(5, root, &project));
+        // The lookup of an entry that finds nothing says so only when it saw all six.
+        let entry = Entry::of("**/nope");
+        for (paths, expected) in [(5, false), (6, true)] {
             assert_eq!(
-                entry.finds_within(paths, root, &project),
+                entry.finds_nothing_within(paths, root, &project),
                 expected,
                 "{paths}"
             );
         }
         // A name is looked up without a list.
         project.read.take();
-        assert!(Entry::of("a/c/d").finds(root, &project));
+        assert!(!Entry::of("a/c/d").finds_nothing(root, &project));
         assert!(project.read.take().is_empty());
     }
 

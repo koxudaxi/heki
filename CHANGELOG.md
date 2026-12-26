@@ -17,7 +17,7 @@ version, run `heki baseline upgrade` once
 
 ### Fixed
 
-- When no entry of pytest's `testpaths` finds a file or a directory, pytest searches the whole project. heki now counts the files `python_files` names as test code there too. Before, it counted none of them, and reported `EFF101` and the other rules that leave test code alone in them. `heki check --watch` and the language server follow a directory of `testpaths` that comes or goes.
+- When no entry of pytest's `testpaths` finds a file or a directory, and `addopts` names no path, pytest searches the whole project. heki now counts the files `python_files` names as test code there too. Before, it counted none of them, and reported `EFF101` and the other rules that leave test code alone in them. `heki check --watch` and the language server follow a directory of `testpaths` that comes or goes.
 - heki reads the patterns of pytest's `testpaths` as pytest does: `?` stands for one character, `é` as well as `e`, and braces are part of a name.
 
 ## [0.39.0] - 2026-12-25

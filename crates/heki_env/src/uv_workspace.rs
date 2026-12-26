@@ -857,7 +857,12 @@ mod tests {
         };
         mode(0);
         let (_, members, faults) = project.workspace("").unwrap();
+        let all_is_open = project.0.join("shut").read_dir().is_ok();
         mode(0o755);
+        // A process that reads every directory anyway (root) cannot see the fault.
+        if all_is_open {
+            return;
+        }
         assert_eq!(members, [" top", "open/a pkg-a"]);
         let files = ["shut", "open/locked", "open/locked/pyproject.toml"];
         assert_eq!(faults.len(), files.len(), "{faults:?}");

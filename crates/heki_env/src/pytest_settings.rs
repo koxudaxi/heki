@@ -453,6 +453,9 @@ pub struct TestFiles {
     /// Whether `testpaths` name packages (`--pyargs`), which pytest imports and never looks up as
     /// paths.
     of_packages: bool,
+    /// The words of `addopts` that are no options: values of options, or the paths pytest starts
+    /// at instead of `testpaths`.
+    words: Vec<String>,
     /// Whether none of `testpaths` finds something: pytest searches the whole project then.
     finds_nothing: bool,
     /// The patterns without a `/`, matched against the file name.
@@ -477,9 +480,9 @@ impl TestFiles {
     }
 
     /// The test files pytest finds with `settings` when it is started without arguments in their
-    /// `rootdir`, whose folders on the disk say whether `testpaths` count. A `testpaths` whose
-    /// lookup gives up in a large tree counts as one that finds nothing, so a file that is one of
-    /// these need not be a test file.
+    /// `rootdir`, whose folders on the disk say whether `testpaths` count: they do unless all of
+    /// them are known to find nothing. A lookup that gives up in a large tree does not know, nor
+    /// does one beside an `addopts` with the name of a path, which may be where pytest starts.
     pub fn of(settings: &PytestSettings) -> Self {
         Self::unplaced(settings).placed_in(&settings.rootdir, &Disk)
     }
@@ -491,9 +494,17 @@ impl TestFiles {
 
     fn unplaced(settings: &PytestSettings) -> Self {
         let python_files = settings.python_files().unwrap_or_default();
+        let files = Self::new(python_files, settings.testpaths());
+        if files.testpaths.is_empty() {
+            return files;
+        }
+        let addopts = settings.addopts();
         Self {
-            of_packages: settings.addopts().iter().any(|option| option == "--pyargs"),
-            ..Self::new(python_files, settings.testpaths())
+            of_packages: addopts.iter().any(|option| option == "--pyargs"),
+            words: (addopts.into_iter())
+                .filter(|word| !word.starts_with('-'))
+                .collect(),
+            ..files
         }
     }
 
@@ -513,8 +524,20 @@ impl TestFiles {
 
     /// Without `python_files` these are none wherever pytest starts, and no folder is looked at.
     fn finds_nothing_in(&self, root: &Path, files: &dyn ProjectFiles) -> bool {
-        let found = |entry: &testpaths::Entry| entry.finds(root, files);
-        !self.python_files.is_empty() && !self.of_packages && !self.below.iter().any(found)
+        let is_path = |word: &String| {
+            let path = word.split("::").next().unwrap_or_default();
+            files.exists(&root.join(path))
+        };
+        !self.python_files.is_empty()
+            && !self.of_packages
+            && (self.below.iter()).all(|entry| entry.finds_nothing(root, files))
+            && !self.words.iter().any(is_path)
+    }
+
+    /// Whether `rel_path` (POSIX, relative to the project root) is something that `testpaths`
+    /// find, so that these may be other files without it.
+    pub fn starts_at(&self, rel_path: &str) -> bool {
+        !self.python_files.is_empty() && self.below.iter().any(|entry| entry.holds(rel_path))
     }
 
     /// The `python_files` patterns and the `testpaths` the settings give, whether these find
@@ -561,6 +584,7 @@ impl TestFiles {
             python_files,
             testpaths,
             of_packages: false,
+            words: Vec::new(),
             finds_nothing: false,
             names,
             paths,
@@ -967,5 +991,31 @@ mod tests {
         assert!(!packages.contains("app/check_io.py"));
         assert!(!packages.moved(&project.0, &Disk));
         assert_ne!(packages, paths, "the same words name something else");
+        // Without `testpaths` the option changes nothing.
+        let everywhere = |options: &str| {
+            let ini = format!("[pytest]\npython_files = check_*.py\n{options}");
+            std::fs::write(project.0.join("pytest.ini"), ini).unwrap();
+            TestFiles::read(&project.0)
+        };
+        assert_eq!(everywhere("addopts = --pyargs\n"), everywhere(""));
+    }
+
+    #[test]
+    fn a_path_in_addopts_may_be_where_pytest_starts() {
+        let settings = |addopts: &str| {
+            format!(
+                "[pytest]\npython_files = check_*.py\ntestpaths = nowhere\naddopts = {addopts}\n"
+            )
+        };
+        let project = Project::new("addopts", &[("suite/check_db.py", "")]);
+        for (addopts, everywhere) in [
+            ("-n auto -m 'not slow'", true),
+            ("-q suite", false),
+            ("suite/check_db.py::test_one", false),
+        ] {
+            std::fs::write(project.0.join("pytest.ini"), settings(addopts)).unwrap();
+            let files = TestFiles::read(&project.0);
+            assert_eq!(files.contains("app/check_io.py"), everywhere, "{addopts}");
+        }
     }
 }

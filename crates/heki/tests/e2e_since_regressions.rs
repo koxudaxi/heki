@@ -1205,6 +1205,8 @@ fn the_first_file_testpaths_find_makes_production_code_of_the_other_files() {
         "app/check_io.py:5:5: EFF101 ",
         "app/check_io.py:9:5: MUT119 [error]",
     ];
+    r.edit(&[("suite/README.md", "")]);
+    r.fails_on(&["--no-cache"], &reports);
     r.edit(&[("suite/check_db.py", "")]);
     for args in [&["--no-cache"][..], &[], &[]] {
         r.fails_on(args, &reports);

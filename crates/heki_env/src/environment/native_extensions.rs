@@ -5,7 +5,6 @@
 //! and against a limit on all of them, so a damaged one costs little and stops nothing.
 
 use super::Root;
-use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -53,21 +52,32 @@ pub enum ModuleInit {
 /// for every environment that holds it, and a `.dylib`, which CPython never imports, too. Links to
 /// files are followed, links to directories are not.
 pub fn native_extensions(roots: &[Root]) -> Vec<NativeExtension> {
-    let mut found = Vec::new();
-    for root in roots {
-        add_below(&root.path, "", &mut found);
-    }
-    found
+    (roots.iter())
+        .flat_map(|root| {
+            let mut found = Vec::new();
+            let mut packages = vec![(root.path.clone(), String::new())];
+            while let Some((dir, package)) = packages.pop() {
+                add_in(&dir, &package, &mut found, &mut packages);
+            }
+            found.sort_by(|a, b| a.path.cmp(&b.path));
+            found
+        })
+        .collect()
 }
 
-fn add_below(dir: &Path, package: &str, found: &mut Vec<NativeExtension>) {
-    let entries: BTreeMap<String, PathBuf> = (dir.read_dir().into_iter().flatten().flatten())
-        .filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry.path())))
-        .collect();
+/// Adds the extension modules in `dir` to `found`, and its directories to `packages`.
+fn add_in(
+    dir: &Path,
+    package: &str,
+    found: &mut Vec<NativeExtension>,
+    packages: &mut Vec<(PathBuf, String)>,
+) {
+    let entries = (dir.read_dir().into_iter().flatten().flatten())
+        .filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry.path())));
     for (name, path) in entries {
         let Some((stem, tags)) = name.split_once('.') else {
             if name != "__pycache__" && path.is_dir() && !path.is_symlink() {
-                add_below(&path, &format!("{package}{name}."), found);
+                packages.push((path, format!("{package}{name}.")));
             }
             continue;
         };
