@@ -25,6 +25,8 @@
 //! back under its name where the function did not take it ([`LockFacts::gives_back`]): a helper
 //! that releases its caller's lock, or another thread's signal.
 
+mod reached;
+
 use crate::guards;
 use crate::held::{Acquisitions, Change};
 use crate::ownership::Live;
@@ -44,8 +46,10 @@ use heki_ir::{
 use heki_kb::ExecEffectKind;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
+
+pub use reached::Reached;
 
 /// In [`LockFacts::gives_back`]: a lock handed on that no name reaches. It may be any lock.
 pub const ANY_LOCK: ObjRef = ObjRef::Global(String::new());
@@ -145,6 +149,22 @@ pub struct OwnerTests {
 }
 
 impl LockAcquire {
+    /// Whether this is `theirs` with the hops of `leads` in front of its chain.
+    fn is_behind(&self, leads: [&[SharedHop]; 2], theirs: &Self) -> bool {
+        let Self {
+            class,
+            chain,
+            guards,
+            tests,
+            on_every_return,
+        } = theirs;
+        self.on_every_return == *on_every_return
+            && (self.chain.iter()).eq(leads.into_iter().flatten().chain(chain))
+            && self.class == *class
+            && self.guards == *guards
+            && self.tests == *tests
+    }
+
     /// Copy with every source location zeroed (Early Cutoff).
     pub(crate) fn without_locations(&self) -> Self {
         let mut out = self.clone();
@@ -159,13 +179,13 @@ impl LockAcquire {
 pub struct LockFacts {
     /// The locks the function takes when its body runs, itself or through the calls that run
     /// there on its thread or task, in its own names.
-    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
-    pub acquires: SmallMap<ObjRef, LockAcquire>,
+    #[serde(default, skip_serializing_if = "Reached::is_empty")]
+    pub acquires: Reached<LockAcquire>,
     /// The module globals and closure variables the function may bind or delete, itself or
     /// through its calls. The attributes of parameters it may bind are in
     /// `EffectSummary::mutated_param_paths`.
-    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
-    pub rebinds: SmallSet<ObjRef>,
+    #[serde(default, skip_serializing_if = "Reached::is_empty")]
+    pub rebinds: Reached<()>,
     /// The locks the function may give back where it has not taken them, itself or through the
     /// calls it makes and the threads and tasks it starts, in its own names or as [`ANY_LOCK`]
     /// ([`unheld_releases`]): a helper releasing its caller's lock, or a signal to another thread.
@@ -180,7 +200,7 @@ pub(crate) static NO_LOCK_FACTS: LazyLock<LockFacts> = LazyLock::new(LockFacts::
 impl LockFacts {
     /// The function may give back `lock`, which it then takes on no return.
     pub(crate) fn give_back(&mut self, lock: ObjRef) {
-        if let Some(acq) = self.acquires.get_mut(&lock) {
+        if let Some(acq) = self.acquires.own_mut().get_mut(&lock) {
             acq.on_every_return = false;
         }
         self.gives_back.insert(lock);
@@ -189,9 +209,11 @@ impl LockFacts {
     /// Copy with every source location zeroed (Early Cutoff).
     pub(crate) fn without_locations(&self) -> Self {
         Self {
-            acquires: (self.acquires.iter())
-                .map(|(lock, acq)| (lock.clone(), acq.without_locations()))
-                .collect(),
+            acquires: Reached::of(
+                (self.acquires.iter())
+                    .map(|(lock, acq)| (lock.clone(), acq.without_locations()))
+                    .collect(),
+            ),
             rebinds: self.rebinds.clone(),
             gives_back: self.gives_back.clone(),
         }
@@ -200,13 +222,14 @@ impl LockFacts {
     /// Add the facts of `other`: its acquisitions ([`add_acquisition`]), what it binds, and
     /// what it gives back, under whose names no lock is taken on every return any more.
     pub(crate) fn absorb(&mut self, other: LockFacts) {
-        for (lock, acq) in other.acquires {
-            add_acquisition(&mut self.acquires, lock, acq);
+        let acquires = self.acquires.own_mut();
+        for (lock, acq) in other.acquires.iter() {
+            add_acquisition(acquires, lock.clone(), acq);
         }
-        self.rebinds.extend(other.rebinds);
+        self.rebinds.join(&other.rebinds);
         self.gives_back.extend(other.gives_back);
         for lock in &self.gives_back {
-            if let Some(acq) = self.acquires.get_mut(lock) {
+            if let Some(acq) = acquires.get_mut(lock) {
                 acq.on_every_return = false;
             }
         }
@@ -326,7 +349,7 @@ pub(crate) fn through_call(
     site: &CallSite,
     bc: &BoundCallee,
     lock: &ObjRef,
-    acq: &LockAcquire,
+    acq: LockAcquire,
     lead: &[SharedHop],
     rewrite: bool,
     own_writes: &SmallMap<u8, SmallSet<String>>,
@@ -345,10 +368,10 @@ pub(crate) fn through_call(
     Some((
         mapped,
         LockAcquire {
-            class: acq.class.clone(),
+            class: acq.class,
             chain: callgraph::extend_chain(lead, &acq.chain, rewrite),
             guards: through.guards,
-            tests: acq.tests.clone(),
+            tests: acq.tests,
             // Whether every implementation of the call attempts it is the site's question
             // (`ProjectIndex::site_must_take`).
             on_every_return: false,
@@ -356,17 +379,61 @@ pub(crate) fn through_call(
     ))
 }
 
-/// Add to the caller's facts `t` the names `rebinds` a callee may bind, in the caller's names
-/// ([`ObjRef::through`]). The functions of a large call cycle hold the same thousands of names:
-/// one the caller has is not copied to find that out.
-pub(crate) fn add_rebinds(t: &mut EffectSummary, rebinds: &SmallSet<ObjRef>, bc: &BoundCallee) {
-    for name in rebinds {
-        let held = (t.locks.as_deref()).is_some_and(|facts| facts.rebinds.contains(name));
-        if held && !matches!(name, ObjRef::Param { .. }) {
+/// The locks the function attempts to take whenever it returns normally through the project
+/// calls that have returned whenever it returns ([`crate::OnEveryReturn::returned`]): each
+/// lock that every implementation of such a call attempts whenever it returns
+/// ([`crate::ProjectIndex::site_must_takes`]), unless the function may give it back
+/// ([`LockFacts::gives_back`]). A name bound to two definitions gains nothing, as for
+/// `callgraph::must_through_calls`.
+pub(crate) fn must_takes_through_calls(
+    index: &crate::ProjectIndex,
+    sites: &[(PathBuf, usize)],
+    s: &mut EffectSummary,
+) {
+    if s.must_exec.as_ref().is_some_and(|m| m.bound_twice) {
+        return;
+    }
+    let Some(facts) = s.locks.as_deref_mut().filter(|f| !f.acquires.is_empty()) else {
+        return;
+    };
+    // Per lock, the shortest chain of the calls that take it on every return.
+    let mut found: SmallMap<_, LockAcquire> = SmallMap::new();
+    for (path, i) in sites {
+        let site = &index.files[path].call_sites[*i];
+        if site.project_callees().is_empty() || !site.on_every_return.returned {
             continue;
         }
-        if let Some(name) = name.through(bc) {
-            t.lock_facts_mut().rebinds.insert(name);
+        for (lock, taken) in index.site_must_takes(path, site) {
+            if (found.get(&lock)).is_none_or(|b| taken.chain.len() < b.chain.len()) {
+                found.insert(lock, taken);
+            }
+        }
+    }
+    found.retain(|lock, _| !facts.gives_back.contains(lock));
+    let acquires = facts.acquires.own_mut();
+    for (lock, taken) in found {
+        // The call's own transfer added the acquisition, in the same names.
+        let Some(acq) = acquires.get_mut(&lock).filter(|acq| !acq.on_every_return) else {
+            continue;
+        };
+        *acq = LockAcquire {
+            guards: std::mem::take(&mut acq.guards),
+            tests: std::mem::replace(&mut acq.tests, Answer::Open),
+            ..taken
+        };
+    }
+}
+
+/// Where a function's calls take locks from: the acquisitions of each callee behind the hops of
+/// its call, those that reach the function's body and those that reach its result.
+pub(crate) type TakenFrom<'i> = [Vec<(SharedChain, &'i Reached<LockAcquire>)>; 2];
+
+/// Hold the acquisitions of `s` as its callees hold them ([`Reached::share`]).
+pub(crate) fn share_acquisitions(s: &mut EffectSummary, [body, result]: TakenFrom<'_>) {
+    let iterated = (s.iterated.as_deref_mut()).and_then(|i| i.locks.as_deref_mut());
+    for (facts, callees) in [(s.locks.as_deref_mut(), body), (iterated, result)] {
+        if let Some(facts) = facts.filter(|_| !callees.is_empty()) {
+            facts.acquires.share(callees);
         }
     }
 }
@@ -416,7 +483,7 @@ impl crate::ProjectIndex {
             };
             let lead = callgraph::lead_hops(site, path, &bc.callee, d.via);
             let rewrite = callgraph::rewrites(callee, d.from);
-            for (lock, acq) in &facts.lock_facts().acquires {
+            for (lock, acq) in facts.lock_facts().acquires.iter() {
                 if may_rebind(facts, lock) || may_give_back(facts, bc, lock) {
                     continue;
                 }
@@ -443,7 +510,7 @@ impl crate::ProjectIndex {
         out
     }
 
-    /// The acquisition of `lock` (in the caller's names) that every implementation the call at
+    /// The acquisitions (in the caller's names) that every implementation the call at
     /// `site` (in file `path`) can run attempts whenever it returns normally: the steps of
     /// "Every implementation" that [`callgraph::site_must_chain`] takes for an effect. The call
     /// runs its targets there, on the caller's thread or task; they are every implementation it
@@ -451,37 +518,47 @@ impl crate::ProjectIndex {
     /// body at the call, as written (no decorator that may replace it, its name bound once);
     /// and each attempts the acquisition under that name whenever it returns
     /// ([`LockAcquire::on_every_return`]), under no name it may bind or give back. The first
-    /// target's acquisition, with the call in front of its chain; `None` when a step fails or
+    /// target's acquisitions, with the call in front of their chains; none when a step fails or
     /// no target runs.
-    pub fn site_must_take(
-        &self,
-        path: &Path,
-        site: &CallSite,
-        lock: &ObjRef,
-    ) -> Option<LockAcquire> {
-        let mut first = None;
-        for target in self.must_targets(path, site)? {
+    pub fn site_must_takes(&self, path: &Path, site: &CallSite) -> SmallMap<ObjRef, LockAcquire> {
+        let mut every: Option<SmallMap<ObjRef, LockAcquire>> = None;
+        for target in self.must_targets(path, site).unwrap_or_default() {
             let callgraph::MustTarget {
                 bc,
                 facts,
                 lead,
                 rewrite,
             } = target;
-            let taken = (facts.lock_facts().acquires.iter())
-                .filter(|(n, acq)| {
-                    acq.on_every_return && !may_rebind(facts, n) && !may_give_back(facts, bc, n)
-                })
-                .find_map(|(name, acq)| {
-                    let caps = &self.param_capacities;
-                    through_call(site, bc, name, acq, &lead, rewrite, &SmallMap::new(), caps)
-                        .filter(|(mapped, _)| mapped == lock)
-                })?;
-            first.get_or_insert(taken.1);
+            let mut taken = SmallMap::new();
+            for (n, acq) in facts.lock_facts().acquires.iter() {
+                if !acq.on_every_return || may_rebind(facts, n) || may_give_back(facts, bc, n) {
+                    continue;
+                }
+                let caps = &self.param_capacities;
+                let writes = SmallMap::new();
+                if let Some((mapped, mut acq)) =
+                    through_call(site, bc, n, acq, &lead, rewrite, &writes, caps)
+                {
+                    acq.on_every_return = true;
+                    taken.entry(mapped).or_insert(acq);
+                }
+            }
+            match &mut every {
+                Some(every) => every.retain(|lock, _| taken.contains_key(lock)),
+                None => every = Some(taken),
+            }
         }
-        first.map(|acq| LockAcquire {
-            on_every_return: true,
-            ..acq
-        })
+        every.unwrap_or_default()
+    }
+
+    /// The acquisition of `lock` among [`Self::site_must_takes`].
+    pub fn site_must_take(
+        &self,
+        path: &Path,
+        site: &CallSite,
+        lock: &ObjRef,
+    ) -> Option<LockAcquire> {
+        self.site_must_takes(path, site).remove(lock)
     }
 
     /// The names of the caller of `site` that its project callees may bind ([`may_rebind`]) or
@@ -507,7 +584,8 @@ impl crate::ProjectIndex {
                             attr: Some(a.clone()),
                         })
                     });
-                let names = attrs.chain(callee.lock_facts().rebinds.iter().cloned());
+                let rebinds = &callee.lock_facts().rebinds;
+                let names = attrs.chain(rebinds.iter().map(|(name, ())| name.clone()));
                 names
                     .filter_map(|name| name.through(bc))
                     .chain(given_back(callee, bc))

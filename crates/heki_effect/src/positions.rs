@@ -302,7 +302,7 @@ impl Tokens {
 
     /// The value the tokens were written from (with what changed in them since), when they
     /// read as one.
-    fn read<T: DeserializeOwned>(self) -> Option<T> {
+    pub(crate) fn read<T: DeserializeOwned>(self) -> Option<T> {
         let mut reader = Reader {
             toks: self.toks.into_iter().peekable(),
         };

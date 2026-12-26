@@ -1,11 +1,12 @@
 //! The hops of the call chains kept in facts: one value in memory for all the chains through a
-//! call, and one in an entry of the cache.
+//! call, and one in an entry of the cache, which holds each other shared value once too.
 
 use crate::FuncKey;
 use heki_ast::Span;
 use rustc_hash::FxHashMap;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, Visitor};
 use serde::{Serialize, Serializer};
+use std::any::Any;
 use std::cell::RefCell;
 use std::ops::Deref;
 use std::path::PathBuf;
@@ -71,6 +72,9 @@ struct Numbered {
     /// By address, with the hop: while it is held, no other hop takes the address. At most
     /// [`MAX_MET`], as facts moved with their text can hold equal hops of their own per chain.
     met: FxHashMap<usize, (SharedHop, u64)>,
+    /// The other shared values ([`write_once`]), as `read` and `met` hold the hops.
+    values_read: Vec<Arc<dyn Any + Send + Sync>>,
+    values_met: FxHashMap<usize, (Arc<dyn Any + Send + Sync>, usize)>,
 }
 
 /// The addresses [`Numbered`] keeps, at most. A hop met past them is found by its value.
@@ -118,6 +122,61 @@ fn with_table<T>(table: Option<Numbered>, run: impl FnOnce() -> T) -> T {
     }
     let _before = PutBack(HOPS.replace(table));
     run()
+}
+
+/// Whether [`numbered_hops`] runs.
+pub(crate) fn numbered() -> bool {
+    HOPS.with_borrow(Option::is_some)
+}
+
+/// A shared value as [`write_once`] writes it.
+#[derive(Serialize, serde::Deserialize)]
+enum Once<T> {
+    Whole(T),
+    /// The number of one written before.
+    Met(usize),
+}
+
+/// Write `value`, inside [`numbered_hops`]: in full once, then its number.
+pub(crate) fn write_once<T, S>(value: &Arc<T>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    T: Serialize + Send + Sync + 'static,
+    S: Serializer,
+{
+    let address = Arc::as_ptr(value).addr();
+    if let Some(n) = HOPS.with_borrow(|t| Some(t.as_ref()?.values_met.get(&address)?.1)) {
+        return Once::<&T>::Met(n).serialize(serializer);
+    }
+    let written = Once::Whole(&**value).serialize(serializer)?;
+    // Numbered once it is whole, after the values it holds, as it is read.
+    HOPS.with_borrow_mut(|t| {
+        t.iter_mut().for_each(|t| {
+            let n = t.values_met.len();
+            t.values_met.insert(address, (value.clone(), n));
+        })
+    });
+    Ok(written)
+}
+
+/// Read what [`write_once`] wrote: the value shared with those read before under its number.
+pub(crate) fn read_once<'de, T, D>(deserializer: D) -> Result<Arc<T>, D::Error>
+where
+    T: Deserialize<'de> + Send + Sync + 'static,
+    D: Deserializer<'de>,
+{
+    match Once::<T>::deserialize(deserializer)? {
+        Once::Whole(value) => {
+            let value = Arc::new(value);
+            HOPS.with_borrow_mut(|t| {
+                (t.iter_mut()).for_each(|t| t.values_read.push(value.clone()))
+            });
+            Ok(value)
+        }
+        Once::Met(n) => HOPS
+            .with_borrow(|t| t.as_ref()?.values_read.get(n).cloned())
+            .and_then(|value| value.downcast().ok())
+            .ok_or_else(|| de::Error::custom("the number of no value read before")),
+    }
 }
 
 impl Serialize for SharedHop {

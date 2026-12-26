@@ -760,6 +760,7 @@ fn recompute(
     let mut self_calls: Vec<(&CallSite, &EffectSummary)> = Vec::new();
     let mut body_writes = write_sites::WriteSiteCollector::default();
     let mut result_writes = write_sites::WriteSiteCollector::default();
+    let mut taken = crate::locks::TakenFrom::default();
     for (site_path, i) in sites {
         let site = &index.files[site_path].call_sites[*i];
         // `MUT106`: the call consumes what every function it may run consumes.
@@ -786,6 +787,7 @@ fn recompute(
                 own_templates,
                 &mut s,
                 (&mut body_writes, &mut result_writes),
+                &mut taken,
                 local,
                 func,
                 site,
@@ -836,7 +838,8 @@ fn recompute(
         must_through_calls(index, sites, &mut s);
     }
     if index.opt_in.locks {
-        must_takes_through_calls(index, sites, &mut s);
+        crate::locks::must_takes_through_calls(index, sites, &mut s);
+        crate::locks::share_acquisitions(&mut s, taken);
     }
     if index.opt_in.path_changes {
         crate::fs_paths::must_changes_through_calls(index, sites, &mut s);
@@ -1901,58 +1904,6 @@ impl ProjectIndex {
     }
 }
 
-/// The locks the function attempts to take whenever it returns normally through the project
-/// calls that have returned whenever it returns ([`crate::OnEveryReturn::returned`]): each
-/// lock that every implementation of such a call attempts whenever it returns
-/// ([`ProjectIndex::site_must_take`]), unless the function may give it back
-/// (`LockFacts::gives_back`). A name bound to two definitions gains nothing, as for
-/// [`must_through_calls`].
-fn must_takes_through_calls(
-    index: &ProjectIndex,
-    sites: &[(PathBuf, usize)],
-    s: &mut EffectSummary,
-) {
-    if s.must_exec.as_ref().is_some_and(|m| m.bound_twice) {
-        return;
-    }
-    let facts = s.lock_facts();
-    let open: Vec<crate::locks::ObjRef> = (facts.acquires.iter())
-        .filter(|(lock, acq)| !acq.on_every_return && !facts.gives_back.contains(*lock))
-        .map(|(lock, _)| lock.clone())
-        .collect();
-    if open.is_empty() {
-        return;
-    }
-    // Per lock, the shortest chain of the calls that take it on every return.
-    let mut found: Vec<Option<crate::locks::LockAcquire>> = vec![None; open.len()];
-    for (path, i) in sites {
-        let site = &index.files[path].call_sites[*i];
-        if site.project_callees().is_empty() || !site.on_every_return.returned {
-            continue;
-        }
-        for (lock, best) in open.iter().zip(&mut found) {
-            if let Some(taken) = index.site_must_take(path, site, lock)
-                && best
-                    .as_ref()
-                    .is_none_or(|b| taken.chain.len() < b.chain.len())
-            {
-                *best = Some(taken);
-            }
-        }
-    }
-    for (lock, taken) in open.iter().zip(found) {
-        // The call's own transfer added the acquisition, in the same names.
-        let (Some(taken), Some(acq)) = (taken, s.lock_facts_mut().acquires.get_mut(lock)) else {
-            continue;
-        };
-        *acq = crate::locks::LockAcquire {
-            guards: std::mem::take(&mut acq.guards),
-            tests: std::mem::replace(&mut acq.tests, heki_ir::walk::Answer::Open),
-            ..taken
-        };
-    }
-}
-
 /// Whether every implementation the call at `site` (in `path`) can run has run effect `e`
 /// whenever the call returns ([`SiteMust`]): a Layer 2 call that has `e` whatever it does not
 /// show, or a complete set of project targets whose bodies run at the call, each run as
@@ -2942,7 +2893,7 @@ struct Edge<'e> {
 /// caller's parameters the callee consumes at the call (`MUT106`, a must-fact the caller
 /// takes only when every candidate of the call consumes them).
 #[allow(clippy::too_many_arguments)]
-fn apply_edge(
+fn apply_edge<'i>(
     index: &ProjectIndex,
     own_templates: &write_sites::OwnTemplates,
     s: &mut EffectSummary,
@@ -2950,11 +2901,12 @@ fn apply_edge(
         &mut write_sites::WriteSiteCollector,
         &mut write_sites::WriteSiteCollector,
     ),
+    taken: &mut crate::locks::TakenFrom<'i>,
     local: &EffectSummary,
     caller: &FuncKey,
     site: &CallSite,
     bc: &BoundCallee,
-    callee: &EffectSummary,
+    callee: &'i EffectSummary,
     path: &Path,
     resolver: &Resolver<'_>,
     drops: &[CallDrop],
@@ -2998,6 +2950,10 @@ fn apply_edge(
         drops,
     };
     transfer(index, target, local, &edge, &lead, rewrite);
+    let acquires = &facts.lock_facts().acquires;
+    if !acquires.is_empty() {
+        taken[usize::from(d.into == Facts::Result)].push((lead.clone(), acquires));
+    }
     target.join_removes_kept(facts.removes_kept());
     if index.typed_writes == crate::TypedWrites::Propagated
         && !site.passes_copies()
@@ -3339,7 +3295,7 @@ fn transfer(
     // d. The locks the callee takes on the caller's thread or task, in the caller's names,
     //    behind the tests of state on every path to the call too; and the names it may bind.
     if let Some(callee) = facts.locks.as_deref() {
-        for (lock, acq) in &callee.acquires {
+        for (lock, acq) in callee.acquires.iter() {
             if let Some((lock, mut acq)) = crate::locks::through_call(
                 site,
                 &tested,
@@ -3353,10 +3309,13 @@ fn transfer(
                 if let Some(tests) = &site.state_tests {
                     crate::locks::add_owner_tests(&mut acq, &lock, tests);
                 }
-                crate::locks::add_acquisition(&mut t.lock_facts_mut().acquires, lock, acq);
+                let acquires = t.lock_facts_mut().acquires.own_mut();
+                crate::locks::add_acquisition(acquires, lock, acq);
             }
         }
-        crate::locks::add_rebinds(t, &callee.rebinds, bc);
+        if !callee.rebinds.is_empty() {
+            t.lock_facts_mut().rebinds.join(&callee.rebinds);
+        }
         crate::locks::add_given_back(t, facts, bc);
     }
 
