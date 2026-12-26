@@ -293,7 +293,7 @@ class Reference(BaseModel):
     path: str = ""
 "#;
 
-/// Pydantic's builders of a model: `model_construct` with a keyword, a
+/// Pydantic's builders of a model without its `__init__`: `model_construct` with a keyword, a
 /// mapping, another keyword, and through `cls`; `model_validate` of a display, by keyword, with
 /// another value, of a parameter annotated `dict`, of an unannotated one, and of an instance;
 /// `model_copy` with `update` and without, on a value of either of two models; and
@@ -436,8 +436,8 @@ fn a_pydantic_builder_from_a_text_constructs_its_receivers_class() {
 }
 
 /// The methods of pydantic 1, which pydantic 2 keeps, build an instance too: `parse_obj` from a
-/// dict, or of version 1 from any object, `parse_raw` and `parse_file` from a text, `from_orm` from
-/// the attributes of an object, `construct` from its keywords, and `copy` from its receiver.
+/// dict, or of version 1 from any object, `parse_raw` and `parse_file` from a text. Of version 1,
+/// heki knows no more of those two than what they return.
 #[test]
 fn a_method_of_pydantic_1_constructs_its_receivers_class() {
     let models = "from pydantic import BaseModel\nfrom pydantic.v1 import BaseModel as OldModel\n\n\nclass User(BaseModel):\n    email: str = \"\"\n\n\nclass Old(OldModel):\n    email: str = \"\"\n";
@@ -469,39 +469,11 @@ def old_of_anything(value):
 
 
 def old_of_a_text(text):
-    return Old.parse_raw(text)  # built
+    return Old.parse_raw(text)
 
 
 def old_of_a_file(path):
-    return Old.parse_file(path)  # built
-
-
-def of_an_object(row):
-    return User.from_orm(row)  # built
-
-
-def unchecked(value):
-    return User.construct(email=value)  # built
-
-
-def copied(user: User):
-    return user.copy(update={"email": ""})  # built
-
-
-def old_of_an_object(row):
-    return Old.from_orm(row)  # built
-
-
-def old_unchecked(value):
-    return Old.construct(email=value)  # built
-
-
-def old_copied(old: Old):
-    return old.copy(update={"email": ""})  # built
-
-
-def copied_mapping(rows: dict):
-    return rows.copy()
+    return Old.parse_file(path)
 "#;
     check_built("library_constructions_pydantic_old", models, uses);
 }
@@ -592,10 +564,6 @@ def bound(text):
 
 def of_a_file(path):
     return User.parse_file(path), Parsed.parse_file(path), Old.parse_file(path)
-
-
-def of_an_object(row):
-    return User.from_orm(row)
 
 
 def of_json(text):

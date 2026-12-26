@@ -1,12 +1,14 @@
 //! The keywords a call passes by name: written, or the entries of a mapping the function builds
 //! and unpacks with `**` (a dict display, a merge of displays, `dict(...)`, `a | b`, or one of
-//! several on different paths), and the targets of a call its arguments can bind.
+//! several on different paths), the class a library API builds an instance of
+//! (`EcosystemEntry::builds_receiver`), and the targets of a call its arguments can bind.
 
 use super::{Bindings, Call, Extractor};
 use crate::FuncKey;
 use crate::resolver::{self, Alternative, Callee, FunctionDecl, Val};
 use heki_ir::walk::{Answer, Def, Facts, Join, Sparse, Use, Visit, fixpoint, reach};
 use heki_ir::{BinOpKind, DictEntry, InstKind, VarId};
+use heki_kb::FieldValues;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -178,10 +180,89 @@ impl Node {
 }
 
 impl<'a> Extractor<'a> {
+    /// The project class whose instance a call of the library API `symbol` builds without a
+    /// project `__init__`: the class of the receiver, a class object or an instance
+    /// (`EcosystemEntry::builds_receiver`), the class of the object a call of the copy protocol
+    /// copies ([`Self::copied_class`]), or the class a replace calls ([`Self::replaced_class`]).
+    /// A call building one only from a dict builds none from a value not established to be one.
+    pub(super) fn built_receiver(&self, symbol: &str, call: &Call<'_>) -> Option<String> {
+        if self.cx.catalog(symbol)?.builds_receiver.is_none() {
+            if let Some(how) = resolver::replace_protocol(symbol) {
+                return self.replaced_class(how, call);
+            }
+            return self.copied_class(symbol, call);
+        }
+        let model = self.val(call.recv_var?)?.closed();
+        let class = match model {
+            Val::Ref(class) | Val::Class(class) | Val::Inst(class, _) => class,
+            Val::Super(_) | Val::Union(_) | Val::OneOf(_) | Val::Open(_) => return None,
+        };
+        let fields = self.builder(symbol, model)?;
+        if !self.cx.project.is_project_class(class) {
+            return None;
+        }
+        if fields.only_from_dict && !self.is_a_dict(self.field_mapping(call, fields)?) {
+            return None;
+        }
+        Some(class.clone())
+    }
+
     /// Whether `value` is a dict for certain, so no instance of a model.
     pub(super) fn is_a_dict(&self, value: VarId) -> bool {
         matches!(self.mapping(value), Ways::Built(_))
             || matches!(self.val(value), Some(Val::Inst(c, _)) if c == "builtins.dict")
+    }
+
+    /// The project class of the object a call of the copy protocol `symbol`
+    /// ([`resolver::copy_protocol_depth`]) makes a new instance of: its argument's, when the
+    /// protocol copies the attributes there ([`resolver::ProjectDecls::copy_of`]). A hook of the
+    /// project making the copy (`__copy__`, `__deepcopy__`, `__reduce_ex__`, a `copyreg`
+    /// registration) decides what it returns, a deep copy handed a `memo` returns what the memo
+    /// already holds for the original, and an object of no class heki knows, or one `*` or `**`
+    /// unpacking passes, may be of any class: none is a construction here.
+    fn copied_class(&self, symbol: &str, call: &Call<'_>) -> Option<String> {
+        use resolver::BoundArg;
+        let depth = resolver::copy_protocol_depth(symbol)?;
+        let passed = |index: u8, keyword: &str| call.passed().bound((Some(index), Some(keyword)));
+        let memo = depth == heki_kb::CopyDepth::Deep && passed(1, "memo") != BoundArg::Unbound;
+        let BoundArg::Var(original) = passed(0, "x") else {
+            return None;
+        };
+        if memo {
+            return None;
+        }
+        let Val::Inst(class, _) = self.val(original)?.tied() else {
+            return None;
+        };
+        let project = self.cx.project;
+        let copied = project.is_project_class(class)
+            && project.copy_of(class, depth, self.cx.kb) == resolver::CopyMade::Attributes;
+        copied.then(|| class.clone())
+    }
+
+    /// The project class of the object a replace (`how`, [`resolver::replace_protocol`]) makes
+    /// a new instance of by calling the original's class ([`resolver::ProjectDecls::replace_constructs`]):
+    /// the original's, passed first by position. An object of no class heki knows, or one `*`
+    /// unpacking passes, may be of any class. The changes bind fields by keyword, as a call of
+    /// the class does, also from a `**` mapping.
+    fn replaced_class(&self, how: resolver::Replace, call: &Call<'_>) -> Option<String> {
+        let at = (Some(0), None);
+        let resolver::BoundArg::Var(original) =
+            resolver::bound_arg(call.args, call.kwargs, call.star_from, at)
+        else {
+            return None;
+        };
+        let Val::Inst(class, _) = self.val(original)?.tied() else {
+            return None;
+        };
+        let project = self.cx.project;
+        let built = project.is_project_class(class) && project.replace_constructs(class, how);
+        built.then(|| class.clone())
+    }
+
+    /// The mapping `call` passes where `fields` takes the fields' values from.
+    fn field_mapping(&self, call: &Call<'_>, fields: &FieldValues) -> Option<VarId> {
+        call.passed().var((fields.arg, fields.param.as_deref()))
     }
 
     /// How `call` binds the parameters of `decl`, whose first positional argument binds

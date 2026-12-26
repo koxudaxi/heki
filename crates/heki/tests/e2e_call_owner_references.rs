@@ -242,12 +242,6 @@ fn references_handing_a_target_on_count_as_calls_only_with_the_key() {
             11,
             "`raised` constructs `pkg.core.Error` outside the call owners of `home`",
         ),
-        // `map` calls the class once per item: a call, no reference.
-        (
-            65,
-            17,
-            "`per_item_class` constructs `pkg.core.Rule` outside the call owners of `home`",
-        ),
         // The partial object is the callable `sorted` calls: one call, no reference.
         (
             107,
@@ -290,6 +284,7 @@ fn references_handing_a_target_on_count_as_calls_only_with_the_key() {
         hands(52, 20, "stored", "pkg.core.decide"),
         hands(53, 14, "stored", "pkg.core.decide"),
         hands(57, 11, "yielded", "pkg.core.decide"),
+        hands(65, 21, "per_item_class", "pkg.core.Rule"),
         (
             73,
             12,

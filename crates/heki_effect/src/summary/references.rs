@@ -2,8 +2,7 @@
 //! them (`FileSummary::reference_sites`): the uses handing one on (`references = "calls"`), and
 //! the other uses of its value (`references = "all"`).
 
-use super::{Call, Extractor, Position, names_only};
-use crate::partial::Partial;
+use super::{Extractor, Position, names_only};
 use crate::resolver::Callee;
 use crate::{CallSite, ownership};
 use heki_ast::Span;
@@ -114,18 +113,6 @@ impl Extractor<'_> {
             return Vec::new();
         }
         out
-    }
-
-    /// Notes that what `call` calls runs `callable` itself, and a partial object the one it
-    /// holds: a call of its own, which is no reference.
-    pub(super) fn note_called(
-        &mut self,
-        (call, callable): (&Call<'_>, VarId),
-        partial: Option<&Partial>,
-    ) {
-        self.handed.extend(call.dst.map(|dst| (dst, callable)));
-        self.handed
-            .extend(partial.iter().flat_map(|p| p.calls.iter().copied()));
     }
 
     /// The argument the call at `at` passes at the position of a catalog call that turns the
