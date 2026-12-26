@@ -1309,7 +1309,7 @@ class ImportPrograms(unittest.TestCase):
                 run = program.run()
                 # The base program fails at an import of its own files for IMP102, IMP104 and IMP302.
                 # IMP201 programs import cleanly at runtime; the contract is what forbids them.
-                fails_earlier = rule == "IMP302" and way == "left-out"
+                fails_earlier = rule == "IMP302" and (way == "left-out" or strip == "Not refused before")
                 if fails_earlier or rule != "IMP201" and strip in (None, "Installed names", "Spelled names"):
                     self.assertTrue(run["fails_at"], (rule, way))
                 else:

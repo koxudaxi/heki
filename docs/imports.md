@@ -99,7 +99,21 @@ Checked 5 file(s) (6 function(s)) with 13 rule(s) for changes to objects other c
 
 heki matches a module to its distribution by name (`PyYAML` provides `yaml`, `Pillow` provides `PIL`). For any other module, `module-distributions` in `[tool.heki.imports]` says which distribution provides it.
 
-A distribution that a runtime dependency installs with it, as the catalog lists it (`pymatgen-core` installs `numpy`), is installed too: a module it provides gives no report. With a `uv.lock` beside `pyproject.toml`, heki follows the project's dependencies through it and knows everything an installation without extras has. A module any of it provides gives no report, and the message of the others ends with "an installation without extras has no such distribution, as `uv.lock` resolves". `heki dump-open-premises` shows what a report still leaves open: "Not installed otherwise" in a project that has dependencies and no current `uv.lock` (`no-lock`), or when an installed distribution is named after the extra's, as `tensorflow-cpu` is after `tensorflow` (`other-build`), and "Base module" when only a command of the project runs the import (`command-module`), since the command may belong to the extra. `poetry.lock`, `pdm.lock` and `pylock.toml` are not read.
+A distribution that a runtime dependency installs with it, as the catalog lists it (`pymatgen-core` installs `numpy`), is installed too: a module it provides gives no report. With a `uv.lock` beside `pyproject.toml`, heki follows the project's dependencies through it and knows everything an installation without extras has. A module any of it provides gives no report, and the message of the others ends with "an installation without extras has no such distribution, as `uv.lock` resolves". `heki dump-open-premises` shows what a report still leaves open: "Not installed otherwise" in a project that has dependencies and no current `uv.lock` (`no-lock`), or when an installed distribution is named after the extra's, as `tensorflow-cpu` is after `tensorflow` (`other-build`), "Base module" when only a command of the project runs the import (`command-module`), since the command may belong to the extra, and "Not refused before" when a check of the project's own may end the load before the import (`earlier-refusal`). `poetry.lock`, `pdm.lock` and `pylock.toml` are not read.
+
+A project often checks an extra once, in the first module a command or a subpackage loads, and imports it plainly after that:
+
+```python
+# pkg/__init__.py
+try:
+    import faker
+except ImportError as e:
+    raise ImportError('install "pkg[fixtures]"') from e
+
+from pkg import fixtures
+```
+
+`IMP302` gives no report for the import in `pkg/fixtures.py` then, nor for one of another distribution that every extra with `faker` also has: without the extra, the load ends at the check. A check on a branch or in a function leaves the report, with its premise open. A handler that ends the process (`sys.exit("install pkg[fixtures]")`) counts the same.
 
 A runtime dependency whose `python_version` or `python_full_version` marker is false on every Python `requires-python` admits installs nothing there, so it does not count as declared. Other markers, and markers heki cannot decide, still count. With `requires-python = ">=3.12"`, `dependencies = ["typing-extensions; python_version < '3.12'"]` and `typing-extensions` in the `compat` extra, `import typing_extensions` in `pkg/__init__.py` is reported:
 

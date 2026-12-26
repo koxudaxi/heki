@@ -2639,6 +2639,242 @@ fn a_report_only_a_command_runs_into_stays_heuristic() {
     );
 }
 
+const EARLIER_REFUSAL: &str = "Not refused before: earlier-refusal";
+
+/// Nothing after an import whose handler ends the load runs in an installation without the
+/// distributions of its extra: a later import of one is no failure a user meets. One of another
+/// extra still is, and so is one after a handler that lets the load go on.
+#[test]
+fn an_import_after_one_the_project_refuses_to_miss_gives_no_report() {
+    const PYPROJECT: &str = r#"[project]
+name = "acme"
+version = "0"
+dependencies = []
+
+[project.optional-dependencies]
+cli = ["typer", "rich"]
+all = ["typer", "rich", "redis"]
+gui = ["opencv-python"]
+headless = ["opencv-python-headless"]
+redis = ["redis"]
+yaml = ["PyYAML"]
+"#;
+    let hint = |import: &str| {
+        format!(
+            "try:\n    {import}\nexcept ImportError as e:\n    raise ImportError(\"install it\") from e\n"
+        )
+    };
+    let typer = hint("import typer");
+    let after = |guard: &str, rest: &str| format!("{guard}{rest}");
+    let exits = |import: &str, end: &str| {
+        format!(
+            "import sys\n\ntry:\n    {import}\nexcept ImportError:\n    print(\"install it\")\n    {end}\n"
+        )
+    };
+    type Files = Vec<(&'static str, String)>;
+    let one = |text: String| -> Files { vec![("acme/__init__.py", text)] };
+    let two = |first: &str, module: &str| -> Files {
+        vec![
+            ("acme/__init__.py", first.to_owned()),
+            ("acme/show.py", module.to_owned()),
+        ]
+    };
+    let shapes: Vec<(&str, Files, Vec<String>)> = vec![
+        (
+            "the package refuses, and its modules import the distribution",
+            two(
+                "try:\n    import cv2\nexcept ModuleNotFoundError as e:\n    if e.name != \"cv2\":\n        raise\n    raise ImportError(\"install it\") from e\n\nfrom .show import View\n",
+                "import cv2\n",
+            ),
+            vec![],
+        ),
+        (
+            "a module loaded before refuses for another distribution of the extra",
+            vec![
+                ("acme/__init__.py", "from .app import app\nfrom . import show\n".to_owned()),
+                ("acme/app.py", exits("import typer", "raise SystemExit(1)")),
+                ("acme/show.py", "import logging\n\nimport rich\n".to_owned()),
+            ],
+            vec![],
+        ),
+        (
+            "another module of the distribution",
+            one(after(&hint("from redis.client import Redis"), "from redis.asyncio import Redis as Later\n")),
+            vec![],
+        ),
+        (
+            "an error of another class",
+            one("try:\n    import typer\nexcept ModuleNotFoundError as e:\n    raise RuntimeError(\"install it\") from e\nfrom rich import print\n".to_owned()),
+            vec![],
+        ),
+        (
+            "the handler ends the process",
+            one(after(&exits("import typer", "sys.exit(1)"), "from typer import Typer\n")),
+            vec![],
+        ),
+        (
+            "the handler ends the process on one path and raises on the other",
+            one(after(&exits("import typer", "raise\n    exit(1)").replace("    raise", "    if sys.argv:\n        raise"), "import rich\n")),
+            vec![],
+        ),
+        (
+            "a package above the module refuses",
+            vec![
+                ("acme/__init__.py", "from acme.ui.show import View\n".to_owned()),
+                ("acme/ui/__init__.py", typer.clone()),
+                ("acme/ui/show.py", "import typer\n".to_owned()),
+            ],
+            vec![],
+        ),
+        (
+            "the module that refuses loads a module of its cycle only after that",
+            vec![
+                ("acme/__init__.py", "from acme import app, show\n".to_owned()),
+                ("acme/app.py", after(&typer, "from acme import show\n")),
+                ("acme/show.py", "from acme import app\nimport rich\n".to_owned()),
+            ],
+            vec![],
+        ),
+        (
+            "an import of another extra",
+            one(after(&hint("import yaml"), "import redis\n")),
+            vec!["acme/__init__.py:5 []".to_owned()],
+        ),
+        (
+            "an extra has only the first distribution",
+            one(after(&hint("import redis"), "import typer\n")),
+            vec!["acme/__init__.py:5 []".to_owned()],
+        ),
+        (
+            "the handler goes on",
+            one("try:\n    import typer\nexcept ImportError:\n    typer = None\nimport rich\n".to_owned()),
+            vec!["acme/__init__.py:5 []".to_owned()],
+        ),
+        (
+            "a handler around the hint goes on",
+            one("try:\n    try:\n        import typer\n    except ImportError:\n        raise ImportError(\"install it\")\nexcept ImportError:\n    typer = None\nimport rich\n".to_owned()),
+            vec!["acme/__init__.py:8 []".to_owned()],
+        ),
+        (
+            "it runs after the import",
+            two(&after("from acme import show\n", &typer), "import rich\n"),
+            vec!["acme/show.py:1 []".to_owned()],
+        ),
+        (
+            "a module loaded before refuses, after it has loaded the import's module",
+            vec![
+                ("acme/__init__.py", "from acme import app\nfrom acme import show\n".to_owned()),
+                ("acme/app.py", after("from acme import show\n", &typer)),
+                ("acme/show.py", "import rich\n".to_owned()),
+            ],
+            vec!["acme/show.py:1 []".to_owned()],
+        ),
+        (
+            "only a type checker reads it",
+            one(format!("from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    {}import rich\n", typer.trim_end().replace('\n', "\n    ") + "\n")),
+            vec!["acme/__init__.py:8 []".to_owned()],
+        ),
+        (
+            "on a branch",
+            one(format!("import os\n\nif os.environ.get(\"ACME\"):\n    {}import rich\n", typer.trim_end().replace('\n', "\n    ") + "\n")),
+            vec![format!("acme/__init__.py:8 [{EARLIER_REFUSAL}]")],
+        ),
+        (
+            "in a function",
+            one(format!("def needs():\n    {}\n\nneeds()\nimport rich\n", typer.trim_end().replace('\n', "\n    ") + "\n")),
+            vec![format!("acme/__init__.py:9 [{EARLIER_REFUSAL}]")],
+        ),
+        (
+            "in a module a branch loads",
+            vec![
+                ("acme/__init__.py", "import os\n\nif os.environ.get(\"ACME\"):\n    from acme import app\nfrom acme import show\n".to_owned()),
+                ("acme/app.py", typer.clone()),
+                ("acme/show.py", "import rich\n".to_owned()),
+            ],
+            vec![format!("acme/show.py:1 [{EARLIER_REFUSAL}]")],
+        ),
+        (
+            "in a module that may be loading already",
+            vec![
+                ("acme/__init__.py", "from acme import app\n".to_owned()),
+                ("acme/app.py", after("from acme import show\n", &typer)),
+                ("acme/show.py", "from acme import app\nimport rich\n".to_owned()),
+            ],
+            vec![format!("acme/show.py:2 [{EARLIER_REFUSAL}]")],
+        ),
+        (
+            "the handler is around the import of a module of the project",
+            vec![
+                ("acme/__init__.py", after(&hint("from acme import app"), "from acme import show\n")),
+                ("acme/app.py", "import typer\n".to_owned()),
+                ("acme/show.py", "import rich\n".to_owned()),
+            ],
+            vec![format!("acme/show.py:1 [{EARLIER_REFUSAL}]")],
+        ),
+        (
+            "the handler is around the import of the package itself",
+            one(after(&hint("import acme"), "import rich\n")),
+            vec![format!("acme/__init__.py:5 [{EARLIER_REFUSAL}]")],
+        ),
+        (
+            "the import is by a constant name",
+            one(after(&hint("typer = __import__(\"typer\")"), "import rich\n")),
+            vec![],
+        ),
+        (
+            "the import is by a name heki cannot read",
+            vec![
+                ("acme/__init__.py", "from acme.needs import needs\n\nneeds(\"typer\")\nimport rich\n".to_owned()),
+                ("acme/needs.py", format!("import importlib\n\n\ndef needs(name):\n    {}", hint("importlib.import_module(name)").trim_end().replace('\n', "\n    ") + "\n")),
+            ],
+            vec![format!("acme/__init__.py:4 [{EARLIER_REFUSAL}]")],
+        ),
+    ];
+    for (how, files, expected) in &shapes {
+        let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+        let p = project("import_dependencies_refused", PYPROJECT, &files);
+        assert_eq!(open_premises(&p, "IMP302"), *expected, "{how}");
+    }
+}
+
+/// A command whose module, or a package holding it, refuses to run without its extra has no report.
+/// Another command that loads the same module without a hint has.
+#[test]
+fn a_command_that_refuses_to_run_without_its_extra_gives_no_report() {
+    let hint = "try:\n    import typer\nexcept ImportError:\n    raise SystemExit(\"install acme[cli]\")\n";
+    let shapes = [
+        ("acme.cli.app:main", "", vec![]),
+        (
+            "acme.cli.app:main\"\nserve = \"acme.serve:main",
+            "import acme.show\n",
+            vec![format!("acme/show.py:1 [{OF_A_COMMAND}]")],
+        ),
+        (
+            "acme.cli.app:main\"\nserve = \"acme.serve:main",
+            "import os\n\nif os.environ.get(\"ACME\"):\n    import acme.cli\nimport acme.show\n",
+            vec![format!(
+                "acme/show.py:1 [{OF_A_COMMAND}, {EARLIER_REFUSAL}]"
+            )],
+        ),
+    ];
+    for (script, serve, expected) in shapes {
+        let pyproject = format!(
+            "[project]\nname = \"acme\"\nversion = \"0\"\ndependencies = []\n\n\
+             [project.optional-dependencies]\ncli = [\"typer\", \"rich\"]\n\n\
+             [project.scripts]\nrun = \"{script}\"\n"
+        );
+        let files = [
+            ("acme/__init__.py", ""),
+            ("acme/cli/__init__.py", hint),
+            ("acme/cli/app.py", "import typer\nimport acme.show\n"),
+            ("acme/serve.py", serve),
+            ("acme/show.py", "import rich\n"),
+        ];
+        let p = project("import_dependencies_refused_command", &pyproject, &files);
+        assert_eq!(open_premises(&p, "IMP302"), expected, "{script} {serve}");
+    }
+}
+
 /// An installation may lack a module on the way, or give the import a module: such a report stays
 /// heuristic. Another import that fails before it leaves the claim true.
 #[test]

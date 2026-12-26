@@ -14235,6 +14235,49 @@ fn what_a_long_chain_loads_from_the_package_is_walked_once() {
     );
 }
 
+/// The package `d` of `n` modules in one chain of imports, each after the import of a module of its
+/// own that refuses to load without one of `extras` extras. The last module imports a distribution
+/// of each.
+fn refusing_chain(n: usize, extras: usize) -> Project {
+    let p = Project::new("bounds_refusing_chain");
+    let declared: String = (0..extras)
+        .map(|i| format!("e{i} = [\"x{i}\"]\n"))
+        .collect();
+    p.write(
+        "pyproject.toml",
+        &format!("[project]\nname = \"d\"\ndependencies = []\n\n[project.optional-dependencies]\n{declared}\n[tool.heki.lint]\nselect = [\"IMP302\"]\n"),
+    );
+    p.write("d/__init__.py", "import d.m0\n");
+    for i in 0..n {
+        let next = if i + 1 < n {
+            format!("import d.m{}\n", i + 1)
+        } else {
+            (0..extras).map(|i| format!("import x{i}\n")).collect()
+        };
+        p.write(&format!("d/m{i}.py"), &format!("import d.needs{i}\n{next}"));
+        let extra = i % (extras + 1);
+        p.write(
+            &format!("d/needs{i}.py"),
+            &format!("def needs():\n    try:\n        import x{extra}\n    except ImportError:\n        raise SystemExit(1)\n"),
+        );
+    }
+    p
+}
+
+/// Where the project ends a load is asked per set of distributions, once for each module.
+#[test]
+fn what_a_long_chain_refuses_to_load_without_is_walked_once() {
+    let diags = check_linear(4_096, |n| refusing_chain(n, 4));
+    assert_eq!(diags.len(), 4, "{:#?}", diags.first());
+}
+
+/// The sets of distributions share one budget: past it, no import is known to end a load.
+#[test]
+fn the_loads_of_many_extras_share_a_budget() {
+    let diags = check_past_budgets(1_024, &["import_refusals"], |n| refusing_chain(n, n / 4));
+    assert_eq!(diags.len(), 256, "{:#?}", diags.first());
+}
+
 /// [`import_chain`] with an `import-boundaries` contract walking what `importers` import, which
 /// forbids the module at the end of the chain.
 fn import_chain_with_contract(modules: usize, importers: &str) -> Project {
