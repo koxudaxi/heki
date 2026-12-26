@@ -202,11 +202,19 @@ def _handler(sc, strip, call):
     signature = f"obj: {sc.dispatch[0]}, {sc.params}" if sc.dispatch else sc.params
     handler = block(f"async def {entry}({signature}):", [f"return {call}"])
     if strip == "On the event loop":
+        # `child.py` drives the coroutine without a loop: the thread runs one of its own.
         sc.imports("import asyncio")
-        worker = sc.pick(["asyncio.to_thread(", "asyncio.get_running_loop().run_in_executor(None, "])
-        run = f"return await {worker}lambda: asyncio.run(fn(*a, **k)))"
+        sc.imports("import threading")
+        loop = sc.pick(["asyncio.run(", "asyncio.new_event_loop().run_until_complete("])
+        run = [
+            "done = []",
+            f"worker = threading.Thread(target=lambda: done.append({loop}fn(*a, **k))))",
+            "worker.start()",
+            "worker.join()",
+            "return done.pop()",
+        ]
         elsewhere = sc.name("elsewhere")
-        inner = block("async def inner(*a, **k):", [run])
+        inner = block("async def inner(*a, **k):", run)
         sc.define(block(f"def {elsewhere}(fn):", inner + ["return inner"]))
         handler = [f"@{elsewhere}", *handler]
     sc.define(handler)

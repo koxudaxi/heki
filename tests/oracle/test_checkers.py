@@ -1172,6 +1172,22 @@ class PremiseTable(unittest.TestCase):
             seen.add((premise["rule"], premise["stripped"]))
         self.assertEqual(len(seen), 5 + 7)
 
+    def test_a_handler_off_the_event_loop_runs(self):
+        import driver
+        import premise_generator
+
+        stripped = "On the event loop"
+        projects = [premise_generator.generate(seed, {"EFF101": [stripped]}) for seed in range(8)]
+        projects = [p for p in projects if p.premise["stripped"] == stripped]
+        self.assertTrue(projects)
+        for project in projects:
+            with tempfile.TemporaryDirectory() as root:
+                project.write(root)
+                out = driver.run_child(driver.Tools(None, sys.executable), root, project.entries)
+            self.assertIsNone(out["error"])
+            self.assertEqual({r["status"] for r in out["runs"]}, {"ok"})
+            self.assertTrue(all(r["events"] for r in out["runs"]))
+
     def report(self, rule):
         return {"rule_code": rule, "certainty": "exact", "path": "app/s0.py", "line": 3, "related": []}
 
