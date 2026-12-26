@@ -238,8 +238,9 @@ $ heki check --watch
   directory named after the project appearing, or becoming a package with an `__init__.py`, and a
   workspace member's `pyproject.toml`, source roots, or packages appearing or disappearing) or a
   root `__init__.py` appearing, disappearing, or binding other names once saved: module names below a source
-  root, or the imports of a root that is a package, change with the module layout. The server does
-  the same.
+  root, or the imports of a root that is a package, change with the module layout. And so does an entry
+  of pytest's `testpaths` that starts or stops finding something, where the project sets
+  `python_files`. The server does the same; it learns of an empty directory with the next file that changes.
 - What fails once the watch runs (a configuration that no longer parses, a watched path that
   disappears) is reported, and the watch goes on until it is fixed. A check that fails on an
   option an edit made name nothing (a class pattern of a `lambda-parameters` table whose classes
