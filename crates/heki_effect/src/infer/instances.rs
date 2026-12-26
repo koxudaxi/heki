@@ -89,14 +89,16 @@ impl Engine<'_, '_> {
         let members = t.map_or(&[][..], Ty::members);
         let is_a = |o: &Obj, k: &String| o.class == *k || project.specializes(&o.class, k, kb);
         let stays = |o: &&Obj| o.open.is_none() && classes.iter().any(|k| is_a(o, k));
-        let others = || (members.iter()).filter(|o| !stays(o) && o.class != "builtins.NoneType");
+        let others = (members.iter()).filter(|o| !stays(o) && o.class != "builtins.NoneType");
+        let others: Vec<&Obj> = others.collect();
         let unmet = |o: &Obj, k: &str| {
             let met = self.also_instance_of(o, k, Ty::part_limit(members));
             o.open.is_some() || met.is_none() && may_pass(Some(&o.class), k)
         };
         let whole = |k: &String| met.members().iter().any(|m| m.class == *k);
-        let open = |k: &String| may_pass(None, k) || !whole(k) && others().any(|o| unmet(o, k));
-        (members.is_empty() || others().next().is_some()) && classes.iter().any(open)
+        let open =
+            |k: &String| may_pass(None, k) || !whole(k) && others.iter().any(|o| unmet(o, k));
+        (members.is_empty() || !others.is_empty()) && classes.iter().any(open)
     }
 
     /// The instances an instance `o` that is no instance of the class `k` may be once

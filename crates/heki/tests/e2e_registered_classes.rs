@@ -801,6 +801,17 @@ class BesideReal(Beside):
         time.sleep(1)
 
 
+class Served(ABC):
+    @classmethod
+    def __subclasscheck__(cls, other):
+        return hasattr(other, "fetch")
+
+
+class ServedReal(Served):
+    def fetch(self):
+        time.sleep(1)
+
+
 class Matcher:
     def __instancecheck__(self, value):
         return hasattr(value, "fetch")
@@ -823,6 +834,11 @@ async def by_a_hook_of_a_base(x: Quiet | BesideReal):  # heuristic
 
 async def by_the_method_of_an_ordinary_class(x: Quiet | MatcherReal):  # exact
     if isinstance(x, Matcher):
+        x.fetch()
+
+
+async def by_a_subclass_check_of_the_class(x: Quiet | ServedReal):  # heuristic
+    if isinstance(x, Served):
         x.fetch()
 
 

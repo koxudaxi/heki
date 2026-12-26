@@ -65,14 +65,16 @@ impl ProjectDecls {
                 self.read(|r| r.note(KeyKind::ClassFact, &called));
                 self.copy_registered.contains(&called)
             };
-            let binds = |c: &String, name: &str| {
+            // `ABCMeta` asks the class for the two others, and `isinstance` its metaclass alone.
+            let binds = |c: &String, names: &[&str]| {
                 self.read(|r| r.note(KeyKind::ClassFact, c));
-                self.declared_names(c).contains(&name)
+                (self.declared_names(c).iter()).any(|name| names.contains(name))
             };
-            let checks = |m: &_| binds(m, "__instancecheck__") || binds(m, "__subclasscheck__");
+            let hooks = ["__subclasscheck__", "__subclasshook__", "__instancecheck__"];
             let decides = |c: &String| {
                 let meta = self.class(c).and_then(|d| d.metaclass.as_ref());
-                binds(c, "__subclasshook__") || meta.is_some_and(|m| self.mro(m).iter().any(checks))
+                let checks = |m: &String| self.mro(m).iter().any(|m| binds(m, &hooks));
+                binds(c, &hooks[..2]) || meta.is_some_and(checks)
             };
             let others = !library && (below.iter().any(registers) || own.iter().any(decides));
             Arc::new((others, own, rest))
