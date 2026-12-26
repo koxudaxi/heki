@@ -817,7 +817,8 @@ fn a_failure_without_one_import_on_every_cycle_keeps_its_help() {
     );
 }
 
-/// The `IMP102` reports of `heki dump-open-premises`, as `path:line [premise: cause, ...]`.
+/// The `IMP102` reports of `heki dump-open-premises`, as `path:line [premise: cause, ...]`, each
+/// cause with the module it is in where it names one.
 fn open_premises(p: &Project) -> Vec<String> {
     let (code, stdout, stderr) = p.heki(&["dump-open-premises", "--select", "IMP102", "."]);
     assert_eq!(code, 0, "{stderr}");
@@ -826,10 +827,12 @@ fn open_premises(p: &Project) -> Vec<String> {
         .map(|r| {
             let open: Vec<String> = (r["open_premises"].as_array().unwrap().iter())
                 .map(|o| {
+                    let of = o["detail"].as_str().map(|of| format!(" ({of})"));
                     format!(
-                        "{}: {}",
+                        "{}: {}{}",
                         o["premise"].as_str().unwrap(),
-                        o["cause"].as_str().unwrap()
+                        o["cause"].as_str().unwrap(),
+                        of.unwrap_or_default()
                     )
                 })
                 .collect();
@@ -896,6 +899,49 @@ fn a_failure_in_package_code_leaves_no_premise_open() {
     assert!(open_premises(&suppressed).is_empty());
 }
 
+/// A run without a selection reports a failure that leaves no premise open as an error, and
+/// withholds one that leaves some, which `--heuristic` and the rule's code show as a warning.
+/// `ignore` and `per-file-ignores` turn the rule off, and `severity` makes a warning of its errors.
+#[test]
+fn a_default_run_reports_the_failures_it_establishes() {
+    let found = |p: &Project, args: &[&str]| -> (i32, Vec<String>) {
+        let all = [&["check", "--output-format", "json"][..], args].concat();
+        let (code, out, err) = p.heki(&all);
+        let reports: Vec<Value> =
+            serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {err}"));
+        let shown = ["path", "rule_code", "certainty", "severity"];
+        let line = |d: &Value| shown.map(|key| d[key].as_str().unwrap()).join(" ");
+        (code, reports.iter().map(line).collect())
+    };
+    let exact = |severity: &str| vec![format!("pkg/b.py IMP102 exact {severity}")];
+    let p = tier_project(&[]);
+    assert_eq!(found(&p, &[]), (1, exact("error")));
+    assert_eq!(found(&p, &["--select", "IMP"]), (1, exact("error")));
+    assert_eq!(found(&p, &["--ignore", "IMP102"]), (0, Vec::new()));
+    let lint = |setting: &str| format!("{PACKAGE_PYPROJECT}\n[tool.heki.lint]\n{setting}\n");
+    p.write("pyproject.toml", &lint("ignore = [\"IMP102\"]"));
+    assert_eq!(found(&p, &[]), (0, Vec::new()));
+    let in_package = "per-file-ignores = { \"pkg/**\" = [\"IMP102\"] }";
+    p.write("pyproject.toml", &lint(in_package));
+    assert_eq!(found(&p, &[]), (0, Vec::new()));
+    p.write(
+        "pyproject.toml",
+        &lint("severity = { IMP102 = \"warning\" }"),
+    );
+    assert_eq!(found(&p, &[]), (0, exact("warning")));
+    // The build of a project of another name leaves out the package.
+    p.write("pyproject.toml", "[project]\nname = \"other\"\n");
+    assert_eq!(found(&p, &[]), (0, Vec::new()));
+    let (_, _, stderr) = p.heki(&["check"]);
+    assert!(
+        stderr.contains("Not shown: 1 heuristic report(s)"),
+        "{stderr}"
+    );
+    let heuristic = vec!["pkg/b.py IMP102 heuristic warning".to_owned()];
+    assert_eq!(found(&p, &["--heuristic"]), (0, heuristic.clone()));
+    assert_eq!(found(&p, &["--select", "IMP102"]), (0, heuristic));
+}
+
 /// The premises a report always establishes, each stripped from the exact report of
 /// [`tier_project`] by one file: no report is left, and one is once heki takes the premise as
 /// established. In CPython `import pkg.a` then completes, but for "Not loaded before", which heki
@@ -904,7 +950,7 @@ fn a_failure_in_package_code_leaves_no_premise_open() {
 #[test]
 fn a_premise_every_report_establishes_leaves_no_report_when_it_is_stripped() {
     const CAN_BE_OPEN: [&str; 4] = [
-        "Nothing else loads the cycle",
+        "Plain run",
         "Installed names",
         "Spelled names",
         "No dynamic loading",
@@ -1020,6 +1066,12 @@ fn a_premise_every_report_establishes_leaves_no_report_when_it_is_stripped() {
             before("def setup():\n    global helper_a\n    helper_a = len\n\n\nsetup()"),
         ),
         (
+            "Nothing else loads the cycle",
+            "a function called first imports the other module",
+            "pkg/a.py",
+            before("def load():\n    import pkg.b\n\n\nload()"),
+        ),
+        (
             "Not bound elsewhere",
             "the other module stores the name into the module",
             "pkg/b.py",
@@ -1041,7 +1093,10 @@ fn a_premise_every_report_establishes_leaves_no_report_when_it_is_stripped() {
     let base = tier_project(&[common]);
     assert_eq!(open_premises(&base), [EXACT_TIER]);
     as_package(&base);
-    assert_eq!(open_premises(&base), [EXACT_TIER]);
+    assert_eq!(
+        open_premises(&base),
+        ["pkg/b.py:5 [Plain run: run-not-plain (pkg.b), Not a submodule: may-be-directory]"]
+    );
     for (premise, how, path, text) in &strips {
         let p = tier_project(&[common, (path, text)]);
         if path.starts_with("pkg/a/") {
@@ -1171,6 +1226,643 @@ fn a_hook_returning_the_name_leaves_no_chain_to_a_failing_import() {
         reports(&p),
         ["pkg/settings.py:1 [pkg.client.DEBUG] pkg.client"]
     );
+}
+
+/// A shape: what it is, its files, and what its one report leaves open.
+type OpenShape<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
+
+/// The `shapes`, each with the files `common` to all, whose one report, at `place`, leaves open
+/// something else than they say.
+fn wrongly_open(common: &[(&str, &str)], place: &str, shapes: &[OpenShape<'_>]) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for (shape, files, open) in shapes {
+        let p = project("circular_imports_assumed", common);
+        for (path, text) in *files {
+            p.write(path, text);
+        }
+        let found = open_premises(&p);
+        if found != [format!("{place} [{}]", open.join(", "))] {
+            wrong.push(format!("{shape}: {found:?}"));
+        }
+    }
+    wrong
+}
+
+/// A run is plain while each module it executes does nothing at its imports but load the one
+/// module each names: anything else leaves the premise open in the module that does it, whether or
+/// not it loads the cycle early. In most of these projects it does, by a way that no import of
+/// the graph shows, and importing `pkg.a` first completes.
+#[test]
+fn a_step_that_is_no_plain_import_leaves_the_plain_run_open() {
+    const THING: &str = "from pkg.other import thing\n";
+    const HOOK: &str =
+        "def __getattr__(name):\n    import pkg.b\n\n    raise AttributeError(name)\n";
+    let common = [
+        (
+            "pyproject.toml",
+            "[project]\nname = \"pkg\"\nversion = \"0\"\nrequires-python = \">=3.15\"\n",
+        ),
+        ("pkg/__init__.py", "import pkg.other\n"),
+        ("pkg/other.py", "thing = 1\n"),
+        ("pkg/a.py", "from pkg.b import ready\n\nx = 1\n"),
+        ("pkg/b.py", "ready = 1\nfrom pkg.a import x\n"),
+    ];
+    let in_package = &["Plain run: run-not-plain (pkg)"][..];
+    let in_other = &["Plain run: run-not-plain (pkg.other)"][..];
+    let in_hooks = &["Plain run: run-not-plain (pkg.hooks)"][..];
+    let in_a = &["Plain run: run-not-plain (pkg.a)"][..];
+    let shapes: &[OpenShape<'_>] = &[
+        ("plain imports", &[], &[]),
+        (
+            "plain imports in other forms, and a name written like one Python sets",
+            &[
+                (
+                    "pkg/__init__.py",
+                    "import json\nfrom os import path\nimport pkg.other as other\nfrom pkg.other import thing, __version__\n",
+                ),
+                ("pkg/other.py", "thing = 1\n__version__ = \"1\"\n"),
+            ],
+            &[],
+        ),
+        (
+            "a star import of a list of submodules",
+            &[
+                ("pkg/__init__.py", "from pkg.plugins import *\n"),
+                ("pkg/plugins/__init__.py", "__all__ = [\"first\"]\n"),
+                ("pkg/plugins/first.py", "import pkg.b\n"),
+            ],
+            in_package,
+        ),
+        (
+            "a star import of a library, which may bind a hook",
+            &[("pkg/other.py", "from library import *\n")],
+            in_other,
+        ),
+        (
+            "an import by a constant name",
+            &[(
+                "pkg/__init__.py",
+                "import importlib\n\nimportlib.import_module(\"pkg.other\")\n",
+            )],
+            in_package,
+        ),
+        (
+            "an import in the arguments of one by name",
+            &[(
+                "pkg/__init__.py",
+                "from importlib import import_module\n\nimport_module(\"pkg.a\", import_module(\"pkg.b\").__name__)\n",
+            )],
+            in_package,
+        ),
+        (
+            "`__import__` with the submodules it takes",
+            &[("pkg/__init__.py", "__import__(\"pkg\", fromlist=[\"b\"])\n")],
+            in_package,
+        ),
+        (
+            "a lazy import that a read in another module runs",
+            &[
+                ("pkg/__init__.py", "from pkg.other import thing\n"),
+                ("pkg/other.py", "lazy import pkg.b as thing\n"),
+            ],
+            in_other,
+        ),
+        (
+            "an import that may be lazy by a list heki does not read",
+            &[(
+                "pkg/other.py",
+                "NAMES = [\"json\"]\n__lazy_modules__ = [n for n in NAMES]\nimport json\n",
+            )],
+            in_other,
+        ),
+        (
+            "a hook that loads the cycle, for a name bound for type checkers",
+            &[
+                ("pkg/__init__.py", THING),
+                (
+                    "pkg/other.py",
+                    &format!(
+                        "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    thing = 1\n\n\n{HOOK}"
+                    ),
+                ),
+            ],
+            in_other,
+        ),
+        (
+            "a hook that Python asks for `__path__`, though the name is bound",
+            &[
+                ("pkg/__init__.py", THING),
+                ("pkg/other.py", &format!("thing = 1\n\n\n{HOOK}")),
+            ],
+            in_other,
+        ),
+        (
+            "a hook of another module",
+            &[
+                ("pkg/other.py", "from pkg.hooks import __getattr__\n"),
+                ("pkg/hooks.py", HOOK),
+            ],
+            in_other,
+        ),
+        (
+            "a hook another module stores",
+            &[(
+                "pkg/a.py",
+                "import pkg.other\n\npkg.other.__getattr__ = str\nfrom pkg.b import ready\n\nx = 1\n",
+            )],
+            in_other,
+        ),
+        (
+            "a package named otherwise for its relative imports",
+            &[
+                (
+                    "pkg/a.py",
+                    "__package__ = \"other\"\nfrom .b import ready\n\nx = 1\n",
+                ),
+                ("other/__init__.py", ""),
+                ("other/b.py", "ready = 1\n"),
+            ],
+            in_a,
+        ),
+        (
+            "a package named otherwise for the submodules taken from it",
+            &[
+                (
+                    "pkg/__init__.py",
+                    "__name__ = \"other\"\nfrom . import extra\n",
+                ),
+                ("pkg/extra.py", ""),
+                ("other/__init__.py", ""),
+                ("other/extra.py", "import pkg.b\n"),
+            ],
+            in_package,
+        ),
+        (
+            "a name every module has, for a submodule",
+            &[
+                ("pkg/__init__.py", ""),
+                (
+                    "pkg/a.py",
+                    "from pkg import __name__\nfrom pkg.b import ready\n\nx = 1\n",
+                ),
+                ("pkg/__name__.py", ""),
+            ],
+            in_a,
+        ),
+        (
+            "such a name the package binds later",
+            &[
+                ("pkg/__init__.py", "import pkg.a\nfrom . import __doc__\n"),
+                (
+                    "pkg/a.py",
+                    "from pkg import __doc__\nfrom pkg.b import ready\n\nx = 1\n",
+                ),
+                ("pkg/__doc__.py", ""),
+            ],
+            in_a,
+        ),
+        (
+            "a name the package binds after a compiled module may have loaded under it",
+            &[(
+                "pkg/__init__.py",
+                "from . import _speedups as impl\n\n_speedups = impl\n",
+            )],
+            in_package,
+        ),
+        (
+            "a module whose name Python mangles in a class",
+            &[
+                (
+                    "pkg/__init__.py",
+                    "class C:\n    from .__warm import thing\n",
+                ),
+                ("pkg/__warm.py", "thing = 1\n"),
+                ("pkg/_C__warm.py", "import pkg.b\n\nthing = 1\n"),
+            ],
+            in_package,
+        ),
+        (
+            "a statement whose handler raises another exception",
+            &[
+                (
+                    "pkg/a.py",
+                    "try:\n    import pkg.b\nexcept RuntimeError:\n    pass\n\nx = 1\n",
+                ),
+                (
+                    "pkg/b.py",
+                    "try:\n    from pkg.a import x\nexcept ImportError as error:\n    raise RuntimeError from error\n",
+                ),
+            ],
+            &["Plain run: run-not-plain (pkg.b)"],
+        ),
+        (
+            "a statement whose handler tests what a call gives, which may raise",
+            &[
+                (
+                    "pkg/a.py",
+                    "try:\n    import pkg.b\nexcept StopIteration:\n    pass\n\nx = 1\n",
+                ),
+                (
+                    "pkg/b.py",
+                    "try:\n    from pkg.a import x\nexcept next(iter(())):\n    raise\n",
+                ),
+            ],
+            &["Plain run: run-not-plain (pkg.b)"],
+        ),
+        (
+            "an import of the chain whose second handler raises another exception",
+            &[(
+                "pkg/a.py",
+                "try:\n    try:\n        import pkg.b\n    except ImportError:\n        raise\nexcept Exception:\n    raise SystemExit(1)\n\nx = 1\n",
+            )],
+            in_a,
+        ),
+        (
+            "a statement whose `finally` body runs before the error goes on",
+            &[
+                ("pkg/a.py", "import pkg.b\n\nx = 1\n"),
+                (
+                    "pkg/b.py",
+                    "try:\n    from pkg.a import x\nfinally:\n    ready = 1\n",
+                ),
+            ],
+            &["Plain run: run-not-plain (pkg.b)"],
+        ),
+        (
+            "handlers that raise the error again or never take it, and one off the chain",
+            &[
+                (
+                    "pkg/other.py",
+                    "try:\n    import json\nexcept ImportError:\n    raise RuntimeError\n\nthing = 1\n",
+                ),
+                (
+                    "pkg/a.py",
+                    "try:\n    import pkg.b\nexcept ValueError:\n    raise RuntimeError\n\nx = 1\n",
+                ),
+                (
+                    "pkg/b.py",
+                    "try:\n    from pkg.a import x\nexcept (OSError, ImportError):\n    raise\n",
+                ),
+            ],
+            &[],
+        ),
+        (
+            "names stored through `globals()`",
+            &[(
+                "pkg/other.py",
+                "for key in (\"thing\",):\n    globals()[key] = {}\n",
+            )],
+            in_other,
+        ),
+        (
+            "a module the project's files lack, taken with a handler",
+            &[(
+                "pkg/__init__.py",
+                "try:\n    from pkg import _speedups\nexcept ImportError:\n    _speedups = None\n",
+            )],
+            in_package,
+        ),
+        (
+            "a module that loads one that is not plain, on a branch",
+            &[
+                (
+                    "pkg/__init__.py",
+                    "import sys\n\nif sys.version_info:\n    import pkg.other\n",
+                ),
+                ("pkg/other.py", "import pkg.hooks\n"),
+                (
+                    "pkg/hooks.py",
+                    "def __getattr__(name):\n    raise AttributeError(name)\n",
+                ),
+            ],
+            in_hooks,
+        ),
+        (
+            "a call that may run a function importing by name",
+            &[
+                (
+                    "pkg/other.py",
+                    "def load():\n    __import__(\"pkg\", fromlist=[\"b\"])\n",
+                ),
+                (
+                    "pkg/a.py",
+                    "from pkg.other import load\n\nload()\nfrom pkg.b import ready\n\nx = 1\n",
+                ),
+            ],
+            in_a,
+        ),
+        (
+            "such a function that no code calls before the import that fails",
+            &[(
+                "pkg/other.py",
+                "def load():\n    __import__(\"pkg\", fromlist=[\"b\"])\n",
+            )],
+            &[],
+        ),
+        (
+            "a step after the import a module is paused at",
+            &[(
+                "pkg/__init__.py",
+                "import pkg.a\n\n__import__(\"pkg\", fromlist=[\"b\"])\n",
+            )],
+            &[],
+        ),
+    ];
+    let wrong = wrongly_open(&common, "pkg/b.py:2", shapes);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let decorated = project("circular_imports_decorated", &common);
+    decorated
+        .write(
+            "pkg/__init__.py",
+            "from pkg.load import warm\n\n\n@warm\ndef use():\n    return None\n",
+        )
+        .write(
+            "pkg/load.py",
+            "def warm(f):\n    import pkg.b\n\n    return f\n",
+        );
+    assert_eq!(open_premises(&decorated), Vec::<String>::new());
+}
+
+/// An import under a test spelled `TYPE_CHECKING` never runs. Under a test of the flag by another
+/// name, which may hold something else by then, it may run: `pkg.b` then loads before `pkg.a`, and
+/// importing `pkg.a` completes.
+#[test]
+fn an_import_under_another_name_of_the_type_checking_flag_may_run() {
+    let common = [
+        ("pyproject.toml", PACKAGE_PYPROJECT),
+        ("pkg/a.py", "from pkg.b import ready\n\nx = 1\n"),
+        ("pkg/b.py", "ready = 1\nfrom pkg.a import x\n"),
+        ("pkg/other.py", ""),
+    ];
+    let in_package = &["Plain run: run-not-plain (pkg)"][..];
+    let shapes: &[OpenShape<'_>] = &[
+        (
+            "the flag, and as an attribute",
+            &[(
+                "pkg/__init__.py",
+                "import typing\nfrom typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    import pkg.b\nif typing.TYPE_CHECKING:\n    import pkg.b\n",
+            )],
+            &[],
+        ),
+        (
+            "a name bound again before a second pass of the loop",
+            &[(
+                "pkg/__init__.py",
+                "from typing import TYPE_CHECKING as flag\n\nfor _ in (1, 2):\n    if flag:\n        import pkg.b\n    flag = True\n",
+            )],
+            in_package,
+        ),
+        (
+            "a parameter of the name, in a function the package calls",
+            &[(
+                "pkg/__init__.py",
+                "from typing import TYPE_CHECKING as flag\n\n\ndef warm(flag):\n    if flag:\n        import pkg.other\n\n\nwarm(True)\n",
+            )],
+            in_package,
+        ),
+    ];
+    let wrong = wrongly_open(&common, "pkg/b.py:2", shapes);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let loads_the_cycle = project("circular_imports_flag", &common);
+    loads_the_cycle.write(
+        "pkg/__init__.py",
+        "from typing import TYPE_CHECKING as flag\n\n\ndef warm(flag):\n    if flag:\n        import pkg.b\n\n\nwarm(True)\n",
+    );
+    assert_eq!(open_premises(&loads_the_cycle), Vec::<String>::new());
+}
+
+/// A module the project's files lack below a directory of theirs without `__init__.py` is no
+/// library: it may be a compiled one that loads `pkg.sub.b`, and importing `pkg.sub.a` completes.
+#[test]
+fn a_module_missing_below_a_namespace_package_leaves_the_plain_run_open() {
+    let common = [
+        ("pyproject.toml", PACKAGE_PYPROJECT),
+        ("pkg/sub/a.py", "from pkg.sub.b import ready\n\nx = 1\n"),
+        ("pkg/sub/b.py", "ready = 1\nfrom pkg.sub.a import x\n"),
+    ];
+    let in_sub = &["Plain run: run-not-plain (pkg.sub)"][..];
+    let shapes: &[OpenShape<'_>] = &[
+        (
+            "a library",
+            &[("pkg/sub/__init__.py", "from json import _speedups\n")],
+            &[],
+        ),
+        (
+            "taken from the directory",
+            &[("pkg/sub/__init__.py", "from pkg import _speedups\n")],
+            in_sub,
+        ),
+        (
+            "named whole",
+            &[("pkg/sub/__init__.py", "import pkg.vendor._speedups\n")],
+            in_sub,
+        ),
+    ];
+    let wrong = wrongly_open(&common, "pkg/sub/b.py:2", shapes);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Two entries fail at one statement, `pkg.c` through a `json.py` the build leaves out: with
+/// Python's `json` in its place, importing `pkg.c` completes. The chain shown is that of `pkg.a`,
+/// which goes through package code alone.
+#[test]
+fn a_module_on_the_chain_of_a_later_entry_leaves_installed_names_open() {
+    let p = project(
+        "circular_imports_later_entry",
+        &[
+            (
+                "pyproject.toml",
+                "[build-system]\nrequires = [\"setuptools\"]\nbuild-backend = \"setuptools.build_meta\"\n\n[project]\nname = \"pkg\"\nversion = \"0\"\n\n[tool.setuptools]\npackages = [\"pkg\"]\n",
+            ),
+            ("pkg/__init__.py", ""),
+            ("pkg/a.py", "import pkg.b\n\nx = 1\nimport pkg.c\n"),
+            ("pkg/b.py", "from pkg.a import x\n"),
+            ("pkg/c.py", "import json\nimport pkg.b\n"),
+            ("json.py", "import pkg.c\nimport pkg.a\n"),
+        ],
+    );
+    assert_eq!(
+        open_premises(&p),
+        ["pkg/b.py:1 [Installed names: not-package-code]"]
+    );
+    p.write("pkg/c.py", "import pkg.b\n");
+    assert_eq!(open_premises(&p), ["pkg/b.py:1 []"]);
+}
+
+/// `from pkg import settings` in the chain takes the submodule only where nothing gives the
+/// package another object of the name: `pkg.settings` is then not loaded, and `import
+/// pkg.client` completes. A store on the package, wherever it is and also of `None`, leaves the
+/// plain run open, and so do a binding of the name in the package, also by its own import of the
+/// submodule, and a package without `__init__.py`, whose stores heki does not read.
+/// `import pkg.settings`, which takes no attribute, stays plain.
+#[test]
+fn a_submodule_the_package_may_give_another_object_for_leaves_the_plain_run_open() {
+    let common = [
+        ("pyproject.toml", PACKAGE_PYPROJECT),
+        ("pkg/__init__.py", ""),
+        ("pkg/client.py", "from pkg import settings\n\nDEBUG = 1\n"),
+        ("pkg/settings.py", "from pkg.client import DEBUG\n"),
+    ];
+    let in_client = &["Plain run: run-not-plain (pkg.client)"][..];
+    let shapes: &[OpenShape<'_>] = &[
+        ("a package that gives no name", &[], &[]),
+        (
+            "a name another module stores, for an import that takes no attribute",
+            &[(
+                "pkg/client.py",
+                "import pkg\n\npkg.settings = None\nimport pkg.settings as settings\n\nDEBUG = 1\n",
+            )],
+            &[],
+        ),
+        (
+            "a name another module stores",
+            &[(
+                "pkg/client.py",
+                "import pkg\n\npkg.settings = {}\nfrom pkg import settings\n\nDEBUG = 1\n",
+            )],
+            in_client,
+        ),
+        (
+            "a name another module binds to `None`",
+            &[(
+                "pkg/client.py",
+                "import pkg\n\npkg.settings = None\nfrom pkg import settings\n\nDEBUG = 1\n",
+            )],
+            in_client,
+        ),
+        (
+            "a name a function handed the package stores",
+            &[
+                (
+                    "pkg/client.py",
+                    "import pkg\nfrom pkg.stores import put\n\nput(pkg)\nfrom pkg import settings\n\nDEBUG = 1\n",
+                ),
+                (
+                    "pkg/stores.py",
+                    "def put(module):\n    module.settings = None\n",
+                ),
+            ],
+            in_client,
+        ),
+        (
+            "a name the package stores on itself",
+            &[("pkg/__init__.py", "import pkg\n\npkg.settings = {}\n")],
+            in_client,
+        ),
+        (
+            "a name the package binds before the import of the submodule that binds it last",
+            &[(
+                "pkg/__init__.py",
+                "settings = None\nimport pkg.client\nfrom pkg import settings\n",
+            )],
+            in_client,
+        ),
+        (
+            "a name the package binds after an import of the submodule for type checkers only",
+            &[(
+                "pkg/__init__.py",
+                "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    import pkg.settings\nsettings = None\nimport pkg.client\nfrom pkg import settings\n",
+            )],
+            in_client,
+        ),
+        (
+            "such a name in the package's own import",
+            &[
+                ("pkg/__init__.py", "extra = None\nfrom pkg import extra\n"),
+                ("pkg/extra.py", ""),
+            ],
+            &["Plain run: run-not-plain (pkg)"],
+        ),
+        (
+            "a submodule the package binds by its import alone, which heki does not tell apart",
+            &[
+                ("pkg/__init__.py", "from pkg import extra\n"),
+                ("pkg/extra.py", ""),
+            ],
+            &["Plain run: run-not-plain (pkg)"],
+        ),
+        (
+            "submodules the package loads by `import`",
+            &[
+                (
+                    "pkg/__init__.py",
+                    "import pkg.extra\nimport pkg.more as other\n",
+                ),
+                ("pkg/extra.py", ""),
+                ("pkg/more.py", "from pkg import extra\n"),
+            ],
+            &[],
+        ),
+    ];
+    let mut wrong = wrongly_open(&common, "pkg/settings.py:1", shapes);
+    let namespace = project("circular_imports_namespace", &common);
+    namespace.write(
+        "pkg/deep/client.py",
+        "from pkg.deep import settings\n\nDEBUG = 1\n",
+    );
+    namespace.write(
+        "pkg/deep/settings.py",
+        "from pkg.deep.client import DEBUG\n",
+    );
+    wrong.extend((open_premises(&namespace).into_iter()).filter(|report| {
+        report != "pkg/settings.py:1 []"
+            && report != "pkg/deep/settings.py:1 [Plain run: run-not-plain (pkg.deep.client)]"
+    }));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(open_premises(&namespace).len(), 2);
+}
+
+/// A directory without `__init__.py` is a module to Python, also one of data files alone, which
+/// heki does not look for: a name taken from a package leaves "Not a submodule" open, with or
+/// without the directory, and "Plain run", since a compiled submodule may have the name. One taken
+/// from a module that is no package leaves neither open. A module that
+/// binds `__path__`, which leaves "Plain run" and "No dynamic loading" open, may be one to the
+/// import system.
+#[test]
+fn a_name_a_directory_may_have_leaves_not_a_submodule_open() {
+    const MAY_BE_SUBMODULE: &[&str] = &[
+        "Plain run: run-not-plain (pkg.a)",
+        "Not a submodule: may-be-directory",
+    ];
+    let common = [
+        ("pyproject.toml", PACKAGE_PYPROJECT),
+        ("pkg/__init__.py", "import pkg.a\n\ndata = 42\n"),
+        ("pkg/a.py", "from pkg import data\n"),
+    ];
+    let package: &[OpenShape<'_>] = &[
+        ("no directory", &[], MAY_BE_SUBMODULE),
+        (
+            "a directory of modules",
+            &[("pkg/data/table.py", "")],
+            MAY_BE_SUBMODULE,
+        ),
+        (
+            "a directory of data files",
+            &[("pkg/data/table.json", "{}\n")],
+            MAY_BE_SUBMODULE,
+        ),
+    ];
+    let mut wrong = wrongly_open(&common, "pkg/a.py:1", package);
+    let ring = [
+        ("pyproject.toml", PACKAGE_PYPROJECT),
+        ("pkg/__init__.py", ""),
+        ("pkg/b.py", TIER_B),
+        ("pkg/a/helper_a/table.json", "{}\n"),
+    ];
+    let with_path = format!("__path__ = []\n{TIER_A}");
+    let module: &[OpenShape<'_>] = &[
+        ("a module that is no package", &[("pkg/a.py", TIER_A)], &[]),
+        (
+            "a module that binds `__path__`",
+            &[("pkg/a.py", &with_path)],
+            &[
+                "Plain run: run-not-plain (pkg.a)",
+                "No dynamic loading: dynamic-loading",
+            ],
+        ),
+    ];
+    wrong.extend(wrongly_open(&ring, "pkg/b.py:5", module));
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// An application: a project without packaging metadata, its root marked by an empty
@@ -1317,10 +2009,11 @@ fn an_import_by_the_name_of_a_root_package_leaves_spelled_names_open() {
 /// The package under the directory holding it is a second name of its files, and a test
 /// module of the failure may get a name from the test runner: both leave "Spelled names" open.
 /// Two shapes of applications whose modules fail when one is imported first, written by
-/// absolute names through nested packages, are exact: a package whose `__init__` imports a
-/// module that imports back into a module importing below the package, and two packages whose
-/// `__init__` files import their classes by relative names while the classes import each other
-/// (either package imported first fails).
+/// absolute names through nested packages, leave it established: a package whose `__init__`
+/// imports a module that imports back into a module importing below the package, and two packages
+/// whose `__init__` files import their classes by relative names while the classes import each
+/// other (either package imported first fails, one at a name of the other package, which may
+/// have a directory of that name).
 #[test]
 fn application_names_a_run_may_change_leave_their_premise_open() {
     let nested = application(
@@ -1420,17 +2113,16 @@ fn application_names_a_run_may_change_leave_their_premise_open() {
     assert_eq!(
         open_premises(&models),
         [
-            "src/models/processing/lifecycle.py:1 []",
-            "src/models/projects/project.py:1 []"
+            "src/models/processing/lifecycle.py:1 [Plain run: run-not-plain (src.models.processing.lifecycle), Not a submodule: may-be-directory]",
+            "src/models/projects/project.py:1 [Plain run: run-not-plain (src.models.processing.lifecycle)]"
         ]
     );
 }
 
 /// A module below the package that the project's files lack, imported before the failing
 /// statement, may be a compiled extension (`pkg/_speedups.pyx` built to a `.so`) that loads
-/// `pkg.b` first, and importing `pkg.a` then works. The report stays, resting on the module
-/// loading nothing, in each form that may
-/// import one: from the package or a module the run loads, handled or not, by a name built
+/// `pkg.b` first, and importing `pkg.a` then works. The run that imports it is not plain, in each
+/// form that may: from the package or a module the run loads, handled or not, by a name built
 /// under a package, and from a function called before the cycle's import. The same import of
 /// a module the package has, one after the failing statement, one after the import that fails
 /// (in the package, or in a module it imports first), and one in a module the run never loads
@@ -1438,7 +2130,8 @@ fn application_names_a_run_may_change_leave_their_premise_open() {
 /// import facts of.
 #[test]
 fn a_module_the_project_files_lack_leaves_its_premise_open() {
-    const OPEN: &str = "pkg/b.py:5 [Nothing else loads the cycle: unseen-module]";
+    const PACKAGE: &str = "pkg/b.py:5 [Plain run: run-not-plain (pkg)]";
+    const A: &str = "pkg/b.py:5 [Plain run: run-not-plain (pkg.a)]";
     const EXACT: &str = "pkg/b.py:5 []";
     let a_after = |prefix: &str| format!("{prefix}\n{TIER_A}");
     // A shape: what it is, the files it adds to the package, and the report it leaves.
@@ -1450,7 +2143,7 @@ fn a_module_the_project_files_lack_leaves_its_premise_open() {
                 ("pkg/__init__.py", "from pkg import _speedups\n"),
                 ("pkg/_speedups.pyx", "import pkg.b\n\nFAST = 1\n"),
             ],
-            OPEN,
+            PACKAGE,
         ),
         (
             "the package importing it with a fallback",
@@ -1458,12 +2151,12 @@ fn a_module_the_project_files_lack_leaves_its_premise_open() {
                 "pkg/__init__.py",
                 "try:\n    from pkg import _speedups\nexcept ImportError:\n    _speedups = None\n",
             )],
-            OPEN,
+            PACKAGE,
         ),
         (
             "a module of the cycle importing it relatively",
             &[("pkg/a.py", &a_after("from . import _speedups"))],
-            OPEN,
+            A,
         ),
         (
             "a name of it imported with a handler",
@@ -1473,7 +2166,7 @@ fn a_module_the_project_files_lack_leaves_its_premise_open() {
                     "try:\n    from pkg._speedups import fast\nexcept ImportError:\n    fast = None",
                 ),
             )],
-            OPEN,
+            A,
         ),
         (
             "a module named by text built under a package",
@@ -1487,7 +2180,7 @@ fn a_module_the_project_files_lack_leaves_its_premise_open() {
                 ("pkg/plugins/__init__.py", ""),
                 ("pkg/plugins/x.py", "X = 1\n"),
             ],
-            OPEN,
+            A,
         ),
         (
             "a function importing it, called before the cycle's import",
@@ -1495,7 +2188,7 @@ fn a_module_the_project_files_lack_leaves_its_premise_open() {
                 ("pkg/accel.py", "def load():\n    import pkg._speedups\n"),
                 ("pkg/a.py", &a_after("from pkg.accel import load\n\nload()")),
             ],
-            OPEN,
+            A,
         ),
         (
             "the package importing it before the cycle's import",
@@ -1503,12 +2196,12 @@ fn a_module_the_project_files_lack_leaves_its_premise_open() {
                 "pkg/__init__.py",
                 "from pkg import _speedups\nimport pkg.a\n",
             )],
-            OPEN,
+            PACKAGE,
         ),
         (
             "a module the package has",
             &[
-                ("pkg/__init__.py", "from pkg import _speedups\n"),
+                ("pkg/__init__.py", "import pkg._speedups\n"),
                 ("pkg/_speedups.py", "FAST = 1\n"),
             ],
             EXACT,
@@ -1570,6 +2263,8 @@ fn a_module_the_project_files_lack_leaves_its_premise_open() {
 #[test]
 fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
     const OPEN: &str = "pkg/b.py:5 [No dynamic loading: dynamic-loading]";
+    const NOT_PLAIN: &str =
+        "pkg/b.py:5 [Plain run: run-not-plain (pkg), No dynamic loading: dynamic-loading]";
     const EXACT: &str = "pkg/b.py:5 []";
     // A shape: what it is, the files it adds to the package, and the report it leaves.
     type Shape<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
@@ -1668,7 +2363,7 @@ fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
                 "pkg/registry.py",
                 "import pkg\n\n\ndef retype(name, cls):\n    setattr(pkg, name, cls)\n",
             )],
-            OPEN,
+            NOT_PLAIN,
         ),
         (
             "the namespace of `sys` cleared",
@@ -1892,6 +2587,14 @@ fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
             OPEN,
         ),
         (
+            "the same list, on the package's spec",
+            &[(
+                "pkg/extra.py",
+                "def add(directory):\n    __spec__.submodule_search_locations.append(directory)\n",
+            )],
+            OPEN,
+        ),
+        (
             "a copy of sys.modules whose module is replaced",
             &[(
                 "pkg/registry.py",
@@ -1969,7 +2672,7 @@ fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
                 "pkg/hooks.py",
                 "import pkg\n\n\ndef redirect(directory):\n    pkg.__dict__[\"__path__\"] = [directory]\n",
             )],
-            OPEN,
+            NOT_PLAIN,
         ),
         (
             "a package path patched by a decorator",
@@ -1977,7 +2680,7 @@ fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
                 "pkg/hooks.py",
                 "from unittest import mock\n\n\n@mock.patch(\"pkg.__path__\", [])\ndef run():\n    pass\n",
             )],
-            OPEN,
+            NOT_PLAIN,
         ),
         (
             "a package path patched in a call",
@@ -1985,7 +2688,7 @@ fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
                 "pkg/hooks.py",
                 "from unittest import mock\n\nimport pkg\n\n\ndef run(directory):\n    with mock.patch.object(pkg, \"__path__\", [directory]):\n        pass\n",
             )],
-            OPEN,
+            NOT_PLAIN,
         ),
         (
             "a class attribute patched by a decorator",

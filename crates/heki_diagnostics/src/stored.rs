@@ -47,8 +47,8 @@ struct Whole {
     unresolved_sites: Vec<UnresolvedSite>,
     fold_key: Option<FoldKey>,
     // What the rules record while they run (the open premises of a heuristic report, the entries
-    // an access matched), for `heki recommend` and the end of a check. Only rules that run in
-    // each check fill them, and do so again: a kept judgment over the whole index has none.
+    // an access matched), for `heki recommend` and the end of a check, which no kept report
+    // reaches: `heuristic_reason` keeps what the text of the report shows of the premises.
     #[serde(skip)]
     open_records: Vec<OpenRecord>,
     heuristic_reason: Option<String>,
@@ -64,6 +64,18 @@ struct Whole {
     folded: Vec<(String, u32)>,
     fails_run_by_config: bool,
     baseline_never: bool,
+}
+
+/// Whether the cache keeps the same of the reports of a file in two states: it may have given
+/// back those of one, which are then without what no kept report has ([`Whole`]).
+pub fn kept_alike(now: Option<&Vec<Diagnostic>>, then: Option<&Vec<Diagnostic>>) -> bool {
+    let kept = |report: &Diagnostic| Diagnostic {
+        open_records: Vec::new(),
+        contract_entries: Vec::new(),
+        ..report.clone()
+    };
+    let all = |reports: &Vec<Diagnostic>| reports.iter().map(kept).collect::<Vec<_>>();
+    now == then || now.map(all) == then.map(all)
 }
 
 /// The related locations of a report, their messages as the cache keeps texts.

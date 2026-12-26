@@ -40,7 +40,7 @@ mod join;
 mod metered;
 mod shape;
 
-pub use join::{And, BitSet, Fallible, Join, JoinMap, KeySet, Min, Or};
+pub use join::{And, BitSet, Fallible, Greatest, Join, JoinMap, KeySet, Min, Or};
 pub use metered::{Counted, Entries, Metered, Tallied};
 pub use shape::{Def, FnShape, Use};
 

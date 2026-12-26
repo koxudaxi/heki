@@ -50,7 +50,7 @@ pub(super) fn imported<'a>(
 ) -> FxHashSet<&'a str> {
     let sites = (index.files().values().filter_map(|f| f.imports())).flat_map(|i| &i.sites);
     let modules = sites.filter_map(|site| match &site.modules {
-        Answer::Known(named) => Some(named),
+        Answer::Known(named) => Some(named.iter()),
         Answer::Open => None,
     });
     let declared = (index
