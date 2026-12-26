@@ -272,7 +272,18 @@ fn a_change_of_any_analysis_input_misses_the_stored_result() {
         ),
         (
             "pytest's test files",
-            |p| _ = p.write("pytest.ini", "[pytest]\npython_files = mod.py\n"),
+            |p| {
+                _ = p.write(
+                    "pytest.ini",
+                    "[pytest]\npython_files = mod.py\ntestpaths = suite\n",
+                )
+            },
+            &[],
+            "",
+        ),
+        (
+            "a directory the testpaths of pytest name",
+            |p| std::fs::create_dir(p.dir.join("suite")).unwrap(),
             &[],
             "",
         ),

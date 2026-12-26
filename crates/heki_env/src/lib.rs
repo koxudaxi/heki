@@ -20,7 +20,7 @@ mod markers;
 pub mod modes;
 pub mod problem;
 mod published;
-mod pytest_settings;
+pub mod pytest_settings;
 pub mod regex;
 mod ruff;
 mod schema;

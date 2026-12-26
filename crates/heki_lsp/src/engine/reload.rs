@@ -7,11 +7,14 @@ use heki_env::{Explain, Problem};
 impl Workspace {
     /// Why the workspace no longer stands for the project and is loaded again: a switch of the
     /// module layout (`src/__init__.py` appearing or disappearing changes every module name
-    /// under it, a root `__init__.py` what the imports of the project resolve to), or other
-    /// contracts ([`Self::contracts_moved`]).
+    /// under it, a root `__init__.py` what the imports of the project resolve to), other test
+    /// files ([`heki_env::TestFiles::moved`]), or other contracts ([`Self::contracts_moved`]).
     pub fn reload_cause(&self) -> Option<&'static str> {
         if ModuleLayout::detect(&self.env.root, &self.env.cfg) != self.env.layout {
             return Some("the module layout changed");
+        }
+        if self.env.cfg.test_files.moved(&self.env.root) {
+            return Some("what pytest's `testpaths` find changed");
         }
         (self.contracts_moved()).then_some("the values of the names in contract tables changed")
     }
