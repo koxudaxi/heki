@@ -84,23 +84,19 @@ impl Engine<'_, '_> {
     /// `met` that [`Self::narrow`] leaves: by the test of a class that passes others, or by one of
     /// a class `met` does not hold whole and `t` was not met with (`ProjectDecls::may_pass`).
     pub(super) fn passes_unmet(&self, met: &Ty, t: Option<&Ty>, classes: &[String]) -> bool {
-        let (project, kb, asker) = (self.cx.project, self.cx.kb, self.cx.asker());
+        let (project, kb) = (self.cx.project, self.cx.kb);
+        let may_pass = |c: Option<&str>, k: &str| project.may_pass(c, k, self.cx.asker());
         let members = t.map_or(&[][..], Ty::members);
         let is_a = |o: &Obj, k: &String| o.class == *k || project.specializes(&o.class, k, kb);
         let stays = |o: &&Obj| o.open.is_none() && classes.iter().any(|k| is_a(o, k));
-        let others = members
-            .iter()
-            .filter(|o| !stays(o) && o.class != "builtins.NoneType");
-        let others: Vec<&Obj> = others.collect();
+        let others = || (members.iter()).filter(|o| !stays(o) && o.class != "builtins.NoneType");
         let unmet = |o: &Obj, k: &str| {
             let met = self.also_instance_of(o, k, Ty::part_limit(members));
-            o.open.is_some() || met.is_none() && project.may_pass(Some(&o.class), k, asker)
+            o.open.is_some() || met.is_none() && may_pass(Some(&o.class), k)
         };
         let whole = |k: &String| met.members().iter().any(|m| m.class == *k);
-        let open = |k: &String| {
-            project.may_pass(None, k, asker) || !whole(k) && others.iter().any(|o| unmet(o, k))
-        };
-        (members.is_empty() || !others.is_empty()) && classes.iter().any(open)
+        let open = |k: &String| may_pass(None, k) || !whole(k) && others().any(|o| unmet(o, k));
+        (members.is_empty() || others().next().is_some()) && classes.iter().any(open)
     }
 
     /// The instances an instance `o` that is no instance of the class `k` may be once

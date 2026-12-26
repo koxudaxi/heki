@@ -23,43 +23,59 @@ pub(super) const ABC_MODULES: &[&str] = &[
 /// ([`ProjectDecls::first_subclasses_of_both`]).
 pub(super) type FirstOfBoth = Option<Arc<[String]>>;
 
+/// What [`ProjectDecls::below`] tells of a tested class.
+pub(super) type Below = Arc<(bool, Vec<String>, Vec<String>)>;
+
 /// The owner of the budget of the walks to the subclasses an instance of two classes may be
 /// ([`ProjectDecls::first_subclasses_where`]).
 const INTERSECTION_OWNER: &str = "heki_effect::resolver::ProjectDecls::first_subclasses_where";
 
 impl ProjectDecls {
-    /// Whether, in the code `asker` names, an instance of `class` may pass a test of `k`: some
-    /// project class may derive from both by one of its `class` statements ([`Self::leads_to`]),
-    /// sought below `class` where the project holds it. With no `class`, whether an instance of no
-    /// class deriving from `k` may: `k` or a class deriving from it registers others or decides
-    /// its tests ([`super::ModuleDecls`]).
+    /// Whether an instance of `class` may pass a test of `k` in the code `asker` names: a project
+    /// class, sought below `class` where the project holds it, may derive from both by one of its
+    /// `class` statements. With no `class`, whether one of no class deriving from `k` may.
     pub(crate) fn may_pass(&self, class: Option<&str>, k: &str, asker: Asker) -> bool {
         let own = |c: &&str| self.is_project_class(c);
         let (class, k) = class.filter(own).map_or((class, k), |c| (Some(k), c));
-        let key = (class.map(|c| self.canonical(c)), self.canonical(k), asker);
-        self.kept(&self.kept_instances.passing, key.clone(), || {
-            let (class, k, _) = key;
-            let (mut below, open) = (self.subclasses_of(&k, asker), self.leads_to(&[], &k));
-            below.push(k.clone());
-            let Some(class) = class else {
-                let metas = (below.iter()).filter_map(|c| self.class(c)?.metaclass.as_ref());
-                let metas: Vec<String> = metas.flat_map(|m| self.mro(m).to_vec()).collect();
-                let admits = |c: &String| {
-                    let called = format!("{c}.register {asker:?}");
-                    self.read(|r| r.note(KeyKind::ClassFact, &called));
-                    self.copy_registered.contains(&called)
-                };
-                return (open || own(&&*k)) && below.iter().chain(&metas).any(admits);
+        let (class, k) = (class.map(|c| self.canonical(c)), self.canonical(k));
+        let open = |c: &str| self.leads_to(&[], c);
+        let below = || self.below(&k, asker);
+        match &class {
+            None => (own(&&*k) || open(&k)) && below().0,
+            Some(c) if open(c) || open(&k) || below().1.binary_search(c).is_ok() => true,
+            Some(c) => self.leads_to(&below().2, c),
+        }
+    }
+
+    /// Of `k` and the project classes that may derive from it: whether one registers others or has
+    /// a hook or a metaclass deciding its tests, and the project and other classes along the MROs.
+    fn below(&self, k: &str, asker: Asker) -> Below {
+        self.kept(&self.kept_instances.below, (k.to_owned(), asker), || {
+            let mut below = [self.subclasses_of(k, asker), vec![k.to_owned()]].concat();
+            let library = !self.is_project_class(k) && !self.leads_to(&[], k);
+            self.read(|r| r.note(KeyKind::Subclasses, if library { "*" } else { k }));
+            let bases = (library.then(|| self.subclasses.keys()).into_iter()).flatten();
+            let bases = bases.filter(|b| self.leads_to(std::slice::from_ref(*b), k));
+            below.extend(bases.flat_map(|b| self.subclasses_of(b, asker)));
+            let along = |c: &String| self.mros_on_paths(c, Chase::Reexports).all().concat();
+            let along: std::collections::BTreeSet<String> = below.iter().flat_map(along).collect();
+            let (own, rest): (Vec<_>, _) = along.into_iter().partition(|c| self.class(c).is_some());
+            let registers = |c: &String| {
+                let called = format!("{c}.register {asker:?}");
+                self.read(|r| r.note(KeyKind::ClassFact, &called));
+                self.copy_registered.contains(&called)
             };
-            if !open && !own(&&*k) {
-                self.read(|r| r.note(KeyKind::Subclasses, "*"));
-                let library = |b: &&String| self.leads_to(std::slice::from_ref(b), &k);
-                let bases = self.subclasses.keys().filter(library);
-                below.extend(bases.flat_map(|b| self.subclasses_of(b, asker)));
-            }
-            let paths = |c: &String| self.mros_on_paths(c, Chase::Reexports);
-            let derives = |c| (paths(c).all().iter()).any(|mro| self.leads_to(mro, &class));
-            open || below.iter().any(derives)
+            let binds = |c: &String, name: &str| {
+                self.read(|r| r.note(KeyKind::ClassFact, c));
+                self.declared_names(c).contains(&name)
+            };
+            let checks = |m: &_| binds(m, "__instancecheck__") || binds(m, "__subclasscheck__");
+            let decides = |c: &String| {
+                let meta = self.class(c).and_then(|d| d.metaclass.as_ref());
+                binds(c, "__subclasshook__") || meta.is_some_and(|m| self.mro(m).iter().any(checks))
+            };
+            let others = !library && (below.iter().any(registers) || own.iter().any(decides));
+            Arc::new((others, own, rest))
         })
     }
 

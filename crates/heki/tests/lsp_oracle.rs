@@ -8183,6 +8183,8 @@ fn steps_registered_classes() -> Vec<Step> {
     const USE: &str = "import time\n\nfrom pkg.passing_base import Svc\nfrom pkg.passing_quiet import Quiet\n\n\nclass Real(Svc):\n    def fetch(self):\n        time.sleep(1)\n\n\nclass Slow:\n    def fetch(self):\n        time.sleep(1)\n\n\nasync def passes(x: Quiet | Real):\n    if isinstance(x, Svc):\n        x.fetch()\n\n\nasync def fails(x: Quiet | Slow):\n    if not isinstance(x, Svc):\n        x.fetch()\n\n\nasync def beside(x: dict | Real):\n    if isinstance(x, Svc):\n        x.fetch()\n";
     const PLUGINS: &str = "from pkg.passing_base import Svc\nfrom pkg.passing_quiet import Quiet\n\nSvc.register(Quiet)\n";
     const HOOK: &str = "from pkg.passing_base import Svc\n\n\nclass Hooked(Svc):\n    @classmethod\n    def __subclasshook__(cls, other):\n        return hasattr(other, \"fetch\")\n";
+    const MIXIN: &str = "class Mixin:\n    @classmethod\n    def __subclasshook__(cls, other):\n        return hasattr(other, \"fetch\")\n";
+    const LOWER: &str = "from pkg.passing_base import Svc\nfrom pkg.passing_mixin import Mixin\n\n\nclass Lower(Mixin, Svc):\n    pass\n";
     const CACHE: &str = "from pkg.passing_base import Svc\n\n\nclass Cache(dict, Svc):\n    pass\n";
     const SETUP: &str = "from pkg.passing_quiet import Quiet\n\n\ndef enable():\n    from pkg.passing_base import Svc\n\n    Svc.register(Quiet)\n";
     const PLAIN: Reported = &[(19, "EFF101"), (24, "EFF101 [heuristic]"), (29, "EFF101")];
@@ -8237,6 +8239,22 @@ fn steps_registered_classes() -> Vec<Step> {
             vec![save(
                 "pkg/passing_hook.py",
                 &HOOK.replace("__subclasshook__", "hook"),
+            )],
+        )
+        .reported("pkg/passing_use.py", PLAIN),
+        Step::new(
+            "a subclass of the ABC inherits a hook from a class of a third module",
+            vec![
+                Action::Create("pkg/passing_mixin.py", MIXIN.to_owned()),
+                Action::Create("pkg/passing_lower.py", LOWER.to_owned()),
+            ],
+        )
+        .reported("pkg/passing_use.py", PASSES),
+        Step::new(
+            "the inherited hook is another method",
+            vec![save(
+                "pkg/passing_mixin.py",
+                &MIXIN.replace("__subclasshook__", "hook"),
             )],
         )
         .reported("pkg/passing_use.py", PLAIN),

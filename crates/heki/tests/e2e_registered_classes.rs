@@ -779,8 +779,50 @@ class OuterReal(Outer):
 Outer.register(Fetching)
 
 
-async def by_an_inherited_hook_of_a_subclass(x: Quiet | UpperReal):  # exact
+class Plain:
+    @classmethod
+    def make(cls):
+        return cls()
+
+
+class Hooked(Plain, Fetching): ...
+
+
+class PlainReal(Plain):
+    def fetch(self):
+        time.sleep(1)
+
+
+class Beside(Fetching, ABC): ...
+
+
+class BesideReal(Beside):
+    def fetch(self):
+        time.sleep(1)
+
+
+class Matcher:
+    def __instancecheck__(self, value):
+        return hasattr(value, "fetch")
+
+
+class MatcherReal(Matcher):
+    def fetch(self):
+        time.sleep(1)
+
+
+async def by_an_inherited_hook_of_a_subclass(x: Quiet | UpperReal):  # heuristic
     if isinstance(x, Upper):
+        x.fetch()
+
+
+async def by_a_hook_of_a_base(x: Quiet | BesideReal):  # heuristic
+    if isinstance(x, Beside):
+        x.fetch()
+
+
+async def by_the_method_of_an_ordinary_class(x: Quiet | MatcherReal):  # exact
+    if isinstance(x, Matcher):
         x.fetch()
 
 
@@ -810,8 +852,9 @@ async def by_the_class_alone(x: Quiet | SingleReal):  # exact
 "#;
 
 /// A `__subclasshook__` and a metaclass's `__instancecheck__` pass a value of a class that names
-/// the tested one nowhere. A metaclass that only makes the instances passes none, and a hook a
-/// subclass inherits from another base is none of the subclass's own.
+/// the tested one nowhere: the test of an ABC asks each class deriving from it too, with the hook
+/// it inherits. A metaclass that only makes the instances passes none, and an `__instancecheck__`
+/// in an ordinary class decides no test of the class.
 #[test]
 fn a_hook_or_a_metaclass_of_the_project_may_pass_any_class() {
     check("registered_by_a_hook", &[("pkg/decided.py", DECIDED)]);

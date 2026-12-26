@@ -3635,8 +3635,7 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// the open one left. Otherwise a true test of classes no other class passes decides its
     /// class where it leaves only instances of them ([`Certainty`]). Of `candidates`, classes
     /// that may be others at run time, what the test narrows the value to is one candidate
-    /// ([`Ty::opened`]), and a value it leaves whole stays as it was; so is what a true test
-    /// leaves where another object may pass it ([`Self::passes_unmet`]).
+    /// ([`Ty::opened`]), as where [`Self::passes_unmet`]; a value it leaves whole stays as it was.
     fn narrow_value(
         &self,
         n: &Narrowing<'_>,

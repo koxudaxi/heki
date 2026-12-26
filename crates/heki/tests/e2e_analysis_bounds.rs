@@ -15807,6 +15807,40 @@ fn the_classes_of_two_tested_classes_are_listed_once_for_every_test() {
     assert_eq!(tiers, ["heuristic"]);
 }
 
+/// The classes deriving from a tested one are gathered once (`ProjectDecls::below`), whatever
+/// other class each function holds beside: one of a library heki does not know, which each may
+/// be, and one of the project, which none is.
+#[test]
+fn the_subclasses_of_a_tested_class_are_gathered_once_for_every_other_class() {
+    let shape = |n: usize| {
+        let mut text = String::from("import time\nfrom threading import Thread\n");
+        for i in 0..n {
+            text.push_str(&format!("\nfrom external import E{i}\n"));
+        }
+        for i in 0..n {
+            text.push_str(&format!(
+                "\n\nclass Own{i}:\n    pass\n\n\n\
+                 class Api{i}(Thread):\n    def fetch(self):\n        time.sleep(1)\n\n\n\
+                 async def unread{i}(x: E{i} | Api{i}):\n    if isinstance(x, Thread):\n        x.fetch()\n\n\n\
+                 async def read{i}(x: Own{i} | Api{i}):\n    if isinstance(x, Thread):\n        x.fetch()\n"
+            ));
+        }
+        let p = Project::new(&format!("bounds_beside_a_tested_class_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF101\"]\n",
+        )
+        .write("m.py", &text);
+        p
+    };
+    let diags = check_linear(400, shape);
+    let of = |tier: &str| {
+        let found = diags.iter().filter(|d| d["rule_code"] == "EFF101");
+        found.filter(|d| d["certainty"] == tier).count()
+    };
+    assert_eq!((of("heuristic"), of("exact")), (400, 400));
+}
+
 /// The project of `common::panels`, with the edits applied.
 fn panels_project(name: &str, edits: &[(&str, &str, &str)]) -> Project {
     let p = Project::new(name);
