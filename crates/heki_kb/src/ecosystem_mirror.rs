@@ -70,80 +70,6 @@ pub(super) fn uncategorized(entry: &EcosystemEntry) -> EcosystemEntry {
     entry
 }
 
-/// The classes the catalog lists for their other names alone, with those names.
-const NAMED_CLASSES: &[(&str, &[&str])] = &[
-    (
-        "sqlalchemy.engine.Connection",
-        &["sqlalchemy.Connection", "sqlalchemy.engine.base.Connection"],
-    ),
-    (
-        "sqlalchemy.engine.Engine",
-        &["sqlalchemy.Engine", "sqlalchemy.engine.base.Engine"],
-    ),
-    (
-        "sqlalchemy.engine.Result",
-        &["sqlalchemy.Result", "sqlalchemy.engine.result.Result"],
-    ),
-    (
-        "sqlalchemy.sql.Select",
-        &["sqlalchemy.Select", "sqlalchemy.sql.expression.Select"],
-    ),
-    (
-        "sqlalchemy.orm.Session",
-        &["sqlalchemy.orm.session.Session"],
-    ),
-    (
-        "sqlalchemy.ext.asyncio.AsyncSession",
-        &["sqlalchemy.ext.asyncio.session.AsyncSession"],
-    ),
-];
-
-/// The other names of the classes whose constructor the catalog describes.
-const OTHER_NAMES: &[(&str, &[&str])] = &[
-    (
-        "sqlalchemy.engine.ScalarResult",
-        &[
-            "sqlalchemy.ScalarResult",
-            "sqlalchemy.engine.result.ScalarResult",
-        ],
-    ),
-    ("requests.Session", &["requests.sessions.Session"]),
-    ("aiohttp.ClientSession", &["aiohttp.client.ClientSession"]),
-    ("redis.Redis", &["redis.client.Redis"]),
-    ("redis.asyncio.Redis", &["redis.asyncio.client.Redis"]),
-    ("openai.OpenAI", &["openai.Client"]),
-    ("openai.AsyncOpenAI", &["openai.AsyncClient"]),
-    ("anthropic.Anthropic", &["anthropic.Client"]),
-    ("anthropic.AsyncAnthropic", &["anthropic.AsyncClient"]),
-    ("curl_cffi.requests.Session", &["curl_cffi.Session"]),
-    (
-        "curl_cffi.requests.AsyncSession",
-        &["curl_cffi.AsyncSession"],
-    ),
-];
-
-fn named_classes() -> Vec<(Vec<String>, EcosystemEntry)> {
-    let row = |class: &str| EcosystemEntry {
-        async_safe: class.contains(".asyncio."),
-        ..entry(&[])
-    };
-    (NAMED_CLASSES.iter())
-        .map(|(class, _)| (s(&[class]), row(class)))
-        .collect()
-}
-
-/// `row` with the other names an import gives its class.
-pub(super) fn named(row: EcosystemEntry) -> EcosystemEntry {
-    let mut classes = NAMED_CLASSES.iter().chain(OTHER_NAMES);
-    match classes.find(|(class, _)| *class == row.symbol) {
-        Some((_, names)) => EcosystemEntry {
-            aliases: s(names),
-            ..row
-        },
-        None => row,
-    }
-}
-
 /// The requests of the LLM SDKs, reached through the clients' attributes, and the builders
 /// returning a client of the receiver's class.
 pub(super) fn llm_requests() -> Vec<(Vec<String>, EcosystemEntry)> {
@@ -441,7 +367,6 @@ pub(super) fn event_loop_sdks() -> Vec<(Vec<String>, EcosystemEntry)> {
         ),
     ];
     rows.extend(category_rows());
-    rows.extend(named_classes());
     rows
 }
 
@@ -1202,7 +1127,6 @@ pub(super) fn pydantic_models() -> Vec<(Vec<String>, EcosystemEntry)> {
         (
             s(&["pydantic.BaseModel"]),
             EcosystemEntry {
-                aliases: vec!["pydantic.main.BaseModel".to_owned()],
                 keeps_hashable_defaults: true,
                 class_vars: vec!["model_config".to_owned()],
                 ..entry(&[])
@@ -1210,10 +1134,7 @@ pub(super) fn pydantic_models() -> Vec<(Vec<String>, EcosystemEntry)> {
         ),
         (
             s(&["pydantic.v1.BaseModel"]),
-            EcosystemEntry {
-                aliases: vec!["pydantic.v1.main.BaseModel".to_owned()],
-                ..entry(&[])
-            },
+            EcosystemEntry { ..entry(&[]) },
         ),
         (
             s(&["pydantic.BaseModel.model_copy"]),

@@ -204,8 +204,8 @@ fn binding<'r>(
     view: Option<&Obj>,
     base: Option<&str>,
 ) -> Binding<'r> {
-    let class = stubs.canonical(stubs.catalog.listed_class(class));
-    let of_class = |o: &Obj| stubs.canonical(stubs.catalog.listed_class(&o.class)) == class;
+    let class = stubs.canonical(heki_kb::listed_class(class));
+    let of_class = |o: &Obj| stubs.canonical(heki_kb::listed_class(&o.class)) == class;
     let own = match (recv, view) {
         (Ty::Inst(o), _) if of_class(o) => params(o),
         (_, Some(v)) if of_class(v) => params(v),

@@ -4065,7 +4065,6 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "typing.NamedTuple"
 effects = []
-aliases = ["typing_extensions.NamedTuple"]
 opaque_to_layer3 = true
 
 [[entries]]

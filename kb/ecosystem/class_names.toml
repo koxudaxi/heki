@@ -1,0 +1,66 @@
+# The public names of library classes besides the one the rows of the class use, each checked in the
+# source of the library: the same class object under each name.
+
+[[class_names]]
+class = "aiohttp.ClientSession"
+names = ["aiohttp.client.ClientSession"]
+
+[[class_names]]
+class = "django.db.models.Manager"
+names = ["django.db.models.manager.Manager"]
+
+[[class_names]]
+class = "django.db.models.query.QuerySet"
+names = ["django.db.models.QuerySet"]
+
+[[class_names]]
+class = "pydantic.BaseModel"
+names = ["pydantic.main.BaseModel"]
+
+[[class_names]]
+class = "pydantic.v1.BaseModel"
+names = ["pydantic.v1.main.BaseModel"]
+
+[[class_names]]
+class = "redis.Redis"
+names = ["redis.client.Redis"]
+
+[[class_names]]
+class = "redis.asyncio.Redis"
+names = ["redis.asyncio.client.Redis"]
+
+[[class_names]]
+class = "requests.Session"
+names = ["requests.sessions.Session"]
+
+[[class_names]]
+class = "sqlalchemy.engine.Connection"
+names = ["sqlalchemy.Connection", "sqlalchemy.engine.base.Connection"]
+
+[[class_names]]
+class = "sqlalchemy.engine.Engine"
+names = ["sqlalchemy.Engine", "sqlalchemy.engine.base.Engine"]
+
+[[class_names]]
+class = "sqlalchemy.engine.Result"
+names = ["sqlalchemy.Result", "sqlalchemy.engine.result.Result"]
+
+[[class_names]]
+class = "sqlalchemy.engine.ScalarResult"
+names = ["sqlalchemy.ScalarResult", "sqlalchemy.engine.result.ScalarResult"]
+
+[[class_names]]
+class = "sqlalchemy.ext.asyncio.AsyncSession"
+names = ["sqlalchemy.ext.asyncio.session.AsyncSession"]
+
+[[class_names]]
+class = "sqlalchemy.orm.Session"
+names = ["sqlalchemy.orm.session.Session"]
+
+[[class_names]]
+class = "sqlalchemy.sql.Select"
+names = ["sqlalchemy.Select", "sqlalchemy.sql.expression.Select"]
+
+[[class_names]]
+class = "typing.NamedTuple"
+names = ["typing_extensions.NamedTuple"]

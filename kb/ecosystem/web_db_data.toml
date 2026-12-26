@@ -209,7 +209,6 @@ opaque_to_layer3 = true
 # model binds it again in its body.
 [[entries]]
 symbol = "pydantic.BaseModel"
-aliases = ["pydantic.main.BaseModel"]
 effects = []
 keeps_hashable_defaults = true
 opaque_to_layer3 = true
@@ -283,7 +282,6 @@ opaque_to_layer3 = true
 # not follow from them.
 [[entries]]
 symbol = "pydantic.v1.BaseModel"
-aliases = ["pydantic.v1.main.BaseModel"]
 effects = []
 opaque_to_layer3 = true
 
@@ -412,7 +410,6 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "requests.Session"
-aliases = ["requests.sessions.Session"]
 effects = ["unpooled_client_alloc"]
 exit_suppresses = false
 opaque_to_layer3 = true
@@ -582,7 +579,6 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "curl_cffi.requests.Session"
-aliases = ["curl_cffi.Session"]
 effects = ["unpooled_client_alloc"]
 exit_suppresses = false
 opaque_to_layer3 = true
@@ -629,7 +625,6 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "curl_cffi.requests.AsyncSession"
-aliases = ["curl_cffi.AsyncSession"]
 effects = ["unpooled_client_alloc"]
 async_safe = true
 exit_suppresses = false
@@ -1091,7 +1086,6 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "aiohttp.ClientSession"
-aliases = ["aiohttp.client.ClientSession"]
 effects = ["unpooled_client_alloc"]
 async_safe = true
 exit_suppresses = false
@@ -3171,45 +3165,7 @@ return_type = "sqlalchemy.engine.ScalarResult[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "sqlalchemy.engine.Connection"
-aliases = ["sqlalchemy.Connection", "sqlalchemy.engine.base.Connection"]
-effects = []
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.engine.Engine"
-aliases = ["sqlalchemy.Engine", "sqlalchemy.engine.base.Engine"]
-effects = []
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.engine.Result"
-aliases = ["sqlalchemy.Result", "sqlalchemy.engine.result.Result"]
-effects = []
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.sql.Select"
-aliases = ["sqlalchemy.Select", "sqlalchemy.sql.expression.Select"]
-effects = []
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.Session"
-aliases = ["sqlalchemy.orm.session.Session"]
-effects = []
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.ext.asyncio.AsyncSession"
-aliases = ["sqlalchemy.ext.asyncio.session.AsyncSession"]
-effects = []
-async_safe = true
-opaque_to_layer3 = true
-
-[[entries]]
 symbol = "sqlalchemy.engine.ScalarResult"
-aliases = ["sqlalchemy.ScalarResult", "sqlalchemy.engine.result.ScalarResult"]
 effects = []
 item_type = "~0"
 opaque_to_layer3 = true
@@ -5810,7 +5766,6 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "django.db.models.query.QuerySet"
 effects = []
-aliases = ["django.db.models.QuerySet"]
 delegates_to = ["_db", "_for_write", "_hints", "model"]
 item_type = "~0"
 opaque_to_layer3 = true
@@ -5999,7 +5954,6 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "django.db.models.Manager"
 effects = []
-aliases = ["django.db.models.manager.Manager"]
 delegates_to = ["__init__", "get_queryset", "_queryset_class", "model", "_db", "_hints"]
 opaque_to_layer3 = true
 
@@ -6097,7 +6051,6 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.Redis"
-aliases = ["redis.client.Redis"]
 effects = ["unpooled_client_alloc"]
 exit_suppresses = false
 opaque_to_layer3 = true
@@ -7036,7 +6989,6 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.Redis"
-aliases = ["redis.asyncio.client.Redis"]
 effects = ["unpooled_client_alloc"]
 async_safe = true
 exit_suppresses = false
@@ -10047,7 +9999,6 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.OpenAI"
-aliases = ["openai.Client"]
 effects = ["unpooled_client_alloc"]
 cases = [
     { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
@@ -10064,7 +10015,6 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.AsyncOpenAI"
-aliases = ["openai.AsyncClient"]
 effects = ["unpooled_client_alloc"]
 cases = [
     { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
@@ -10083,7 +10033,6 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anthropic.Anthropic"
-aliases = ["anthropic.Client"]
 effects = ["unpooled_client_alloc"]
 cases = [
     { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
@@ -10092,7 +10041,6 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anthropic.AsyncAnthropic"
-aliases = ["anthropic.AsyncClient"]
 effects = ["unpooled_client_alloc"]
 cases = [
     { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },

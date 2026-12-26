@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 mod builders;
+mod class_names;
 #[cfg(test)]
 mod ecosystem_mirror;
 mod effects;
@@ -37,6 +38,7 @@ mod state_classes;
 pub mod stubs;
 mod waits;
 pub use builders::FieldValues;
+pub use class_names::listed_class;
 pub use effects::ExecEffectKind;
 pub use environment_rows::{EnvironmentReads, EnvironmentRows, Seen};
 pub use invokes::{InvokedValue, Invokes};
@@ -76,7 +78,10 @@ pub fn builtin_digest() -> blake3::Hash {
             .iter()
             .chain(ECOSYSTEM_KB_FILES)
             .map(|(_, text)| *text);
-        for text in catalogs.chain(StubTable::texts()) {
+        for text in catalogs
+            .chain([class_names::TEXT])
+            .chain(StubTable::texts())
+        {
             hash.update(&(text.len() as u64).to_le_bytes());
             hash.update(text.as_bytes());
         }
@@ -631,10 +636,6 @@ pub struct EcosystemEntry {
     /// method's [`Self::sets_receiver_state`] only when its arguments bind to them, and a
     /// [`Self::return_type`] naming one reads it at its position.
     pub params: Vec<String>,
-    /// Other names an import gives the class by (a re-export: `django.db.models.QuerySet` of
-    /// `django.db.models.query.QuerySet`): a project class deriving from one derives from this
-    /// class ([`EffectiveEcosystemKb::class_aliases`]).
-    pub aliases: Vec<String>,
     /// The library base whose [`Self::effect_methods`] the call runs on an instance of a
     /// subclass it makes, for what they do (Django's `QuerySet.create` saves a new instance of
     /// the queryset's model): the row describes the call only while every project class
@@ -2038,7 +2039,7 @@ pub enum PatternEngine {
 /// distribution's `verified` range admits ([`Distribution`]), reading `symbol` gives the class
 /// object `class` itself, not an instance of it (pytest's `fail` keeps the class it raises as
 /// `fail.Exception`, `_pytest.outcomes.Failed`). An `[[attributes]]` row types an instance an
-/// attribute holds, and an entry's `aliases` are the names an import gives a class.
+/// attribute holds.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HeldClass {
@@ -2233,9 +2234,6 @@ pub struct EffectiveEcosystemKb {
     /// Catalog class -> the library class whose methods it has, by the [`EcosystemEntry::api`]
     /// of its methods' entries ([`Self::api_class`]).
     pub api_classes: BTreeMap<String, String>,
-    /// Another import name of a catalog class -> the class ([`EcosystemEntry::aliases`]).
-    #[serde(default)]
-    pub class_aliases: BTreeMap<String, String>,
     /// Every name some class's [`EcosystemEntry::effect_methods`] lists.
     #[serde(default)]
     pub effect_method_names: BTreeSet<String>,
@@ -2305,9 +2303,6 @@ impl EffectiveEcosystemKb {
             .flat_map(|c| c.flag.iter().chain(c.also.iter().flat_map(|a| &a.flag)))
             .cloned()
             .collect();
-        let class_aliases = (entries.values())
-            .flat_map(|e| (e.aliases.iter()).map(|alias| (alias.clone(), e.symbol.clone())))
-            .collect();
         let effect_method_names = (entries.values())
             .flat_map(|e| e.effect_methods.iter().cloned())
             .collect();
@@ -2323,7 +2318,6 @@ impl EffectiveEcosystemKb {
             })
             .collect();
         Self {
-            class_aliases,
             effect_method_names,
             state_names,
             entries,
@@ -2462,7 +2456,7 @@ impl EffectiveEcosystemKb {
         let provided = serde_json::to_string(&provides).unwrap_or_default();
         let required = serde_json::to_string(&requires).unwrap_or_default();
         let mut stub_digest = blake3::Hasher::new();
-        for text in StubTable::texts() {
+        for text in StubTable::texts().into_iter().chain([class_names::TEXT]) {
             stub_digest.update(text.as_bytes());
         }
         let stubs = stub_digest.finalize().to_hex();
@@ -2517,7 +2511,7 @@ impl EffectiveEcosystemKb {
     }
 
     /// The other dotted names of what `name`, a library class or a member of one, names: the
-    /// class under each other name an import gives it ([`EcosystemEntry::aliases`], and the
+    /// class under each other name an import gives it ([`listed_class`], and the
     /// alias rows of the bundled stubs), with the rest of `name` as written, a glob included
     /// (`json.JSONDecoder.*` of `json.decoder.JSONDecoder.*`). Sorted.
     pub fn other_names(&self, name: &str) -> Vec<String> {
@@ -2526,9 +2520,10 @@ impl EffectiveEcosystemKb {
         for end in ends.filter(a_class) {
             let (class, member) = name.split_at(end);
             let mut names = self.stubs().class_names(class);
-            let listed = self.listed_class(class);
-            let aliases = (self.class_aliases.iter()).filter(|(_, of)| *of == listed);
-            names.extend(aliases.flat_map(|(alias, of)| [alias.clone(), of.clone()]));
+            let listed = listed_class(class);
+            let mut others = class_names::names_of(listed).peekable();
+            names.extend(others.peek().map(|_| listed.to_owned()));
+            names.extend(others.map(str::to_owned));
             names.sort_unstable();
             names.dedup();
             names.retain(|n| n != class && stubs::names_a_class(n));
@@ -2539,15 +2534,18 @@ impl EffectiveEcosystemKb {
         Vec::new()
     }
 
+    /// The entry of `symbol`: the one written under that name, else the one under the name the
+    /// catalog lists the class by ([`listed_class`]).
     pub fn lookup(&self, symbol: &str) -> Option<&EcosystemEntry> {
-        self.entries.get(symbol)
+        let listed = || self.entries.get(&class_names::listed_symbol(symbol)?);
+        self.entries.get(symbol).or_else(listed)
     }
 
     /// Whether any row of the catalog names the library name `symbol`: an entry, or a row of
     /// one of the tables keyed by symbol ([`Patch`], [`Starts`], [`Invokes`],
     /// [`CachedPropertyDecorator`], [`UnawaitedCall`], [`HeldClass`]).
     pub fn names_symbol(&self, symbol: &str) -> bool {
-        self.entries.contains_key(symbol)
+        self.lookup(symbol).is_some()
             || self.patches.contains_key(symbol)
             || self.starts.contains_key(symbol)
             || self.invokes.contains_key(symbol)
@@ -5980,13 +5978,7 @@ pub(crate) mod tests {
                 ]),
                 copy_sanitizer(CopyDepth::Shallow),
             ),
-            (
-                s(&["typing.NamedTuple"]),
-                EcosystemEntry {
-                    aliases: vec!["typing_extensions.NamedTuple".to_owned()],
-                    ..entry(&[])
-                },
-            ),
+            (s(&["typing.NamedTuple"]), EcosystemEntry { ..entry(&[]) }),
             (
                 s(&["typing.NamedTuple._make"]),
                 returning(SELF_RETURN_TYPE, entry(&[])),
@@ -6643,7 +6635,6 @@ pub(crate) mod tests {
             (
                 s(&[DJANGO_QUERYSET]),
                 EcosystemEntry {
-                    aliases: vec!["django.db.models.QuerySet".to_owned()],
                     delegates_to: QUERYSET_READS.iter().map(|n| (*n).to_owned()).collect(),
                     ..entry(&[])
                 },
@@ -6651,7 +6642,6 @@ pub(crate) mod tests {
             (
                 s(&[DJANGO_MANAGER]),
                 EcosystemEntry {
-                    aliases: vec!["django.db.models.manager.Manager".to_owned()],
                     delegates_to: [
                         "__init__",
                         "get_queryset",
@@ -8904,7 +8894,7 @@ pub(crate) mod tests {
                     raises,
                     ..expected.clone()
                 };
-                let expected = results::mirror::typed(ecosystem_mirror::named(expected));
+                let expected = results::mirror::typed(expected);
                 let found = kb.lookup(&symbol).map(ecosystem_mirror::uncategorized);
                 assert_eq!(found, Some(expected), "{symbol}");
                 required.insert(symbol);

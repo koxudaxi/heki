@@ -90,6 +90,7 @@ pub(crate) mod reads;
 pub use reads::{DeclKeys, KeyKind};
 use reads::{Recorded, Recorder};
 mod relations;
+mod replaced;
 pub(crate) mod results_by_argument;
 pub use public::{ImportFinds, ModuleFound, PublicMembers, PublicModule};
 mod returns;
@@ -6618,6 +6619,7 @@ impl ProjectDecls {
                 for base in bases.filter(|b| value || !is_unknown_base(b)) {
                     let unknown = is_unknown_base(base).then_some(UNKNOWN_BASE);
                     let base = out.chase(unknown.unwrap_or(base), Chase::Bases);
+                    let base = out.listed_class(&base).to_owned();
                     subclasses.entry(base).or_default().push(fqn.clone());
                 }
             }
@@ -8512,6 +8514,7 @@ impl ProjectDecls {
     /// alike, where one more class can only make the answer more cautious, asks for every
     /// subclass ([`Asker::Tests`]).
     fn direct_subclasses(&self, class: &str, asker: Asker) -> &[String] {
+        let class = self.listed_class(class);
         self.read(|k| k.note(KeyKind::Subclasses, class));
         let listed = match asker {
             Asker::Production => {
@@ -9458,7 +9461,9 @@ impl ProjectDecls {
         if self.under_unread(symbol) {
             return None;
         }
+        // A class of a project module of the library's name is another one.
         kb.lookup(symbol)
+            .filter(|e| e.symbol == symbol || !self.in_project_module(symbol))
     }
 
     /// The instance the library module variable `fqn` holds for a read or a call of its member
@@ -10621,8 +10626,9 @@ impl ProjectDecls {
             let members = self.implementers(kind, level, Asker::Tests);
             return !members.classes.is_empty();
         }
-        self.read(|k| k.note(KeyKind::Subclasses, &class));
-        let derived = self.subclasses.get(&class);
+        let listed = self.listed_class(&class);
+        self.read(|k| k.note(KeyKind::Subclasses, listed));
+        let derived = self.subclasses.get(listed);
         derived.is_some_and(|d| d.iter().any(|c| self.is_project_class(c)))
             || !self.own_value_classes(&class, Asker::Tests).is_empty()
     }
@@ -11705,7 +11711,8 @@ impl ProjectDecls {
 
     /// Whether `sub` derives (transitively) from `base`, both canonical.
     pub(crate) fn is_subclass(&self, sub: &str, base: &str) -> bool {
-        self.mro(sub).iter().skip(1).any(|c| c == base)
+        let base = self.listed_class(base);
+        (self.mro(sub).iter().skip(1)).any(|c| self.listed_class(c) == base)
     }
 
     /// Whether a key of the namespace of an instance of the project class `source`, or a field
@@ -11720,7 +11727,7 @@ impl ProjectDecls {
     /// class deriving from it.
     pub fn derives_from(&self, class: &str, base: &str) -> bool {
         let (class, base) = (self.canonical(class), self.canonical(base));
-        class == base || self.is_subclass(&class, &base)
+        self.listed_class(&class) == self.listed_class(&base) || self.is_subclass(&class, &base)
     }
 
     /// The method resolution order of `class`: Python's C3 linearization of its project bases;
@@ -14729,7 +14736,8 @@ impl ProjectDecls {
                     other => matches!(
                         (other, callee),
                         (Inherited::External(external), Callee::External(s))
-                            if *s == external && !self.replaces_delegate(&mro, &external, kb, asker)
+                            if self.same_member(s, &external)
+                                && !self.replaces_delegate(&mro, &external, kb, asker)
                     ),
                 },
                 // A binding heki does not name may hold any object.
@@ -14893,7 +14901,7 @@ impl ProjectDecls {
         }
         let library = symbol
             .rsplit_once('.')
-            .map_or(symbol, |(library, _)| library);
+            .map_or(symbol, |(library, _)| self.listed_class(library));
         let before = &mro[..mro.iter().position(|c| c == library).unwrap_or(mro.len())];
         let own = before.iter().filter(|c| self.is_project_class(c));
         let names = kb.replaceable_names(symbol);
@@ -15732,12 +15740,6 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             bases.extend(values.iter().flatten().map(|(base, _)| base.clone()));
             let read = values.iter().flatten().cloned();
             candidate_bases.extend(read.filter_map(|(base, why)| Some((base, why?))));
-        }
-        for base in &mut bases {
-            // A library class imported by another of its names is the class the catalog lists.
-            if let Some(class) = kb.class_aliases.get(base.as_str()) {
-                base.clone_from(class);
-            }
         }
         name_unknown_bases(&mut bases, &decls.module_name, &class.qualname);
         // A base heki names no class for has an unknown metaclass.
@@ -19980,14 +19982,14 @@ fn complete_decls(
     // The types the store types' first round infers, which the field values read again.
     let kept = crate::infer::KeptTypes::default();
     let cx = TypeCtx::new(input, project, kb);
-    // A base imported from a project module that re-exports a library class is known only now
-    // that the project is: its chase ends at the name the re-export imported
-    // (`django.db.models.QuerySet`), which names the class the catalog lists as it does when a
-    // module imports that name itself (`structural_decls`).
+    // Only now that the project is known: a base may be a library class a project module
+    // re-exports, or a class of a project module that has the name of a library's.
     for class in decls.classes.values_mut() {
         for base in &mut class.bases {
-            if let Some(listed) = kb.class_aliases.get(&project.canonical(base)) {
-                base.clone_from(listed);
+            let named = project.canonical(base);
+            let listed = project.listed_class(&named);
+            if listed != named {
+                *base = listed.to_owned();
             }
         }
     }
@@ -22893,21 +22895,6 @@ impl<'a> TypeCtx<'a> {
             && (self.project).method_alike_on_paths(class, (attr, on), past, self.asker())
     }
 
-    /// Whether the library method `symbol`, run on an instance of `class` (of any class the
-    /// value may be, R2), may run what a project class binds instead of what its row describes
-    /// ([`ProjectDecls::replaces_delegate`]): the call `super()` makes in a method of the
-    /// class, and the one through the library class object with the instance passed first
-    /// (`httpx.Client.get(self, url)`), which runs the same method on the same instance.
-    fn runs_replaced(&self, class: &str, symbol: &str) -> bool {
-        let names = !self.kb.replaceable_names(symbol).is_empty();
-        let effect_through = self.kb.effect_through(symbol).is_some();
-        (names || effect_through)
-            && (self.project.value_classes(class).iter()).any(|c| {
-                let mro = self.project.mro(c);
-                (self.project).replaces_delegate(&mro, symbol, self.kb, self.asker())
-            })
-    }
-
     /// Whether the call or the property read `kind` has as its targets every implementation it
     /// can run (`CallSite::complete`), `val` giving what its operands hold: what it resolves to
     /// ([`Self::resolve_method`], [`Self::resolve_call`], [`Self::resolve_attr_load`]) judged as
@@ -22958,9 +22945,9 @@ impl<'a> TypeCtx<'a> {
                 };
                 // `httpx.Client.get(self, url)` runs the library method on the instance passed
                 // first, as `super().get(url)` does.
-                let replaced = match (recv, &callee, args.first().and_then(|a| val(*a))) {
-                    (Some(Val::Ref(_)), Callee::External(symbol), Some(Val::Inst(class, _))) => {
-                        self.runs_replaced(class, symbol)
+                let replaced = match (recv, &callee) {
+                    (Some(Val::Ref(_)), Callee::External(symbol)) => {
+                        self.handed_replaces(args.first().and_then(|a| val(*a)), symbol)
                     }
                     _ => false,
                 };
