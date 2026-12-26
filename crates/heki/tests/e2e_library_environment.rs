@@ -1053,6 +1053,19 @@ fn a_join_with_a_type_the_environment_declares_stays_heuristic() {
     assert_eq!(open_premises(&p), expected);
 }
 
+/// What decorates one function rests on no type the rest of the module gets from the environment.
+#[test]
+fn a_registered_coroutine_beside_a_type_the_environment_declares_stays_exact() {
+    let p = project("env_rows_decorated", OPT_IN);
+    venv(&p, ".venv", "");
+    p.write(&format!(".venv/{SITE}/envlib/__init__.pyi"), PROCESSES)
+        .write(
+            "app.py",
+            "import time\n\nimport envlib\nfrom fastapi import FastAPI\n\napp = FastAPI()\nchild = envlib.proc()\n\n\n@app.get(\"/a\")\nasync def first() -> None:\n    time.sleep(5)\n\n\n@app.get(\"/b\")\nasync def second() -> None:\n    time.sleep(5)\n",
+        );
+    assert_eq!(open_premises(&p), exact(&[12, 17]));
+}
+
 /// [`PROCESSES`] with module variables: a process, and a path whose `open` touches the file
 /// system.
 const VARIABLES: &str =

@@ -4459,9 +4459,22 @@ def always_notify(fn):
     return wrapper
 
 
+def announced(fn):
+    def wrapper(*args, **kwargs):
+        print("__wrapped__", os.getenv.__wrapped__)
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
 class Engine:
     def _notify(self, url):
         httpx.post(url)
+
+    @announced
+    def upsert_announced(self, url, notify=True):
+        if notify:
+            self._notify(url)
 
     @transaction.atomic
     def upsert(self, url, notify=True):
@@ -4512,6 +4525,7 @@ class Engine:
 def backfill(engine: Engine, urls: list[str]) -> None:
     for url in urls:
         engine.upsert(url, notify=False)
+        engine.upsert_announced(url, notify=False)
         engine.upsert_replica(url, notify=False)
         engine.upsert_imported(url, notify=False)
         engine.upsert_traced(url, notify=False)

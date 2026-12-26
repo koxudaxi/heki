@@ -1065,7 +1065,7 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
         walks.forget_returned_call();
     }
     guarded::GuardFacts::merge(&mut into.guarded, other.guarded.as_deref());
-    // The parties either definition starts.
+    into.through_decorators.may_leave_loop |= other.through_decorators.may_leave_loop;
     into.party_starts.extend(other.party_starts.iter().cloned());
     join_waits(into, other.waits.as_deref());
     into.environment_types |= other.environment_types;

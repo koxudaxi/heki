@@ -350,6 +350,23 @@ reach the blocking call at the end of the chain: some premise below may be open.
 
 Its premises:
 
+- **On the event loop**: the body of the `async def` runs on the thread of an event loop. It has no
+  decorator, or each of its decorators, from the innermost up to one that registers it with an
+  application, gives the function as it is, awaits its coroutine, or hands that to its caller. heki
+  knows this of `staticmethod`, `classmethod`, `property`, `functools.cached_property`,
+  `typing.override`, the decorators of `contextlib`, `pytest.fixture`, Django's
+  `transaction.atomic`, spans of OpenTelemetry, where no project class derives from the tracer's,
+  and the retries of tenacity, backoff and stamina. It knows it of a function of the project that
+  only returns the function, awaits a call of it in the `async def` it returns (also as
+  `request = fn()`, then `await request`), returns a call of it from the plain `def` it returns
+  (`return fn(...)`), passes it to `functools.wraps`, or reads its name, module or docstring, and
+  that uses what it returns for nothing else. The methods that register it are the routes,
+  handlers, commands and tools of aiogram, aiohttp (`RouteTableDef`), Cyclopts, discord.py,
+  FastAPI, FastMCP, MCP and Quart, on an object the same scope makes, also of a project class that
+  replaces none of them, applied as the library asks: `@app.before_request`, `@app.get("/")`.
+  Open in a heuristic report: any other decorator may run the body on another thread, as one that
+  passes `asyncio.run` to a worker does, also one that awaits the coroutine besides, and one given
+  a callable to decorate in the place of the function (`@retry(offload)`, `atomic(using=offload)`).
 - **Every return**: each function on the chain has made the next call on every path on which it
   returns normally, exception edges into handlers included. The last call counts as made also
   when it raised. Open in a heuristic report: one path that reaches the next call is enough, and

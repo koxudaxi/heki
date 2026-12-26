@@ -7278,6 +7278,123 @@ fn steps_library_state_unfollowed() -> Vec<Step> {
     ]
 }
 
+/// Whether a decorator of another module, bare and called with its options, leaves a coroutine
+/// function on the event loop (`Wrapper::on_loop`, `Wrapper::gives_on_loop`).
+fn steps_decorator_runs_a_coroutine() -> Vec<Step> {
+    const AWAITS: &str = "import asyncio\n\n\ndef limited(fn):\n    async def wrapper(*args):\n        if args:\n            return await fn(*args)\n\n    return wrapper\n\n\ndef named(name):\n    def decorate(fn):\n        async def wrapper(*args):\n            if args:\n                return await fn(*args)\n\n        return wrapper\n\n    return decorate\n";
+    const USE: &str = "import subprocess, time\n\nfrom pkg.decoro_deco import limited, named\n\n\n@limited\nasync def load(key):\n    time.sleep(1)\n\n\n@named(\"x\")\nasync def save(key):\n    subprocess.run([key])\n";
+    let on_a_worker = AWAITS.replace(
+        "await fn(*args)",
+        "await asyncio.to_thread(lambda: asyncio.run(fn(*args)))",
+    );
+    let unknown = AWAITS.replace("await fn(*args)", "await limited.pool.run(fn, *args)");
+    let made_first = AWAITS.replace(
+        "return await fn(*args)",
+        "job = fn(*args); return await job",
+    );
+    let on_both = made_first.replace("return await job", "asyncio.run(job); return await job");
+    let itself = "def limited(fn):\n    return fn\n\n\ndef named(name):\n    return limited\n";
+    let deco = |label, text: &str| Step::new(label, vec![save("pkg/decoro_deco.py", text)]);
+    let exact = |step: Step| step.reported("pkg/decoro_use.py", &[(8, "EFF101"), (13, "EFF101")]);
+    let open = |step: Step| {
+        let open = &[(8, "EFF101 [heuristic]"), (13, "EFF101 [heuristic]")];
+        step.reported("pkg/decoro_use.py", open)
+    };
+    vec![
+        exact(Step::new(
+            "the wrappers await the coroutine on some paths",
+            vec![
+                Action::Create("pkg/decoro_deco.py", AWAITS.to_owned()),
+                Action::Create("pkg/decoro_use.py", USE.to_owned()),
+            ],
+        )),
+        open(deco("the wrappers run it on a worker", &on_a_worker)),
+        deco(
+            "one hands the function back, one gives another of the module",
+            itself,
+        )
+        .reported(
+            "pkg/decoro_use.py",
+            &[(8, "EFF101"), (13, "EFF101 [heuristic]")],
+        ),
+        open(deco("the wrappers hand it to unknown code", &unknown)),
+        exact(deco(
+            "the wrappers await a coroutine they name",
+            &made_first,
+        )),
+        open(deco("the wrappers hand that to a worker", &on_both)),
+        exact(deco("the wrappers await it again", AWAITS)),
+    ]
+}
+
+/// Whether the methods registering a coroutine function are the ones a class of another module
+/// inherits from a library.
+fn steps_decorating_method_is_inherited() -> Vec<Step> {
+    const APP: &str = "from fastapi import FastAPI\n\n\nclass App(FastAPI):\n    version = \"1\"\n";
+    const USE: &str = "import time\n\nfrom pkg.decoi_app import App\n\napp = App()\n\n\n@app.get(\"/\")\nasync def load(key):\n    time.sleep(1)\n";
+    let defines = |method: &str| {
+        format!(
+            "from unknown import wrap\n\n{APP}\n    def {method}(self, path):\n        return wrap(path)\n"
+        )
+    };
+    let app = |label, text: &str| Step::new(label, vec![save("pkg/decoi_app.py", text)]);
+    let exact = |step: Step| step.reported("pkg/decoi_use.py", &[(10, "EFF101")]);
+    let open = |step: Step| step.reported("pkg/decoi_use.py", &[(10, "EFF101 [heuristic]")]);
+    vec![
+        exact(Step::new(
+            "the application inherits the method",
+            vec![
+                Action::Create("pkg/decoi_app.py", APP.to_owned()),
+                Action::Create("pkg/decoi_use.py", USE.to_owned()),
+            ],
+        )),
+        open(app("it defines the method itself", &defines("get"))),
+        exact(app("it inherits the method again", APP)),
+        open(app(
+            "it defines one the method calls",
+            &defines("add_api_route"),
+        )),
+        open(app(
+            "the application derives from an unknown class",
+            &APP.replace("fastapi", "unknown"),
+        )),
+    ]
+}
+
+/// Whether the object of another module whose method decorates a coroutine function is a tracer,
+/// and whether it may be of a class of a third module.
+fn steps_decorating_object_is_held() -> Vec<Step> {
+    const TRACER: &str = "from opentelemetry import trace\n\ntracer = trace.get_tracer(__name__)\n";
+    const WORKER: &str = "from opentelemetry.trace import Tracer\n\n\nclass Worker(Tracer):\n    def start_as_current_span(self, name):\n        return print\n";
+    const USE: &str = "import time\n\nfrom pkg.decoh_tracer import tracer\n\n\n@tracer.start_as_current_span(\"load\")\nasync def load(key):\n    time.sleep(1)\n";
+    let tracer = |label, text: &str| Step::new(label, vec![save("pkg/decoh_tracer.py", text)]);
+    let exact = |step: Step| step.reported("pkg/decoh_use.py", &[(8, "EFF101")]);
+    vec![
+        exact(Step::new(
+            "the module holds a tracer",
+            vec![
+                Action::Create("pkg/decoh_tracer.py", TRACER.to_owned()),
+                Action::Create("pkg/decoh_use.py", USE.to_owned()),
+            ],
+        )),
+        tracer(
+            "it holds an object of an unknown library",
+            &TRACER.replace("opentelemetry", "unknown"),
+        )
+        .reported("pkg/decoh_use.py", &[(8, "EFF101 [heuristic]")]),
+        exact(tracer("it holds a tracer again", TRACER)),
+        Step::new(
+            "a class of the project derives from the tracer's",
+            vec![Action::Create("pkg/decoh_worker.py", WORKER.to_owned())],
+        )
+        .reported("pkg/decoh_use.py", &[(8, "EFF101 [heuristic]")]),
+        exact(Step::new(
+            "no class of the project does",
+            vec![Action::Delete("pkg/decoh_worker.py")],
+        )),
+    ]
+}
+
 /// Whether a decorator of another module runs the function on every return (`Wrapper`).
 fn steps_decorator_runs_the_function() -> Vec<Step> {
     const ALWAYS: &str = "def traced(fn):\n    def wrapper(*args):\n        value = fn(*args)\n        return [value]\n\n    return wrapper\n";
@@ -22903,6 +23020,9 @@ sessions!(editing, Session::start, {
     library_state_set: steps_library_state_set,
     library_state_handed: steps_library_state_handed,
     library_state_unfollowed: steps_library_state_unfollowed,
+    decorator_runs_a_coroutine: steps_decorator_runs_a_coroutine,
+    decorating_method_is_inherited: steps_decorating_method_is_inherited,
+    decorating_object_is_held: steps_decorating_object_is_held,
     decorator_runs_the_function: steps_decorator_runs_the_function,
     decorator_name_bound_in_a_class: steps_decorator_name_bound_in_a_class,
     validators_of_a_model: steps_validators_of_a_model,

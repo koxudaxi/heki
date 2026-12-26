@@ -138,16 +138,20 @@ fn boundary_must(
     site_must_steps(index, path, site, e, gaps).filter(|_| !open)
 }
 
-/// The step of a boundary's call before its targets' facts: an `async def` target runs its
-/// blocking calls under its own boundary. `Continue(true)` when it does not hold and the
-/// decision goes on; `Break` when it stops there. A call that runs no target's body there is
-/// left to `site_must_steps`.
+/// The steps of a boundary's call before its targets' facts: the decorators of the caller run
+/// its body on an event loop, and an `async def` target runs its blocking calls under its own
+/// boundary. `Continue(true)` when one does not hold and the decision goes on; `Break` when it
+/// stops there. A call that runs no target's body there is left to `site_must_steps`.
 fn boundary_steps(
     index: &ProjectIndex,
     site: &CallSite,
     gaps: &mut impl FnMut(MustGap) -> ControlFlow<()>,
 ) -> ControlFlow<(), bool> {
-    let mut open = false;
+    let caller = index.summary(&site.caller);
+    let mut open = caller.is_some_and(|c| c.through_decorators.may_leave_loop);
+    if open {
+        gaps(MustGap::CallerDecorated)?;
+    }
     if !index.runs_targets_at(site) {
         return ControlFlow::Continue(open);
     }

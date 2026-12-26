@@ -47,8 +47,9 @@
 //! objects of its class, the `str` enums whose special methods as many string additions may run,
 //! what thousands of functions below a `pure` boundary do outside their calls, the verdicts
 //! `heki inspect` gives thousands of functions above one chain, the size of the cache for a long
-//! chain of helpers, the classes that may implement thousands of protocols, and the contract
-//! entries the trial of a source root matches against thousands of files.
+//! chain of helpers, the classes that may implement thousands of protocols, the uses a decorator
+//! makes of the coroutine functions it is handed, and the contract entries the trial of a source
+//! root matches against thousands of files.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them, and `heki baseline upgrade
@@ -28957,4 +28958,90 @@ fn whether_an_iterator_is_spent_takes_linear_time() {
         check_counted_with(p, &["--select", "MUT106"])
     });
     assert_eq!(found.len(), 1 + 399 + 1 + 399 + 399);
+}
+
+/// `n` handlers registered by a method of an application whose class ends a chain of `n`: that the
+/// class registers as its library does is decided once for it.
+#[test]
+fn what_registers_a_coroutine_is_decided_once_for_its_class() {
+    let found = check_linear(400, |n| {
+        let p = Project::new(&format!("bounds_registering_{n}"));
+        let class = |i: usize| {
+            let base = i.checked_sub(1);
+            let base = base.map_or("FastAPI".to_owned(), |b| format!("App{b}"));
+            format!("\n\nclass App{i}({base}):\n    version = \"{i}\"\n")
+        };
+        let handler = |i| {
+            format!("\n\n@register\nasync def handler{i}(request, error):\n    time.sleep(1)\n")
+        };
+        p.write(
+            "app.py",
+            &format!(
+                "import time\n\nfrom fastapi import FastAPI\n{}\n\napp = App{}()\nregister = app.exception_handler(ValueError)\n{}",
+                (0..n).map(class).collect::<String>(),
+                n - 1,
+                (0..n).map(handler).collect::<String>(),
+            ),
+        );
+        p
+    });
+    // One finding, with the other calls of `time.sleep` in it.
+    assert_eq!(found.len(), 1);
+}
+
+/// A decorator value made with `20 * n` keywords, which decorates `n` coroutine functions: its
+/// options are not read again for each function.
+#[test]
+fn the_options_of_a_shared_decorator_are_read_once() {
+    let source = |n: usize| {
+        let options: String = (0..20 * n).map(|i| format!(", k{i}=limit")).collect();
+        let below = |i| format!("\n\n@shared\nasync def handler{i}(key):\n    time.sleep(1)\n");
+        format!(
+            "import time\n\nfrom django.db import transaction\n\nfrom settings import limit\n\nshared = transaction.atomic(using=\"replica\"{options})\n{}",
+            (0..n).map(below).collect::<String>()
+        )
+    };
+    let (small, large) = timed_linear(1_000, 10_000, |n| {
+        let p = Project::new(&format!("bounds_shared_options_{n}"));
+        p.write("app.py", &source(n));
+        let ((_, stdout, _), took) = common::timed(|| p.check(&["--output-format", "json"]));
+        let found: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        (found.len(), took)
+    });
+    // One finding, with the other calls of `time.sleep` in it.
+    assert_eq!((small, large), (1, 1));
+}
+
+/// Decorators whose wrapper uses the coroutine function `n` times, awaiting it and making tasks of
+/// it, and as many handlers under each and under a route of the project's application: what a
+/// decorator does with the function is read once for all of them.
+#[test]
+fn what_a_decorator_does_with_a_coroutine_takes_linear_time() {
+    let found = check_linear(400, |n| {
+        let p = Project::new(&format!("bounds_event_loop_{n}"));
+        let decorator = |name: &str, used: &str| {
+            let used = format!("        if args:\n{used}").repeat(n);
+            format!(
+                "\n\ndef {name}(fn):\n    async def wrapper(*args):\n{used}\n    return wrapper\n"
+            )
+        };
+        let below = |name: &str, at: &str| -> String {
+            let one = |i| format!("\n\n{at}\nasync def {name}{i}(key):\n    time.sleep(key + 1)\n");
+            (0..n).map(one).collect()
+        };
+        p.write(
+            "app.py",
+            &format!(
+                "import asyncio\nimport time\n\nfrom fastapi import FastAPI\n\n\nclass App(FastAPI):\n    version = \"1\"\n\n\napp = App()\n{}{}{}{}{}",
+                decorator("often", "            job = fn(*args)\n            await job\n"),
+                decorator("tasks", "            asyncio.create_task(fn(*args))\n"),
+                below("awaited", "@often"),
+                below("started", "@tasks"),
+                below("routed", "@app.get(\"/\")"),
+            ),
+        );
+        p
+    });
+    // One finding, with the other calls of `time.sleep` in it.
+    assert_eq!(found.len(), 1);
 }

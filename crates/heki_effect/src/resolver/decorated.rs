@@ -14,9 +14,7 @@ use super::{
 use crate::decorators;
 use crate::types::Ty;
 use heki_ir::walk::{FnShape, Use};
-use heki_ir::{
-    BlockId, FunctionId, FunctionKind, InstKind, IrFunction, ModuleIr, Terminator, VarId,
-};
+use heki_ir::{FunctionKind, InstKind, IrFunction, ModuleIr, Terminator, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
@@ -109,11 +107,8 @@ impl HandsCallOn {
         if decorates(f, ir, decls) {
             return Some(Self::Decorator);
         }
-        let mut seen = FxHashSet::default();
-        let mut first_time = |id: FunctionId| seen.insert(id);
-        let factory = (returned(f, ir)?.1.iter()).all(
-            |r| matches!(r, Returned::Defined(g) if !first_time(g.id) || decorates(g, ir, decls)),
-        );
+        let factory =
+            (returned(f, ir)?.1.iter()).all(|given| given.is_some_and(|g| decorates(g, ir, decls)));
         factory.then_some(Self::Factory)
     }
 }
@@ -134,21 +129,14 @@ pub(super) fn hands_call_on<'i>(
     out
 }
 
-/// What one `return` of a function gives ([`returned`]).
-pub(super) enum Returned<'i> {
-    /// The function's first parameter, the function it decorates.
-    Decorated,
-    /// A function it defines.
-    Defined(&'i IrFunction),
-}
-
 /// What every `return` of `f`, a function of `ir`, gives, when each gives its first parameter
-/// or a function it defines, with that parameter where nothing in `f` binds its name again: a
-/// function defined in `f` reads the name when it runs. A class it defines is no function.
+/// (`None`) or a function it defines, with that parameter where nothing in `f` binds its name
+/// again: a function defined in `f` reads the name when it runs. A class it defines is no
+/// function, and several `return`s of one function count once.
 pub(super) fn returned<'i>(
     f: &'i IrFunction,
     ir: &'i ModuleIr,
-) -> Option<(Option<&'i heki_ir::ParamInfo>, Vec<Returned<'i>>)> {
+) -> Option<(Option<&'i heki_ir::ParamInfo>, Vec<Option<&'i IrFunction>>)> {
     if f.kind != FunctionKind::Sync {
         return None;
     }
@@ -181,16 +169,18 @@ pub(super) fn returned<'i>(
     let one = |value: Option<VarId>| {
         let root = shape.copy_root(value?);
         match shape.inst(root).map(|i| &i.kind) {
-            _ if decorated.is_some_and(|p| p.var == root) => Some(Returned::Decorated),
+            _ if decorated.is_some_and(|p| p.var == root) => Some(None),
             Some(InstKind::MakeClosure {
                 func_id: Some(id), ..
             }) => Some(ir.function(*id))
                 .filter(|g| !g.is_class_body)
-                .map(Returned::Defined),
+                .map(Some),
             _ => None,
         }
     };
-    let all = returns.into_iter().map(one).collect::<Option<_>>()?;
+    let mut all = (returns.into_iter().map(one)).collect::<Option<Vec<_>>>()?;
+    let mut seen = FxHashSet::default();
+    all.retain(|given| given.is_none_or(|g| seen.insert(g.id)));
     Some((decorated, all))
 }
 
@@ -201,12 +191,7 @@ fn decorates(f: &IrFunction, ir: &ModuleIr, decls: &ModuleDecls) -> bool {
     let Some((Some(decorated), all)) = returned(f, ir) else {
         return false;
     };
-    // Several `return`s of one function it defines are judged once.
-    let mut seen = FxHashSet::default();
-    all.iter().all(|r| match r {
-        Returned::Decorated => true,
-        Returned::Defined(g) => !seen.insert(g.id) || hands_on_arguments(g, &decorated.name, decls),
-    })
+    (all.iter()).all(|given| given.is_none_or(|g| hands_on_arguments(g, &decorated.name, decls)))
 }
 
 /// Whether `g`, a function defined in a decorator, calls the decorator's parameter `name` only
@@ -232,35 +217,18 @@ fn hands_on_arguments(g: &IrFunction, name: &str, decls: &ModuleDecls) -> bool {
             && star == star_at
             && keywords.eq(kwargs.map(|k| (None::<&str>, k)))
     };
-    let kind = |b: BlockId, i: u32| &g.block(b).insts[i as usize].kind;
-    let hands_on = |read: VarId, reader: &Use| {
-        matches!(*reader, Use::Inst(b, i) if matches!(kind(b, i), InstKind::Call {
-            callee_var: Some(callee), args, kwargs, star_from, ..
-        } if *callee == read && passed_on(args, kwargs, *star_from)))
-    };
-    let reads_attribute = |read: VarId, reader: &Use| {
-        matches!(*reader, Use::Inst(b, i)
-            if matches!(kind(b, i), InstKind::AttrLoad { obj, .. } if *obj == read))
-    };
-    let insts = || g.blocks.iter().flat_map(|b| &b.insts).map(|i| &i.kind);
-    let rebinds = insts().any(|k| matches!(k, InstKind::StoreDeref { name: n, .. } if n == name));
     let mut calls = 0usize;
-    let only_called = (insts())
-        .filter_map(|k| match k {
-            InstKind::LoadDeref { dst, name: n } if n == name => Some(*dst),
-            _ => None,
-        })
-        .all(|read| {
-            shape.readers(read).iter().all(|reader| {
-                let call = hands_on(read, reader);
-                calls += usize::from(call);
-                call || reads_attribute(read, reader)
-            })
-        });
+    let only_called = uses_cell_only(&shape, name, |read, kind| {
+        let call = matches!(kind, InstKind::Call {
+            callee_var: Some(callee), args, kwargs, star_from, ..
+        } if *callee == read && passed_on(args, kwargs, *star_from));
+        calls += usize::from(call);
+        call || matches!(kind, InstKind::AttrLoad { .. })
+    });
     // The dict `**kwargs` binds, or a copy of it, changed in place: what `fn(**kwargs)` then
     // binds is not what the call passed. A logging call reading it changes nothing.
     let is_kwargs = |v: VarId| kwargs.is_some_and(|k| shape.copy_root(v) == k);
-    let changes_kwargs = insts().any(|k| match k {
+    let changes_kwargs = (g.blocks.iter().flat_map(|b| &b.insts)).any(|i| match &i.kind {
         InstKind::SubscriptStore { obj, .. } | InstKind::SubscriptDelete { obj, .. } => {
             is_kwargs(*obj)
         }
@@ -269,7 +237,24 @@ fn hands_on_arguments(g: &IrFunction, name: &str, decls: &ModuleDecls) -> bool {
         }
         _ => false,
     });
-    only_called && calls > 0 && !rebinds && !changes_kwargs
+    only_called && calls > 0 && !changes_kwargs
+}
+
+/// Whether the function of `shape` binds its cell `name` nowhere, and `allowed` holds for each
+/// instruction using a value it reads there.
+pub(super) fn uses_cell_only(
+    shape: &FnShape<'_>,
+    name: &str,
+    mut allowed: impl FnMut(VarId, &InstKind) -> bool,
+) -> bool {
+    let f = shape.f;
+    (f.blocks.iter().flat_map(|b| &b.insts)).all(|i| match &i.kind {
+        InstKind::LoadDeref { dst, name: n } if n == name => shape.readers(*dst).iter().all(
+            |u| matches!(*u, Use::Inst(b, i) if allowed(*dst, &f.block(b).insts[i as usize].kind)),
+        ),
+        InstKind::StoreDeref { name: n, .. } => n != name,
+        _ => true,
+    })
 }
 
 /// The parameters of a function that can hand its arguments on as it received them: positional
@@ -305,7 +290,10 @@ impl ProjectDecls {
                 Symbol::Function(_, d) => d,
                 // `@traced()`: the instance a call of the class makes.
                 Symbol::Class(_) => return u.called && self.is_context_decorator(&object),
-                _ => return offloads || self.held_method_keeps_arguments(&object, u.called),
+                _ => {
+                    let method = self.method_of_held(&object).unwrap_or_default();
+                    return offloads || decorators::keeps_arguments(&method, u.called);
+                }
             };
             let hands_on = match d.hands_call_on {
                 Some(HandsCallOn::Decorator) => !u.called && d.called_as_defined,
@@ -333,17 +321,16 @@ impl ProjectDecls {
         })
     }
 
-    /// Whether `method`, a method of the object the module global `object` names holds
-    /// (`app.tracer.start_as_current_span`), is a decorator of the table that keeps the
-    /// arguments, applied as written (`called`): the global holds an instance of a library class.
-    fn held_method_keeps_arguments(&self, method: &str, called: bool) -> bool {
-        // `method` is a dotted name under a module, so it always has a head.
-        let (global, name) = method.rsplit_once('.').unwrap_or((method, ""));
-        let Symbol::Global(Ty::Inst(obj)) = self.symbol(global) else {
-            return false;
-        };
-        !self.is_project_class(&obj.class)
-            && decorators::keeps_arguments(&format!("{}.{name}", obj.class), called)
+    /// The method of its class that `method`, one of an object a module global holds
+    /// (`app.tracer.start_as_current_span`), names, when that is an instance of a library class.
+    pub(super) fn method_of_held(&self, method: &str) -> Option<String> {
+        let (global, name) = method.rsplit_once('.')?;
+        match self.symbol(global) {
+            Symbol::Global(Ty::Inst(obj)) if !self.is_project_class(&obj.class) => {
+                Some(format!("{}.{name}", obj.class))
+            }
+            _ => None,
+        }
     }
 }
 

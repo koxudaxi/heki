@@ -12,7 +12,8 @@ pub(crate) struct Decorator {
     pub name: &'static str,
     /// The modules that define it. `None` for a `cached_property` of another module than
     /// `functools`, a getter by its name wherever it is imported from: only the catalog's
-    /// `[[cached_properties]]` make one an exact claim's, and it keeps no other premise.
+    /// `[[cached_properties]]` make one an exact claim's, and it keeps no other premise. A row
+    /// naming them runs a coroutine function on the thread that awaits what it gives, if at all.
     pub modules: Option<&'static [&'static str]>,
     /// Calling the function still runs its body as written: a generator function returns a
     /// generator, an `async def` a coroutine, a plain `def` what its body returns
@@ -58,22 +59,20 @@ impl Decorator {
     }
 }
 
-/// What the decorators of a function leave of a call of it.
+/// What the decorators of a function leave of a call of it, all of it without one of these.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ThroughDecorators {
-    /// Each hands out what the body returns, each time ([`keeps_returned_value`]).
-    #[default]
-    AsWritten,
-    /// A call that returns has run the body ([`Decorator::runs`]), and may return another object,
-    /// or have run it with other arguments (a retry, a logging wrapper).
-    RunsBody,
-    /// The body may not run, or not there.
-    MayReplace,
+pub struct ThroughDecorators {
+    /// It may return another object than the body does, or hand that other arguments (a retry).
+    pub may_replace: bool,
+    /// It may return without having run the body ([`Decorator::runs`]).
+    pub may_skip: bool,
+    /// The body of a coroutine function may run on a thread without its event loop.
+    pub may_leave_loop: bool,
 }
 
 impl ThroughDecorators {
     pub(crate) fn is_as_written(&self) -> bool {
-        matches!(self, Self::AsWritten)
+        *self == Self::default()
     }
 }
 
@@ -381,6 +380,38 @@ pub(crate) fn keeps_arguments(symbol: &str, called: bool) -> bool {
 }
 
 const FUNCTOOLS_CACHES: &[&str] = &["functools.cache", "functools.lru_cache"];
+
+/// Classes of applications, then their methods that register a function: those handed it
+/// (`@app.before_request`), those called for a decorator (`@app.get("/")`), and what these call on
+/// the object. The application awaits a coroutine function on its event loop.
+const REGISTERS: &[&str] = &[
+    "fastapi.FastAPI fastapi.applications.FastAPI: | get post put patch delete head options trace \
+     api_route websocket middleware on_event exception_handler | add_api_route \
+     add_api_websocket_route add_middleware add_exception_handler router",
+    "fastapi.APIRouter fastapi.routing.APIRouter: | get post put patch delete head options trace \
+     api_route websocket on_event | add_api_route add_api_websocket_route add_event_handler",
+    "quart.Quart quart_trio.QuartTrio: before_request after_request before_serving after_serving | \
+     get post put patch delete route websocket errorhandler | add_url_rule add_websocket",
+    "quart.Blueprint: before_request after_request | \
+     get post put patch delete route websocket errorhandler | add_url_rule add_websocket",
+    "aiohttp.web.RouteTableDef: | get post put patch delete head options route",
+    "aiogram.Router aiogram.Dispatcher: | message callback_query inline_query startup shutdown",
+    "fastmcp.FastMCP mcp.server.fastmcp.FastMCP mcp.server.MCPServer \
+     mcp.server.mcpserver.MCPServer: tool prompt | tool prompt resource custom_route | \
+     add_tool add_resource add_prompt add_template",
+    "cyclopts.App: command default | command default",
+    "discord.Client: event |",
+    "discord.ext.commands.Bot: event | command group listen | add_command add_listener",
+    "discord.app_commands.CommandTree: error | command | add_command",
+];
+
+/// The methods of [`REGISTERS`] of the library class `class`.
+pub(crate) fn registering_methods(class: &str) -> Option<&'static str> {
+    REGISTERS.iter().find_map(|row| {
+        let (classes, methods) = row.split_once(": ")?;
+        classes.split(' ').any(|c| c == class).then_some(methods)
+    })
+}
 
 /// Whether `decorator` is `functools.cache` or `functools.lru_cache`, applied directly or called
 /// with its options (`@lru_cache(maxsize=None)`).
