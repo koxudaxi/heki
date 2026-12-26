@@ -681,6 +681,7 @@ dependencies = [
 name = "heki_semantic"
 version = "0.39.0"
 dependencies = [
+ "blake3",
  "heki_ast",
  "heki_env",
  "rustc-hash",

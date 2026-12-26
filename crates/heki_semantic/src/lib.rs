@@ -9,9 +9,17 @@ use heki_env::RuntimeProfile;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
+mod fingerprint;
+mod guards;
+mod load_hints;
 pub mod mangling;
+mod scope_names;
 mod top_level;
 
+pub use fingerprint::semantic_fingerprint;
+pub use guards::{DeadClause, Guard, GuardKind};
+use guards::{is_main_guard, sorted_guards};
+pub use load_hints::{HintText, LoadHint, LoadKind};
 pub use top_level::TopLevel;
 use top_level::unconditional_bindings;
 
@@ -168,21 +176,6 @@ pub struct StarImport {
     pub in_type_checking: bool,
 }
 
-/// What a [`Guard`] clause is guarded by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GuardKind {
-    TypeChecking,
-    MainGuard,
-}
-
-/// A clause of an `if` statement that a guard decides, by where its code stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Guard {
-    pub kind: GuardKind,
-    pub span: Span,
-}
-
 /// Per-module semantic analysis result (JSON-serializable for `symtable` differential verification).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SemanticModel {
@@ -232,25 +225,6 @@ impl FunctionScopes<'_> {
 }
 
 impl SemanticModel {
-    /// Whether the code at offset `at` stands under `if TYPE_CHECKING:` ([`GuardKind::TypeChecking`]).
-    pub fn in_type_checking(&self, at: u32) -> bool {
-        self.in_guard(GuardKind::TypeChecking, at)
-    }
-
-    /// Whether the code at offset `at` stands under `if __name__ == "__main__":`
-    /// ([`GuardKind::MainGuard`]).
-    pub fn in_main_guard(&self, at: u32) -> bool {
-        self.in_guard(GuardKind::MainGuard, at)
-    }
-
-    fn in_guard(&self, kind: GuardKind, at: u32) -> bool {
-        let from = self.guards.partition_point(|g| g.kind < kind);
-        let to = self.guards.partition_point(|g| g.kind <= kind);
-        let run = &self.guards[from..to];
-        let i = run.partition_point(|g| g.span.end <= at);
-        run.get(i).is_some_and(|g| g.span.start <= at)
-    }
-
     fn scope(&self, id: ScopeId) -> Option<&Scope> {
         self.scopes.get(id.0 as usize).filter(|s| s.id == id)
     }
@@ -1804,27 +1778,6 @@ impl<'a> Analyzer<'a> {
             guards: sorted_guards(self.guards),
             top_level: TopLevel::default(),
         }
-    }
-}
-
-/// `guards` ordered by kind, then by position ([`SemanticModel::guards`]).
-fn sorted_guards(mut guards: Vec<Guard>) -> Vec<Guard> {
-    guards.sort_by_key(|g| (g.kind, g.span.start));
-    guards
-}
-
-/// `__name__ == "__main__"`, either way round: true only when the module runs as a script.
-fn is_main_guard(test: &Expr) -> bool {
-    let Expr::Compare(compare) = test else {
-        return false;
-    };
-    let is_name = |e: &Expr| matches!(e, Expr::Name(n) if n.id.as_str() == "__name__");
-    let is_main = |e: &Expr| matches!(e, Expr::StringLiteral(s) if s.value.to_str() == "__main__");
-    match (&*compare.ops, &*compare.operands) {
-        ([ast::CmpOp::Eq], [left, right]) => {
-            (is_name(left) && is_main(right)) || (is_main(left) && is_name(right))
-        }
-        _ => false,
     }
 }
 
