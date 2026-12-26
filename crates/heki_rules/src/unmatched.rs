@@ -1292,7 +1292,7 @@ pub(crate) fn ambiguous_entry(
 /// The package and the name through which Python reads the dotted name of `entry` two ways:
 /// a module `package.name` of the project on the name's path, which `package` binds to another
 /// object than the module ([`ProjectDecls::from_import`]), when the entry names that object
-/// too: it ends there, or the object is a class `package` defines.
+/// too: it ends there, or the object is a class `package` defines. An unparsed package has none.
 fn two_readings<'e>(decls: &ProjectDecls, entry: &'e str) -> Option<(&'e str, &'e str)> {
     let name = split_item(entry).map_or(entry, |(name, _)| name);
     let literal = |part: &str| !has_glob_syntax(part) && !part.contains([':', '(', '<']);
@@ -1306,7 +1306,7 @@ fn two_readings<'e>(decls: &ProjectDecls, entry: &'e str) -> Option<(&'e str, &'
         let package = &name[..start.saturating_sub(1)];
         if start > 0
             && decls.module(&name[..end]).is_some()
-            && let Some(module) = decls.module(package)
+            && let Some(module) = decls.module(package).filter(|m| !m.unread)
             && !matches!(decls.from_import(package, part), FromImport::Submodule)
             && (end == name.len() || module.classes.contains_key(part))
         {
