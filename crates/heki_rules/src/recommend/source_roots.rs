@@ -19,8 +19,7 @@ use heki_effect::{
     module_precedence, module_prefix,
 };
 use heki_env::HekiConfig;
-use heki_ir::{ConstLiteral, InstKind};
-use heki_semantic::{ModuleImport, StarImport, loaded_module};
+use heki_semantic::{ModuleImport, StarImport};
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -282,7 +281,6 @@ pub struct LeftOutFacts {
     pub(super) rel: String,
     imports: Vec<ModuleImport>,
     star_imports: Vec<StarImport>,
-    spelled: Vec<String>,
 }
 
 /// A file the paths given leave out, read once: `None` when heki cannot read or parse it.
@@ -306,7 +304,6 @@ impl LeftOutFile {
             )
             .ok()?;
             Some(LeftOutFacts {
-                spelled: spelled_modules(&f),
                 imports: f.analysis.semantic.imports,
                 star_imports: f.analysis.semantic.star_imports,
                 path: f.path,
@@ -315,29 +312,6 @@ impl LeftOutFile {
         });
         Self { path, read }
     }
-}
-
-/// The texts of `file` that an import by name may take, for the names of the project to decide: any
-/// in a file that imports so, else those of module and class bodies with a dot after a name, which
-/// other modules read as constants. An f-string counts up to the last dot of its start.
-pub fn spelled_modules(file: &ParsedFile) -> Vec<String> {
-    let imports = file.source.contains("import_module") || file.source.contains("__import__");
-    let mut out: Vec<&str> = Vec::new();
-    let functions = file.ir.functions.iter();
-    for f in functions.filter(|f| imports || f.is_module_body || f.is_class_body) {
-        out.extend((f.str_heads.iter()).filter_map(|(_, head)| head.get(..=head.rfind('.')?)));
-        for inst in f.blocks.iter().flat_map(|b| &b.insts) {
-            if let InstKind::Const { literal, .. } = &inst.kind
-                && let ConstLiteral::Str(text) = literal
-            {
-                out.push(text);
-            }
-        }
-    }
-    out.retain(|text| imports || text.find('.').is_some_and(|dot| dot > 0));
-    // No path is longer, and without the prose an edit of a docstring starts no new search.
-    out.retain(|text| text.len() <= 4096 && !text.contains(char::is_whitespace));
-    out.into_iter().map(str::to_owned).collect()
 }
 
 /// The Python files below the project root that `heki check` on the root reads: those analyzed,
@@ -694,14 +668,8 @@ impl<'p> Missed<'p> {
             ..SourceRoots::default()
         };
         let (tree, listed) = (&self.tree, &self.listed);
-        let spelled = tree.iter().map(|f| match &f.read {
-            Read::Analyzed(f) => spelled_modules(f),
-            Read::LeftOut(facts) => facts.spelled.clone(),
-            Read::Unread => Vec::new(),
-        });
         let trial = SourceRootTrial {
             missed: &self,
-            spelled: spelled.collect(),
             baseline,
             shown,
         };
@@ -778,8 +746,6 @@ impl<'p> Missed<'p> {
 /// and the baseline.
 struct SourceRootTrial<'t> {
     missed: &'t Missed<'t>,
-    /// Of each file, [`spelled_modules`].
-    spelled: Vec<Vec<String>>,
     baseline: Option<&'t RatchetBaseline>,
     shown: &'t dyn Fn(&Path) -> String,
 }
@@ -856,7 +822,7 @@ impl SourceRootTrial<'_> {
         imports: &[Unresolved],
         kept: &[(usize, usize)],
     ) -> Option<String> {
-        let (tree, current, shown) = (&self.missed.tree, &self.missed.current, self.shown);
+        let (tree, shown) = (&self.missed.tree, self.shown);
         let glob = (layout.source_roots.iter()).find(|root| heki_env::source_root(root).is_err());
         if let Some(root) = glob {
             return Some(format!("`src` would read `{root}` as a glob"));
@@ -876,9 +842,19 @@ impl SourceRootTrial<'_> {
                 ));
             }
         }
+        let mut names = self.missed.current.files.iter().zip(&next.files);
+        let hidden = names
+            .position(|((now, _), (then, _))| now != then && heki_env::is_built_in_module(then));
+        if let Some(n) = hidden {
+            let (path, name) = (shown(&tree[n].path), &next.files[n].0);
+            return Some(format!(
+                "{path} would be named `{name}`, which Python finds in itself first"
+            ));
+        }
         // heki takes a module from one file (an implementation before its stub): files of one
         // kind sharing a name leave the others' definitions out.
-        if let Some(files) = (next.shared.iter()).find(|f| !current.shared.contains(*f)) {
+        if let Some(files) = (next.shared.iter()).find(|f| !self.missed.current.shared.contains(*f))
+        {
             let mut paths: Vec<String> = files.iter().map(|&i| shown(&tree[i].path)).collect();
             let last = paths.pop().unwrap_or_default();
             return Some(format!(
@@ -886,13 +862,6 @@ impl SourceRootTrial<'_> {
                 paths.join(", "),
                 next.files[files[0]].0
             ));
-        }
-        let is_built_in = |(name, _): &(String, bool)| heki_env::is_built_in_module(name);
-        let mut names = current.files.iter().zip(&next.files);
-        if let Some(n) = names.position(|(now, then)| is_built_in(then) && !is_built_in(now)) {
-            let (path, name) = (shown(&tree[n].path), &next.files[n].0);
-            let why = "which Python finds in itself first";
-            return Some(format!("{path} would be named `{name}`, {why}"));
         }
         // The block as a whole keeps what an import that resolves now names, and what the imports
         // a candidate was taken for name: a later, deeper source root may rename those files. A
@@ -913,43 +882,8 @@ impl SourceRootTrial<'_> {
             })
         });
         moved
-            .or_else(|| self.text_change(next))
             .or_else(|| self.contract_change(next, layout))
             .or_else(|| self.baseline_change(next))
-    }
-
-    /// The first text that names a file `next` renames, or the new root or a package below it that
-    /// holds one, or, relative to its own file, another module once `next` renames that file.
-    fn text_change(&self, next: &Names) -> Option<String> {
-        let (tree, current, shown) = (&self.missed.tree, &self.missed.current, self.shown);
-        let (files, mut index) = (&current.files, FxHashMap::<&str, usize>::default());
-        for (n, ((name, _), (then, _))) in files.iter().zip(&next.files).enumerate() {
-            if name != then {
-                index.insert(name, n);
-                let dots = name.match_indices('.').map(|(dot, _)| dot);
-                for dot in dots.filter(|dot| name.len() - dot <= then.len() + 1) {
-                    index.entry(&name[..dot]).or_insert(n);
-                }
-            }
-        }
-        let texts = self.spelled.iter().enumerate();
-        let mut texts = texts.flat_map(|(i, texts)| texts.iter().map(move |text| (i, text)));
-        texts.find_map(|(i, text)| {
-            let name = text.trim_end_matches('.');
-            let (dots, rest) = name.split_at(name.find(|c| c != '.').unwrap_or(0));
-            let from = |names: &Names| {
-                let (by, is_package) = &names.files[i];
-                let module = loaded_module(by, *is_package, dots.len() as u32, Some(rest), None)?;
-                names.owners.get(&module).copied()
-            };
-            let is_name = |p: &str, n: usize| files[n].0 == p || p == name && p.contains('.');
-            let named = module_prefix(name, |p| index.get(p).is_some_and(|n| is_name(p, *n)));
-            let lost = || from(current).filter(|n| !dots.is_empty() && from(next) != Some(*n));
-            let file = named.map(|named| index[named]).or_else(lost)?;
-            let (by, file) = (shown(&tree[i].path), shown(&tree[file].path));
-            let then = Target::describe(next.target(name), tree, shown);
-            Some(format!("`{text}` in {by} would name {then}, not {file}"))
-        })
     }
 
     /// The first entry of a contract that can name code of a file `next` renames, by its old name

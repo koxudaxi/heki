@@ -10645,28 +10645,21 @@ one before, never by a weight: the keys of each list are given with it below.
   does, and takes the directory into the block only when the imports it was tried for name its
   own files, no two files of one kind then define one module unless just those files did before,
   every import that names a module of the project now, and every import a directory already
-  taken was taken for, still names the same module of the same file, no text an import by name
-  may take names a module whose name would change (below), no baseline entry spells a
+  taken was taken for, still names the same module of the same file, no baseline entry spells a
   module whose name would change, and no entry of a contract can name code of a file whose module
   name would change, by the old name or by the new one. The text of an entry before its first
   wildcard decides that: `app.db.*` can name code of `app.db`, and `*.db`, or a selector table
   without `modules`, code of every module. To add such a directory all the same, set `src` by hand
   and compare `heki inspect --contracts` before and after: an entry may match nothing then, and a
-  contract that lost its code reports nothing. A text keeps a directory out when it is or starts
-  with the dotted name such a module has now, or is that of the directory or of a package below it
-  (`import_module("api.svc.db")`, `import_module(".db", "api.svc")`, `f"api.svc.{name}"`). In a file
-  that uses `import_module` or `__import__`, every text counts, also one that starts with a dot,
-  when it names another module from where its file moves to, and one without a dot, when it is the
-  whole name. In the others, the texts of module and class bodies count, which another module may
-  read as constants. heki does not follow each text to an import, so one that is no module's name
-  for the program can keep a directory out too. It does not see an import in a function by an
-  importer that got another name in another file (`from loader import fetch`), nor one that gives a
-  package of one name and its module apart (`import_module(".svc.db", "api")`). A directory also
-  stays out when a file of it would be named like a module built into Python, frozen in it, or
-  loaded at every start (`backend/time.py`), whether or not the project imports it: Python finds its
-  own module first. Which modules those are depends on the build of Python, and heki takes each that
-  some build has. A file named like another module of the standard library (`backend/logging.py`) is
-  no reason: Python finds that file first. The block is then checked whole: when it would
+  contract that lost its code reports nothing. A directory also stays out when a file of it would be
+  named like a module that Python has built in, frozen, or loaded at every start
+  (`backend/time.py`), whether or not the project imports it, as Python finds its own module first.
+  Which modules those are depends on the build of Python, and heki takes each that some build has. A
+  file named like another module of the standard library (`backend/logging.py`) is no reason, as
+  Python finds that file first. The search does not follow imports by name
+  (`import_module("api.svc.db")`): with `api` in `src` such a name is no module of the project any
+  more, and the reports that depend on it go. Compare the reports before and after in a project that
+  imports so. The block is then checked whole: when it would
   make some other import resolve into a file below a source root that does not hold the
   importing file (`import utils` in `tool.py`, below `svc_a/` and `svc_b/`, would name
   `svc_a/utils.py`), the directory that file is below stays out and the others are tried again.
@@ -11362,9 +11355,8 @@ are relative to the project root.
   The line names several directories with the most imports first, and appears when at least 1% of
   the project's own imports name such files. When
   [`heki recommend`](https://heki.koxudaxi.dev/recommend/) keeps a directory out of `src`, for example because two
-  directories hold a file of the same name, an import that heki follows would name no module any
-  more (`import_module("backend.app.db")` too), or its path has a character of a glob (`app[0]`),
-  the line gives its reason in place of the key. A directory also stays out when an entry of a contract
+  directories hold a file of the same name, or its path has a character of a glob (`app[0]`), the
+  line gives its reason in place of the key. A directory also stays out when an entry of a contract
   can name code of a file whose module name it changes: an entry on `backend.app.db`, on the
   `app.db` it would be, or one that starts with a wildcard (`*.db`). Set `src` by hand then, and
   compare `heki inspect --contracts` before and after. In a project that has heki settings, the line names
