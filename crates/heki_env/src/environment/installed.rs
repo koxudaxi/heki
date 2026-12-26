@@ -88,13 +88,25 @@ fn modified(path: &Path) -> i128 {
 /// over.
 pub fn entry_points(roots: &[Root], group: &str) -> Vec<EntryPoint> {
     let mut seen = BTreeSet::new();
+    declared(roots, group, |distribution| {
+        seen.insert(distribution.to_owned())
+    })
+}
+
+/// [`entry_points`] with those of a distribution that a former one of its name hides from Python.
+pub(crate) fn entry_points_of_all(roots: &[Root], group: &str) -> Vec<EntryPoint> {
+    declared(roots, group, |_| true)
+}
+
+/// The entry points of `group` of the distributions that `counts` takes by their names.
+fn declared(roots: &[Root], group: &str, mut counts: impl FnMut(&str) -> bool) -> Vec<EntryPoint> {
     let mut found = Vec::new();
     for root in roots {
         for (folder, path) in dist_info_folders(&root.path) {
             let folder = folder.to_string_lossy();
             let name = stem(&folder).and_then(|stem| stem.split('-').next());
             let distribution = normalize_distribution(name.unwrap_or_default());
-            if !seen.insert(distribution.clone()) {
+            if !counts(&distribution) {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(path.join("entry_points.txt")) else {
@@ -240,6 +252,10 @@ mod tests {
                 object: object.map(str::to_owned),
             })
         );
+
+        let all = crate::pytest_plugins::pytest_entry_points(&roots);
+        let modules: Vec<&str> = all.iter().map(|p| p.module.as_str()).collect();
+        assert_eq!(modules, ["a", "c", "d", "b"]);
 
         let before = dist_info_fingerprint(&roots);
         assert_eq!(dist_info_fingerprint(&roots), before);

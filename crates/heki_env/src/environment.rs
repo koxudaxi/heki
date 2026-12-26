@@ -8,6 +8,7 @@
 mod installed;
 mod native_extensions;
 
+pub(crate) use installed::entry_points_of_all;
 pub use installed::{EntryPoint, dist_info_fingerprint, entry_points};
 pub use native_extensions::{ModuleInit, NativeExtension, native_extensions};
 

@@ -76,9 +76,9 @@ fn add_below(dir: &Path, package: &str, found: &mut Vec<NativeExtension>) {
         if native == [false; 3] || stem.is_empty() || !path.is_file() {
             continue;
         }
-        // The file of a package is imported by the name of its directory.
+        // The file of a package is imported by the name of its directory. A root is no package.
         let module = match stem {
-            "__init__" => package.trim_end_matches('.').to_owned(),
+            "__init__" if !package.is_empty() => package.trim_end_matches('.').to_owned(),
             _ => format!("{package}{stem}"),
         };
         let symbols = File::open(&path).ok().and_then(|file| {
@@ -108,12 +108,13 @@ struct Symbols {
 impl Symbols {
     /// The symbols of the module `name` in `image`, `None` when it cannot be read.
     fn of<R: Read + Seek>(image: &mut Image<R>, name: &str) -> Option<Self> {
+        let hook = &hook_end(name);
         match image.part(0, 4)?[..] {
-            [0x7f, b'E', b'L', b'F'] => elf(image, name),
-            [b'M', b'Z', ..] => pe(image, name),
-            [0xca, 0xfe, 0xba, 0xbe] => universal(image, name, false),
-            [0xca, 0xfe, 0xba, 0xbf] => universal(image, name, true),
-            _ => mach_o(image, 0, name),
+            [0x7f, b'E', b'L', b'F'] => elf(image, hook),
+            [b'M', b'Z', ..] => pe(image, hook),
+            [0xca, 0xfe, 0xba, 0xbe] => universal(image, hook, false),
+            [0xca, 0xfe, 0xba, 0xbf] => universal(image, hook, true),
+            _ => mach_o(image, 0, hook),
         }
     }
 
@@ -139,32 +140,72 @@ impl Symbols {
         self.create |= symbol == b"PyModule_Create2";
     }
 
-    fn add_export(&mut self, symbol: &[u8], name: &str) {
-        self.init_hook |= is_hook(symbol, b"PyInit", name);
-        self.export_hook |= is_hook(symbol, b"PyModExport", name);
+    fn add_export(&mut self, symbol: &[u8], hook: &str) {
+        self.init_hook |= symbol.strip_prefix(b"PyInit") == Some(hook.as_bytes());
+        self.export_hook |= symbol.strip_prefix(b"PyModExport") == Some(hook.as_bytes());
     }
 
-    fn add(&mut self, symbol: &[u8], defined: bool, name: &str) {
+    fn add(&mut self, symbol: &[u8], defined: bool, hook: &str) {
         if defined {
-            self.add_export(symbol, name);
+            self.add_export(symbol, hook);
         } else {
             self.add_import(symbol);
         }
     }
 }
 
-/// Whether `symbol` is the hook `kind` of the module `name`: `PyInit_NAME`, or `PyInitU_` and the
-/// name in Punycode, which is not compared, for a name that is not ASCII.
-fn is_hook(symbol: &[u8], kind: &[u8], name: &str) -> bool {
-    let Some(rest) = symbol.strip_prefix(kind) else {
-        return false;
-    };
+/// What follows `PyInit` and `PyModExport` in the hooks of the module `name`: `_NAME`, or `U_` and
+/// the name in Punycode when it is not ASCII, each with `_` for `-` (PEP 489).
+fn hook_end(name: &str) -> String {
     if name.is_ascii() {
-        let name = name.bytes().map(|b| if b == b'-' { b'_' } else { b });
-        rest.iter().copied().eq(std::iter::once(b'_').chain(name))
-    } else {
-        rest.starts_with(b"U_")
+        return format!("_{name}").replace('-', "_");
     }
+    format!("U_{}", punycode(name)).replace('-', "_")
+}
+
+/// The Punycode of `name` (RFC 3492), as the codec of Python writes it.
+fn punycode(name: &str) -> String {
+    const DIGITS: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let points: Vec<usize> = name.chars().map(|c| c as usize).collect();
+    let mut out: String = name.chars().filter(char::is_ascii).collect();
+    let plain = out.len();
+    if plain > 0 {
+        out.push('-');
+    }
+    let (mut from, mut delta, mut bias, mut done) = (128, 0, 72, plain);
+    while let Some(next) = points.iter().copied().filter(|p| *p >= from).min() {
+        delta += (next - from) * (done + 1);
+        for point in &points {
+            delta += usize::from(*point < next);
+            if *point != next {
+                continue;
+            }
+            let (mut rest, mut place) = (delta, 36);
+            loop {
+                let least = place.max(bias + 1).min(bias + 26) - bias;
+                if rest < least {
+                    break;
+                }
+                out.push(char::from(DIGITS[least + (rest - least) % (36 - least)]));
+                rest = (rest - least) / (36 - least);
+                place += 36;
+            }
+            out.push(char::from(DIGITS[rest]));
+            delta /= if done == plain { 700 } else { 2 };
+            done += 1;
+            delta += delta / done;
+            bias = 0;
+            while delta > 455 {
+                delta /= 35;
+                bias += 36;
+            }
+            bias += 36 * delta / (delta + 38);
+            delta = 0;
+        }
+        delta += 1;
+        from = next + 1;
+    }
+    out
 }
 
 /// How much is read of one file. The symbols of a library of 480 MB take 7 MB.
@@ -175,6 +216,9 @@ const MIN_READ: u64 = 1 << 10;
 
 /// The longest name read where the format has no table of names.
 const MAX_NAME: u64 = 512;
+
+/// The most sections Windows loads a PE file with. Each address is looked up in all of them.
+const MAX_SECTIONS: u64 = 96;
 
 /// A file read in parts.
 struct Image<R> {
@@ -231,15 +275,21 @@ impl Order {
     }
 }
 
-/// The name at `at` in a table of names, each of which ends with a zero byte.
-fn name_in(names: &[u8], at: u64) -> &[u8] {
+/// The symbol at `at` in a table of names, each of which ends with a zero byte, cut where it is
+/// longer than any that counts for the hooks that end in `hook`: many may share one long end.
+fn name_in<'n>(names: &'n [u8], at: u64, hook: &str) -> &'n [u8] {
+    let longest = "_PyModuleDef_Init"
+        .len()
+        .max("_PyModExport".len() + hook.len());
     let rest = (usize::try_from(at).ok()).and_then(|at| names.get(at..));
-    let mut parts = rest.unwrap_or_default().split(|b| *b == 0);
+    let rest = rest.unwrap_or_default();
+    let mut parts = rest[..rest.len().min(longest + 1)].split(|b| *b == 0);
     parts.next().unwrap_or_default()
 }
 
-/// The dynamic symbols of an ELF file.
-fn elf<R: Read + Seek>(image: &mut Image<R>, name: &str) -> Option<Symbols> {
+/// The dynamic symbols of an ELF file, `None` for one without a table of its sections: Python
+/// loads it without, by a table this does not read.
+fn elf<R: Read + Seek>(image: &mut Image<R>, hook: &str) -> Option<Symbols> {
     const DYNAMIC_SYMBOLS: u64 = 11;
     let header = image.part(0, 64)?;
     let wide = header[4] == 2;
@@ -276,10 +326,7 @@ fn elf<R: Read + Seek>(image: &mut Image<R>, name: &str) -> Option<Symbols> {
         ])
     };
     let dynamic = (sections_by_index.clone())
-        .find(|header| order.number(header, 4, 4) == Some(DYNAMIC_SYMBOLS));
-    let Some(dynamic) = dynamic else {
-        return Some(Symbols::default());
-    };
+        .find(|header| order.number(header, 4, 4) == Some(DYNAMIC_SYMBOLS))?;
     let [at, len, link] = section(dynamic)?;
     let [names_at, names_len, _] = section(sections_by_index.nth(usize::try_from(link).ok()?)?)?;
     let table = image.part(at, len)?;
@@ -288,20 +335,20 @@ fn elf<R: Read + Seek>(image: &mut Image<R>, name: &str) -> Option<Symbols> {
     for symbol in table.chunks_exact(symbol_size) {
         let defined = order.number(symbol, section_at, 2)? != 0;
         let at = order.number(symbol, 0, 4)?;
-        symbols.add(name_in(&names, at), defined, name);
+        symbols.add(name_in(&names, at, hook), defined, hook);
     }
     Some(symbols)
 }
 
 /// The symbols of a universal file: those of its Mach-O files when they agree on how the module
 /// is initialized.
-fn universal<R: Read + Seek>(image: &mut Image<R>, name: &str, wide: bool) -> Option<Symbols> {
+fn universal<R: Read + Seek>(image: &mut Image<R>, hook: &str, wide: bool) -> Option<Symbols> {
     let count = Order::Big.number(&image.part(4, 4)?, 0, 4)?;
     let (size, word) = if wide { (32, 8) } else { (20, 4) };
     let files = image.part(8, count * size)?;
     let mut all: Option<Symbols> = None;
     for file in files.chunks_exact(usize::try_from(size).ok()?) {
-        let symbols = mach_o(image, Order::Big.number(file, 8, word)?, name)?;
+        let symbols = mach_o(image, Order::Big.number(file, 8, word)?, hook)?;
         if all.is_some_and(|all| all.init() != symbols.init()) {
             return None;
         }
@@ -310,8 +357,8 @@ fn universal<R: Read + Seek>(image: &mut Image<R>, name: &str, wide: bool) -> Op
     all
 }
 
-/// The external symbols of the Mach-O file at `base`.
-fn mach_o<R: Read + Seek>(image: &mut Image<R>, base: u64, name: &str) -> Option<Symbols> {
+/// The external symbols of the Mach-O file at `base`, `None` for one without a table of them.
+fn mach_o<R: Read + Seek>(image: &mut Image<R>, base: u64, hook: &str) -> Option<Symbols> {
     const SYMBOL_TABLE: u64 = 2;
     let header = image.part(base, 28)?;
     let (order, wide) = match header[..4] {
@@ -324,13 +371,14 @@ fn mach_o<R: Read + Seek>(image: &mut Image<R>, base: u64, name: &str) -> Option
     let (header_size, symbol_size) = if wide { (32, 16) } else { (28, 12) };
     let commands = image.part(base + header_size, order.number(&header, 20, 4)?)?;
     let mut rest = commands.as_slice();
-    let mut symbols = Symbols::default();
+    let mut symbols = None;
     while !rest.is_empty() {
         let size = usize::try_from(order.number(rest, 4, 4)?).ok()?;
         if order.number(rest, 0, 4)? == SYMBOL_TABLE {
             let field = |at: usize| order.number(rest, at, 4);
             let table = image.part(base + field(8)?, field(12)? * symbol_size)?;
             let names = image.part(base + field(16)?, field(20)?)?;
+            let symbols = symbols.get_or_insert_with(Symbols::default);
             for symbol in table.chunks_exact(usize::try_from(symbol_size).ok()?) {
                 // The bits of `n_type`: one for debuggers (0xe0), one seen outside the file (1).
                 let kind = symbol[4];
@@ -338,18 +386,18 @@ fn mach_o<R: Read + Seek>(image: &mut Image<R>, base: u64, name: &str) -> Option
                     continue;
                 }
                 let at = order.number(symbol, 0, 4)?;
-                if let Some(symbol) = name_in(&names, at).strip_prefix(b"_") {
-                    symbols.add(symbol, kind & 0x0e != 0, name);
+                if let Some(symbol) = name_in(&names, at, hook).strip_prefix(b"_") {
+                    symbols.add(symbol, kind & 0x0e != 0, hook);
                 }
             }
         }
         rest = rest.get(size.max(8)..)?;
     }
-    Some(symbols)
+    symbols
 }
 
 /// The names a PE file exports, and those it imports from a library of Python.
-fn pe<R: Read + Seek>(image: &mut Image<R>, name: &str) -> Option<Symbols> {
+fn pe<R: Read + Seek>(image: &mut Image<R>, hook: &str) -> Option<Symbols> {
     let number = |bytes: &[u8], at: usize, size: usize| Order::Little.number(bytes, at, size);
     let start = number(&image.part(0x3c, 4)?, 0, 4)?;
     let header = image.part(start, 24)?;
@@ -361,7 +409,9 @@ fn pe<R: Read + Seek>(image: &mut Image<R>, name: &str) -> Option<Symbols> {
         0x20b => (112, 8),
         _ => return None,
     };
-    let sections = image.part(start + 24 + optional_size, number(&header, 6, 2)? * 40)?;
+    let count = number(&header, 6, 2)?;
+    (count <= MAX_SECTIONS).then_some(())?;
+    let sections = image.part(start + 24 + optional_size, count * 40)?;
     // The place in the file of what is loaded at the address `at`.
     let place = |at: u64| -> Option<u64> {
         sections.as_chunks::<40>().0.iter().find_map(|section| {
@@ -383,7 +433,7 @@ fn pe<R: Read + Seek>(image: &mut Image<R>, name: &str) -> Option<Symbols> {
             _ => image.part(place(number(&exports, 32, 4)?)?, count * 4)?,
         };
         for address in names.as_chunks::<4>().0 {
-            symbols.add_export(&image.name(place(number(address, 0, 4)?)?)?, name);
+            symbols.add_export(&image.name(place(number(address, 0, 4)?)?)?, hook);
         }
     }
     let mut library_at = directory(1);
@@ -628,7 +678,7 @@ mod tests {
     #[test]
     fn symbols_say_how_a_module_is_initialized() {
         use ModuleInit::{MultiPhase, SinglePhase, Unknown};
-        let cases: [(&str, Names<'_>, Option<ModuleInit>); 10] = [
+        let cases: [(&str, Names<'_>, Option<ModuleInit>); 11] = [
             (
                 "x",
                 (&["PyInit_x"], &["PyModuleDef_Init"]),
@@ -665,9 +715,11 @@ mod tests {
             ),
             (
                 "é",
-                (&["PyInitU__9ca"], &["PyModule_Create2"]),
+                (&["PyInitU_9ca"], &["PyModule_Create2"]),
                 Some(SinglePhase),
             ),
+            // The hook of another module.
+            ("ø", (&["PyInitU_9ca"], &["PyModuleDef_Init"]), None),
         ];
         for (name, names, expected) in cases {
             for (format, file) in files(names).iter().enumerate() {
@@ -677,6 +729,23 @@ mod tests {
                     "{name} {names:?} {format}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_hook_ends_in_the_whole_name() {
+        for (name, end) in [
+            ("a-b", "_a_b"),
+            ("ø", "U_pda"),
+            ("größe", "U_gre_6ka8i"),
+            ("a-é", "U_a__cja"),
+            ("Ünï_x", "U_n_x_ska0h"),
+            ("日本語", "U_wgv71a119e"),
+            ("x日-y本", "U_x_y_t08fn0d"),
+            ("пример", "U_e1afmkfd"),
+            ("ab𝒳", "U_ab_ys70a"),
+        ] {
+            assert_eq!(hook_end(name), end, "{name}");
         }
     }
 
@@ -727,6 +796,42 @@ mod tests {
     }
 
     #[test]
+    fn a_file_without_its_symbol_table_is_unknown() {
+        let names: Names<'_> = (&["PyInit_x"], &["PyModuleDef_Init"]);
+        for wide in [false, true] {
+            // The place and the count of the section headers.
+            let mut elf = elf_file(wide, false, names);
+            let (table_at, count_at) = if wide { (0x28, 0x3c) } else { (0x20, 0x30) };
+            elf[table_at..table_at + 4].fill(0);
+            elf[count_at..count_at + 2].fill(0);
+            assert_eq!(init(&elf, "x"), None);
+            // The kind of the second command.
+            let mut mach_o = mach_o_file(wide, false, names);
+            mach_o[if wide { 32 } else { 28 } + 16] = 0x1b;
+            assert_eq!(init(&mach_o, "x"), None);
+        }
+    }
+
+    #[test]
+    fn a_damaged_file_costs_no_more_than_its_length() {
+        // As many symbols as fit share one name that does not end.
+        let mut elf = Built::new(false);
+        elf.bytes = elf_file(true, false, (&["PyInit_x"], &["PyModuleDef_Init"]));
+        let (names, symbols) = (8 << 20, 24 << 20);
+        for (section, len, byte) in [(1, names, b'P'), (2, symbols, 0)] {
+            elf.put(64 + section * 64 + 0x18, 8, elf.bytes.len());
+            elf.put(64 + section * 64 + 0x20, 8, len);
+            elf.bytes.extend(std::iter::repeat_n(byte, len));
+        }
+        assert_eq!(init(&elf.bytes, "x"), Some(None));
+
+        let mut pe = pe_file(true, (&["PyInit_x"], &[]));
+        assert_eq!(init(&pe, "x"), Some(Some(ModuleInit::Unknown)));
+        pe[0x80 + 6] = 97;
+        assert_eq!(init(&pe, "x"), None);
+    }
+
+    #[test]
     fn modules_are_named_by_their_place() {
         let dir = std::env::temp_dir().join(format!("heki_native_{}", std::process::id()));
         let multi = |name: &str| elf_file(true, false, (&[name], &["PyModuleDef_Init"]));
@@ -748,6 +853,7 @@ mod tests {
         write("one/pkg/__pycache__/x.so", b"");
         write("one/pkg.libs/x.so", &multi("PyInit_x"));
         write("two/top.dylib", &multi("PyInit_top"));
+        write("two/__init__.abi3.so", &multi("PyInit___init__"));
         std::fs::create_dir_all(dir.join("one/pkg/folder.so")).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink("..", dir.join("one/pkg/up")).unwrap();
@@ -762,6 +868,7 @@ mod tests {
             ("pkg", ModuleInit::MultiPhase),
             ("pkg.broken", ModuleInit::Unknown),
             ("pkg.sub.fast", ModuleInit::MultiPhase),
+            ("__init__", ModuleInit::MultiPhase),
             ("top", ModuleInit::MultiPhase),
         ];
         assert_eq!(
