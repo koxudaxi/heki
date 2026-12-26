@@ -12953,7 +12953,7 @@ impl<'a> Extractor<'a> {
             }
         };
         // `None` in the place of a callable stands for none (`sorted(xs, key=None)`).
-        if crate::guarded::is_none(self.shape, callable) {
+        if crate::guarded::is_none(self.shape, callable) && !crate::consumption::tests_truth(api) {
             return None;
         }
         let party = kept.and_then(|k| k.party);

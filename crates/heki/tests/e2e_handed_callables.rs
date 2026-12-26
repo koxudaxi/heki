@@ -1102,6 +1102,10 @@ def truthy(rows: list[int]) -> list[int]:
     return list(filter(None, rows))
 
 
+def falsy(rows: list[int]) -> list[int]:
+    return list(itertools.filterfalse(None, rows))
+
+
 def running(rows: list[int]) -> list[int]:
     return [len(list(group)) for _, group in itertools.groupby(rows, None)]
 
@@ -1120,7 +1124,8 @@ def predicate_given(rows: list[int], keep) -> list[int]:
 
 /// `None` in the place of a callable a library function documents as optional calls nothing: a
 /// function that sorts by `key=None` stays pure. A callable heki does not know, also one that may
-/// be `None`, is a call it cannot resolve.
+/// be `None`, is a call it cannot resolve, and so is the test of each item `filter(None, rows)`
+/// makes, which runs the `__bool__` or the `__len__` of the item.
 #[test]
 fn none_in_the_place_of_a_callback_is_no_call() {
     let p = Project::new("handed_none");
@@ -1144,9 +1149,11 @@ forbid = ["pure"]
     assert_eq!(
         found(&p),
         [
+            r("falsy", "unresolved a value computed in place"),
             r("key_given", "unresolved key"),
             r("key_perhaps", "unresolved a value computed in place"),
             r("predicate_given", "unresolved keep"),
+            r("truthy", "unresolved a value computed in place"),
         ]
     );
 }
