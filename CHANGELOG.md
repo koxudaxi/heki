@@ -8,6 +8,12 @@ that need an action from you under "Breaking changes", with the steps. After rai
 version, run `heki baseline upgrade` once
 ([After upgrading heki](docs/adoption.md#after-upgrading-heki)).
 
+## [Unreleased]
+
+### Added
+
+- For a tool that uses heki's crates as a library, computed when asked and not part of a check: the first and last line of the header of a statement or clause (`ParsedModule::clause_header_lines` of `heki_ast`), and of `heki_semantic` the clauses under `if TYPE_CHECKING:` and `if __name__ == "__main__":` with their headers (`SemanticModel::dead_clauses`), the module names and relative paths a module passes to `import_module`, `open`, `Path` and `importlib.resources` (`SemanticModel::load_hints`), and a hash of a module that comments, layout, docstrings and code for type checkers do not change (`semantic_fingerprint`).
+
 ## [0.39.0] - 2026-12-25
 
 ### Breaking changes
