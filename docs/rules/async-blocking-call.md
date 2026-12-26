@@ -127,6 +127,10 @@ It does not report:
   `@sync_to_async(thread_sensitive=False)`), `channels`' `@database_sync_to_async`, `@asyncify`,
   and any decorator declared with `offloads-blocking-arg = 0`. `@d def f` is `f = d(f)`, so
   calling `f` calls `d(f)`. A wrapper that calls the function itself is followed.
+- the body of an `async def` whose decorator, a function of the project, runs the coroutine on a
+  worker: it hands `asyncio.to_thread`, `loop.run_in_executor`, `threading.Thread` or an executor a
+  function that calls `asyncio.run(fn(*args))` or `loop.run_until_complete(fn(*args))`. The loop it
+  blocks there is its own.
 - generators that leave the `async def` without being iterated there: returned, stored, or
   handed to a call that is not a consuming one, such as `StreamingResponse(rows())` or
   `iterate_in_threadpool(rows())` (whatever iterates them later, often a thread pool, is not
@@ -350,6 +354,13 @@ reach the blocking call at the end of the chain: some premise below may be open.
 
 Its premises:
 
+- **On the event loop**: the body of the `async def` runs on the thread of an event loop. It has no
+  decorator, or each of its decorators awaits the coroutine, makes a task of it, runs it with
+  `asyncio.run` on the thread of the call, or hands the function back, as heki reads in a decorator
+  of the project and knows of `staticmethod`, `classmethod`, `contextlib`'s decorators, retries,
+  `pytest.fixture` and the methods registering a function with an application of aiogram, aiohttp
+  (`RouteTableDef`), Cyclopts, discord.py, FastAPI, FastMCP, MCP, Quart and Typer. Open in a
+  heuristic report: any other decorator may run the body on another thread.
 - **Every return**: each function on the chain has made the next call on every path on which it
   returns normally, exception edges into handlers included. The last call counts as made also
   when it raised. Open in a heuristic report: one path that reaches the next call is enough, and

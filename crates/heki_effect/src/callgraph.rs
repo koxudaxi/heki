@@ -2015,6 +2015,8 @@ pub enum MustGap {
     NotRunAtCall(Option<FuncKey>),
     /// A decorator of the target may not run its body on every call.
     Decorated(FuncKey),
+    /// A decorator of the `async def` a report is made in may run its body on another thread.
+    CallerDecorated,
     /// The target's name is bound to more than one definition.
     DefinedTwice(FuncKey),
     /// The target has not run the effect whenever it returns.
@@ -2208,7 +2210,7 @@ fn target_steps<G: FnMut(MustGap) -> ControlFlow<()>>(
                     }
                     continue;
                 }
-                if callee.is_some_and(|c| c.through_decorators == ThroughDecorators::MayReplace)
+                if callee.is_some_and(|c| c.through_decorators > ThroughDecorators::RunsBody)
                     && steps.stops_at(MustGap::Decorated(key()))
                 {
                     return None;
@@ -2243,11 +2245,8 @@ fn target_steps<G: FnMut(MustGap) -> ControlFlow<()>>(
                     continue;
                 };
                 // A callee whose own implementations end in different calls has each of them.
-                let ends = if alternatives.is_empty() {
-                    std::slice::from_ref(sink)
-                } else {
-                    alternatives
-                };
+                let differing = Some(alternatives).filter(|ends| !ends.is_empty());
+                let ends = differing.unwrap_or(std::slice::from_ref(sink));
                 for end in ends {
                     if !out.witnesses.contains(end) {
                         out.witnesses.push(end.clone());

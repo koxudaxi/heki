@@ -195,17 +195,29 @@ def _waiting_leaf(sc, strip):
     return lines
 
 
+def _handler(sc, strip, call):
+    """The entry point: the `async def` making `call`, which a decorator runs on the loop of
+    another thread with "On the event loop" stripped."""
+    entry = sc.name("handle")
+    signature = f"obj: {sc.dispatch[0]}, {sc.params}" if sc.dispatch else sc.params
+    handler = block(f"async def {entry}({signature}):", [f"return {call}"])
+    if strip == "On the event loop":
+        sc.imports("import asyncio")
+        worker = sc.pick(["asyncio.to_thread(", "asyncio.get_running_loop().run_in_executor(None, "])
+        run = f"return await {worker}lambda: asyncio.run(fn(*a, **k)))"
+        elsewhere = sc.name("elsewhere")
+        inner = block("async def inner(*a, **k):", [run])
+        sc.define(block(f"def {elsewhere}(fn):", inner + ["return inner"]))
+        handler = [f"@{elsewhere}", *handler]
+    sc.define(handler)
+    _add_inputs(sc, entry, lambda k: [])
+
+
 def eff101(sc, strip):
     params = sc.params
     sc.dispatch = None
     leaf = _waiting_leaf(sc, strip)
-    call = _chain(sc, leaf, strip, params, CONTROLS)
-    entry = sc.name("handle")
-    signature = params
-    if sc.dispatch:
-        signature = f"obj: {sc.dispatch[0]}, {params}"
-    sc.define(block(f"async def {entry}({signature}):", [f"return {call}"]))
-    _add_inputs(sc, entry, lambda k: [])
+    _handler(sc, strip, _chain(sc, leaf, strip, params, CONTROLS))
 
 
 def _file_system_leaf(sc, strip):
@@ -229,13 +241,7 @@ def eff105(sc, strip):
     params = sc.params
     sc.dispatch = None
     leaf = _file_system_leaf(sc, strip)
-    call = _chain(sc, leaf, strip, params, CONTROLS)
-    entry = sc.name("handle")
-    signature = params
-    if sc.dispatch:
-        signature = f"obj: {sc.dispatch[0]}, {params}"
-    sc.define(block(f"async def {entry}({signature}):", [f"return {call}"]))
-    _add_inputs(sc, entry, lambda k: [])
+    _handler(sc, strip, _chain(sc, leaf, strip, params, CONTROLS))
 
 
 def _add_inputs(sc, entry, extra):
@@ -2204,8 +2210,8 @@ BUILDERS = {
 # over a call's result is still a join), so an exact report with one stripped is a departure
 # from the rule page, counted apart.
 STRIPS = {
-    "EFF101": ["Every return", "Every implementation", "Waits"],
-    "EFF105": ["Every return", "Every implementation", "Touches the file system"],
+    "EFF101": ["On the event loop", "Every return", "Every implementation", "Waits"],
+    "EFF105": ["On the event loop", "Every return", "Every implementation", "Touches the file system"],
     "EFF102": ["Origin", "Every iteration", "Every return", "Every implementation", "Allocates"],
     "EFF103": ["Every iteration", "Every return", "Every implementation", "Sends"],
     "EFF109": ["Non-reentrant", "Held", "Same lock", "Every implementation", "Every return"],

@@ -7278,6 +7278,35 @@ fn steps_library_state_unfollowed() -> Vec<Step> {
     ]
 }
 
+/// Where a decorator of another module runs a coroutine function (`Wrapper::coroutine`).
+fn steps_decorator_runs_a_coroutine() -> Vec<Step> {
+    const AWAITS: &str = "import asyncio\n\n\ndef limited(fn):\n    async def wrapper(*args):\n        if args:\n            return await fn(*args)\n\n    return wrapper\n";
+    const USE: &str = "import time\n\nfrom pkg.decoro_deco import limited\n\n\n@limited\nasync def load(key):\n    time.sleep(1)\n";
+    let on_a_worker = AWAITS.replace(
+        "await fn(*args)",
+        "await asyncio.to_thread(lambda: asyncio.run(fn(*args)))",
+    );
+    let unknown = AWAITS.replace("await fn(*args)", "await limited.pool.run(fn, *args)");
+    let itself = "def limited(fn):\n    return fn\n";
+    let deco = |label, text: &str| Step::new(label, vec![save("pkg/decoro_deco.py", text)]);
+    let awaits = |step: Step| step.reported("pkg/decoro_use.py", &[(8, "EFF101")]);
+    vec![
+        awaits(Step::new(
+            "the wrapper awaits the coroutine on some paths",
+            vec![
+                Action::Create("pkg/decoro_deco.py", AWAITS.to_owned()),
+                Action::Create("pkg/decoro_use.py", USE.to_owned()),
+            ],
+        )),
+        deco("the wrapper runs it on a worker", &on_a_worker)
+            .absent(&[("pkg/decoro_use.py", "EFF101")]),
+        awaits(deco("the decorator hands the function back", itself)),
+        deco("the wrapper hands it to unknown code", &unknown)
+            .reported("pkg/decoro_use.py", &[(8, "EFF101 [heuristic]")]),
+        awaits(deco("the wrapper awaits it again", AWAITS)),
+    ]
+}
+
 /// Whether a decorator of another module runs the function on every return (`Wrapper`).
 fn steps_decorator_runs_the_function() -> Vec<Step> {
     const ALWAYS: &str = "def traced(fn):\n    def wrapper(*args):\n        value = fn(*args)\n        return [value]\n\n    return wrapper\n";
@@ -22903,6 +22932,7 @@ sessions!(editing, Session::start, {
     library_state_set: steps_library_state_set,
     library_state_handed: steps_library_state_handed,
     library_state_unfollowed: steps_library_state_unfollowed,
+    decorator_runs_a_coroutine: steps_decorator_runs_a_coroutine,
     decorator_runs_the_function: steps_decorator_runs_the_function,
     decorator_name_bound_in_a_class: steps_decorator_name_bound_in_a_class,
     validators_of_a_model: steps_validators_of_a_model,

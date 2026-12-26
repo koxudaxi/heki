@@ -38,6 +38,13 @@ can reach the blocking filesystem call at the end of the chain: some premise bel
 
 Its premises:
 
+- **On the event loop**: the body of the `async def` runs on the thread of an event loop. It has no
+  decorator, or each of its decorators awaits the coroutine, makes a task of it, runs it with
+  `asyncio.run` on the thread of the call, or hands the function back, as heki reads in a decorator
+  of the project and knows of `staticmethod`, `classmethod`, `contextlib`'s decorators, retries,
+  `pytest.fixture` and the methods registering a function with an application of aiogram, aiohttp
+  (`RouteTableDef`), Cyclopts, discord.py, FastAPI, FastMCP, MCP, Quart and Typer. Open in a
+  heuristic report: any other decorator may run the body on another thread.
 - **Every return**: each function on the chain has made the next call on every path on which it
   returns normally, exception edges into handlers included. The last call counts as made also
   when it raised. Open in a heuristic report: one path that reaches the next call is enough, and

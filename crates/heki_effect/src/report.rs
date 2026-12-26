@@ -1,6 +1,7 @@
 //! Boundary-Only Reporting for `EFF101` / `EFF105`.
 //! Rule wiring (codes, severities) and Root-Cause Grouping of the output are in `heki_rules`.
 
+use crate::ThroughDecorators::{MayReplace, RunsOnWorker};
 use crate::callgraph::{HopGap, MustExplainer, MustGap, site_must_steps};
 use crate::summary::BLOCKING_EFFECTS;
 use crate::{CallHop, CallSite, FuncKey, ProjectIndex, SiteMust, SiteRole};
@@ -39,7 +40,8 @@ pub struct BoundaryReport {
 /// (whose body runs right there) or a Layer 2 API with blocking effects left after the
 /// `is_awaited` filter; awaiting another `async def` never fires (its own boundary does).
 /// Offloads never fire: offload APIs carry no blocking effects and the offloaded callable is
-/// not called. Functions marked `sync_driven_only` are skipped, and so is a site no path
+/// not called. Functions marked `sync_driven_only` and those a decorator runs on a worker
+/// ([`RunsOnWorker`]) are skipped, and so is a site no path
 /// reaches (`OnEveryReturn::unreached`): behind a branch the code decides against, in a loop
 /// over an empty iterable, or in the `else` of a loop that leaves on its first item.
 pub fn boundary_reports(index: &ProjectIndex) -> Vec<BoundaryReport> {
@@ -65,9 +67,9 @@ pub fn boundary_reports_in<'p>(
         .filter_map(|p| index.files.get_key_value(p))
     {
         for site in &file.call_sites {
-            let reported_caller = index
-                .summary(&site.caller)
-                .is_some_and(|caller| caller.is_async && !caller.sync_driven_only);
+            let reported_caller = index.summary(&site.caller).is_some_and(|c| {
+                c.is_async && !c.sync_driven_only && c.through_decorators != RunsOnWorker
+            });
             if !reported_caller || site.on_every_return.unreached {
                 continue;
             }
@@ -138,16 +140,20 @@ fn boundary_must(
     site_must_steps(index, path, site, e, gaps).filter(|_| !open)
 }
 
-/// The step of a boundary's call before its targets' facts: an `async def` target runs its
-/// blocking calls under its own boundary. `Continue(true)` when it does not hold and the
-/// decision goes on; `Break` when it stops there. A call that runs no target's body there is
-/// left to `site_must_steps`.
+/// The steps of a boundary's call before its targets' facts: the decorators of the caller run
+/// its body on an event loop, and an `async def` target runs its blocking calls under its own
+/// boundary. `Continue(true)` when one does not hold and the decision goes on; `Break` when it
+/// stops there. A call that runs no target's body there is left to `site_must_steps`.
 fn boundary_steps(
     index: &ProjectIndex,
     site: &CallSite,
     gaps: &mut impl FnMut(MustGap) -> ControlFlow<()>,
 ) -> ControlFlow<(), bool> {
-    let mut open = false;
+    let caller = index.summary(&site.caller);
+    let mut open = caller.is_some_and(|c| c.through_decorators == MayReplace);
+    if open {
+        gaps(MustGap::CallerDecorated)?;
+    }
     if !index.runs_targets_at(site) {
         return ControlFlow::Continue(open);
     }

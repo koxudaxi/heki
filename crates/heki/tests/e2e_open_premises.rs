@@ -243,6 +243,24 @@ fn a_cache_may_not_run_the_body() {
 }
 
 #[test]
+fn a_decorator_may_run_the_coroutine_on_another_thread() {
+    let open = "import time\n\nimport workers\n\n\n@workers.task\nasync def handle():\n    time.sleep(1)\n";
+    for (select, call) in [(EFF101, "time.sleep(1)"), (EFF105, "open(\"a\")")] {
+        let open = open.replace("time.sleep(1)", call);
+        let report = heuristic(
+            "op_elsewhere",
+            select,
+            &open,
+            select,
+            &[("On the event loop", "may-run-elsewhere")],
+        );
+        assert_eq!(closer_line_detail(&report, 0), ("none".to_owned(), Some(8), None));
+        let closed = open.replace("@workers.task\n", "");
+        exact("op_elsewhere_closed", select, &closed, select);
+    }
+}
+
+#[test]
 fn a_function_defined_twice_is_not_followed() {
     let open = "import sys\nimport time\n\nif sys.argv:\n    def step():\n        time.sleep(1)\nelse:\n    def step():\n        time.sleep(2)\n\n\nasync def handle():\n    step()\n";
     heuristic(

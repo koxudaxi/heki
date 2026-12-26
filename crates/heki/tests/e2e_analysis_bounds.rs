@@ -47,8 +47,9 @@
 //! objects of its class, the `str` enums whose special methods as many string additions may run,
 //! what thousands of functions below a `pure` boundary do outside their calls, the verdicts
 //! `heki inspect` gives thousands of functions above one chain, the size of the cache for a long
-//! chain of helpers, the classes that may implement thousands of protocols, and the contract
-//! entries the trial of a source root matches against thousands of files.
+//! chain of helpers, the classes that may implement thousands of protocols, the uses a decorator
+//! makes of a coroutine function many times over, and the contract entries the trial of a source
+//! root matches against thousands of files.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them, and `heki baseline upgrade
@@ -28957,4 +28958,27 @@ fn whether_an_iterator_is_spent_takes_linear_time() {
         check_counted_with(p, &["--select", "MUT106"])
     });
     assert_eq!(found.len(), 1 + 399 + 1 + 399 + 399);
+}
+
+/// A decorator whose wrapper awaits the coroutine function `n` times, and as many functions under
+/// it: where it runs them takes a step per use, once for all of them.
+#[test]
+fn where_a_decorator_runs_a_coroutine_takes_linear_time() {
+    let found = check_linear(400, |n| {
+        let p = Project::new(&format!("bounds_event_loop_{n}"));
+        let awaits = "        if args:\n            made = fn(*args)\n            await made\n";
+        let decorated =
+            |i| format!("\n\n@often\nasync def load{i}(key):\n    time.sleep(key + 1)\n");
+        p.write(
+            "app.py",
+            &format!(
+                "import time\n\n\ndef often(fn):\n    async def wrapper(*args):\n{}\n    return wrapper\n{}",
+                awaits.repeat(n),
+                (0..n).map(decorated).collect::<String>(),
+            ),
+        );
+        p
+    });
+    // One finding, with the other calls of `time.sleep` in it.
+    assert_eq!(found.len(), 1);
 }

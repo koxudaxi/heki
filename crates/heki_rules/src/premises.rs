@@ -132,6 +132,19 @@ impl<'s, S> Told<'s, S> {
     }
 }
 
+pub const ON_LOOP: Premise = Premise {
+    name: "On the event loop",
+    states: "the body of the `async def` runs on the thread of an event loop: it has no decorator, or each of its decorators awaits the coroutine, makes a task of it, runs it with `asyncio.run` on the thread of the call, or hands the function back",
+    decided_in: &["heki_effect::resolver::TypeCtx::through_decorators"],
+};
+
+pub const MAY_RUN_ELSEWHERE: OpenCause = OpenCause {
+    id: "may-run-elsewhere",
+    premise: &ON_LOOP,
+    states: "a decorator of the `async def` may run its body on another thread. Known not to are the decorators of the cause `decorated`, `contextmanager` and `asynccontextmanager`, `pytest.fixture`, the methods of a web, bot, command-line or tool-server application that register the function, such as the routes of FastAPI, and a project decorator every use of the function in which heki follows",
+    closer: Closer::None,
+};
+
 pub const EVERY_RETURN: Premise = Premise {
     name: "Every return",
     states: "each function on the chain has made the next call on every path on which it returns normally, exception edges into handlers included",
@@ -1557,6 +1570,7 @@ pub const ALL: &[&Premise] = &[
     &LAZY_IN_ALL,
     &LAZY_NO_DIR,
     &LAZY_NOT_HIDDEN,
+    &ON_LOOP,
     &EVERY_RETURN,
     &EVERY_IMPLEMENTATION,
     &WAITS,
@@ -1662,6 +1676,7 @@ const MUT101_CLAIM: &[&Premise] = &[
 pub const CAUSES: &[&OpenCause] = &[
     &STILL_FOUND,
     &MAY_BE_FOUND,
+    &MAY_RUN_ELSEWHERE,
     &NOT_MADE_ON_EVERY_RETURN,
     &NEVER_RETURNS,
     &INCOMPLETE_TARGETS,
@@ -1779,8 +1794,9 @@ const OPT_SCAN: &[&Premise] = &[
 /// for a rule without an exact claim.
 pub fn of_rule(code: &str) -> &'static [&'static Premise] {
     match code {
-        "EFF101" => &[&EVERY_RETURN, &EVERY_IMPLEMENTATION, &WAITS],
+        "EFF101" => &[&ON_LOOP, &EVERY_RETURN, &EVERY_IMPLEMENTATION, &WAITS],
         "EFF105" => &[
+            &ON_LOOP,
             &EVERY_RETURN,
             &EVERY_IMPLEMENTATION,
             &TOUCHES_THE_FILE_SYSTEM,

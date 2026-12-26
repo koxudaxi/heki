@@ -135,9 +135,8 @@ fn boundary_open_premises(cx: &CheckContext<'_>, r: &BoundaryReport) -> Vec<Open
 }
 
 /// The open premises the gaps of a must-fact along `chain` stand for (each at its hop), with
-/// `conditional` the cause of a last call whose effect the catalog makes conditional: "Waits"
-/// for `EFF101`, "Touches the file system" for `EFF105`, "Sends" for `EFF103`, "Allocates" for
-/// `EFF102`.
+/// `conditional` the cause of a last call whose effect the catalog makes conditional ("Waits" for
+/// `EFF101`, "Touches the file system" for `EFF105`, "Sends" for `EFF103`, "Allocates" for `EFF102`).
 fn chain_open_premises(
     cx: &CheckContext<'_>,
     conditional: &'static OpenCause,
@@ -153,6 +152,7 @@ fn chain_open_premises(
                 MustGap::UnlockedLibraryType => (&premises::UNLOCKED_LIBRARY_TYPE, None),
                 MustGap::NotRunAtCall(target) => (&premises::NOT_RUN_AT_THE_CALL, target.as_ref()),
                 MustGap::Decorated(target) => (&premises::DECORATED, Some(target)),
+                MustGap::CallerDecorated => (&premises::MAY_RUN_ELSEWHERE, None),
                 MustGap::DefinedTwice(target) => (&premises::DEFINED_TWICE, Some(target)),
                 MustGap::WithoutTheFact(target) => {
                     (&premises::IMPLEMENTATION_WITHOUT_THE_FACT, Some(target))
