@@ -48,7 +48,7 @@ impl ImportGraph<'_> {
         starts: impl IntoIterator<Item = u32>,
         budget: &Budget,
     ) -> Answer<bool> {
-        self.any_run(starts, budget, |m| self.may(m, ImportChange::Order))
+        self.any_run(starts, true, budget, |m| self.may(m, ImportChange::Order))
     }
 
     /// Whether code of a project module that an installation may have (`installed`) may change what

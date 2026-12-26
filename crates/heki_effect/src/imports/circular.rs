@@ -81,7 +81,7 @@ fn may_run_while_loading(timing: Answer<Timing>) -> bool {
 
 /// Whether the site loads the module its target certainly loads ([`Target::certain`]) whenever
 /// the module body passes it: in the body, on every path through it, not lazy.
-pub(super) fn always_loads(site: &super::ImportSite, target: &Target) -> bool {
+fn always_loads(site: &super::ImportSite, target: &Target) -> bool {
     site.timing == Answer::Known(Timing::Body)
         && site.unconditional
         && !site.lazy
@@ -273,7 +273,7 @@ impl ImportGraph<'_> {
         budget: &Budget,
     ) -> Answer<BTreeSet<&Named>> {
         let mut placed = BTreeSet::new();
-        let walked = self.any_run(starts, budget, |m| {
+        let walked = self.any_run(starts, true, budget, |m| {
             let facts = self.facts(m).filter(|_| packaged(m));
             placed.extend(facts.into_iter().flat_map(|f| &f.modules_placed));
             false
@@ -282,17 +282,18 @@ impl ImportGraph<'_> {
     }
 
     /// Whether `is` holds for a project module whose code loading any of the project modules
-    /// `starts` may run: one of `starts`, or a module a site of one may load, at any time,
-    /// through the project's modules. A site heki cannot name the module of may load any module
-    /// of the project. A module below a project package that the project's files lack is taken to
-    /// load nothing here: whether it may load the import cycle is the circular run's question
-    /// ([`CircularFailure::rests_on_unseen`]). One walk visits each module once, and all of them
-    /// again past a site that may load any. Each module a site may load takes a step of `budget`
-    /// (a site naming a package prefix may load every module under it), and past it the answer is
-    /// open.
-    pub(super) fn any_run(
+    /// `starts` may run: one of `starts`, or a module a site of one may load, while its module
+    /// loads or, with `later`, at any time, through the project's modules. A site heki cannot
+    /// name the module of may load any module of the project. A module below a project package
+    /// that the project's files lack is taken to load nothing here: whether it may load the
+    /// import cycle is the circular run's question ([`CircularFailure::rests_on_unseen`]). One
+    /// walk visits each module once, and all of them again past a site that may load any. Each
+    /// module a site may load takes a step of `budget` (a site naming a package prefix may load
+    /// every module under it), and past it the answer is open.
+    pub fn any_run(
         &self,
         starts: impl IntoIterator<Item = u32>,
+        later: bool,
         budget: &Budget,
         mut is: impl FnMut(u32) -> bool,
     ) -> Answer<bool> {
@@ -313,7 +314,7 @@ impl ImportGraph<'_> {
             }
             for (j, (site, _)) in self.sites(m).into_iter().flatten().enumerate() {
                 // An import only for type checking never runs.
-                if !(may_run_while_loading(site.timing) || may_run_later(site)) {
+                if !(may_run_while_loading(site.timing) || later && may_run_later(site)) {
                     continue;
                 }
                 loads.clear();

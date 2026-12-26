@@ -40,14 +40,14 @@ pub const UNHANDLED_FAILURE: Premise = Premise {
 
 pub const NOT_REFUSED_BEFORE: Premise = Premise {
     name: "Not refused before",
-    states: "no import that runs before the reported one while the base module loads, of the reported distribution or of another each extra declares together with one of it, stands in a handler naming `ImportError` or `ModuleNotFoundError` that ends the load: it raises on every path, or ends the process",
-    decided_in: &["heki_effect::imports::ImportGraph::refusals"],
+    states: "no module that loading the base module may load has another import in its body of the reported distribution, or of one an extra declares together with it, behind a handler that may take its `ImportError`: the project may end the load there with a message of its own",
+    decided_in: &["heki_effect::imports::Distributions::extras_of"],
 };
 
 pub const MAY_REFUSE_BEFORE: OpenCause = OpenCause {
     id: "earlier-refusal",
     premise: &NOT_REFUSED_BEFORE,
-    states: "such an import may run before the reported one: it is on a branch, in a function or a class body, or in a module of an import cycle, its handler is around the import of a project module, or heki cannot read what it imports",
+    states: "the load may meet such an import, before the reported one or after it, whatever its handler does",
     closer: Closer::Code,
 };
 

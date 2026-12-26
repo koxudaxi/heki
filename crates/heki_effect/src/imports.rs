@@ -16,7 +16,6 @@ mod established;
 mod handlers;
 mod imported;
 mod loadable;
-mod loaded;
 mod loading;
 mod modules;
 mod targets;
@@ -30,7 +29,6 @@ use established::namespace_submodule;
 pub use handlers::ImportFailure;
 pub(crate) use handlers::ImportHandlers;
 pub use imported::{ImportedModule, ImportedModules, ImportedName, MAX_IMPORTED, STATEMENT};
-pub use loaded::{LOADED, LoadedFrom, ends_before};
 use loading::{AnnotationLoads, LoadReads, read_by_annotations};
 pub use modules::ProjectModules;
 pub use targets::{ImportTargets, Sites};
@@ -191,13 +189,12 @@ pub struct ImportSite {
     /// it. `None` when every failure leaves the function.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handled: Option<ImportFailure>,
-    /// The first handler a missing module of the import reaches names `ImportError` or
-    /// `ModuleNotFoundError` and always raises, again or an install hint of its own
-    /// ([`ImportHandlers::raised_again_at`]): the project means the import to fail its module.
-    /// Established for a handler around the statement or call, not around a class statement
-    /// or the reads loading a lazy import.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub raised_again: bool,
+    /// Whether the first `except` clause that may match a missing module of the import, if there
+    /// is one, names `ImportError` or `ModuleNotFoundError` and always raises, again or an install
+    /// hint of its own ([`ImportHandlers::raised_again_at`]): the project means the import to fail
+    /// its module. `None` for a clause around a class statement or the reads loading a lazy import.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raised_again: Option<bool>,
     /// The site runs on every path through its function's body to a normal return, outside
     /// loops; never established in a class body.
     pub unconditional: bool,
@@ -266,7 +263,7 @@ impl ImportSite {
     /// whenever its module loads, leaving a missing module ([`Self::always_imports_leaving`]),
     /// and no handler raises the failure again as the project's own ([`Self::raised_again`]).
     pub fn fails_unannounced(&self) -> bool {
-        self.always_imports_leaving(ImportFailure::MissingModule) && !self.raised_again
+        self.always_imports_leaving(ImportFailure::MissingModule) && self.raised_again != Some(true)
     }
 
     /// The site with its positions zeroed: what Early Cutoff compares.
@@ -454,7 +451,7 @@ struct Placed {
     in_class: bool,
     handled: Handled,
     /// [`ImportSite::raised_again`], of one copy.
-    raised_again: bool,
+    raised_again: Option<bool>,
     unconditional: bool,
 }
 
@@ -611,18 +608,18 @@ impl<'m> Placements<'m> {
         span: Span,
         runner: usize,
         in_class: bool,
-        (handled, raised_again): (Handled, bool),
+        (handled, raised_again): (Handled, Option<bool>),
         always: bool,
     ) {
         let at = self.placed.entry(span).or_insert(Placed {
             runner,
             in_class,
             handled: None,
-            raised_again: false,
+            raised_again: None,
             unconditional: false,
         });
         at.handled = at.handled.max(handled);
-        at.raised_again |= raised_again;
+        at.raised_again = at.raised_again.max(raised_again);
         at.unconditional |= always;
     }
 }
@@ -1188,7 +1185,7 @@ fn statement_site(
             Some(load) if load.read => {
                 unconditional = load.unconditional;
                 handled = load.handled;
-                raised_again = false;
+                raised_again = None;
                 Answer::Known(Timing::Body)
             }
             Some(_) => Answer::Open,
@@ -1897,6 +1894,71 @@ impl<'i> ImportGraph<'i> {
         })
     }
 
+    /// The project modules that loading any of the project modules `starts` loads while it
+    /// loads, through imports a missing module below them fails along with their module
+    /// unannounced ([`ImportSite::fails_unannounced`]) of the modules `enters` takes: breadth
+    /// first, so that each module is reached by a shortest chain of [`Self::hops`] from the
+    /// start nearest to it. One walk from all the starts, linear in the modules and sites and
+    /// unmetered: each module is visited once.
+    pub fn loaded_from(
+        &self,
+        starts: impl IntoIterator<Item = u32>,
+        enters: impl Fn(u32) -> bool,
+    ) -> LoadedFrom {
+        let starts: Vec<u32> = starts.into_iter().collect();
+        let is_start: FxHashSet<u32> = starts.iter().copied().collect();
+        let mut into: FxHashMap<u32, ImportHop> = FxHashMap::default();
+        let mut order: Vec<u32> = Vec::new();
+        reach_breadth_first::<_, ()>(
+            &Budget::unmetered("import_dependencies"),
+            starts,
+            |m, next| {
+                let hops = self.loading_hops(m, &enters).into_iter();
+                for hop in hops.filter(|hop| !is_start.contains(&hop.to)) {
+                    if let Entry::Vacant(entry) = into.entry(hop.to) {
+                        entry.insert(hop);
+                        next.push(hop.to);
+                    }
+                }
+            },
+            |m| {
+                order.push(m);
+                Visit::Expand
+            },
+        )
+        .open_means(None);
+        LoadedFrom { order, into }
+    }
+
+    /// The hops [`Self::loaded_from`] takes from the project module `m`: of its imports a missing
+    /// module below them fails along with `m` unannounced, into the modules `enters` takes.
+    fn loading_hops(&self, m: u32, enters: &impl Fn(u32) -> bool) -> Vec<ImportHop> {
+        let sites = self.sites(m).into_iter().flatten().enumerate();
+        (sites.filter(|(_, (site, _))| site.fails_unannounced()))
+            .flat_map(|(j, _)| self.hops(m, j))
+            .filter(|hop| enters(hop.to))
+            .collect()
+    }
+
+    /// The hops of `chain`, a chain [`Self::loaded_from`] finds from one of `starts` (with the
+    /// same `enters`), whose site carries every chain from `starts` to the module it ends at
+    /// ([`cuts::path_cuts`]), by index into `chain`.
+    pub fn loaded_from_cuts(
+        &self,
+        budget: &Budget,
+        starts: impl IntoIterator<Item = u32>,
+        enters: impl Fn(u32) -> bool,
+        chain: &[ImportHop],
+    ) -> Answer<Vec<usize>> {
+        let steps: Vec<cuts::ChainStep<u32>> = chain
+            .iter()
+            .map(|hop| (hop.from, hop.site, hop.to))
+            .collect();
+        cuts::path_cuts(budget, starts, &steps, |m, out| {
+            out.extend((self.loading_hops(m, &enters).into_iter()).map(|hop| (hop.site, hop.to)));
+        })
+    }
+
     /// [`ImportTime`] of every project module, each asked in the order of the modules.
     pub fn import_time(&self, budget: &Budget) -> ImportTime {
         let closure: Closure<u32, BitSet> = Closure::new();
@@ -1941,6 +2003,29 @@ impl ImportTime {
             names.sort_unstable();
             names
         })
+    }
+}
+
+/// What loading some project modules loads while they load ([`ImportGraph::loaded_from`]).
+pub struct LoadedFrom {
+    /// The starts, then the modules reached, in the order of their distance from the starts.
+    pub order: Vec<u32>,
+    /// The hop into each module reached that is no start.
+    into: FxHashMap<u32, ImportHop>,
+}
+
+impl LoadedFrom {
+    /// The hops from the start nearest to the module `m` reached into it, in order: none for a
+    /// start.
+    pub fn chain(&self, m: u32) -> Vec<ImportHop> {
+        let mut hops = Vec::new();
+        let mut at = m;
+        while let Some(&hop) = self.into.get(&at) {
+            hops.push(hop);
+            at = hop.from;
+        }
+        hops.reverse();
+        hops
     }
 }
 

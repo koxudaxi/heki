@@ -8,6 +8,7 @@
 //! heki knows only a part: its dependencies and, as the catalog's `requires` rows say, what
 //! installing each of them installs with it.
 
+use super::{ImportGraph, Target};
 use heki_env::{Declared, HekiConfig, Locked, normalize_distribution};
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::FxHashSet;
@@ -130,6 +131,34 @@ impl<'d> Distributions<'d> {
     fn listed(&self, module: &str) -> Option<&'d Vec<String>> {
         let packages = module.match_indices('.').map(|(i, _)| &module[..i]);
         (packages.chain([module]).rev()).find_map(|p| self.user.get(p))
+    }
+
+    /// The extras declaring a distribution of a module outside the project that `target` may be:
+    /// every extra where heki cannot name it.
+    pub fn extras_of(&self, graph: &ImportGraph<'_>, target: &Target) -> BTreeSet<&'d str> {
+        let name = match target {
+            Target::AnyOf(targets) => {
+                let each = |t| self.extras_of(graph, t);
+                return targets.iter().flat_map(each).collect();
+            }
+            Target::Module(m) => graph.name(*m),
+            Target::PackageOrSubmodule {
+                submodule: name, ..
+            }
+            | Target::Under(name)
+            | Target::Missing(name) => name,
+            Target::Open => "",
+        };
+        let top = name.split('.').next().unwrap_or(name);
+        if graph.module(top).is_some() {
+            return BTreeSet::new();
+        }
+        let any = matches!(target, Target::Under(_) | Target::Open);
+        let providing = self.providing(name);
+        (self.declared.extras.iter())
+            .filter(|(_, members)| any || !providing.is_disjoint(members))
+            .map(|(extra, _)| extra.as_str())
+            .collect()
     }
 
     /// The extras declaring each distribution that may provide `module`, when the project

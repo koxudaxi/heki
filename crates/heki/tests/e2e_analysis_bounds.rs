@@ -14235,47 +14235,49 @@ fn what_a_long_chain_loads_from_the_package_is_walked_once() {
     );
 }
 
-/// The package `d` of `n` modules in one chain of imports, each after the import of a module of its
-/// own that refuses to load without one of `extras` extras. The last module imports a distribution
-/// of each.
-fn refusing_chain(n: usize, extras: usize) -> Project {
-    let p = Project::new("bounds_refusing_chain");
-    let declared: String = (0..extras)
-        .map(|i| format!("e{i} = [\"x{i}\"]\n"))
+/// The package `d` of `n` modules in one chain of imports, each importing a distribution of an extra
+/// behind a handler. The first `commands` of them are the modules of commands. They and the last
+/// module import the other distribution of the extra after it.
+fn chain_of_checks(n: usize, commands: usize) -> Project {
+    let p = Project::new("bounds_chain_of_checks");
+    let extras: String = (0..4)
+        .map(|i| format!("e{i} = [\"x{i}\", \"y{i}\"]\n"))
+        .collect();
+    let scripts: String = (0..commands)
+        .map(|i| format!("s{i} = \"d.m{i}:main\"\n"))
         .collect();
     p.write(
         "pyproject.toml",
-        &format!("[project]\nname = \"d\"\ndependencies = []\n\n[project.optional-dependencies]\n{declared}\n[tool.heki.lint]\nselect = [\"IMP302\"]\n"),
+        &format!("[project]\nname = \"d\"\ndependencies = []\n\n[project.optional-dependencies]\n{extras}\n[project.scripts]\n{scripts}\n[tool.heki.lint]\nselect = [\"IMP302\"]\n"),
     );
-    p.write("d/__init__.py", "import d.m0\n");
+    p.write("d/__init__.py", "");
     for i in 0..n {
-        let next = if i + 1 < n {
-            format!("import d.m{}\n", i + 1)
+        let (extra, next) = (i % 4, (i + 1) % n);
+        let after = if i < commands || next == 0 {
+            format!("import y{extra}\n")
         } else {
-            (0..extras).map(|i| format!("import x{i}\n")).collect()
+            String::new()
         };
-        p.write(&format!("d/m{i}.py"), &format!("import d.needs{i}\n{next}"));
-        let extra = i % (extras + 1);
         p.write(
-            &format!("d/needs{i}.py"),
-            &format!("def needs():\n    try:\n        import x{extra}\n    except ImportError:\n        raise SystemExit(1)\n"),
+            &format!("d/m{i}.py"),
+            &format!("try:\n    import x{extra}\nexcept ImportError:\n    raise\n{after}import d.m{next}\n"),
         );
     }
     p
 }
 
-/// Where the project ends a load is asked per set of distributions, once for each module.
+/// The checks the load of a base module may meet are looked for once for all of its reports.
 #[test]
-fn what_a_long_chain_refuses_to_load_without_is_walked_once() {
-    let diags = check_linear(4_096, |n| refusing_chain(n, 4));
-    assert_eq!(diags.len(), 4, "{:#?}", diags.first());
+fn what_a_long_chain_may_refuse_to_load_without_is_walked_once() {
+    let diags = check_linear(4_096, |n| chain_of_checks(n, 1));
+    assert_eq!(diags.len(), 2, "{:#?}", diags.first());
 }
 
-/// The sets of distributions share one budget: past it, no import is known to end a load.
+/// The base modules share one budget: past it, the load of any may meet a check.
 #[test]
-fn the_loads_of_many_extras_share_a_budget() {
-    let diags = check_past_budgets(1_024, &["import_refusals"], |n| refusing_chain(n, n / 4));
-    assert_eq!(diags.len(), 256, "{:#?}", diags.first());
+fn the_loads_of_many_commands_share_a_budget() {
+    let diags = check_past_budgets(1_024, &["import_refusals"], |n| chain_of_checks(n, n));
+    assert_eq!(diags.len(), 1_024, "{:#?}", diags.first());
 }
 
 /// [`import_chain`] with an `import-boundaries` contract walking what `importers` import, which
