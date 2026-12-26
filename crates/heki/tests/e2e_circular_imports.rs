@@ -1473,6 +1473,62 @@ fn a_step_that_is_no_plain_import_leaves_the_plain_run_open() {
     assert_eq!(open_premises(&decorated), Vec::<String>::new());
 }
 
+/// An import under `if TYPE_CHECKING:` never runs, whatever name the module gives the flag. Under
+/// a test of another value of that name it may, and `pkg.b` then loads before `pkg.a`: no report.
+#[test]
+fn an_import_under_a_test_of_another_value_than_the_flag_may_run() {
+    let ring = [
+        ("pyproject.toml", PACKAGE_PYPROJECT),
+        ("pkg/a.py", "from pkg.b import ready\n\nx = 1\n"),
+        ("pkg/b.py", "ready = 1\nfrom pkg.a import x\n"),
+    ];
+    for (shape, body, reports) in [
+        ("the flag", "if flag:\n    import pkg.b\n", 1),
+        (
+            "the flag read in a function, which may find a later value",
+            "def warm():\n    if flag:\n        import pkg.b\n\n\nwarm()\n",
+            0,
+        ),
+        (
+            "a parameter",
+            "def warm(flag):\n    if flag:\n        import pkg.b\n\n\nwarm(True)\n",
+            0,
+        ),
+        (
+            "a class attribute",
+            "class C:\n    flag = True\n    if flag:\n        import pkg.b\n",
+            0,
+        ),
+        (
+            "a global a function binds",
+            "def enable():\n    global flag\n    flag = True\n\n\nenable()\nif flag:\n    import pkg.b\n",
+            0,
+        ),
+        (
+            "a loop variable",
+            "for flag in (True,):\n    pass\nif flag:\n    import pkg.b\n",
+            0,
+        ),
+        (
+            "a name a comprehension binds",
+            "[flag := True for _ in (1,)]\nif flag:\n    import pkg.b\n",
+            0,
+        ),
+        (
+            "an exception",
+            "try:\n    raise ValueError\nexcept ValueError as flag:\n    if flag:\n        import pkg.b\n",
+            0,
+        ),
+    ] {
+        let p = project("circular_imports_flag", &ring);
+        p.write(
+            "pkg/__init__.py",
+            &format!("from typing import TYPE_CHECKING as flag\n\n{body}"),
+        );
+        assert_eq!(open_premises(&p).len(), reports, "{shape}");
+    }
+}
+
 /// `from pkg import settings` in the chain takes the submodule only where nothing gives the
 /// package another object of the name: `pkg.settings` is then not loaded, and `import
 /// pkg.client` completes. A store on the package, wherever it is and also of `None`, leaves the
