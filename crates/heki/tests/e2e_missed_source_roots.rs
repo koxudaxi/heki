@@ -1141,3 +1141,145 @@ fn the_share_of_missed_imports_counts_every_directory() {
         "{err}"
     );
 }
+
+/// A function that waits.
+const DB: &str = "import time\n\n\ndef load() -> int:\n    time.sleep(1)\n    return 1\n";
+
+fn project(name: &str, files: &[(&str, &str)]) -> Project {
+    let p = Project::new(name);
+    for (path, text) in files {
+        p.write(path, text);
+    }
+    p
+}
+
+/// What both commands say of the one directory they may propose: `None` when it is in the block.
+fn kept_out_for(p: &Project, directory: &str) -> Option<String> {
+    let (roots, src) = proposed(p);
+    let (_, _, err) = p.heki(&["check"]);
+    if roots[0]["in_block"] == true {
+        assert_eq!(src, serde_json::json!([directory]), "{roots}");
+        assert!(
+            err.contains(&format!("set `src = [\"{directory}\"]`")),
+            "{err}"
+        );
+        return None;
+    }
+    assert_eq!(src, serde_json::Value::Null, "{roots}");
+    let reason = roots[0]["reason"].as_str().unwrap().to_owned();
+    let says = format!("keeps `{directory}` out of `src`: {reason}\n");
+    assert!(err.contains(&says) && !err.contains("set `src"), "{err}");
+    Some(reason)
+}
+
+/// The number of waiting calls reported now, and with `directory` in `src`.
+fn reports_without_and_with(p: &Project, directory: &str) -> (usize, usize) {
+    let reports = || {
+        let (_, out, _) = p.heki(&["check", "--output-format", "concise"]);
+        out.matches("EFF101").count()
+    };
+    let now = reports();
+    p.write("heki.toml", &format!("src = [\"{directory}\"]\n"));
+    (now, reports())
+}
+
+/// A star import names its module by the path from the project root. With the key the report goes,
+/// so the directory stays out.
+#[test]
+fn a_directory_that_a_star_import_reaches_from_the_root_stays_out() {
+    let main = "from svc.db import load\n\nX = load\n";
+    let star = "from api.svc.db import *\n\n\nasync def handler() -> int:\n    return load()\n";
+    let files = [
+        ("api/main.py", main),
+        ("api/svc/db.py", DB),
+        ("job.py", star),
+    ];
+    let p = project("missed_roots_by_star", &files);
+    let reason = "`api.svc.db` in job.py would name no project module, not api/svc/db.py";
+    assert_eq!(kept_out_for(&p, "api").as_deref(), Some(reason));
+    assert_eq!(reports_without_and_with(&p, "api"), (1, 0));
+}
+
+/// Python finds a module built into it before it looks in a directory, whether or not the project
+/// imports it, and a file named like another standard library module before that module.
+#[test]
+fn a_directory_that_hides_a_built_in_module_stays_out() {
+    let sleep = "def sleep(n: float) -> None:\n    return None\n";
+    let find_spec = "import time\n\n\ndef find_spec(name: str) -> None:\n    time.sleep(1)\n";
+    let calling = |imports: &str, call: &str| {
+        format!("{imports}\n\nimport helper\n\n\nasync def main() -> None:\n    {call}\n")
+    };
+    let statement = calling("import time", "time.sleep(1)");
+    let by_name = calling(
+        "from importlib import import_module",
+        "import_module(\"time\").sleep(1)",
+    );
+    let from_package = calling("from time import sleep", "sleep(1)");
+    let frozen = calling("import importlib.util", "importlib.util.find_spec(\"x\")");
+    for (case, path, text, main, name, reports) in [
+        ("import", "time.py", sleep, &*statement, "time", (1, 0)),
+        ("by_name", "time.py", sleep, &*by_name, "time", (1, 0)),
+        (
+            "package",
+            "time/sleep.py",
+            sleep,
+            &*from_package,
+            "time.sleep",
+            (1, 0),
+        ),
+        (
+            "frozen",
+            "importlib/util.py",
+            find_spec,
+            &*frozen,
+            "importlib.util",
+            (0, 1),
+        ),
+        (
+            "no_import",
+            "time.py",
+            sleep,
+            "import helper\n",
+            "time",
+            (0, 0),
+        ),
+        (
+            "logging",
+            "logging.py",
+            sleep,
+            "import helper\n",
+            "",
+            (0, 0),
+        ),
+        (
+            "private",
+            "_compression.py",
+            sleep,
+            "import helper\n",
+            "",
+            (0, 0),
+        ),
+    ] {
+        let file = format!("backend/{path}");
+        let files = [
+            ("backend/helper.py", ""),
+            ("backend/main.py", main),
+            (&*file, text),
+        ];
+        let p = project(&format!("missed_roots_built_in_{case}"), &files);
+        let reason = format!("{file} would be named `{name}`, which Python finds in itself first");
+        let reason = (!name.is_empty()).then_some(reason);
+        assert_eq!(kept_out_for(&p, "backend"), reason, "{case}");
+        assert_eq!(reports_without_and_with(&p, "backend"), reports, "{case}");
+    }
+    // The name before may start with such a module too.
+    let files = [
+        ("io/helper.py", ""),
+        ("io/main.py", &*statement),
+        ("io/time.py", sleep),
+    ];
+    let p = project("missed_roots_built_in_twice", &files);
+    let reason = "io/time.py would be named `time`, which Python finds in itself first";
+    assert_eq!(kept_out_for(&p, "io").as_deref(), Some(reason));
+    assert_eq!(reports_without_and_with(&p, "io"), (1, 0));
+}

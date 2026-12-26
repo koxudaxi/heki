@@ -226,7 +226,15 @@ one before, never by a weight: the keys of each list are given with it below.
   wildcard decides that: `app.db.*` can name code of `app.db`, and `*.db`, or a selector table
   without `modules`, code of every module. To add such a directory all the same, set `src` by hand
   and compare `heki inspect --contracts` before and after: an entry may match nothing then, and a
-  contract that lost its code reports nothing. The block is then checked whole: when it would
+  contract that lost its code reports nothing. A directory also stays out when a file of it would be
+  named like a module that Python has built in, frozen, or loaded at every start
+  (`backend/time.py`), whether or not the project imports it, as Python finds its own module first.
+  Which modules those are depends on the build of Python, and heki takes each that some build has. A
+  file named like another module of the standard library (`backend/logging.py`) is no reason, as
+  Python finds that file first. The search does not follow imports by name
+  (`import_module("api.svc.db")`): with `api` in `src` such a name is no module of the project any
+  more, and the reports that depend on it go. Compare the reports before and after in a project that
+  imports so. The block is then checked whole: when it would
   make some other import resolve into a file below a source root that does not hold the
   importing file (`import utils` in `tool.py`, below `svc_a/` and `svc_b/`, would name
   `svc_a/utils.py`), the directory that file is below stays out and the others are tried again.

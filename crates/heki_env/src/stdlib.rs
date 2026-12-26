@@ -343,6 +343,19 @@ pub fn is_stdlib_module(module: &str) -> bool {
     STDLIB_MODULES.binary_search(&top).is_ok()
 }
 
+/// The public modules some CPython 3.10 to 3.15 has built in, frozen, or loaded at start.
+const BUILT_IN_MODULES: &str = "abc array atexit audioop binascii builtins cmath codecs encodings \
+    errno faulthandler fcntl gc genericpath grp importlib io itertools linecache marshal math mmap \
+    msvcrt nt ntpath os ossaudiodev posix posixpath pwd pyexpat readline resource runpy select site \
+    spwd stat sys syslog termios time unicodedata winreg zipimport zlib";
+
+/// Whether Python may find `module` (a dotted name; its first component decides) before it looks
+/// in the directories of a project.
+pub fn is_built_in_module(module: &str) -> bool {
+    let top = module.split('.').next().unwrap_or(module);
+    BUILT_IN_MODULES.split(' ').any(|m| m == top)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
