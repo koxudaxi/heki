@@ -1241,6 +1241,7 @@ class Holder:
 
 Holder.app = unknown.app
 
+
 app = App()
 "#;
     let route = |made: &str, method: &str, i: usize, tier: &str| {
@@ -1272,12 +1273,14 @@ app = App()
     let views = format!(
         r#"import time
 
+from fastapi import FastAPI
+
 from app import apps
 from app.apps import (
     App, Asks, Behind, Deeper, Either, Holder, Hooked, InThread, Keeps, Mixed, MyBot, Open, Overridden, Replaced, Stored,
 )
 
-{uses}def attach(app: App, overridden: Overridden, unseen: Open, bot: MyBot | None = None):
+{uses}def attach(app: App, overridden: Overridden, plain: FastAPI, unseen: Open, bot: MyBot | None = None):
     if bot is None:
         bot = MyBot("!")
 
@@ -1287,6 +1290,10 @@ from app.apps import (
 
     @overridden.get("/")
     async def a_subclass_may_be_given():
+        time.sleep(5)  # heuristic EFF101
+
+    @plain.get("/")
+    async def one_of_the_project_may_be_given():
         time.sleep(5)  # heuristic EFF101
 
     @unseen.get("/")
@@ -1302,6 +1309,113 @@ from app.apps import (
         "deco_inherits",
         "EFF101",
         &[("app/apps.py", APPS), ("app/views.py", &views)],
+    );
+}
+
+/// An object that decorates keeps the report, also in a project that makes classes with `type`. It
+/// does not where the object may be another one: under a name another module binds, in a module that
+/// binds names it computes, from a method the project replaces, or of a subclass.
+#[test]
+fn an_object_that_hands_the_function_back_keeps_the_report() {
+    const MARKS: &str = r#"import unknown
+
+
+class Hidden:
+    def __call__(self, fn):
+        fn.hidden = True
+        return fn
+
+
+class Replaced:
+    def __call__(self, fn):
+        return fn
+
+
+class Replaces(Replaced):
+    def __call__(self, fn):
+        return unknown.wrap(fn)
+
+
+class Holder:
+    def mark(self) -> Hidden:
+        return Hidden()
+
+
+def made(base: type, members):
+    return type("Made", (base,), {**members})
+
+
+hidden = Hidden()
+stored = Hidden()
+holder = Holder()
+"#;
+    const LAZY: &str = r#"from app.marks import Hidden, hidden
+
+
+def __getattr__(name):
+    value = Hidden()
+    globals()[name] = value
+    return value
+"#;
+    const PATCH: &str = r#"import unknown
+
+from app import marks
+
+marks.stored = unknown.wrap
+marks.Holder.mark = unknown.mark
+"#;
+    const USES: &str = r#"import time
+
+from app import lazy, marks
+from app.marks import Hidden, Replaced, hidden, holder
+
+given = holder.mark()
+
+
+@hidden
+async def on_an_imported_one():
+    time.sleep(5)  # exact EFF101
+
+
+@marks.hidden
+async def on_a_member():
+    time.sleep(5)  # exact EFF101
+
+
+@Hidden()
+async def on_a_new_one():
+    time.sleep(5)  # exact EFF101
+
+
+@lazy.hidden
+async def on_a_name_the_module_may_bind():
+    time.sleep(5)  # heuristic EFF101
+
+
+@marks.stored
+async def on_a_name_bound_again():
+    time.sleep(5)  # heuristic EFF101
+
+
+@given
+async def on_one_a_method_gave():
+    time.sleep(5)  # heuristic EFF101
+
+
+def attach(mark: Replaced):
+    @mark
+    async def on_a_parameter():
+        time.sleep(5)  # heuristic EFF101
+"#;
+    check(
+        "deco_object",
+        "EFF101",
+        &[
+            ("app/marks.py", MARKS),
+            ("app/lazy.py", LAZY),
+            ("app/patch.py", PATCH),
+            ("app/views.py", USES),
+        ],
     );
 }
 

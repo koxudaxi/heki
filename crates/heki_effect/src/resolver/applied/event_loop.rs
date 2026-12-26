@@ -6,9 +6,10 @@ use super::{Known, TypeCtx, call_operands, callee, decorator_value};
 use crate::ThroughDecorators::{self, RunsOnLoop, RunsOnWorker};
 use crate::consumption::resolve_inst;
 use crate::decorators::REGISTERS;
-use crate::resolver::{BoundArg, Callee, Chase, Val, bound_arg, forwarded::Cells};
+use crate::resolver::{BoundArg, Callee, Chase, InstReach, Val, bound_arg, forwarded::Cells};
 use heki_ir::walk::{Budget, FnShape, Use, Visit, reach};
 use heki_ir::{FunctionId, FunctionKind, InstKind, IrFunction, Terminator, VarId};
+use std::sync::Arc;
 
 /// What a value is that comes from the function a decorator is handed.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -22,35 +23,31 @@ enum Holds {
 }
 
 type Node = (FunctionId, VarId, Holds);
+type Runs = Option<ThroughDecorators>;
 
 impl<'a> TypeCtx<'a> {
     /// Where the body of `f` runs under its decorators, when it is a coroutine function.
-    pub(super) fn coroutine_runs(&self, f: &IrFunction) -> Option<ThroughDecorators> {
+    pub(super) fn coroutine_runs(&self, f: &IrFunction) -> Runs {
         // A conditional decorator is several ones here.
         let one_each = self.applied(f).len() == f.decorators.len();
         let is_async = matches!(f.kind, FunctionKind::Async | FunctionKind::AsyncGenerator);
-        let holder = self
-            .ir
-            .function(f.enclosing.filter(|_| one_each && is_async)?);
-        let scope = FnShape::new(holder);
+        let holder = f.enclosing.filter(|_| one_each && is_async)?;
+        let scope = FnShape::new(self.ir.function(holder));
         let mut scopes = self.applied.get()?.1.borrow_mut();
-        let types = (scopes.entry(holder.id)).or_insert_with(|| self.infer_types(holder));
+        let types = (scopes.entry(holder)).or_insert_with(|| self.infer_types(scope.f));
         // The innermost is handed the function itself.
         for (at, d) in self.applied(f).iter().enumerate().rev() {
             let row = (d.as_ref()).is_some_and(|d| matches!(d.known, Some(Known::Library(..))));
             let value = decorator_value(self.ir, f, at)?;
             let (of, member) = callee(&scope.inst(value)?.kind).unwrap_or((value, None));
             let (recv, value) = (types.seen_val(of), types.seen_val(value));
-            if row || member.is_some_and(|m| self.registers(recv.as_ref(), m)) {
+            let (recv, value) = (recv.as_ref(), value.as_ref());
+            if row || member.is_some_and(|m| self.registers(recv, m)) {
                 continue;
             }
-            let applied = self.resolve_call(value.as_ref());
-            // Another method, of a subclass, may give another decorator.
-            let every = member.is_none_or(|m| {
-                let method = self.resolve_method(recv.as_ref(), m);
-                self.method_targets_complete(recv.as_ref(), m, &method)
-            });
-            if !every || !self.call_targets_complete(value.as_ref(), &applied) {
+            let applied = self.resolve_call(value);
+            let gives = |m| self.runs_alone(recv, m, &self.resolve_method(recv, m));
+            if !member.is_none_or(gives) || !self.runs_alone(value, "__call__", &applied) {
                 return None;
             }
             let (keys, bound) = applied.into_project()?;
@@ -65,31 +62,44 @@ impl<'a> TypeCtx<'a> {
         Some(RunsOnLoop)
     }
 
-    /// Whether `method` of `recv` is that of a library class of [`REGISTERS`], on every class of
-    /// the project the object may be of.
+    /// Whether `method` of `recv` is that of a library class of [`REGISTERS`].
     fn registers(&self, recv: Option<&Val>, method: &str) -> bool {
-        let Some(Val::Inst(class, reach)) = recv else {
-            return false;
-        };
         let project = self.project;
         let listed = |c: &str| (REGISTERS.split_whitespace().any(|l| l == c)).then_some(());
-        let along = |mro: &[String]| {
-            (project.row_along(mro, method, listed, |_| None))
-                .filter(|()| !project.hooks_attribute_reads(mro))
+        let along = |mro: &Arc<[String]>| {
+            !project.hooks_attribute_reads(mro)
+                && project.row_along(mro, method, listed, |_| None).is_some()
         };
-        let paths = project.mros_on_paths(class, Chase::Reexports);
-        !self.of_unknown_construction(recv)
-            && paths.all().iter().all(|mro| along(mro).is_some())
-            && (reach.is_exact()
-                || (project.row_of_every_value(class, self.asker(), along)).is_some())
+        let paths = |c: &str| project.mros_on_paths(c, Chase::Reexports);
+        recv.is_some_and(|v| self.on_every_class(v, |c| paths(c).all().iter().all(along)))
+    }
+
+    /// Whether calling `method` on `recv` runs nothing but `callee`, also on a subclass.
+    fn runs_alone(&self, recv: Option<&Val>, method: &str, callee: &Callee) -> bool {
+        let (project, kb, asker) = (self.project, self.kb, self.asker());
+        let on = |c: &str| project.exact_targets_complete(c, method, callee, kb, asker);
+        match recv {
+            Some(recv @ Val::Inst(..)) => self.on_every_class(recv, on),
+            _ if method == "__call__" => self.call_targets_complete(recv, callee),
+            _ => self.method_targets_complete(recv, method, callee),
+        }
+    }
+
+    /// Whether `each` holds for every class of the project the object `recv` may be of, but those
+    /// made with a value as a base: one of them anywhere would open every decorator.
+    fn on_every_class(&self, recv: &Val, each: impl Fn(&str) -> bool) -> bool {
+        let known = !self.of_unknown_construction(Some(recv));
+        match recv {
+            Val::Inst(class, InstReach::Exact) => known && each(class),
+            Val::Inst(class, InstReach::Subclasses(out)) => {
+                known && (self.project).every_instance_class(class, out, self.asker(), each)
+            }
+            _ => false,
+        }
     }
 
     /// Where `d` runs a coroutine function it decorates and hands to the functions it defines.
-    pub(super) fn runs_given(
-        &self,
-        d: &'a IrFunction,
-        cells: &mut Cells<'a>,
-    ) -> Option<ThroughDecorators> {
+    pub(super) fn runs_given(&self, d: &'a IrFunction, cells: &mut Cells<'a>) -> Runs {
         let first = usize::from(d.owner_class_qualname.is_some());
         let handed = (d.params.get(first)).filter(|p| d.captured_vars.contains(&p.name))?;
         let nested = |g: &IrFunction| self.ir.enclosing_functions(g).any(|o| o.id == d.id);
@@ -120,7 +130,7 @@ struct Uses<'u, 'a> {
     cells: &'u mut Cells<'a>,
     /// The decorator, then the functions nested in it.
     family: Vec<FnShape<'a>>,
-    runs: Option<ThroughDecorators>,
+    runs: Runs,
 }
 
 impl Uses<'_, '_> {
@@ -145,8 +155,7 @@ impl Uses<'_, '_> {
                 Use::Terminator(_) => return None,
             }
         }
-        let reading = self.family.iter().filter(|_| captures(&f));
-        for g in reading.map(|s| s.f) {
+        for g in (self.family.iter().map(|s| s.f)).filter(|_| captures(&f)) {
             let holder = self.cx.ir.enclosing_functions(g).find(captures);
             for inst in g.blocks.iter().flat_map(|b| &b.insts) {
                 if let InstKind::LoadDeref { dst, name: read } = &inst.kind
@@ -163,16 +172,14 @@ impl Uses<'_, '_> {
 
     /// [`Self::goes_to`] through the instruction `kind`, which reads the value.
     fn via(&mut self, (id, v, holds): Node, kind: &InstKind, out: &mut Vec<Node>) -> Option<()> {
-        let called = callee(kind) == Some((v, None));
+        let called = |by| callee(kind) == Some((v, None)) && holds == by;
         match kind {
             InstKind::Copy { dst, .. } => out.push((id, *dst, holds)),
             InstKind::Await { .. } => self.runs_in(id, Function, out)?,
             InstKind::AttrLoad { .. } if holds != Coroutine => {}
             InstKind::AttrStore { value, .. } if *value != v => {}
-            InstKind::Call { dst, .. } if called && holds == Function => {
-                out.push((id, *dst, Coroutine));
-            }
-            _ if called && holds == Runner => self.runs_in(id, Runner, out)?,
+            InstKind::Call { dst, .. } if called(Function) => out.push((id, *dst, Coroutine)),
+            _ if called(Runner) => self.runs_in(id, Runner, out)?,
             _ => self.taken((id, v, holds), kind, out)?,
         }
         Some(())
