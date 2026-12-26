@@ -269,7 +269,8 @@ pub(super) const SUBMODULE: &str = "160000";
 struct NamesNow<'b> {
     /// The path of each renamed file by the one it had.
     renamed: &'b FxHashMap<String, String>,
-    test_files: &'b TestFiles,
+    /// Those of the base and those of the project.
+    test_files: [&'b TestFiles; 2],
     /// The name of each module of the base the project still has, `None` where its files now
     /// define several.
     modules: FxHashMap<&'b str, Option<&'b str>>,
@@ -298,7 +299,7 @@ impl<'b> NamesNow<'b> {
         }
         Self {
             renamed,
-            test_files: &project.env.cfg.test_files,
+            test_files: [&base.env.cfg.test_files, &project.env.cfg.test_files],
             modules,
             base: bound,
         }
@@ -315,14 +316,14 @@ impl<'b> NamesNow<'b> {
         if key.target.split('|').is_sorted() {
             now.sort_unstable();
         }
-        let in_tests = |rel: &str| is_test_module(rel, self.test_files);
-        let moved = self.renamed.get(&key.path);
-        if moved.is_some_and(|path| in_tests(&key.path) && !in_tests(path)) {
+        let [then_tests, now_tests] = self.test_files;
+        let path = self.renamed.get(&key.path).unwrap_or(&key.path).clone();
+        if is_test_module(&key.path, then_tests) && !is_test_module(&path, now_tests) {
             return None;
         }
         Some(BaselineKey {
             target: now.join("|"),
-            path: moved.cloned().unwrap_or(key.path),
+            path,
             ..key
         })
     }

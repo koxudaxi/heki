@@ -29,14 +29,16 @@ impl<C> ProjectEnv<C> {
 
 impl ProjectSources {
     /// The project of the run `run` as `tree` has it, with the settings `cfg` as they are
-    /// written: the tables that hold names stand for the packages of `tree`. The caller has read
-    /// them, as their file may be a pipe, which can be read only once.
+    /// written: the tables that hold names stand for the packages of `tree`, and the `testpaths`
+    /// of pytest for its folders. The caller has read them, as their file may be a pipe, which can
+    /// be read only once.
     pub fn read_in(
         tree: &ProjectTree,
         run: &ProjectSources<()>,
-        cfg: HekiConfig,
+        mut cfg: HekiConfig,
     ) -> Result<Self, ProjectError> {
         let root = &run.env.root;
+        cfg.test_files = cfg.test_files.placed_in(root, tree);
         let layout = ModuleLayout::detect_in(root, &cfg, tree);
         let mut env = run.env.with(layout, CatalogInputs::new(root, &cfg)?);
         env.cfg = cfg;

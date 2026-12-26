@@ -158,7 +158,8 @@ It does not report:
   (as pytest finds them: the functions of `test_*.py` and
   `*_test.py` files, `conftest.py` files, files under `test/` or `tests/`, `tests.py` files as
   Django's test runner finds them, and the files the `python_files` setting of the project's
-  pytest settings names, below its `testpaths`. See the option below).
+  pytest settings names, below its `testpaths` when one of them finds something. See the
+  option below).
 
 A report is exact when the call, whenever it returns, has run a call that waits for input or
 output on the event loop's thread: a network request, a database operation, a child process, or a

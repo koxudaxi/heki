@@ -870,6 +870,26 @@ fn watch_reloads_when_src_becomes_a_package() {
 }
 
 #[test]
+fn watch_reloads_when_a_directory_testpaths_name_comes() {
+    let p = Project::new("watch_testpaths");
+    p.write(
+        "pytest.ini",
+        "[pytest]\npython_files = check_*.py\ntestpaths = suite\n",
+    )
+    .write(
+        "shop/check_io.py",
+        "import time\n\n\nasync def poll():\n    time.sleep(1)\n",
+    );
+    let (child, rx) = spawn_watch(&p, &["--output-format", "concise"], "1");
+    // Without `suite/`, pytest looks for its files in the whole project.
+    wait_for(&rx, "[heki watch] 0 diagnostic(s) in 1 file(s)");
+    std::fs::create_dir(p.dir.join("suite")).unwrap();
+    wait_for(&rx, "[heki watch] 1 diagnostic(s) in 1 file(s)");
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
 fn watch_compares_with_the_ratchet_baseline_like_check() {
     let p = Project::new("watch_baseline");
     let blocking = "import time\n\n\nasync def handler():\n    time.sleep(1)\n";

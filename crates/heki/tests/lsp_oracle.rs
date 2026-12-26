@@ -20233,8 +20233,8 @@ const TEST_FILE_BLOCKING: &str = "import time\n\n\nasync def poll():\n    time.s
 const TEST_FILE_CHECK: &[(&str, &str)] = &[("shop/check_io.py", "EFF101")];
 
 /// Test code by name: an app's `tests.py`, and the files the `python_files` setting of the pytest
-/// settings file names, below its `testpaths`, as the settings file changes while the server
-/// runs.
+/// settings file names, below its `testpaths` when one finds something, as the settings file and
+/// what `testpaths` find change while the server runs.
 fn steps_test_files() -> Vec<Step> {
     vec![
         Step::new(
@@ -20259,10 +20259,28 @@ fn steps_test_files() -> Vec<Step> {
             "testpaths leave the app out",
             vec![Action::Write(
                 "pytest.ini",
-                "[pytest]\npython_files = check_*.py\ntestpaths = suite\n".to_owned(),
+                "[pytest]\npython_files = check_*.py\ntestpaths = shop/__init__.py\n".to_owned(),
             )],
         )
         .present(TEST_FILE_CHECK),
+        Step::new(
+            "testpaths find nothing: pytest searches the whole project",
+            vec![Action::Write(
+                "pytest.ini",
+                "[pytest]\npython_files = check_*.py\ntestpaths = suite/check_*.py\n".to_owned(),
+            )],
+        )
+        .absent(TEST_FILE_CHECK),
+        Step::new(
+            "a file testpaths find appears",
+            vec![Action::Create("suite/check_db.py", String::new())],
+        )
+        .present(TEST_FILE_CHECK),
+        Step::new(
+            "the file testpaths found goes",
+            vec![Action::Delete("suite/check_db.py")],
+        )
+        .absent(TEST_FILE_CHECK),
     ]
 }
 

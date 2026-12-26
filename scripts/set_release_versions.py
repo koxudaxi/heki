@@ -179,7 +179,7 @@ def cargo_toml(text: str, version: str, internal: list[str]) -> str:
     )
     for name in internal:
         dependency = re.compile(
-            rf'^{re.escape(name)} = \{{ path = "[^"]*", version = "(?P<value>[^"]*)" \}}$',
+            rf'^{re.escape(name)} = \{{ path = "[^"]*", version = "(?P<value>[^"]*)"(?:, [^\n]*)? \}}$',
             re.MULTILINE,
         )
         span = table_span(text, "workspace.dependencies", "Cargo.toml")

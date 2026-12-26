@@ -1072,6 +1072,32 @@ fn lsp_counts_a_deleted_package_marker_gone_for_the_module_layout() {
     lsp.stop(true);
 }
 
+#[cfg(unix)]
+#[test]
+fn lsp_counts_a_deleted_file_gone_for_testpaths() {
+    // Without `suite/check_db.py`, `testpaths` find nothing and `check_io.py` is a test file.
+    let p = Project::new("lsp_deleted_testpaths");
+    let blocking = "import time\n\n\nasync def handler():\n    time.sleep(1)\n";
+    p.write(
+        "pytest.ini",
+        "[pytest]\npython_files = check_*.py\ntestpaths = suite/check_*.py\n",
+    )
+    .write("suite/check_db.py", "")
+    .write("app/check_io.py", blocking);
+    let handler = uri(&p.dir.join("app/check_io.py"));
+    let mut lsp = ready_server(
+        &p,
+        json!({"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}}),
+    );
+    lsp.open(&handler, blocking);
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&handler]), ["EFF101"]);
+    delete_while_listed(&p, &mut lsp, "suite/check_db.py", false);
+    assert_eq!(lsp.latest[&handler], Vec::<Value>::new());
+    assert_eq!(p.check(&[]).0, 0);
+    lsp.stop(true);
+}
+
 #[test]
 fn lsp_analyzes_documents_opened_together_in_the_order_they_were_opened() {
     // Never-saved modules opened at once, each importing the one opened before it. A module's

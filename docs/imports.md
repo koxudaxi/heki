@@ -112,7 +112,7 @@ Checked 1 file(s) (1 function(s)) with 13 rule(s) for changes to objects other c
 
 `from tests import helpers` also resolves the module `tests/helpers.py` when `tests/` has no `__init__.py` (a namespace package), so such an import counts as test code too.
 
-`IMP104` takes the same files for test code as the async rules (see [Effects](effects.md)): pytest's default names, an app's `tests.py`, and the files `python_files` names in the pytest settings file in use, below its `testpaths` when it sets them. A package module that imports one of them is reported (heuristic, experimental, opt-in), and `tests.py` or a configured name is no longer treated as production code.
+`IMP104` takes the same files for test code as the async rules (see [Effects](effects.md)): pytest's default names, an app's `tests.py`, and the files `python_files` names in the pytest settings file in use, below its `testpaths` when one of them finds something. A package module that imports one of them is reported (heuristic, experimental, opt-in), and `tests.py` or a configured name is no longer treated as production code.
 
 ## 🧱 Architecture import boundaries
 
