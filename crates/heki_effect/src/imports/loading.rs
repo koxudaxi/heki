@@ -10,13 +10,14 @@ use heki_ast::Span;
 use heki_ast::raw_ast::Expr;
 use heki_ast::raw_ast::visitor::{Visitor, walk_expr};
 use heki_ir::small::SmallMap;
-use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
+use heki_ir::walk::{Answer, Budget, Closure, FnShape, KeySet, Visit, reach};
 use heki_ir::{FunctionId, InstKind, IrFunction, ModuleIr, Terminator, VarId};
 use heki_kb::{AnnotationsRead, StringAnnotations};
 use heki_semantic::{ModuleImport, NameResolution, Scope, ScopeId, ScopeKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 /// The module globals that code running while the module loads may read: the module body with
 /// the class bodies, comprehensions and type-parameter scopes it runs, where its decorators,
@@ -820,6 +821,7 @@ impl AnnotationLoads {
             })
         };
         let definitions = Definitions::new(cx, source);
+        let inherited = InheritedReaders::default();
         // Nothing asks for the reads of other names.
         let imported: FxHashSet<&str> = (cx.semantic.imports.iter())
             .map(|imp| imp.bound_name.as_str())
@@ -830,7 +832,7 @@ impl AnnotationLoads {
                 continue;
             }
             let readers = if g.is_class_body {
-                let fields = field_readers(cx, g).into_iter();
+                let fields = field_readers(cx, g, &inherited).into_iter();
                 fields
                     .map(|reader| FunctionReader {
                         reader,
@@ -1036,10 +1038,48 @@ impl<'a, 'c> Definitions<'a, 'c> {
     }
 }
 
-/// The readers of the fields of the class body `body`: its decorators and the library classes of
-/// its MRO the catalog lists as reading the fields when the class is created. A base whose row
-/// reads only a class naming it among its own bases (`NamedTuple`) counts only there.
-fn field_readers(cx: &TypeCtx<'_>, body: &IrFunction) -> Vec<Reader> {
+/// The library classes a class derives from that the catalog lists as reading the fields of
+/// their subclasses. The class bodies of a module share what their common bases give.
+#[derive(Default)]
+struct InheritedReaders {
+    /// The classes asked about, each by its place, and the places by class.
+    classes: RefCell<(Vec<String>, FxHashMap<String, usize>)>,
+    readers: Closure<usize, KeySet<String>>,
+}
+
+impl InheritedReaders {
+    fn place(&self, class: String) -> usize {
+        let (classes, places) = &mut *self.classes.borrow_mut();
+        *places.entry(class).or_insert_with_key(|class| {
+            classes.push(class.clone());
+            classes.len() - 1
+        })
+    }
+
+    fn of(&self, cx: &TypeCtx<'_>, class: &str) -> Vec<String> {
+        let class_at = |place: usize| self.classes.borrow().0[place].clone();
+        let own = |place| {
+            let class = class_at(place);
+            let reads = cx.kb.base_reads_annotations(&class) == Some(AnnotationsRead::Fields)
+                && cx.project.class_decl(&class).is_none();
+            reads.then_some(class).into_iter().collect()
+        };
+        let next = |place, out: &mut Vec<usize>| {
+            let bases = cx.project.direct_bases(&class_at(place));
+            out.extend(bases.into_iter().map(|base| self.place(base)));
+        };
+        // Unmetered: the walk visits each class once.
+        let budget = Budget::unmetered("import_annotation_readers");
+        let found = (self.readers).ask(&budget, self.place(class.to_owned()), own, next);
+        found.open_means(Rc::default()).iter().cloned().collect()
+    }
+}
+
+/// The readers of the fields of the class body `body`: its decorators and the library classes it
+/// derives from ([`InheritedReaders`]) that the catalog lists as reading the fields when the
+/// class is created. A base whose row reads only a class naming it among its own bases
+/// (`NamedTuple`) counts only there.
+fn field_readers(cx: &TypeCtx<'_>, body: &IrFunction, inherited: &InheritedReaders) -> Vec<Reader> {
     let fields = |read: Option<AnnotationsRead>| read == Some(AnnotationsRead::Fields);
     let decorators = body
         .decorators
@@ -1048,9 +1088,7 @@ fn field_readers(cx: &TypeCtx<'_>, body: &IrFunction) -> Vec<Reader> {
     let decorators = decorators.filter(|s| fields(cx.kb.decorator_reads_annotations(s)));
     let class = format!("{}.{}", cx.module.module_name, body.qualname);
     let direct = cx.project.direct_bases(&class);
-    let bases = cx.project.mro_of(&class).into_iter();
-    let bases = bases.filter(|c| fields(cx.kb.base_reads_annotations(c)));
-    let bases = bases.filter(|c| cx.project.class_decl(c).is_none());
+    let bases = inherited.of(cx, &class).into_iter();
     // A base whose class keeps no metaclass reading fields (`NamedTuple`) reads only the class
     // naming it.
     let bases = bases.filter(|c| direct.contains(c) || !cx.kb.reads_direct_subclasses_only(c));

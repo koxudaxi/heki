@@ -28480,6 +28480,26 @@ fn a_deep_chain_of_models_with_validators_stays_linear() {
     assert!(found.iter().any(|d| d["rule_code"] == "EFF101"));
 }
 
+/// A long chain of classes that each declare a field annotated with an imported name: which
+/// library classes read the fields is found once along the chain, not again for each class.
+#[test]
+fn the_readers_of_the_fields_of_a_deep_chain_stay_linear() {
+    check_linear(300, |n| {
+        let mut lines = vec![
+            "from decimal import Decimal".to_owned(),
+            "class C0:".to_owned(),
+            "    name: Decimal".to_owned(),
+        ];
+        for i in 1..n {
+            lines.push(format!("class C{i}(C{}):", i - 1));
+            lines.push("    name: Decimal".to_owned());
+        }
+        let p = Project::new(&format!("bounds_field_readers_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+}
+
 /// Many constructions of the last model of a long chain: its validators are found once, so they add
 /// a few steps per class and per call to what the constructions take without them.
 #[test]
