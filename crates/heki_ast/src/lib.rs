@@ -8,6 +8,7 @@
 mod save;
 mod source;
 pub mod text;
+mod tokens;
 
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -781,7 +782,7 @@ pub fn call_arguments(
 }
 
 /// The dotted name an expression spells (`a`, `a.b.c`), or `None` for any other expression.
-fn dotted_name(expr: &ruff_python_ast::Expr) -> Option<String> {
+pub fn dotted_name(expr: &ruff_python_ast::Expr) -> Option<String> {
     match expr {
         ruff_python_ast::Expr::Name(n) => Some(n.id.to_string()),
         ruff_python_ast::Expr::Attribute(a) => {
