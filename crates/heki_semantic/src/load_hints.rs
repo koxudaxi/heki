@@ -1,11 +1,12 @@
-//! The modules and files a module names in the calls that load them.
+//! The module names and relative paths a module passes to what loads modules and opens files.
 
 use crate::SemanticModel;
-use crate::scope_names::ScopeNames;
 use heki_ast::raw_ast::visitor::{self, Visitor};
-use heki_ast::raw_ast::{self as ast, Expr, Operator, Stmt};
-use heki_ast::{ParsedModule, Ranged, Span, fstring_head, interpolated_expressions};
-use rustc_hash::{FxHashMap, FxHashSet};
+use heki_ast::raw_ast::{self as ast, Expr, Number, Operator, Stmt};
+use heki_ast::{
+    ParsedModule, Ranged, Span, TextRange, dotted_name, fstring_head, interpolated_expressions,
+};
+use rustc_hash::FxHashMap;
 
 /// What a [`LoadHint`] is passed to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -46,217 +47,104 @@ pub struct LoadHint {
     pub anchor: Option<String>,
 }
 
+/// The functions that take a module name or a path, by kind.
+const FUNCTIONS: [(&str, LoadKind); 13] = [
+    ("builtins.__import__", LoadKind::Import),
+    ("importlib.__import__", LoadKind::Import),
+    ("importlib.import_module", LoadKind::Import),
+    ("builtins.open", LoadKind::Open),
+    ("io.open", LoadKind::Open),
+    ("pathlib.Path", LoadKind::Path),
+    ("importlib.resources.files", LoadKind::Resource),
+    ("importlib.resources.is_resource", LoadKind::Resource),
+    ("importlib.resources.open_binary", LoadKind::Resource),
+    ("importlib.resources.open_text", LoadKind::Resource),
+    ("importlib.resources.path", LoadKind::Resource),
+    ("importlib.resources.read_binary", LoadKind::Resource),
+    ("importlib.resources.read_text", LoadKind::Resource),
+];
+
 impl SemanticModel {
     /// The module names and relative paths `module`, the module the model was built from, passes
     /// as string literals to the calls of [`LoadKind`], by position. Computed by a walk over the
     /// module, which takes more stack the deeper the code is nested, as
     /// [`crate::analyze_module`] does.
     ///
-    /// A hint does not prove that the module or file is loaded, or that it exists: the call may
-    /// not run, `Path("a")` opens nothing, a relative path depends on the working directory, and
-    /// a program can change it. No hint does not prove that nothing is loaded either. A call is
-    /// left out when its name is not known to be the function (a name of the module, a function
-    /// or a class around the call hides it, or it is bound by anything besides imports of the same
-    /// function), when it passes no text that starts with a literal, when the path is absolute on
-    /// Linux, macOS or Windows, and in code under `if TYPE_CHECKING:`.
+    /// A hint names a dependency that may be there. It does not prove that the module or file is
+    /// loaded, or that it exists: the call may not run, `Path("a")` opens nothing, a relative path
+    /// depends on the working directory, and a program can change it. No scopes are resolved, so
+    /// that a call is listed too often rather than missed: `open` and `__import__` count wherever
+    /// they are called, and every other function by each name an import anywhere in the module
+    /// binds it or its module to. A name that is bound to something else as well can give a hint
+    /// that is none.
+    ///
+    /// No hint does not prove that nothing is loaded. Left out are calls by any other name (`load =
+    /// import_module`, a name from `import *`, one another module hands on), texts that do not
+    /// start with a literal or an f-string that does (`"a" + name`, `os.path.join("a", name)`),
+    /// paths that are absolute on Linux, macOS or Windows, `__import__` with a `level`, and code
+    /// under `if TYPE_CHECKING:`.
     pub fn load_hints(&self, module: &ParsedModule) -> Vec<LoadHint> {
-        let mut globals = Scope::new(ScopeNames::of(self, module.suite()), false);
-        // A function that declares a name `global` binds the module's.
-        for scope in self.scopes.iter().skip(1) {
-            let bound = scope.bindings.iter().map(|b| &b.name);
-            for name in bound.filter(|name| scope.global_decls.contains(name)) {
-                globals.imports.insert(name.clone(), None);
-            }
-        }
         let mut finder = Finder {
             model: self,
-            scopes: vec![globals],
+            imported: self.imported_loaders(),
             found: Vec::new(),
         };
         finder.visit_body(module.suite());
         finder.found.sort_by_key(|hint| hint.span);
+        finder.found.dedup();
         finder.found
     }
-}
 
-/// The names of a scope around the code being visited.
-struct Scope {
-    /// The names it binds, with the dotted name every binding imports, or `None`.
-    imports: FxHashMap<String, Option<String>>,
-    /// The names it declares `global`.
-    globals: FxHashSet<String>,
-    /// A class body, whose names only the code directly in it sees.
-    class: bool,
-}
-
-impl Scope {
-    fn new(names: ScopeNames<'_, '_>, class: bool) -> Self {
-        let mut imports: FxHashMap<String, Option<String>> = FxHashMap::default();
-        for (name, import) in names.live.bound {
+    /// The names that may lead to one of [`FUNCTIONS`], each with the dotted names imports give
+    /// it: of the function, or of a module around it.
+    fn imported_loaders(&self) -> FxHashMap<&str, Vec<String>> {
+        let mut loaders: FxHashMap<&str, Vec<String>> = FxHashMap::default();
+        for builtin in ["open", "__import__"] {
+            loaders.insert(builtin, vec![format!("builtins.{builtin}")]);
+        }
+        for import in self.imports.iter().filter(|import| import.level == 0) {
+            let dotted = match &import.module {
+                Some(module) => format!("{module}.{}", import.imported_name),
+                None if import.has_alias => import.imported_name.clone(),
+                None => import.bound_name.clone(),
+            };
             // The backport has the functions of the standard library under their names.
-            let import = import.map(|import| {
-                (import.strip_prefix("importlib_resources"))
-                    .map(|rest| format!("importlib.resources{rest}"))
-                    .unwrap_or(import)
-            });
-            (imports.entry(name.to_owned()))
-                .and_modify(|known| {
-                    if *known != import {
-                        *known = None;
-                    }
-                })
-                .or_insert_with(|| import.clone());
+            let dotted = match dotted.strip_prefix("importlib_resources") {
+                Some(rest) => format!("importlib.resources{rest}"),
+                None => dotted,
+            };
+            let leads = |function: &str| {
+                (function.strip_prefix(&dotted)).is_some_and(|r| r.is_empty() || r.starts_with('.'))
+            };
+            if FUNCTIONS.iter().any(|(function, _)| leads(function)) {
+                let known = loaders.entry(&import.bound_name).or_default();
+                if !known.contains(&dotted) {
+                    known.push(dotted);
+                }
+            }
         }
-        Self {
-            imports,
-            globals: names.live.globals.into_iter().map(str::to_owned).collect(),
-            class,
-        }
+        loaders
     }
 }
 
 struct Finder<'m> {
     model: &'m SemanticModel,
-    /// The scopes around the code being visited, the module's first.
-    scopes: Vec<Scope>,
+    /// [`SemanticModel::imported_loaders`].
+    imported: FxHashMap<&'m str, Vec<String>>,
     found: Vec<LoadHint>,
-}
-
-impl Finder<'_> {
-    /// The dotted name of what `expr`, a name or an attribute of one, names by the imports of the
-    /// module: `importlib.import_module` for `load` after `from importlib import import_module as
-    /// load`, `builtins.open` for a name no scope binds.
-    fn dotted(&self, expr: &Expr) -> Option<String> {
-        match expr {
-            Expr::Name(name) => self.imported(&name.id),
-            Expr::Attribute(attribute) => Some(format!(
-                "{}.{}",
-                self.dotted(&attribute.value)?,
-                attribute.attr
-            )),
-            _ => None,
-        }
-    }
-
-    fn imported(&self, name: &str) -> Option<String> {
-        let (module, nested) = self.scopes.split_first()?;
-        let innermost = nested.len().wrapping_sub(1);
-        let binder = (nested.iter().enumerate().rev())
-            .filter(|(i, scope)| !scope.class || *i == innermost)
-            .map(|(_, scope)| scope)
-            .find(|scope| scope.imports.contains_key(name) || scope.globals.contains(name))
-            .filter(|scope| !scope.globals.contains(name))
-            .unwrap_or(module);
-        match binder.imports.get(name) {
-            Some(import) => import.clone(),
-            None => {
-                let hidden = (self.model.star_imports.iter()).any(|star| !star.in_type_checking);
-                (!hidden).then(|| format!("builtins.{name}"))
-            }
-        }
-    }
-
-    /// The path `call` makes when it is a `Path(...)` or a call of `importlib.resources`.
-    fn path(&self, call: &ast::ExprCall) -> Option<PathText> {
-        let callee = self.dotted(&call.func)?;
-        if callee == "pathlib.Path" {
-            let mut path = PathText::new(LoadKind::Path, None);
-            path.join(&call.arguments.args);
-            return Some(path);
-        }
-        let function = callee.strip_prefix("importlib.resources.")?;
-        let anchor = ["anchor", "package"]
-            .iter()
-            .find_map(|name| call.arguments.find_argument_value(name, 0));
-        let mut path = PathText::new(LoadKind::Resource, anchor.and_then(literal));
-        let names = call.arguments.args.get(1..).unwrap_or_default();
-        let names = match function {
-            "files" => &[],
-            // Before Python 3.13 the encoding could follow the one name by position.
-            "read_text" | "open_text" if call.arguments.find_keyword("encoding").is_none() => {
-                names.get(..1).unwrap_or_default()
-            }
-            "read_text" | "open_text" | "read_binary" | "open_binary" | "path" | "is_resource" => {
-                names
-            }
-            _ => return None,
-        };
-        path.join(names);
-        if let Some(resource) = call.arguments.find_keyword("resource") {
-            path.join(std::slice::from_ref(&resource.value));
-        }
-        Some(path)
-    }
-
-    /// The hint of a call that is no path to join to.
-    fn call(&self, call: &ast::ExprCall) -> Option<LoadHint> {
-        let arguments = &call.arguments;
-        let (kind, name) = match self.dotted(&call.func)?.as_str() {
-            "importlib.import_module" => (LoadKind::Import, "name"),
-            // A level counts the dots of a relative import, which the name does not have.
-            "builtins.__import__" | "importlib.__import__"
-                if arguments.find_argument("level", 4).is_none() =>
-            {
-                (LoadKind::Import, "name")
-            }
-            "builtins.open" | "io.open" => (LoadKind::Open, "file"),
-            _ => return None,
-        };
-        let mut text = PathText::new(kind, None);
-        text.join(std::slice::from_ref(
-            arguments.find_argument_value(name, 0)?,
-        ));
-        if kind == LoadKind::Import {
-            text.anchor = arguments
-                .find_argument_value("package", 1)
-                .and_then(literal);
-        }
-        text.hint(Span::from(call.range()))
-    }
-
-    /// Visit `visit` with the names of `scope` around it.
-    fn within(&mut self, scope: Scope, visit: impl FnOnce(&mut Self)) {
-        self.scopes.push(scope);
-        visit(self);
-        self.scopes.pop();
-    }
 }
 
 impl<'a> Visitor<'a> for Finder<'_> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        if self.model.in_type_checking(stmt.start().to_u32()) {
-            return;
-        }
-        match stmt {
-            Stmt::FunctionDef(def) => {
-                def.decorator_list
-                    .iter()
-                    .for_each(|d| self.visit_decorator(d));
-                self.visit_parameters(&def.parameters);
-                let names = ScopeNames::of_function(self.model, def);
-                self.within(Scope::new(names, false), |f| f.visit_body(&def.body));
-            }
-            Stmt::ClassDef(class) => {
-                class
-                    .decorator_list
-                    .iter()
-                    .for_each(|d| self.visit_decorator(d));
-                class
-                    .arguments
-                    .iter()
-                    .for_each(|arguments| self.visit_arguments(arguments));
-                let names = ScopeNames::of(self.model, &class.body);
-                self.within(Scope::new(names, true), |f| f.visit_body(&class.body));
-            }
-            _ => visitor::walk_stmt(self, stmt),
+        if !self.model.in_type_checking(stmt.start().to_u32()) {
+            visitor::walk_stmt(self, stmt);
         }
     }
 
     fn visit_expr(&mut self, expr: &'a Expr) {
         match expr {
-            Expr::Call(_) | Expr::Lambda(_) => self.visit_call_or_scope(expr),
-            Expr::BinOp(join) if join.op == Operator::Div => self.visit_call_or_scope(expr),
-            _ if generators(expr).is_some() => self.visit_call_or_scope(expr),
+            Expr::Call(_) => self.visit_joined(expr),
+            Expr::BinOp(join) if join.op == Operator::Div => self.visit_joined(expr),
             // On its own, so that a long chain of operators takes little stack.
             _ => visitor::walk_expr(self, expr),
         }
@@ -264,68 +152,147 @@ impl<'a> Visitor<'a> for Finder<'_> {
 }
 
 impl Finder<'_> {
-    /// A call, a `/`, or an expression with names of its own.
-    fn visit_call_or_scope(&mut self, expr: &Expr) {
-        // The expression a path is joined to, and what is joined, the last part first.
-        let mut parts = Vec::new();
+    /// Visit a call, or an expression with what `/` and `.joinpath(...)` join to it.
+    fn visit_joined(&mut self, expr: &Expr) {
+        // What is joined, the last first.
+        let mut joins = Vec::new();
         let mut base = expr;
-        while let Some((left, right)) = joined(base) {
-            parts.push(right);
+        while let Some((left, join)) = joined(base) {
+            joins.push(join);
             base = left;
         }
-        let path = base.as_call_expr().and_then(|call| self.path(call));
-        if let Some(mut path) = path {
-            parts.iter().rev().for_each(|part| path.join(part));
-            self.found.extend(path.hint(Span::from(expr.range())));
-        } else if let Expr::Call(call) = base {
-            self.found.extend(self.call(call));
-        }
-        let mut names = ScopeNames::new(self.model);
-        if let Expr::Lambda(lambda) = base {
-            if let Some(parameters) = &lambda.parameters {
-                self.visit_parameters(parameters);
-                names.bind_parameters(parameters);
+        joins.reverse();
+        if let Expr::Call(call) = base {
+            for (function, kind) in self.functions(&call.func) {
+                let parts = joins.iter().flat_map(|(parts, _)| *parts);
+                (self.found).extend(hint(function, kind, call, parts, expr.range()));
             }
-            self.within(Scope::new(names, false), |f| f.visit_expr(&lambda.body));
-        } else if let Some(generators) = generators(base) {
-            generators.iter().for_each(|g| names.visit_expr(&g.target));
-            self.within(Scope::new(names, false), |f| visitor::walk_expr(f, base));
-        } else {
-            visitor::walk_expr(self, base);
         }
-        for part in parts.iter().rev().copied().flatten() {
-            self.visit_expr(part);
+        visitor::walk_expr(self, base);
+        for (parts, keywords) in joins {
+            parts.iter().for_each(|part| self.visit_expr(part));
+            keywords.iter().for_each(|k| self.visit_keyword(k));
         }
+    }
+
+    /// Those of [`FUNCTIONS`] that `callee` may be.
+    fn functions(&self, callee: &Expr) -> Vec<(&'static str, LoadKind)> {
+        let dotted = dotted_name(callee).unwrap_or_default();
+        let name = dotted.split('.').next().unwrap_or_default();
+        let Some(imported) = self.imported.get(name) else {
+            return Vec::new();
+        };
+        let attributes = &dotted[name.len()..];
+        let is = |function: &str| {
+            (imported.iter()).any(|i| function.strip_prefix(i.as_str()) == Some(attributes))
+        };
+        FUNCTIONS.into_iter().filter(|(f, _)| is(f)).collect()
     }
 }
 
-/// The `for` clauses of a comprehension, `None` for any other expression.
-fn generators(expr: &Expr) -> Option<&[ast::Comprehension]> {
-    match expr {
-        Expr::ListComp(c) => Some(&c.generators),
-        Expr::SetComp(c) => Some(&c.generators),
-        Expr::DictComp(c) => Some(&c.generators),
-        Expr::Generator(c) => Some(&c.generators),
-        _ => None,
-    }
-}
+/// The parts one `/` or `.joinpath(...)` joins to a path, and the keyword arguments beside them.
+type Join<'e> = (&'e [Expr], &'e [ast::Keyword]);
 
-/// The path `expr` joins to, and what it joins: `a / b`, `a.joinpath(b, c)`.
-fn joined(expr: &Expr) -> Option<(&Expr, &[Expr])> {
+/// The two sides of an expression that joins a path: `a / b`, `a.joinpath(b, c)`.
+fn joined(expr: &Expr) -> Option<(&Expr, Join<'_>)> {
     match expr {
         Expr::BinOp(join) if join.op == Operator::Div => {
-            Some((&join.left, std::slice::from_ref(&*join.right)))
+            Some((&join.left, (std::slice::from_ref(&*join.right), &[])))
         }
         Expr::Call(call) => {
-            let method =
-                (call.func.as_attribute_expr()).filter(|a| a.attr.as_str() == "joinpath")?;
-            Some((&method.value, &call.arguments.args))
+            let method = call.func.as_attribute_expr()?;
+            let parts = (&*call.arguments.args, &*call.arguments.keywords);
+            (method.attr.as_str() == "joinpath").then_some((&*method.value, parts))
         }
         _ => None,
     }
 }
 
-/// The text of a string literal or of an f-string without fields.
+/// The hint of a call of `function`, whose result `parts` are joined to in the expression `whole`.
+fn hint<'e>(
+    function: &str,
+    kind: LoadKind,
+    call: &'e ast::ExprCall,
+    parts: impl Iterator<Item = &'e Expr>,
+    whole: TextRange,
+) -> Option<LoadHint> {
+    let arguments = &call.arguments;
+    let argument = |names: &[&str], position: usize| {
+        (names.iter()).find_map(|name| arguments.find_argument_value(name, position))
+    };
+    let mut hint = LoadHint {
+        kind,
+        span: Span::from(call.range()),
+        text: HintText::Literal(String::new()),
+        anchor: None,
+    };
+    hint.text = match kind {
+        LoadKind::Import => {
+            if function.ends_with("import_module") {
+                hint.anchor = argument(&["package"], 1).and_then(literal);
+            } else if !argument(&["level"], 4).is_none_or(is_zero) {
+                return None;
+            }
+            text_of(argument(&["name"], 0)?)
+        }
+        LoadKind::Open => path(argument(&["file"], 0).into_iter())?,
+        LoadKind::Path => {
+            hint.span = Span::from(whole);
+            path(arguments.args.iter().chain(parts))?
+        }
+        LoadKind::Resource => {
+            hint.span = Span::from(whole);
+            hint.anchor = argument(&["anchor", "package"], 0).and_then(literal);
+            // Before Python 3.13 the encoding of a text could follow its one name by position.
+            let encoded =
+                function.ends_with("_text") && arguments.find_keyword("encoding").is_none();
+            let names = arguments.args.iter().skip(1);
+            let names = names.take(if encoded { 1 } else { usize::MAX });
+            let named = ["resource", "name"].map(|name| arguments.find_keyword(name));
+            let named = named.into_iter().flatten().map(|keyword| &keyword.value);
+            path(names.chain(named).chain(parts))?
+        }
+    };
+    let (HintText::Literal(text) | HintText::Prefix(text)) = &hint.text;
+    (!text.is_empty()).then_some(hint)
+}
+
+/// The text `parts` join to as `pathlib` joins them, up to the first that is no literal. `None`
+/// for an absolute path: one after any other part takes the place of all before it.
+fn path<'e>(parts: impl Iterator<Item = &'e Expr>) -> Option<HintText> {
+    let mut path = String::new();
+    let mut open = false;
+    for part in parts {
+        let part = text_of(part);
+        let (HintText::Literal(text) | HintText::Prefix(text)) = &part;
+        if is_absolute(text) {
+            return None;
+        }
+        if open {
+            continue;
+        }
+        open = matches!(part, HintText::Prefix(_));
+        if !path.is_empty() && !path.ends_with('/') && (open || !text.is_empty()) {
+            path.push('/');
+        }
+        path.push_str(text);
+    }
+    Some(if open {
+        HintText::Prefix(path)
+    } else {
+        HintText::Literal(path)
+    })
+}
+
+/// The text of a string literal or of an f-string without fields, else the text an f-string starts
+/// with, which is empty for any other expression.
+fn text_of(expr: &Expr) -> HintText {
+    match literal(expr) {
+        Some(text) => HintText::Literal(text),
+        None => HintText::Prefix(fstring_head(expr).unwrap_or_default()),
+    }
+}
+
 fn literal(expr: &Expr) -> Option<String> {
     match expr {
         Expr::StringLiteral(string) => Some(string.value.to_str().to_owned()),
@@ -333,61 +300,8 @@ fn literal(expr: &Expr) -> Option<String> {
     }
 }
 
-/// A module name, or a path joined from its parts.
-struct PathText {
-    kind: LoadKind,
-    anchor: Option<String>,
-    text: String,
-    /// Something that is no literal follows the text.
-    open: bool,
-}
-
-impl PathText {
-    fn new(kind: LoadKind, anchor: Option<String>) -> Self {
-        Self {
-            kind,
-            anchor,
-            text: String::new(),
-            open: false,
-        }
-    }
-
-    /// Add `parts` as `pathlib` joins them: an absolute one takes the place of those before it.
-    fn join(&mut self, parts: &[Expr]) {
-        for part in parts {
-            if self.open {
-                return;
-            }
-            let whole = literal(part);
-            self.open = whole.is_none();
-            let text = whole.or_else(|| fstring_head(part)).unwrap_or_default();
-            if is_absolute(&text) {
-                self.text.clear();
-            } else if !self.text.is_empty()
-                && !self.text.ends_with('/')
-                && (self.open || !text.is_empty())
-            {
-                self.text.push('/');
-            }
-            self.text.push_str(&text);
-        }
-    }
-
-    fn hint(self, span: Span) -> Option<LoadHint> {
-        if self.text.is_empty() || self.kind != LoadKind::Import && is_absolute(&self.text) {
-            return None;
-        }
-        Some(LoadHint {
-            kind: self.kind,
-            span,
-            text: if self.open {
-                HintText::Prefix(self.text)
-            } else {
-                HintText::Literal(self.text)
-            },
-            anchor: self.anchor,
-        })
-    }
+fn is_zero(expr: &Expr) -> bool {
+    matches!(expr, Expr::NumberLiteral(n) if matches!(&n.value, Number::Int(i) if *i == 0u8))
 }
 
 /// Whether a path is absolute on some system, or relative to a drive of Windows.
@@ -444,10 +358,13 @@ load(name=f\"plugins.{name}\")
 load(f\"plugins\" \".all\")
 __import__(\"e\")
 importlib.__import__(f\"f{x}.g\")
+__import__(\"g\", level=0)
+__import__(\"h\", None, None, (), 0)
 
 load(name)
-load(f\"{name}.h\")
+load(f\"{name}.i\")
 load()
+__import__(\"j\", level=x)
 __import__(\"i\", globals(), None, (), 1)
 importlib.reload(\"j\")
 ";
@@ -461,6 +378,8 @@ importlib.reload(\"j\")
                 import("plugins.all", None),
                 import("e", None),
                 import("f...", None),
+                import("g", None),
+                import("h", None),
             ]
         );
     }
@@ -480,7 +399,7 @@ open(Path(\"k\") / \"\")
 (Path(\"l\").parent / open(\"m\")).joinpath(Path(\"n\"))
 
 open(\"/etc/hosts\"), open(r\"C:\\x\"), open(\"\\\\\\\\host\"), open(f\"/tmp/{x}\")
-Path(\"o\") / \"/p\", Path(), Path(\"\"), Path(*parts), Path(x) / \"q\", open(b\"r\"), open(1)
+Path(\"o\") / \"/p\", Path(\"o\") / x / \"/p\", Path(\"o\", x, \"/p\", \"q\"), Path(), Path(\"\"), Path(*parts), Path(x) / \"q\", open(b\"r\"), open(1)
 ";
         assert_eq!(
             texts(source),
@@ -515,6 +434,7 @@ resources.read_text(\"pkg\", \"f.txt\", \"utf-8\")
 resources.read_text(\"pkg\", \"g\", \"h.txt\", encoding=\"utf-8\")
 resources.open_binary(package=\"pkg\", resource=\"i.bin\")
 resources.path(\"pkg\", \"j\")
+resources.is_resource(package=\"pkg\", name=\"k\")
 
 files(\"pkg\"), files(\"pkg\") / name, resources.contents(\"pkg\")
 ";
@@ -528,66 +448,64 @@ files(\"pkg\"), files(\"pkg\") / name, resources.contents(\"pkg\")
                 resource("g/h.txt", Some("pkg")),
                 resource("i.bin", Some("pkg")),
                 resource("j", Some("pkg")),
+                resource("k", Some("pkg")),
             ]
         );
     }
 
-    /// Only the names a call sees decide: those of the scopes around it, a class body's for the
-    /// code directly in it alone.
+    /// One name can be several things in a module: a call by it counts as each import says.
     #[test]
-    fn a_name_bound_by_anything_else_gives_no_hint() {
+    fn a_name_counts_wherever_it_is_called() {
         for (source, expected) in [
-            ("def f(open): open(\"a\")\nopen(\"b\")\n", vec!["b"]),
+            ("def f(open): open(\"a\")\n", vec!["a"]),
+            ("[open for open in open(\"a\")]\n", vec!["a"]),
             (
-                "class C:\n    def open(self): open(\"a\")\n    open(\"b\")\n    z(open(\"d\"))\n    x = [open(\"c\") for _ in y]\n",
-                vec!["a", "c"],
-            ),
-            ("def open(): ...\ndef f(): open(\"a\")\n", vec![]),
-            (
-                "def f():\n    global open\n    open = g\nopen(\"a\")\n",
-                vec![],
+                "def f():\n    from pathlib import Path\nPath = list\nPath(\"a\")\n",
+                vec!["a"],
             ),
             (
-                "def f():\n    from io import open\n    def g():\n        global open\n        open(\"a\")\n    open(\"b\")\n",
+                "from pathlib import Path\nfrom zipfile import *\nPath(\"a\")\n",
+                vec!["a"],
+            ),
+            (
+                "from typing import TYPE_CHECKING\ndef f():\n    if TYPE_CHECKING:\n        from a import open\n        open(\"a\")\n    open(\"b\")\n",
+                vec!["b"],
+            ),
+            (
+                "import io as x\nif y: import pathlib as x\nx.open(\"a\"), x.Path(\"b\"), x(\"c\")\n",
                 vec!["a", "b"],
             ),
+            // Every name an import binds to `open` is one more way to the same hint.
+            ("from io import open\nopen(\"a\")\n", vec!["a"]),
             (
-                "def f():\n    open = g\n    def h():\n        nonlocal open\n        open(\"a\")\n",
-                vec![],
-            ),
-            ("lambda open, x=open(\"a\"): open(\"b\")\n", vec!["a"]),
-            (
-                "[open(\"a\") for x, open in y]\n{open(\"b\"): 1 for x in y}\n",
-                vec!["b"],
-            ),
-            (
-                "{open(\"a\") for open in y}, (open(\"b\") for open in y)\n",
-                vec![],
-            ),
-            ("from os import *\nopen(\"a\")\n", vec![]),
-            ("from .pathlib import Path\nPath(\"a\")\n", vec![]),
-            (
-                "from pathlib import Path\nimport io\nif x: Path = y\nPath(\"a\")\n",
+                "from pathlib import *\nPath(\"a\")\nfrom .pathlib import Path\nPath(\"a\")\n",
                 vec![],
             ),
             (
-                "from pathlib import Path\ntry: ...\nexcept E as Path: ...\nPath(\"a\")\n",
+                "from importlib import import_module\nload = import_module\nload(\"a\"), x.open(\"a\"), x[0](\"a\")\n",
                 vec![],
-            ),
-            (
-                "from pathlib import Path\nmatch x:\n    case [*Path] | {**Path} | {1: Path}: ...\nPath(\"a\")\n",
-                vec![],
-            ),
-            (
-                "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from a import open\n    open(\"a\")\nopen(\"b\")\n",
-                vec!["b"],
-            ),
-            (
-                "@d(open(\"a\"))\nclass C(b(open(\"c\"))):\n    @d(open(\"e\"))\n    def f(self): (yield open(\"g\"))\n",
-                vec!["a", "c", "e", "g"],
             ),
         ] {
             assert_eq!(texts(source), expected, "{source}");
         }
+    }
+
+    #[test]
+    fn a_call_is_found_in_every_expression() {
+        let source = "\
+from typing import TYPE_CHECKING
+@d(open(\"a\"))
+def f[T: open(\"b\")](x: open(\"c\") = open(\"d\")) -> open(\"e\"): (yield open(\"f\"))
+class C[T = open(\"g\")](b(open(\"h\")), x=open(\"i\")): x: open(\"j\")
+if not TYPE_CHECKING: ...
+elif open(\"k\"): open(\"dead\")
+builder.joinpath(open(\"l\"), data=open(\"m\"))
+f\"{open('n'):>{open('o')}}\", lambda x=open(\"p\"): open(\"q\")
+match x:
+    case open.a if open(\"r\"): open(\"s\")
+open(open(\"t\") / open(\"u\"))
+";
+        let letters: Vec<String> = ('a'..='u').map(String::from).collect();
+        assert_eq!(texts(source), letters);
     }
 }
