@@ -8890,6 +8890,34 @@ fn state_tests_before_many_acquisitions_and_calls_take_one_pass() {
     );
 }
 
+/// A method taking a thousand locks of its object and giving a thousand others back, called
+/// hundreds of times on `self` and on an object the caller has no name for: a call maps the locks
+/// given back once, not for each lock taken. No walk counts that, so the time is compared with
+/// that of the same method giving one lock back a thousand times.
+#[test]
+fn the_locks_a_method_gives_back_are_mapped_once_per_call() {
+    let (n, calls) = (1_000, 300);
+    let timed = |name: &str, others: usize| {
+        let mut body = vec!["    def take(self):".to_owned()];
+        body.extend((0..n).map(|i| format!("        with self._l{i}:\n            pass")));
+        body.extend((0..n).map(|i| format!("        _G{}.release()", i % others)));
+        body.push("    def own(self):".to_owned());
+        body.extend((0..calls).map(|_| "        self.take()".to_owned()));
+        body.push("def unnamed():\n    c = C()".to_owned());
+        body.extend((0..calls).map(|_| "    c.take()".to_owned()));
+        body.extend((0..n).map(|i| format!("_G{i} = threading.Lock()")));
+        let p = locked_class(name, n, body);
+        let ((code, stdout, stderr), took) =
+            common::timed(|| p.check(&["--no-cache", "--select", "EFF109", "."]));
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        ((), took)
+    };
+    let ((), one) = common::least_time(|| timed("bounds_one_lock_given_back", 1));
+    let limit = one * 2 + std::time::Duration::from_secs(1);
+    let ((), many) = common::least_time_below(limit, || timed("bounds_many_locks_given_back", n));
+    assert!(many < limit, "{one:?} {many:?}");
+}
+
 /// Thousands of locks held at once over thousands of blocks: a block's state is a bit per
 /// acquisition of the function.
 #[test]

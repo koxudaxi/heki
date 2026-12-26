@@ -4,11 +4,12 @@
 
 use super::reached::Held;
 use super::{LockAcquire, ObjRef, Reached};
-use super::{guards_at_call, may_give_back, may_rebind, with_owner_tests};
+use super::{given_back, guards_at_call, may_give_back, may_rebind, with_owner_tests};
 use crate::callgraph::{RunTarget, extend_chain};
 use crate::{BoundCallee, EffectSummary, ProjectIndex, guards};
 use heki_ir::small::SmallMap;
 use std::borrow::Cow;
+use std::cell::LazyCell;
 use std::cmp::Reverse;
 
 /// The acquisitions of one lock on their way into the facts of a function, joined.
@@ -96,13 +97,14 @@ pub(super) fn every_taken<'f>(
     let mut taken = targets.iter().map(|target| {
         let (site, bc, facts) = (target.site, target.bc, target.facts);
         let mut taken = SmallMap::new();
+        let given = LazyCell::new(|| given_back(facts, bc).collect());
         for held in target.acquires().facts() {
             let (n, guards) = (held.name, &held.fact.guards);
             if held.fact.on_every_return
-                && !may_rebind(facts, n)
-                && !may_give_back(facts, bc, n)
-                && guards_at_call(site, bc, guards, &writes, capacities).is_some()
                 && let Some(name) = n.through(bc)
+                && !may_rebind(facts, n)
+                && !may_give_back(&given, &name)
+                && guards_at_call(site, bc, guards, &writes, capacities).is_some()
             {
                 taken.entry(name).or_insert(held);
             }
@@ -128,7 +130,8 @@ pub(crate) fn take_through_calls(
     calls: &[RunTarget<'_>],
     on_every_return: bool,
 ) {
-    let own = std::mem::take(&mut facts.lock_facts_mut().acquires);
+    let own = facts.locks.as_deref_mut().map(|l| &mut l.acquires);
+    let own = own.map(std::mem::take).unwrap_or_default();
     let own = own.facts().into_iter().map(|held| {
         let arrival = Arrival {
             call: None,
@@ -171,8 +174,14 @@ pub(crate) fn take_through_calls(
         };
         (ObjRef::clone(name), (a.fact().clone(), chain))
     });
-    facts.lock_facts_mut().acquires = match shared.map(|c| &calls[c]) {
+    let acquires = match shared.map(|c| &calls[c]) {
         Some(call) => Reached::on(rest.collect(), call.lead.clone(), call.acquires().clone()),
         None => Reached::of(rest.collect()),
     };
+    if !acquires.is_empty() {
+        facts.lock_facts_mut().acquires = acquires;
+    }
 }
+
+#[cfg(test)]
+mod tests;

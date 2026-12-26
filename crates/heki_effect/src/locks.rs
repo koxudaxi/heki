@@ -253,10 +253,10 @@ pub(crate) fn given_back<'f>(
     })
 }
 
-/// Whether that function may give back `lock` (its own name).
-pub fn may_give_back(facts: &EffectSummary, bc: &BoundCallee, lock: &ObjRef) -> bool {
-    let named = lock.through(bc);
-    given_back(facts, bc).any(|given| given == ANY_LOCK || Some(&given) == named.as_deref())
+/// Whether a function that may give back `given` ([`given_back`]) may give back `lock` (its name
+/// in the caller too).
+pub fn may_give_back(given: &FxHashSet<ObjRef>, lock: &ObjRef) -> bool {
+    given.contains(&ANY_LOCK) || given.contains(lock)
 }
 
 /// Whether `f` calls a method `release`: without one it gives no lock back
@@ -378,14 +378,15 @@ impl crate::ProjectIndex {
             let rewrite = callgraph::rewrites(callee, d.from);
             let writes = SmallMap::new();
             let runs = |guards| guards_at_call(site, bc, guards, &writes, &self.param_capacities);
+            let given = given_back(facts, bc).collect();
             for held in facts.lock_facts().acquires.facts() {
-                let (lock, acq) = (held.name, held.fact);
-                if may_rebind(facts, lock) || may_give_back(facts, bc, lock) {
-                    continue;
-                }
-                let Some((lock, _)) = lock.through(bc).zip(runs(&acq.guards)) else {
+                let (name, acq) = (held.name, held.fact);
+                let Some((lock, _)) = name.through(bc).zip(runs(&acq.guards)) else {
                     continue;
                 };
+                if may_rebind(facts, name) || may_give_back(&given, &lock) {
+                    continue;
+                }
                 out.push(SiteLock {
                     lock: lock.into_owned(),
                     chain: owned_chain(&callgraph::extend_chain(&lead, &held.chain(), rewrite)),
