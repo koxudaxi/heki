@@ -148,7 +148,7 @@ pub use resolver::{
     module_prefix, resolve_relative_module, self_aliases,
 };
 pub use runner::Runner;
-pub use summary::{BLOCKING_EFFECTS, is_dotted_name};
+pub use summary::BLOCKING_EFFECTS;
 
 use heki_ast::{Place, Span};
 use heki_ir::ModuleIr;
