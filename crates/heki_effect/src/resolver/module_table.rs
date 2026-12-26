@@ -12,7 +12,7 @@ pub(super) struct ModuleTable {
     /// A bit for each name in the table ([`Self::bit`]); empty without one. A bit a removed
     /// module set stays.
     names: Vec<u64>,
-    /// How many modules are below each package and directory, by its dotted name.
+    /// How many modules are below each package and directory holding one, by its dotted name.
     below: FxHashMap<String, usize>,
 }
 
@@ -50,6 +50,9 @@ impl ModuleTable {
         for package in packages_above(name) {
             if let Some(modules) = self.below.get_mut(package) {
                 *modules -= 1;
+                if *modules == 0 {
+                    self.below.remove(package);
+                }
             }
         }
         Some(gone)
@@ -57,7 +60,7 @@ impl ModuleTable {
 
     /// Whether some module is below `name`.
     pub(super) fn any_below(&self, name: &str) -> bool {
-        self.below.get(name).is_some_and(|modules| *modules > 0)
+        self.below.contains_key(name)
     }
 
     /// The word and the bit of `name`, from its length and its last four bytes.
@@ -103,4 +106,26 @@ pub(crate) fn dotted_prefixes(name: &str) -> impl Iterator<Item = &str> {
 /// `a` and `a.b` of `a.b.c`.
 fn packages_above(name: &str) -> impl Iterator<Item = &str> {
     name.match_indices('.').map(|(dot, _)| &name[..dot])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ModuleDecls, ModuleTable};
+    use std::sync::Arc;
+
+    #[test]
+    fn a_package_whose_last_module_is_removed_leaves_no_count() {
+        let module = |name: &str| {
+            Arc::new(ModuleDecls {
+                module_name: name.to_owned(),
+                ..ModuleDecls::default()
+            })
+        };
+        let mut table = ModuleTable::from_iter(["a.b.c", "a.d"].map(module));
+        assert!(table.any_below("a.b"));
+        table.remove("a.b.c");
+        assert!(table.any_below("a") && !table.any_below("a.b"));
+        table.remove("a.d");
+        assert!(table.below.is_empty());
+    }
 }
