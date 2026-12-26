@@ -55,8 +55,8 @@ pub struct Declared {
     pub asked: BTreeSet<Asked>,
     /// `[project] requires-python`, which it has to agree with too.
     pub requires_python: Option<String>,
-    /// What the `uv.lock` beside the file says, once a rule asks
-    /// ([`crate::HekiConfig::read_uv_lock`]).
+    /// What the `uv.lock` beside the file says, once somebody asks
+    /// ([`Declared::read_uv_lock`]).
     pub locked: Locked,
 }
 
