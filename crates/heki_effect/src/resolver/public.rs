@@ -624,11 +624,7 @@ pub(super) fn module_found(project: &ProjectDecls, name: &str) -> ModuleFound {
     if project.module(name).is_some() {
         return ModuleFound::File;
     }
-    let below = |m: &String| {
-        m.strip_prefix(name)
-            .is_some_and(|rest| rest.starts_with('.'))
-    };
-    if project.modules.keys().any(below) {
+    if project.modules.any_below(name) {
         return ModuleFound::Namespace;
     }
     let package = name.rsplit_once('.').map_or("", |(package, _)| package);

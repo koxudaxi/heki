@@ -194,7 +194,7 @@ fn site_report(
     let (line, column) = lines.line_col(site.span.start);
     let (form, name) = match &site.form {
         ImportForm::Import => ("import", None),
-        ImportForm::From(name) => ("from", Some(name.clone())),
+        ImportForm::From(name) => ("from", Some(name.to_string())),
         ImportForm::Star => ("star", None),
         ImportForm::ByName => ("by_name", None),
         ImportForm::MaybeByName => ("maybe_by_name", None),
@@ -221,7 +221,7 @@ fn site_report(
         column,
         form,
         name,
-        function: site.qualname.clone(),
+        function: site.qualname.to_string(),
         spelling: match (&site.modules, &site.spelling) {
             (Answer::Open, _) => None,
             (_, Spelling::Absolute) => Some("absolute"),

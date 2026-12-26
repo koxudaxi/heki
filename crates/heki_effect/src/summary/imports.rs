@@ -896,9 +896,9 @@ impl Extractor<'_> {
             .get_or_init(|| ImportHandlers::new(self.shape, &self.cx.ir().constants.shadowed));
         self.imports.push(ImportSite {
             span: call.span,
-            qualname: self.key.qualname.clone(),
+            qualname: self.key.qualname.as_str().into(),
             form,
-            modules,
+            modules: modules.map(Into::into),
             by_root_name: false,
             spelling,
             timing: Answer::Known(self.timing_at(call.span)),

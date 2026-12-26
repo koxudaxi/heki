@@ -1772,7 +1772,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         };
         let related: Vec<RelatedLocation> = chain.iter().map(|step| self.related(step)).collect();
         let help = crate::message_then_help(help.as_deref(), cut);
-        let (span, qualname) = (site.span, site.qualname.as_str());
+        let (span, qualname) = (site.span, &*site.qualname);
         let cx = self.cx;
         if let Some(d) = cx.emit_in(
             self.out,

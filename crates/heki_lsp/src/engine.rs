@@ -310,7 +310,7 @@ fn shown_places(file: &heki_effect::FileSummary, source: &str) -> Vec<SitePlace>
         .collect();
     external.sort();
     let imports = (file.imports().into_iter().flat_map(|i| &i.sites))
-        .map(|site| (site.span, ShownAt::Import(site.qualname.clone())));
+        .map(|site| (site.span, ShownAt::Import(site.qualname.to_string())));
     let facts = (file.places().into_iter()).map(|span| (span, ShownAt::Fact));
     calls
         .chain(external)

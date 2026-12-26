@@ -3,8 +3,8 @@
 
 use super::{ANY_NAME, ImportForm, ImportSite, Named, ReadTime, Statement, Timing, class_bodies};
 use crate::lambdas::dotted_name;
-use crate::resolver::TypeCtx;
 use crate::resolver::public::{Listed, exported_names};
+use crate::resolver::{ProjectDecls, TypeCtx};
 use crate::{CallSite, CallTarget, ModuleInput};
 use heki_ast::Span;
 use heki_ast::raw_ast::Expr;
@@ -242,7 +242,7 @@ impl LoadReads<'_> {
         let read_while_loading = matches!(statement, Statement::Import(imp) if self.reads(imp));
         match site.timing {
             Answer::Known(Timing::TypeChecking) => None,
-            Answer::Known(Timing::Function) if !self.called.contains(site.qualname.as_str()) => {
+            Answer::Known(Timing::Function) if !self.called.contains(&*site.qualname) => {
                 Some(ReadTime::Later)
             }
             Answer::Known(Timing::Lazy) if !read_while_loading => Some(ReadTime::Later),
@@ -258,9 +258,13 @@ impl LoadReads<'_> {
     /// `a.b.Name`), also through a module global the module body binds to it, or, where that
     /// value goes anywhere else (an argument, a return, an element), any name of it, private
     /// ones included (`m.**`: `getattr(m, "_private")`, `mock.patch.object(m, "_private")`).
+    /// Of the modules `decls` declares, and off a name one of them may be under: nothing asks
+    /// what a module reads of the others. The names the module body's `from` statements take
+    /// are left to their sites ([`super::ModuleImports::names_taken`]).
     pub(super) fn names_read<'a>(
         &self,
         ir: &'a ModuleIr,
+        decls: &ProjectDecls,
         statements: &[(Statement<'a>, &ImportSite)],
     ) -> SmallMap<String, ReadTime> {
         let mut read = NamesRead::default();
@@ -272,10 +276,17 @@ impl LoadReads<'_> {
             let Answer::Known(named) = &site.modules else {
                 continue;
             };
-            let [Named::Module(module)] = named.as_slice() else {
+            let [Named::Module(module)] = &**named else {
                 continue;
             };
-            if module.is_empty() {
+            // The module whose names the statement hands on: `import a.b` binds `a`.
+            let from = match statement {
+                Statement::Import(imp) if !imp.is_from && !imp.has_alias => {
+                    module.split('.').next().unwrap_or(module)
+                }
+                _ => module,
+            };
+            if module.is_empty() || !decls.holds_name(from) {
                 continue;
             }
             let Some(time) = self.time_of(statement, site) else {
@@ -291,11 +302,15 @@ impl LoadReads<'_> {
             let base = match &site.form {
                 ImportForm::From(name) => {
                     let base = format!("{module}.{name}");
-                    read.add(base.clone(), time);
+                    if site.timing != Answer::Known(Timing::Body) {
+                        read.add(base.clone(), time);
+                    }
+                    if !decls.holds_name(&base) {
+                        continue;
+                    }
                     base
                 }
-                _ if imp.has_alias => module.clone(),
-                _ => module.split('.').next().unwrap_or(module).to_owned(),
+                _ => from.to_owned(),
             };
             let base = held.name(base);
             if Some(imp.scope) == self.module_scope {

@@ -186,7 +186,7 @@ impl<'n> Imported<'n> {
 pub(super) fn taken_name<'s>(site: &'s ImportSite, module: &str) -> Option<&'s str> {
     match (&site.form, &site.modules) {
         (ImportForm::From(name), Answer::Known(named)) => {
-            matches!(&named[..], [Named::Module(m)] if m == module).then_some(name.as_str())
+            matches!(&named[..], [Named::Module(m)] if m == module).then_some(&**name)
         }
         _ => None,
     }

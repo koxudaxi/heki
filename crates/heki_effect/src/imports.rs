@@ -49,6 +49,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeSet, hash_map::Entry};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// When an import site runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -89,7 +90,7 @@ pub enum ImportForm {
     /// `import a.b.c`, also with `as`.
     Import,
     /// `from a.b import name`.
-    From(String),
+    From(Box<str>),
     /// `from a.b import *`.
     Star,
     /// A call importing a module by name (`importlib.import_module`, `__import__`:
@@ -122,7 +123,7 @@ pub enum Spelling {
     Relative,
     /// A by-name call giving both kinds of names: per module of [`ImportSite::modules`],
     /// whether only relative names give it.
-    Mixed(Vec<bool>),
+    Mixed(Box<[bool]>),
 }
 
 impl Spelling {
@@ -134,7 +135,7 @@ impl Spelling {
         } else if !relative.contains(&false) {
             Self::Relative
         } else {
-            Self::Mixed(relative)
+            Self::Mixed(relative.into())
         }
     }
 
@@ -167,13 +168,13 @@ pub struct ImportSite {
     /// The function the site is in: `<module>` for the module body and the class bodies it
     /// runs, as `attribution = "lexical"` names it; a class body in a function is that
     /// function's.
-    pub qualname: String,
+    pub qualname: Arc<str>,
     pub form: ImportForm,
     /// The modules the site names: the one of a statement (`a.b` of `from a.b import c`), or
     /// every text a by-name call's argument may hold. None for a relative import climbing past
     /// its top-level package, which imports nothing and raises; open when the code does not
     /// fix a name.
-    pub modules: Answer<Vec<Named>>,
+    pub modules: Answer<Arc<[Named]>>,
     /// The statement names its module by the name of the project root, a package, whose modules
     /// heki names below it ([`heki_semantic::RootPackage`]): a run in which the import works
     /// gives the module that longer name.
@@ -226,7 +227,7 @@ pub struct ImportSite {
     /// import and before which no other module runs ([`runs_code_before_rebinding`]). Another
     /// module may read it ([`ImportGraph::read_elsewhere`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub binds: Option<String>,
+    pub binds: Option<Box<str>>,
     /// An annotation of a definition outside the module's functions names what the statement
     /// binds ([`loading::read_by_annotations`]): something may evaluate it from the module's
     /// globals at any time, after the module has loaded too, so moved into a function, the
@@ -305,7 +306,7 @@ pub struct ModuleImports {
     /// What the module reads of the namespaces of the modules its statements import, by dotted
     /// name (`m.Name`; `m.*` for every public name; `m.**` for any name, private ones included;
     /// [`ANY_NAME`] for any name of any module), each with the earliest time it does
-    /// ([`loading::LoadReads::names_read`]).
+    /// ([`loading::LoadReads::names_read`]), besides [`Self::names_taken`].
     #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
     pub names_read: SmallMap<String, ReadTime>,
     /// What code of the module, anywhere in it, may do to the import system.
@@ -914,7 +915,8 @@ pub(crate) fn module_imports(
                 let unseen = (imp.rebound_at).is_some_and(|at| {
                     !runs_code_before_rebinding(input.ir, span, &imp.bound_name, at)
                 });
-                site.binds = (!site.read_while_loading && !unseen).then(|| imp.bound_name.clone());
+                site.binds =
+                    (!site.read_while_loading && !unseen).then(|| imp.bound_name.as_str().into());
             }
             Some((statement, site))
         })
@@ -929,13 +931,11 @@ pub(crate) fn module_imports(
     let names_read = if placed.is_empty() {
         SmallMap::new()
     } else {
-        let statements: Vec<(Statement<'_>, &ImportSite)> = placed
-            .iter()
+        let statements: Vec<(Statement<'_>, &ImportSite)> = (placed.iter())
             .map(|(statement, site)| (*statement, site))
             .collect();
-        reads().names_read(input.ir, &statements)
+        reads().names_read(input.ir, cx.project, &statements)
     };
-    let mut sites: Vec<ImportSite> = placed.into_iter().map(|(_, site)| site).collect();
     for site in &mut by_name {
         for (class, handled) in &placements.handled_classes {
             if class.start <= site.span.start && site.span.end <= class.end {
@@ -943,8 +943,8 @@ pub(crate) fn module_imports(
             }
         }
     }
-    sites.extend(by_name);
-    sites.sort_by_key(|s| s.span.start);
+    let sites = placed.into_iter().map(|(_, site)| site).chain(by_name);
+    let sites = modules::stored(sites.collect());
     let order = BodyOrder::of(input.ir, &sites);
     Some(ModuleImports {
         bound_before: order.bound_before,
@@ -1156,7 +1156,7 @@ fn statement_site(
         Statement::Import(imp) => {
             let (level, module) = module_part(imp);
             let form = if imp.is_from {
-                ImportForm::From(imp.imported_name.clone())
+                ImportForm::From(imp.imported_name.as_str().into())
             } else {
                 ImportForm::Import
             };
@@ -1213,16 +1213,16 @@ fn statement_site(
     ) {
         // The root package of a project that is one: a `from` import may take a module of it.
         Some(m) if child_of_root(&m) || (m.is_empty() && matches!(form, ImportForm::From(_))) => {
-            Answer::Known(vec![Named::Module(String::new())])
+            Answer::Known([Named::Module(String::new())].into())
         }
         // A star import of it: heki names it no module.
         Some(m) if m.is_empty() => Answer::Open,
-        Some(m) => Answer::Known(vec![Named::Module(m)]),
-        None => Answer::Known(Vec::new()),
+        Some(m) => Answer::Known([Named::Module(m)].into()),
+        None => Answer::Known([].into()),
     };
     ImportSite {
         span,
-        qualname: crate::resolver::func_qualname(runner).to_owned(),
+        qualname: crate::resolver::func_qualname(runner).into(),
         form,
         modules,
         by_root_name,
@@ -1544,7 +1544,7 @@ impl<'i> ImportGraph<'i> {
             (Named::Module(m), ImportForm::From(name)) => {
                 project(m)
                     || project(&if m.is_empty() {
-                        name.clone()
+                        name.to_string()
                     } else {
                         format!("{m}.{name}")
                     })

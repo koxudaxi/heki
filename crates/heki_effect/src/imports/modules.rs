@@ -1,7 +1,9 @@
 //! What the import graph takes from the project's files alone, whatever their imports load: the
 //! same for every graph over one state of the index, so the checks of the state share it.
 
-use super::{ANY_NAME, ImportGraph, ReadTime};
+use super::{
+    ANY_NAME, Answer, ImportForm, ImportGraph, ImportSite, ModuleImports, Named, ReadTime, Timing,
+};
 use crate::{ExternalAccess, FuncKey, ProjectIndex, module_precedence};
 use heki_semantic::RootPackage;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -72,6 +74,39 @@ impl<'i> ImportGraph<'i> {
     }
 }
 
+/// `sites` as a file keeps them, in source order and one next to the other sharing its texts: the names one
+/// statement takes come from one module, and most sites of a file are in its module body.
+pub(super) fn stored(mut sites: Vec<ImportSite>) -> Vec<ImportSite> {
+    sites.sort_by_key(|s| s.span.start);
+    for i in 1..sites.len() {
+        let (before, rest) = sites.split_at_mut(i);
+        let (last, site) = (&before[i - 1], &mut rest[0]);
+        if last.qualname == site.qualname {
+            site.qualname = last.qualname.clone();
+        }
+        if last.modules == site.modules {
+            site.modules = last.modules.clone();
+        }
+    }
+    sites.shrink_to_fit();
+    sites
+}
+
+impl ModuleImports {
+    /// The names the `from` statements the module body runs take while the module loads, each
+    /// after its module.
+    fn names_taken(&self) -> impl Iterator<Item = (&str, &str)> {
+        let in_body = |site: &&ImportSite| site.timing == Answer::Known(Timing::Body);
+        (self.sites.iter().filter(in_body)).filter_map(|site| match (&site.form, &site.modules) {
+            (ImportForm::From(name), Answer::Known(named)) => match &**named {
+                [Named::Module(module)] => Some((module.as_str(), &**name)),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+}
+
 impl ProjectModules {
     /// The modules of the files of `index`. A module several files define is the one of its
     /// owner, the greatest of them ([`module_precedence`]).
@@ -114,17 +149,25 @@ impl ProjectModules {
         self.read_by_others.get_or_init(|| {
             let mut read = NamesRead::default();
             for (reader, path) in (0..).zip(&self.paths) {
-                let facts = index.files.get(path.as_path()).and_then(|f| f.imports());
-                for (dotted, &time) in facts.into_iter().flat_map(|f| &f.names_read) {
-                    let Some((module, name)) = dotted.rsplit_once('.') else {
-                        debug_assert_eq!(dotted, ANY_NAME);
-                        read.anything.push((reader, time));
-                        continue;
-                    };
+                let Some(facts) = index.files.get(path.as_path()).and_then(|f| f.imports()) else {
+                    continue;
+                };
+                let mut add = |module: &str, name: &str, time| {
                     if let Some(of) = self.id(module).filter(|of| *of != reader) {
                         let names = read.names.entry(of).or_default();
                         let earliest = names.entry(name.to_owned()).or_insert(time);
                         *earliest = (*earliest).min(time);
+                    }
+                };
+                for (module, name) in facts.names_taken() {
+                    add(module, name, ReadTime::Loading);
+                }
+                for (dotted, &time) in &facts.names_read {
+                    if let Some((module, name)) = dotted.rsplit_once('.') {
+                        add(module, name, time);
+                    } else {
+                        debug_assert_eq!(dotted, ANY_NAME);
+                        read.anything.push((reader, time));
                     }
                 }
             }

@@ -18355,7 +18355,7 @@ fn the_names_a_module_reads_while_it_loads_are_collected_once() {
 }
 
 /// `c.a` importing `Base` from `c.b`, which imports `c.a` back, and `c.d`, which binds `m` to
-/// `names` modules one after another and reads `names` attributes off it in a function: each
+/// `names / 20` modules one after another and reads `names` attributes off it in a function: each
 /// read may be of every one of them.
 fn attributes_off_many_imports(names: usize) -> Project {
     let p = Project::new("bounds_attributes_off_imports");
@@ -18368,7 +18368,11 @@ fn attributes_off_many_imports(names: usize) -> Project {
         "c/b.py",
         "import c.a\n\n\nclass Base:\n    pass\n\n\nOWNER = c.a\n",
     );
-    let imports: String = (0..names).map(|i| format!("import m{i} as m\n")).collect();
+    let modules = 0..names.div_ceil(20);
+    for i in modules.clone() {
+        p.write(&format!("m{i}.py"), "");
+    }
+    let imports: String = modules.map(|i| format!("import m{i} as m\n")).collect();
     let reads: String = (0..names).map(|i| format!("    m.y{i}\n")).collect();
     p.write("c/d.py", &format!("{imports}\n\ndef reads():\n{reads}"));
     selecting_import_cycles(p)

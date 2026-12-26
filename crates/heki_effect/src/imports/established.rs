@@ -102,8 +102,8 @@ impl ImportGraph<'_> {
         let taken = match &site.form {
             ImportForm::From(taken) if name == written => {
                 let facts = self.imported(module);
-                !facts.is_some_and(|facts| facts.guarded_names.contains(taken))
-                    && !self.holds_place(&place_of(self.path(module)).join(taken))
+                !facts.is_some_and(|facts| facts.guarded_names.contains(&**taken))
+                    && !self.holds_place(&place_of(self.path(module)).join(&**taken))
             }
             ImportForm::From(taken) if written.is_empty() => {
                 decls.leaves_to_submodule(RootPackage::FILE, taken)
