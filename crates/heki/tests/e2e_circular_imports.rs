@@ -1456,6 +1456,20 @@ fn a_step_that_is_no_plain_import_leaves_the_plain_run_open() {
             &["Plain run: run-not-plain (pkg.b)"],
         ),
         (
+            "a statement whose handler tests what a call gives, which may raise",
+            &[
+                (
+                    "pkg/a.py",
+                    "try:\n    import pkg.b\nexcept StopIteration:\n    pass\n\nx = 1\n",
+                ),
+                (
+                    "pkg/b.py",
+                    "try:\n    from pkg.a import x\nexcept next(iter(())):\n    raise\n",
+                ),
+            ],
+            &["Plain run: run-not-plain (pkg.b)"],
+        ),
+        (
             "an import of the chain whose second handler raises another exception",
             &[(
                 "pkg/a.py",
@@ -1487,7 +1501,7 @@ fn a_step_that_is_no_plain_import_leaves_the_plain_run_open() {
                 ),
                 (
                     "pkg/b.py",
-                    "try:\n    from pkg.a import x\nexcept ImportError:\n    raise\n",
+                    "try:\n    from pkg.a import x\nexcept (OSError, ImportError):\n    raise\n",
                 ),
             ],
             &[],
@@ -1615,6 +1629,64 @@ fn an_import_under_another_name_of_the_type_checking_flag_may_run() {
         "from typing import TYPE_CHECKING as flag\n\n\ndef warm(flag):\n    if flag:\n        import pkg.b\n\n\nwarm(True)\n",
     );
     assert_eq!(open_premises(&loads_the_cycle), Vec::<String>::new());
+}
+
+/// A module the project's files lack below a directory of theirs without `__init__.py` is no
+/// library: it may be a compiled one that loads `pkg.sub.b`, and importing `pkg.sub.a` completes.
+#[test]
+fn a_module_missing_below_a_namespace_package_leaves_the_plain_run_open() {
+    let common = [
+        ("pyproject.toml", PACKAGE_PYPROJECT),
+        ("pkg/sub/a.py", "from pkg.sub.b import ready\n\nx = 1\n"),
+        ("pkg/sub/b.py", "ready = 1\nfrom pkg.sub.a import x\n"),
+    ];
+    let in_sub = &["Plain run: run-not-plain (pkg.sub)"][..];
+    let shapes: &[OpenShape<'_>] = &[
+        (
+            "a library",
+            &[("pkg/sub/__init__.py", "from json import _speedups\n")],
+            &[],
+        ),
+        (
+            "taken from the directory",
+            &[("pkg/sub/__init__.py", "from pkg import _speedups\n")],
+            in_sub,
+        ),
+        (
+            "named whole",
+            &[("pkg/sub/__init__.py", "import pkg.vendor._speedups\n")],
+            in_sub,
+        ),
+    ];
+    let wrong = wrongly_open(&common, "pkg/sub/b.py:2", shapes);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Two entries fail at one statement, `pkg.c` through a `json.py` the build leaves out: with
+/// Python's `json` in its place, importing `pkg.c` completes. The chain shown is that of `pkg.a`,
+/// which goes through package code alone.
+#[test]
+fn a_module_on_the_chain_of_a_later_entry_leaves_installed_names_open() {
+    let p = project(
+        "circular_imports_later_entry",
+        &[
+            (
+                "pyproject.toml",
+                "[build-system]\nrequires = [\"setuptools\"]\nbuild-backend = \"setuptools.build_meta\"\n\n[project]\nname = \"pkg\"\nversion = \"0\"\n\n[tool.setuptools]\npackages = [\"pkg\"]\n",
+            ),
+            ("pkg/__init__.py", ""),
+            ("pkg/a.py", "import pkg.b\n\nx = 1\nimport pkg.c\n"),
+            ("pkg/b.py", "from pkg.a import x\n"),
+            ("pkg/c.py", "import json\nimport pkg.b\n"),
+            ("json.py", "import pkg.c\nimport pkg.a\n"),
+        ],
+    );
+    assert_eq!(
+        open_premises(&p),
+        ["pkg/b.py:1 [Installed names: not-package-code]"]
+    );
+    p.write("pkg/c.py", "import pkg.b\n");
+    assert_eq!(open_premises(&p), ["pkg/b.py:1 []"]);
 }
 
 /// `from pkg import settings` in the chain takes the submodule only where nothing gives the

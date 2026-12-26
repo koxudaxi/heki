@@ -57,20 +57,15 @@ impl Circular {
     /// The premises `failure` leaves open, each with the module it is open in where one module
     /// says it: "Plain run" when a module of its runs may do more than plain steps; "Not a
     /// submodule" when the name comes from a package; "Installed names" or "Spelled names" unless
-    /// heki's name of every module it involves (its statement's, the one paused, its entries,
-    /// and those of its chain) is fixed; "No dynamic loading" when code of the modules whose
-    /// names are fixed may load modules dynamically.
+    /// heki's name of every module it involves ([`CircularFailure::involved`]) is fixed; "No
+    /// dynamic loading" when code of the modules whose names are fixed may load modules
+    /// dynamically.
     fn open(
         &self,
         failure: &CircularFailure,
         cx: &CheckContext<'_>,
         graph: &ImportGraph<'_>,
     ) -> Vec<(&'static OpenCause, Option<u32>)> {
-        let involved: FxHashSet<u32> = [failure.module, failure.from]
-            .into_iter()
-            .chain(failure.entries.iter().copied())
-            .chain(failure.chain.iter().flat_map(|hop| [hop.from, hop.to]))
-            .collect();
         let mut open = Vec::new();
         if failure.not_plain.is_some() {
             open.push((&premises::RUN_NOT_PLAIN, failure.not_plain));
@@ -84,7 +79,7 @@ impl Circular {
             &premises::NOT_SPELLED,
             &premises::TEST_MODULE,
         ] {
-            if (involved.iter()).any(|&m| self.names[m as usize] == Some(cause)) {
+            if (failure.involved.iter()).any(|&m| self.names[m as usize] == Some(cause)) {
                 open.push((cause, None));
             }
         }

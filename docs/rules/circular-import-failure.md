@@ -50,8 +50,10 @@ Its premises:
   import, and heki does not follow them, nor asks whether one leads to the cycle. Any of these leaves
   the premise open:
   - a star import, an import by name (`importlib.import_module`, `__import__`), a `lazy import`
-    or an import `__lazy_modules__` may list, or a module that the project's files lack, such as a
-    compiled extension;
+    or an import `__lazy_modules__` may list, or a module that the project's files lack below a
+    directory of theirs, with or without `__init__.py`, such as a compiled extension;
+  - an import under `if flag:` in a module with `from typing import TYPE_CHECKING as flag`: the name
+    may hold something else by then;
   - a `from` import out of a package of a name the package binds, also by its own import of the
     submodule (`from . import speedups`): where the name is not bound yet, Python takes a submodule,
     which may be a compiled one heki does not see, and where it is, the submodule does not load;
@@ -59,8 +61,9 @@ Its premises:
     (`__name__`), or of a submodule of a package without `__init__.py`;
   - an import of a name Python mangles inside a class (`from .__impl import run`);
   - an import of the chain, or the statement, in a `try` with a clause that may take `ImportError`
-    and does anything but `raise` alone, or with a `finally` body: a module that imports this one may
-    take what is raised instead (`raise RuntimeError`);
+    and does anything but `raise` alone, or whose test is more than names and attributes
+    (`except errors():`), or with a `finally` body: a module that imports this one may take what is
+    raised instead (`raise RuntimeError`);
   - a module that binds `__getattr__`, `__path__`, `__spec__`, `__package__`, `__name__`, `__class__`
     or `__builtins__`, or may: by a star import, through `globals()`, or by a store of other code;
   - code that runs before the statement while some function of the project has such an import: it may
@@ -99,8 +102,9 @@ Its premises:
   function.
 - **Installed names**: in a project whose packaging metadata (a `pyproject.toml` with a
   `[build-system]` or `[project]` table, a `setup.py`, or a `setup.cfg` configuring setuptools)
-  says it is a distribution, every module of the chain, the module of the statement, `M`, and
-  every module the report names is package code, which the build ships
+  says it is a distribution, every module of the chain (of each module the report names, also
+  where it shows the first one's alone), the module of the statement, `M`, and every module the
+  report names is package code, which the build ships
   ([`IMP104`](development-code-import.md) says which code that is): in a package or module the
   build backend's settings name, or without such a setting below a source root of a src layout or
   in a top-level package named like the project (`[project] name`). Only there are heki's module
@@ -174,9 +178,9 @@ the project's imports find, as a write to `sys.modules` does. heki does not read
 nor a compiled extension of the project for a change of what imports find, and it takes a module's
 `.py` file for what runs, also where a compiled module of its name stands beside it. The project's
 own code changing what imports find, or handing a table to code that may, leaves **No dynamic
-loading** open. A name imported as `TYPE_CHECKING`, from any module, or set by `TYPE_CHECKING = False`
-is taken to be false when the program runs, until a later statement of the module binds it: the
-imports a module or class body has under `if TYPE_CHECKING:` then never run.
+loading** open. It assumes that a test spelled `TYPE_CHECKING`, as a name or as an attribute
+(`typing.TYPE_CHECKING`), is false when the program runs, so that an import under it never runs, and
+that no annotation imports a module of the cycle (`Annotated[int, __import__("pkg.b")]`).
 
 A report says which module, imported first, fails: importing another module of the cycle first
 may load them in an order that works.

@@ -238,8 +238,12 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
         if matched != Match::Never {
             let ends = (self.body_ends).get_or_init(|| BodyEnds::of(self.shape));
             let block = self.shape.f.block(body);
+            // A test that is more than names may raise another exception before the body runs.
             let raises_only = matches!(block.terminator, Terminator::Raise(None))
-                && (block.insts.iter()).all(|i| matches!(i.kind, InstKind::CatchException { .. }));
+                && (block.insts.iter()).all(|i| {
+                    matches!(&i.kind, InstKind::CatchException { exc_types, .. }
+                        if exc_types.iter().flat_map(|t| &t.classes).all(Option::is_some))
+                });
             if ends.completes[body.0 as usize] || raised == Raised::Untouched && !raises_only {
                 return Reached::Taken;
             }

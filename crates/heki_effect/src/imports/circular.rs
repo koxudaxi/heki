@@ -47,6 +47,8 @@ pub struct CircularFailure {
     /// package of it that loads first) to `module`: each enters the module the next one leaves,
     /// and the one leaving `from` is where `from` is paused.
     pub chain: Vec<ImportHop>,
+    /// The entries, and the modules of the chain of each one's load, not of the first's alone.
+    pub involved: BTreeSet<u32>,
     /// A module the run of an entry executes, or one it loads, that may do more at its imports
     /// than plain steps ([`Reach::first_special`]), or whose code may call a function that does.
     pub not_plain: Option<u32>,
@@ -187,6 +189,8 @@ impl ImportGraph<'_> {
                 }
                 if let Some(((module, site, from, chain), not_plain)) = failure {
                     let name = failing[&(module, site)].1;
+                    let hops = chain.iter().flat_map(|hop| [hop.from, hop.to]);
+                    let involved: Vec<u32> = hops.chain([entry]).collect();
                     let failure =
                         (found.entry((module, site))).or_insert_with(|| CircularFailure {
                             module,
@@ -196,9 +200,11 @@ impl ImportGraph<'_> {
                             group: g as u32,
                             entries: Vec::new(),
                             chain,
+                            involved: BTreeSet::new(),
                             not_plain: None,
                         });
                     failure.entries.push(entry);
+                    failure.involved.extend(involved);
                     failure.not_plain = failure.not_plain.or(not_plain);
                 }
             }
@@ -423,21 +429,25 @@ impl Reach<'_, '_> {
     /// Whether the import loads the one module heki names, after its parent packages, and
     /// nothing else: an `import` statement, or a `from` import that loads no other module for the
     /// name it takes ([`ProjectDecls::gives_plainly`]). A name Python may mangle is another
-    /// module's than the one heki reads ([`writes_private_name`]).
+    /// module's than the one heki reads ([`writes_private_name`]). A module the project's files
+    /// lack below a directory of theirs is no library, but may be a compiled one of the project.
     fn is_plain(&self, site: &super::ImportSite, target: &Target) -> bool {
-        let loaded = match target {
-            Target::Module(loaded) => *loaded,
-            Target::PackageOrSubmodule { package, .. } if package.project().is_none() => *package,
-            _ => return false,
+        let Some(written) = site.named_module() else {
+            return false;
         };
-        !site.under_renamed_flag
-            && (site.named_module()).is_some_and(|written| !writes_private_name(site, written))
-            && match site.name_taken() {
-                Some((module, name)) => {
-                    loaded.project().is_none() || self.decls.gives_plainly(module, name)
-                }
-                None => site.form == ImportForm::Import,
+        let loads_one = match target {
+            Target::Module(ModuleRef::Project(_)) => (site.name_taken())
+                .is_none_or(|(package, name)| self.decls.gives_plainly(package, name)),
+            _ => {
+                let top = written.split('.').next().unwrap_or_default();
+                (target.certain()).is_some_and(|m| m.project().is_none())
+                    && !self.decls.holds_name(top)
             }
+        };
+        loads_one
+            && matches!(site.form, ImportForm::Import | ImportForm::From(_))
+            && !site.under_renamed_flag
+            && !writes_private_name(site, written)
     }
 
     /// The groups of the modules loading `m` loads whenever it loads (bit `g`), through the
