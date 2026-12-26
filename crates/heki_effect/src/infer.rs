@@ -241,14 +241,13 @@ fn isinstance_classes(project: &ProjectDecls, t: &Ty) -> Option<(Vec<String>, bo
 /// Where it is false, also `None` when `T` names a type alias of another module
 /// ([`ProjectDecls::declared_ty_with`] without names): the alias may give the class type
 /// arguments, and a false `TypeIs[Box[int]]` leaves a `Box[str]`.
-fn predicate_classes(
-    project: &ProjectDecls,
-    p: &TypePredicate,
-    truth: bool,
-) -> Option<Vec<String>> {
+fn predicate_classes(cx: &TypeCtx<'_>, p: &TypePredicate, truth: bool) -> Option<Vec<String>> {
     let mut out = Vec::new();
     if let Some(t) = &p.tested {
-        let t = project.declared_ty_with(t, truth, resolver::Asker::Production)?;
+        let t = cx.listed(
+            cx.project
+                .declared_ty_with(t, truth, resolver::Asker::Production)?,
+        );
         if t.members().is_empty() {
             return None;
         }
@@ -2648,7 +2647,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                     None => cx.fixture_param(f, i).map_or(Fact::Unknown, Fact::Known),
                 },
             };
-            self.facts[p.var.0 as usize] = fact;
+            self.facts[p.var.0 as usize] = fact.listed(cx);
         }
     }
 
@@ -3592,7 +3591,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         out: &mut Narrowed,
     ) {
         if (truth || p.narrows_false)
-            && let Some(classes) = predicate_classes(self.cx.project, p, truth)
+            && let Some(classes) = predicate_classes(self.cx, p, truth)
         {
             self.narrow_value(n, value, (&classes, truth, false, false), from, out);
         }
@@ -3672,6 +3671,7 @@ impl<'e, 'a> Engine<'e, 'a> {
     }
 
     fn update(&mut self, var: VarId, fact: Fact) {
+        let fact = fact.listed(self.cx);
         let slot = &mut self.facts[var.0 as usize];
         if *slot == fact {
             self.reads.gave(var);
@@ -5557,9 +5557,8 @@ impl<'e, 'a> Engine<'e, 'a> {
             Ty::Inst(o) => &o.excluded,
             _ => Excluded::NONE,
         };
-        let listed = cx.kb.listed_class(class);
         let callee =
-            (cx.project).method_targets(listed, method, skip_self, excluded, cx.kb, cx.asker());
+            (cx.project).method_targets(class, method, skip_self, excluded, cx.kb, cx.asker());
         let entry = match &callee {
             Callee::External(symbol) => cx.catalog(symbol),
             _ => None,

@@ -244,7 +244,35 @@ impl Engine<'_, '_> {
     }
 }
 
+impl Fact {
+    /// The fact with the classes it names as the catalog names them ([`TypeCtx::listed`]).
+    pub(super) fn listed(self, cx: &TypeCtx<'_>) -> Fact {
+        match self {
+            Fact::Known(t) => Fact::Known(cx.listed(t)),
+            fact => fact,
+        }
+    }
+}
+
 impl TypeCtx<'_> {
+    /// `t` with a library class that an import names by another public name
+    /// (`django.db.models.QuerySet`) under the name the catalog lists it by: the rows of the
+    /// class and the project classes deriving from it are found by that one. A read of an object
+    /// that only stands for the class (`typing_extensions.NamedTuple`) keeps its own name.
+    pub(super) fn listed(&self, t: Ty) -> Ty {
+        let listed = |name: &str| {
+            (self.kb.class_aliases.get(name).cloned())
+                .filter(|_| !self.project.in_project_module(name))
+        };
+        let named = match t.through_open() {
+            Ty::Ref(name) | Ty::Class(name) => {
+                heki_kb::stubs::names_a_class(name) && listed(name).is_some()
+            }
+            t => t.members().iter().any(|o| listed(&o.class).is_some()),
+        };
+        (named.then(|| t.renamed(&listed)).flatten()).unwrap_or(t)
+    }
+
     /// What the attribute a row of `[[class_attributes]]` types as `row` holds on the class object
     /// `class` (`django.db.models.Manager[Self]`).
     pub(crate) fn class_row(&self, row: &str, class: &str) -> Option<Ty> {

@@ -8904,7 +8904,7 @@ pub(crate) mod tests {
                     raises,
                     ..expected.clone()
                 };
-                let expected = results::mirror::typed(expected);
+                let expected = results::mirror::typed(ecosystem_mirror::named(expected));
                 let found = kb.lookup(&symbol).map(ecosystem_mirror::uncategorized);
                 assert_eq!(found, Some(expected), "{symbol}");
                 required.insert(symbol);

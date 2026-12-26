@@ -366,7 +366,7 @@ impl OwnedStubTable {
 /// Whether a name the stubs or the catalog join to a class is that class at run time. They also
 /// join names of other objects: `typing.Pattern` is an alias object for annotations, not
 /// `re.Pattern`, and `multiprocessing.Queue` a method making a `multiprocessing.queues.Queue`.
-pub(crate) fn names_a_class(name: &str) -> bool {
+pub fn names_a_class(name: &str) -> bool {
     !matches!(
         name.rsplit_once('.'),
         Some(("typing" | "typing_extensions", _))
