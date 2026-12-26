@@ -619,6 +619,33 @@ fn a_name_that_is_no_module_left_out_breaks_no_layer() {
     }
 }
 
+/// `sys.modules["pkg.sub"]` is the module of that name, whatever object of it the package binds the
+/// name to.
+#[test]
+fn a_read_of_sys_modules_names_the_module_of_its_key() {
+    let files = [
+        ("pkg/__init__.py", "from pkg.sub import sub\n"),
+        ("pkg/sub.py", "def sub() -> None: ...\n"),
+        (
+            "app.py",
+            "import sys\n\n\ndef f() -> object:\n    return sys.modules[\"pkg.sub\"]\n",
+        ),
+    ];
+    let above = ", in the layer `pkg.sub` above `app`";
+    for (keys, why) in [
+        ("importers = [\"app\"]\nforbid-imports = [\"pkg.*\"]", ""),
+        (
+            "importers = [\"app\"]\nforbid-imports = [\"<project>\"]",
+            "",
+        ),
+        ("layers = [\"pkg.sub\", \"app\"]", above),
+    ] {
+        let found = judged(&files, &format!("{keys}\nmodule-reads = \"report\""));
+        let read = format!("`f` reads `pkg.sub` by value{why}, a forbidden import of `w`");
+        assert_eq!(found, [read], "{keys}");
+    }
+}
+
 /// A name the package binds itself is that name, whatever file of the same name is beside it; an
 /// analyzed stub is not the implementation, whose code no run checked; and a directory is no file.
 #[test]
