@@ -1377,14 +1377,14 @@ pub const CHAIN: Premise = Premise {
 
 pub const PLAIN_RUN: Premise = Premise {
     name: "Plain run",
-    states: "each project module that runs before the statement fails, up to the import it is at or to its end, does nothing at its imports but load the one module each names after its parent packages: every import that runs while it loads is `import a.b`, `import a.b as x`, or `from m import n` with one certain target, none of them lazy, and no hook, star import, `globals()` or store of another module changes what an import of the module, or of a name of it, finds",
+    states: "each project module that runs before the statement fails, up to the import it is at or to its end, does nothing at its imports but load the one module each names after its parent packages: every import that runs while it loads is `import a.b`, `import a.b as x`, `from m import n` out of a library or a module that is no package, or `from p import n` of a submodule the project's package `p` does not bind itself, none of them lazy or of a name Python mangles in a class, no hook, star import, `globals()` or store of another module changes what an import of the module, or of a name of it, finds, and no handler around the statement or an import of the chain does anything with its `ImportError` but raise it again",
     decided_in: &["heki_effect::imports::ImportGraph::circular_failures"],
 };
 
 pub const RUN_NOT_PLAIN: OpenCause = OpenCause {
     id: "run-not-plain",
     premise: &PLAIN_RUN,
-    states: "a module that runs before the statement, or one it loads, does more at an import than load the module it names, or its code may call a function that does: an import by name, a star import, a lazy import, a module the project's files lack, a name every module has, a `from` import of a submodule heki cannot tell from another object, or a module with a `__getattr__`, `__path__`, `__spec__`, `__package__` or `__class__` of its own; heki does not ask whether that loads a module of the cycle",
+    states: "a module that runs before the statement, or one it loads, does more at an import than load the module it names, or its code may call a function that does: an import by name, a star import, a lazy import, a module the project's files lack, a name every module has or a class mangles, a `from` import out of a package of a name it binds, or a module with a `__getattr__`, `__path__`, `__spec__`, `__package__`, `__name__`, `__class__` or `__builtins__` of its own; or a handler around an import of the chain or the statement may raise something else than its `ImportError`; heki does not ask whether that loads a module of the cycle",
     closer: Closer::Code,
 };
 

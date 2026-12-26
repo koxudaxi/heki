@@ -17,6 +17,7 @@
 //! but plain steps ([`Reach::first_special`]); [`CircularFailure::not_plain`] names one that may do
 //! more, without telling whether that would change the run.
 
+use super::established::writes_private_name;
 use super::{
     CycleGroup, ImportFailure, ImportForm, ImportGraph, ImportHop, ModuleRef, Named, Target, Timing,
 };
@@ -414,35 +415,22 @@ impl Reach<'_, '_> {
     }
 
     /// Whether the import loads the one module heki names, after its parent packages, and
-    /// nothing else: an `import` statement, or a `from` import of a name that is certainly a
-    /// submodule or certainly none ([`ProjectDecls::gives_plainly`], [`Self::finds_submodule`]).
+    /// nothing else: an `import` statement, or a `from` import that loads no other module for the
+    /// name it takes ([`ProjectDecls::gives_plainly`]). A name Python may mangle is another
+    /// module's than the one heki reads ([`writes_private_name`]).
     fn is_plain(&self, site: &super::ImportSite, target: &Target) -> bool {
         let loaded = match target {
             Target::Module(loaded) => *loaded,
             Target::PackageOrSubmodule { package, .. } if package.project().is_none() => *package,
             _ => return false,
         };
-        let taken = site.name_taken();
-        site.form == ImportForm::Import
-            || taken.is_some_and(|(module, name)| {
-                loaded.project().is_none()
-                    || self.decls.gives_plainly(module, name)
-                        && self.finds_submodule(module, name, target)
-            })
-    }
-
-    /// Whether `from module import name` loads the submodule `target`, where it is one: the first
-    /// binding of the name in the package is an import of the submodule. An earlier one is what the
-    /// import finds (`speedups = None`, then `from . import speedups`).
-    fn finds_submodule(&self, module: &str, name: &str, target: &Target) -> bool {
-        self.graph.module(module).is_some_and(|package| {
-            let first = (self.graph.facts(package)).and_then(|f| f.bound_before.get(name));
-            let binds_it = |&site: &u32| {
-                let sites = self.graph.sites(package).zip(site.checked_sub(1));
-                sites.is_some_and(|(sites, j)| sites.at(j as usize).1 == target)
-            };
-            *target == Target::Module(ModuleRef::Project(package)) || first.is_none_or(binds_it)
-        })
+        (site.named_module()).is_some_and(|written| !writes_private_name(site, written))
+            && match site.name_taken() {
+                Some((module, name)) => {
+                    loaded.project().is_none() || self.decls.gives_plainly(module, name)
+                }
+                None => site.form == ImportForm::Import,
+            }
     }
 
     /// The groups of the modules loading `m` loads whenever it loads (bit `g`), through the
@@ -771,7 +759,8 @@ impl<'r, 'i> GroupRun<'r, 'i> {
 
     /// What the run that `state` leaves at a failure did besides the loads it follows: nothing is
     /// established when code ran and may have called a function that loads a module of the group
-    /// ([`Reach::late`]). Else a module that did more than plain steps, or that ran code while
+    /// ([`Reach::late`]). Else a module that did more than plain steps, whose handlers may raise
+    /// another exception for the failure ([`super::ImportSite::answered`]), or that ran code while
     /// some function of the project may do more, if there is one.
     fn plainness(&self, state: &FxHashMap<u32, State>) -> Option<Option<u32>> {
         let reach = self.reach;
@@ -785,7 +774,12 @@ impl<'r, 'i> GroupRun<'r, 'i> {
                 (self.graph.facts(m).is_none_or(code), special)
             };
             let (code, special) = match state {
-                State::Loading { at } => up_to(at),
+                // At an import of the chain, or the statement.
+                State::Loading { at } => {
+                    let sites = self.graph.sites(m).expect("a paused module has sites");
+                    let (code, special) = up_to(at);
+                    (code, special || sites.at(at).0.answered)
+                }
                 State::Loaded if self.is_member(m) => up_to(usize::MAX),
                 // The run follows none of what a module outside the group loads.
                 State::Loaded => (reach.of(m))
@@ -801,7 +795,13 @@ impl<'r, 'i> GroupRun<'r, 'i> {
                 not_plain = Some((m, special));
             }
         }
-        Some(not_plain.map(|(m, special)| if special { reach.special_module(m) } else { m }))
+        Some(not_plain.map(|(m, special)| {
+            if special && !self.is_member(m) {
+                reach.special_module(m)
+            } else {
+                m
+            }
+        }))
     }
 
     /// The failing import, its module and site, the module the name comes from, and the hops

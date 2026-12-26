@@ -42,19 +42,25 @@ Its premises:
   first. The reported statement is such an import too, and takes the name from `M` itself.
 - **Plain run**: every module of the project that runs before the statement does nothing at its
   imports but plain steps, up to the import it is at, or to its end when it has loaded. A plain step
-  loads the one module it names, after its parent packages: `import a.b`, `import a.b as x`, or
-  `from m import n` where heki can tell whether `n` is a submodule. Python has many ways to load
-  something else at an import, and heki does not follow them, nor asks whether one leads to the
-  cycle. Any of these leaves the premise open:
+  loads the one module it names, after its parent packages: `import a.b`, `import a.b as x`,
+  `from m import n` where `m` is a library or a module that is no package, or `from p import n` of a
+  submodule `n` of the project's package `p`. Python has many ways to load something else at an
+  import, and heki does not follow them, nor asks whether one leads to the cycle. Any of these leaves
+  the premise open:
   - a star import, an import by name (`importlib.import_module`, `__import__`), a `lazy import`
     or an import `__lazy_modules__` may list, or a module that the project's files lack, such as a
     compiled extension;
-  - a `from` import of a name that is both a submodule and a name the package binds, also before it
-    imports the submodule (`speedups = None`, then `from . import speedups`), of a name other code
-    stores on the module, of a name Python sets on every module (`__name__`), or of a submodule of a
-    package without `__init__.py`;
-  - a module that binds `__getattr__`, `__path__`, `__spec__`, `__package__` or `__class__`, or may:
-    by a star import, through `globals()`, or by a store of other code;
+  - a `from` import out of a package of a name the package binds, also by its own import of the
+    submodule (`from . import speedups`): where the name is not bound yet, Python takes a submodule,
+    which may be a compiled one heki does not see, and where it is, the submodule does not load;
+  - a `from` import of a name other code stores on the module, of a name Python sets on every module
+    (`__name__`), or of a submodule of a package without `__init__.py`;
+  - an import of a name Python mangles inside a class (`from .__impl import run`);
+  - an import of the chain, or the statement, in a `try` with a clause that may take `ImportError`
+    and does anything but `raise` alone, or with a `finally` body: a module that imports this one may
+    take what is raised instead (`raise RuntimeError`);
+  - a module that binds `__getattr__`, `__path__`, `__spec__`, `__package__`, `__name__`, `__class__`
+    or `__builtins__`, or may: by a star import, through `globals()`, or by a store of other code;
   - code that runs before the statement while some function of the project has such an import: it may
     call that function.
 - **Not loaded before**: each module the chain enters has not loaded yet. A module of the cycle
@@ -67,8 +73,8 @@ Its premises:
   exception, or a bare `except`, whose body may end without raising, no `with` block, and no
   `finally` body that may leave without raising it again, around an import of the chain or the
   statement. `except ModuleNotFoundError:` does not take it (a subclass does not take its base),
-  a clause whose body raises on every path (`raise`) takes nothing, and a clause that certainly
-  matches hides the clauses after it.
+  a clause whose body raises on every path (`raise`) takes nothing, though one raising another
+  exception leaves **Plain run** open, and a clause that certainly matches hides the clauses after it.
 - **Not a submodule**: the project has no module `M.name` (Python falls back to a submodule of
   that name once it is loaded), and `name` is not a dunder the import system sets
   (`__name__`, `__path__`). When `M` is a package, the premise stays open: Python also takes a
@@ -124,7 +130,8 @@ Its premises:
   of them is a by-name import heki follows), calling or handing on `importlib.reload`, a
   function of `importlib.util` or `importlib.machinery`, an entry point's `load`,
   `runpy.run_module`, `runpy.run_path`, `pkgutil.walk_packages`, `pkgutil.resolve_name`, or
-  `site.addsitedir`, running code by `exec` or `eval`, changing a package's own `__path__`, and storing an object's `__class__`: an
+  `site.addsitedir`, running code by `exec` or `eval`, changing a package's own `__path__`
+  (`__spec__.submodule_search_locations` is the same list), and storing an object's `__class__`: an
   import then finds the module object heki names, and its names are the ones its body binds.
   So does calling or handing on `sys.set_lazy_imports` or `sys.set_lazy_imports_filter`
   (Python 3.15, PEP 810): `sys.set_lazy_imports("all")` makes every import lazy, and a filter
@@ -162,8 +169,12 @@ own, as a plugin manager that loads entry points may, out of data it is handed (
 `logging.config.dictConfig`), or by a name it is handed, unless **No dynamic loading** lists the
 function (`importlib.resources.files("pkg.data")` is not listed). It assumes that none changes what
 the project's imports find, as a write to `sys.modules` does. heki does not read libraries for this,
-nor a compiled extension of the project for a change of what imports find. The project's own code
-changing it, or handing a table to code that may, leaves **No dynamic loading** open.
+nor a compiled extension of the project for a change of what imports find, and it takes a module's
+`.py` file for what runs, also where a compiled module of its name stands beside it. The project's
+own code changing what imports find, or handing a table to code that may, leaves **No dynamic
+loading** open. A name imported as `TYPE_CHECKING`, from any module, or set by `TYPE_CHECKING = False`
+is taken to be false when the program runs, until a later statement of the module binds it: the
+imports a module or class body has under `if TYPE_CHECKING:` then never run.
 
 A report says which module, imported first, fails: importing another module of the cycle first
 may load them in an order that works.

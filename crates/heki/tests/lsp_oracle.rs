@@ -26271,7 +26271,7 @@ fn lsp_diagnostics_equal_a_full_check_through_circular_imports() {
             .present(&[("pkg/b.py", "IMP102")]),
         Step::new(
             "the package imports a module the project's files lack",
-            vec![save("pkg/__init__.py", "from pkg import _speedups\n")],
+            vec![save("pkg/__init__.py", "import pkg._speedups\n")],
         )
         .present(&[("pkg/b.py", "IMP102")])
         .leaves_open("pkg/b.py", &[NOT_PACKAGE_CODE, NOT_PLAIN])
@@ -26294,7 +26294,7 @@ fn lsp_diagnostics_equal_a_full_check_through_circular_imports() {
             "the package imports the cycle first, whose import fails before the other",
             vec![save(
                 "pkg/__init__.py",
-                "import pkg.a\nfrom pkg import _speedups\n",
+                "import pkg.a\nimport pkg._speedups\n",
             )],
         )
         .present(&[("pkg/b.py", "IMP102")])
@@ -26443,12 +26443,25 @@ fn lsp_diagnostics_equal_a_full_check_through_the_steps_of_a_circular_import() {
             &[],
         ),
         step(
+            "the import of the chain raises another error for the one it gets",
+            vec![save(
+                "pkg/a.py",
+                "try:\n    from pkg import b\nexcept ImportError:\n    raise RuntimeError\n\nx = 1\n",
+            )],
+            &[NOT_PLAIN],
+        ),
+        step(
+            "the error goes on as it is",
+            vec![save("pkg/a.py", PAUSED)],
+            &[],
+        ),
+        step(
             "the module the name comes from becomes a package",
             vec![
                 Action::Delete("pkg/a.py"),
                 Action::Create("pkg/a/__init__.py", PAUSED.to_owned()),
             ],
-            &[MAY_BE_DIRECTORY],
+            &[MAY_BE_DIRECTORY, NOT_PLAIN],
         ),
     ];
     let config = format!("[project]\nname = \"pkg\"\n{}", FAILURES_LINT[0].1);

@@ -1591,7 +1591,9 @@ IMP102_WAYS = {
         "package-globals",
         "package-store",
         "package-first",
+        "package-first-checked",
         "package-renamed",
+        "package-name",
         "own-name",
         "hook",
         "hook-for-checkers",
@@ -1605,6 +1607,10 @@ IMP102_WAYS = {
         "lazy",
         "unseen",
         "unseen-handled",
+        "unseen-bound",
+        "mangled",
+        "guard-parameter",
+        "translated",
     ],
     "Not loaded before": ["package-branch"],
     "No ImportError handler": ["at-statement", "on-chain", "suppress", "exception"],
@@ -1687,7 +1693,7 @@ def imp102(rng, strip):
     # relative names are its own.
     in_package = way in ("submodule", "directory", "data-directory")
     paused = _hop(rng, pkg, names[1], relative[head] and not in_package, absolute_only=in_package)
-    if way in ("package-hook", "package-globals", "package-store", "package-first", "own-name"):
+    if way in ("package-hook", "package-globals", "package-store", "package-first", "package-first-checked", "package-name", "own-name"):
         # The package gives another object of the submodule's name, which then does not load.
         paused = f"from {'.' if relative[head] else pkg} import {names[1]}"
     elif way == "package-renamed":
@@ -1702,6 +1708,8 @@ def imp102(rng, strip):
         head_chunks.append(block(header, [paused]))
     elif way == "on-chain":
         head_chunks.append(block("try:", [paused]) + block("except ImportError:", ["pass"]))
+    elif way == "translated":
+        head_chunks.append(block("try:", [paused]) + block("except RuntimeError:", ["pass"]))
     else:
         head_chunks.append([paused])
     if way == "package-renamed":
@@ -1750,6 +1758,8 @@ def imp102(rng, strip):
     elif way == "suppress":
         imports.append("import contextlib")
         failing_chunk = block("with contextlib.suppress(ImportError):", [statement])
+    elif way == "translated":
+        failing_chunk = block("try:", [statement]) + block("except ImportError as error:", ["raise RuntimeError from error"])
     else:
         failing_chunk = [statement]
     if way in ("attribute", "setattr"):
@@ -1760,10 +1770,12 @@ def imp102(rng, strip):
     init_chunks = []
     if way == "package-branch":
         init_chunks = [["import os"], block('if not os.environ.get("APP_LAZY"):', [f"from {pkg} import {names[1]}"])]
-    elif way in ("unseen", "unseen-handled"):
+    elif way in ("unseen", "unseen-handled", "unseen-bound"):
         load = [f"from {pkg} import _speedups"]
         if way == "unseen-handled":
             load = block("try:", load) + block("except ImportError:", ["_speedups = None"])
+        elif way == "unseen-bound":
+            load = [f"from {pkg} import _speedups as impl", "_speedups = impl"]
         init_chunks = [load]
         # Built to a module without source before the run (`import_runs.py`), as a compiled
         # extension is.
@@ -1818,6 +1830,24 @@ def imp102(rng, strip):
     elif way == "package-first":
         # The name is bound when the first module takes it, so the submodule does not load.
         init_chunks = [[f"{names[1]} = len", f"import {pkg}.{head}", f"from {pkg} import {names[1]}"]]
+    elif way == "package-first-checked":
+        checked = block("if TYPE_CHECKING:", [f"import {pkg}.{names[1]}"])
+        bound = [f"{names[1]} = len", f"import {pkg}.{head}", f"from {pkg} import {names[1]}"]
+        init_chunks = [["from typing import TYPE_CHECKING"], checked, bound]
+    elif way == "package-name":
+        # Python looks for the submodule below the name the package gives itself.
+        apart = "/".join(filter(None, [src, "apart"]))
+        files[f"{apart}/__init__.py"] = ""
+        files[f"{apart}/{names[1]}.py"] = _module([f"helper_{names[1]} = len"])
+        init_chunks = [['__name__ = "apart"']]
+    elif way == "mangled":
+        # In the class, Python reads the module as `_Settings__fast`.
+        files[f"{base}/__fast.py"] = "FAST = 1\n"
+        files[f"{base}/_Settings__fast.py"] = _module([f"import {pkg}.{names[1]}"], ["FAST = 1"])
+        init_chunks = [block("class Settings:", ["from .__fast import FAST"])]
+    elif way == "guard-parameter":
+        warm = block("def warm(checking):", block("if checking:", [f"import {pkg}.{names[1]}"]))
+        init_chunks = [["from typing import TYPE_CHECKING as checking"], warm, ["warm(True)"]]
     elif way == "package-store":
         files[f"{base}/names.py"] = _module([f"import {pkg} as package"], [f"package.{names[1]} = len"])
         init_chunks = [[f"import {pkg}.names"]]

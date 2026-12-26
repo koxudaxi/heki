@@ -186,7 +186,7 @@ impl ImportGraph<'_> {
 /// Whether the statement `site`, naming the module `written`, writes a name that Python mangles
 /// inside a class (`import __impl` in `class C` imports `_C__impl`). A dotted name is not mangled,
 /// and of a relative import only the last name may be written alone (`from .__impl import run`).
-fn writes_private_name(site: &ImportSite, written: &str) -> bool {
+pub(super) fn writes_private_name(site: &ImportSite, written: &str) -> bool {
     let alone = match site.spelling {
         Spelling::Absolute => written,
         _ => written.rsplit('.').next().unwrap_or(written),

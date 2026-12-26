@@ -27,7 +27,7 @@ pub use distributions::{DeclaredOnly, Distributions, Unsettled};
 pub use established::Unproved;
 use established::namespace_submodule;
 pub use handlers::ImportFailure;
-pub(crate) use handlers::ImportHandlers;
+pub(crate) use handlers::{Around, ImportHandlers};
 pub use imported::{ImportedModule, ImportedModules, ImportedName, MAX_IMPORTED, STATEMENT};
 use loading::{AnnotationLoads, LoadReads, read_by_annotations};
 pub use modules::ProjectModules;
@@ -185,18 +185,24 @@ pub struct ImportSite {
     pub spelling: Spelling,
     pub timing: Answer<Timing>,
     /// The widest failure of the import that a handler takes, so that the code after the
-    /// handler runs on ([`ImportHandlers::taken_at`]): around the import, around the class
+    /// handler runs on ([`ImportHandlers::around`]): around the import, around the class
     /// statement whose body holds it, or, for a lazy import, around every read that may load
     /// it. `None` when every failure leaves the function.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handled: Option<ImportFailure>,
     /// The first handler a missing module of the import reaches names `ImportError` or
-    /// `ModuleNotFoundError` and always raises, again or an install hint of its own
-    /// ([`ImportHandlers::raised_again_at`]): the project means the import to fail its module.
+    /// `ModuleNotFoundError`, certainly matches it, and always raises, again or an install hint
+    /// of its own: the project means the import to fail its module.
     /// Established for a handler around the statement or call, not around a class statement
     /// or the reads loading a lazy import.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub raised_again: bool,
+    /// A handler around the statement or call may do more with a plain `ImportError` of the
+    /// import than raise it again: a clause that may match it and holds more than a bare
+    /// `raise`, a `finally` body, or a `with` block. What the module raises then, a handler of a
+    /// module importing it may take.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answered: bool,
     /// The site runs on every path through its function's body to a normal return, outside
     /// loops; never established in a class body.
     pub unconditional: bool,
@@ -418,7 +424,7 @@ fn class_bodies<'m>(ir: &'m ModuleIr, f: &'m IrFunction) -> Vec<ClassBody<'m>> {
                 } = &inst.kind
                     && ir.function(*body).is_class_body
                 {
-                    out.push((body.0, outer.max(handlers.taken_at(bb.id))));
+                    out.push((body.0, outer.max(handlers.around(bb.id).handled)));
                 }
             }
         }
@@ -452,9 +458,8 @@ struct Placed {
     /// The function running it (an index into [`Placements::runners`]).
     runner: usize,
     in_class: bool,
-    handled: Handled,
-    /// [`ImportSite::raised_again`], of one copy.
-    raised_again: bool,
+    /// What the handlers around the copies do, joined.
+    around: Around,
     unconditional: bool,
 }
 
@@ -541,12 +546,10 @@ impl<'m> Placements<'m> {
                 for (index, inst) in bb.insts.iter().enumerate() {
                     match &inst.kind {
                         InstKind::Import { .. } => {
-                            let handled = (
-                                outer.max(handlers.taken_at(bb.id)),
-                                handlers.raised_again_at(bb.id),
-                            );
+                            let mut around = handlers.around(bb.id);
+                            around.handled = around.handled.max(outer);
                             let unconditional = !in_class && always(bb.id);
-                            self.add(inst.span, runner, in_class, handled, unconditional);
+                            self.add(inst.span, runner, in_class, around, unconditional);
                         }
                         InstKind::LoadGlobal {
                             name,
@@ -556,7 +559,7 @@ impl<'m> Placements<'m> {
                             name,
                             at: (!in_class).then_some((bb.id, index)),
                             unconditional: !in_class && always(bb.id),
-                            handled: outer.max(handlers.taken_at(bb.id)),
+                            handled: outer.max(handlers.around(bb.id).handled),
                             certain: true,
                         }),
                         // A definition whose decorator or base reads its annotations reads
@@ -569,7 +572,7 @@ impl<'m> Placements<'m> {
                                 name: read.name.as_str(),
                                 at: (!in_class).then_some((bb.id, index)),
                                 unconditional: !in_class && always(bb.id),
-                                handled: outer.max(handlers.taken_at(bb.id)),
+                                handled: outer.max(handlers.around(bb.id).handled),
                                 certain: read.certain,
                             }),
                         ),
@@ -587,7 +590,7 @@ impl<'m> Placements<'m> {
                                 name,
                                 at: None,
                                 unconditional: false,
-                                handled: outer.max(handlers.taken_at(bb.id)),
+                                handled: outer.max(handlers.around(bb.id).handled),
                                 certain: true,
                             })
                         }
@@ -598,31 +601,22 @@ impl<'m> Placements<'m> {
         }
         if f.is_module_body {
             for &(bb, span) in &ir.star_imports {
-                let handled = (own.taken_at(bb), own.raised_again_at(bb));
-                self.add(span, runner, false, handled, always(bb));
+                self.add(span, runner, false, own.around(bb), always(bb));
             }
         }
     }
 
-    /// A copy of a statement, with what the handlers around it take and whether one raises
-    /// its failure again ([`ImportSite::raised_again`]).
-    fn add(
-        &mut self,
-        span: Span,
-        runner: usize,
-        in_class: bool,
-        (handled, raised_again): (Handled, bool),
-        always: bool,
-    ) {
+    /// A copy of a statement, with what the handlers around it do.
+    fn add(&mut self, span: Span, runner: usize, in_class: bool, around: Around, always: bool) {
         let at = self.placed.entry(span).or_insert(Placed {
             runner,
             in_class,
-            handled: None,
-            raised_again: false,
+            around: Around::default(),
             unconditional: false,
         });
-        at.handled = at.handled.max(handled);
-        at.raised_again |= raised_again;
+        at.around.handled = at.around.handled.max(around.handled);
+        at.around.raised_again |= around.raised_again;
+        at.around.answered |= around.answered;
         at.unconditional |= always;
     }
 }
@@ -1170,8 +1164,7 @@ fn statement_site(
         ),
     };
     let mut unconditional = at.unconditional && !at.in_class;
-    let mut handled = at.handled;
-    let mut raised_again = at.raised_again;
+    let mut around = at.around;
     let is_lazy = matches!(statement, Statement::Import(imp) if imp.is_lazy);
     let lazy_allowed = matches!(statement, Statement::Import(imp) if imp.lazy_allowed);
     let timing = match statement {
@@ -1185,8 +1178,10 @@ fn statement_site(
         Statement::Import(imp) if is_lazy => match placements.lazy_loads.get(&span) {
             Some(load) if load.read => {
                 unconditional = load.unconditional;
-                handled = load.handled;
-                raised_again = false;
+                around = Around {
+                    handled: load.handled,
+                    ..Around::default()
+                };
                 Answer::Known(Timing::Body)
             }
             Some(_) => Answer::Open,
@@ -1232,8 +1227,9 @@ fn statement_site(
             Spelling::Absolute
         },
         timing,
-        handled,
-        raised_again,
+        handled: around.handled,
+        raised_again: around.raised_again,
+        answered: around.answered,
         unconditional,
         top_level: input.semantic.top_level.holds_import(span),
         lazy: is_lazy,

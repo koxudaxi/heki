@@ -552,9 +552,9 @@ impl ProjectDecls {
 
     /// Whether an import finds the names of the project module `module` as its own statements bind
     /// them: no hook (`__getattr__`) answers for one, and nothing changes where the import system
-    /// looks below the module (`__path__`, `__spec__`, `__package__`) or what its object is
-    /// (`__class__`). A star import may bind each of these, and so may a store through
-    /// `globals()` or from another module.
+    /// looks below the module (`__path__`, `__spec__`, `__package__`, `__name__`), what its object
+    /// is (`__class__`), or what its functions import with (`__builtins__`). A star import may bind
+    /// each of these, and so may a store through `globals()` or from another module.
     pub(crate) fn imports_plainly(&self, module: &str) -> bool {
         self.module(module).is_some_and(|m| {
             let bound = |name| {
@@ -565,19 +565,23 @@ impl ProjectDecls {
                 "__path__",
                 "__spec__",
                 "__package__",
+                "__name__",
                 "__class__",
+                "__builtins__",
             ];
             !m.binds_unnamed && !hooks.into_iter().any(bound)
         })
     }
 
-    /// Whether `from module import name` of a project module finds what the statements of the
-    /// module bind, or its submodule: nothing stores the name on the module object, and it is
-    /// none Python sets on a module (`__name__`), unless the module binds it itself
-    /// (`__version__`). heki reads no stores on a package without `__init__.py`.
+    /// Whether `from module import name` of a project module, once it has loaded the module, loads
+    /// the submodule `name` or nothing: no store on the module object changes what it finds, and
+    /// Python looks for a submodule in a package only, when the package lacks the name. A name the
+    /// package binds may be unbound where the import runs, and the submodule one heki does not see
+    /// (a compiled one). heki reads no stores on a package without `__init__.py`.
     pub(crate) fn gives_plainly(&self, module: &str, name: &str) -> bool {
-        (self.module(module))
-            .is_some_and(|m| !self.stored_on(m, name) && (!name.starts_with("__") || m.binds(name)))
+        self.module(module).is_some_and(|m| {
+            !self.stored_on(m, name) && (!m.is_package || self.leaves_to_submodule(module, name))
+        })
     }
 
     /// Whether code may store `name` on the object of the project module `m`: another module, by

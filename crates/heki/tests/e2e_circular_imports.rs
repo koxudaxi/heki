@@ -1095,7 +1095,7 @@ fn a_premise_every_report_establishes_leaves_no_report_when_it_is_stripped() {
     as_package(&base);
     assert_eq!(
         open_premises(&base),
-        ["pkg/b.py:5 [Not a submodule: may-be-directory]"]
+        ["pkg/b.py:5 [Plain run: run-not-plain (pkg.b), Not a submodule: may-be-directory]"]
     );
     for (premise, how, path, text) in &strips {
         let p = tier_project(&[common, (path, text)]);
@@ -1385,6 +1385,19 @@ fn a_step_that_is_no_plain_import_leaves_the_plain_run_open() {
             in_a,
         ),
         (
+            "a package named otherwise for the submodules taken from it",
+            &[
+                (
+                    "pkg/__init__.py",
+                    "__name__ = \"other\"\nfrom . import extra\n",
+                ),
+                ("pkg/extra.py", ""),
+                ("other/__init__.py", ""),
+                ("other/extra.py", "import pkg.b\n"),
+            ],
+            in_package,
+        ),
+        (
             "a name every module has, for a submodule",
             &[
                 ("pkg/__init__.py", ""),
@@ -1395,6 +1408,89 @@ fn a_step_that_is_no_plain_import_leaves_the_plain_run_open() {
                 ("pkg/__name__.py", ""),
             ],
             in_a,
+        ),
+        (
+            "such a name the package binds later",
+            &[
+                ("pkg/__init__.py", "import pkg.a\nfrom . import __doc__\n"),
+                (
+                    "pkg/a.py",
+                    "from pkg import __doc__\nfrom pkg.b import ready\n\nx = 1\n",
+                ),
+                ("pkg/__doc__.py", ""),
+            ],
+            in_a,
+        ),
+        (
+            "a name the package binds after a compiled module may have loaded under it",
+            &[(
+                "pkg/__init__.py",
+                "from . import _speedups as impl\n\n_speedups = impl\n",
+            )],
+            in_package,
+        ),
+        (
+            "a module whose name Python mangles in a class",
+            &[
+                (
+                    "pkg/__init__.py",
+                    "class C:\n    from .__warm import thing\n",
+                ),
+                ("pkg/__warm.py", "thing = 1\n"),
+                ("pkg/_C__warm.py", "import pkg.b\n\nthing = 1\n"),
+            ],
+            in_package,
+        ),
+        (
+            "a statement whose handler raises another exception",
+            &[
+                (
+                    "pkg/a.py",
+                    "try:\n    import pkg.b\nexcept RuntimeError:\n    pass\n\nx = 1\n",
+                ),
+                (
+                    "pkg/b.py",
+                    "try:\n    from pkg.a import x\nexcept ImportError as error:\n    raise RuntimeError from error\n",
+                ),
+            ],
+            &["Plain run: run-not-plain (pkg.b)"],
+        ),
+        (
+            "an import of the chain whose second handler raises another exception",
+            &[(
+                "pkg/a.py",
+                "try:\n    try:\n        import pkg.b\n    except ImportError:\n        raise\nexcept Exception:\n    raise SystemExit(1)\n\nx = 1\n",
+            )],
+            in_a,
+        ),
+        (
+            "a statement whose `finally` body runs before the error goes on",
+            &[
+                ("pkg/a.py", "import pkg.b\n\nx = 1\n"),
+                (
+                    "pkg/b.py",
+                    "try:\n    from pkg.a import x\nfinally:\n    ready = 1\n",
+                ),
+            ],
+            &["Plain run: run-not-plain (pkg.b)"],
+        ),
+        (
+            "handlers that raise the error again or never take it, and one off the chain",
+            &[
+                (
+                    "pkg/other.py",
+                    "try:\n    import json\nexcept ImportError:\n    raise RuntimeError\n\nthing = 1\n",
+                ),
+                (
+                    "pkg/a.py",
+                    "try:\n    import pkg.b\nexcept ValueError:\n    raise RuntimeError\n\nx = 1\n",
+                ),
+                (
+                    "pkg/b.py",
+                    "try:\n    from pkg.a import x\nexcept ImportError:\n    raise\n",
+                ),
+            ],
+            &[],
         ),
         (
             "names stored through `globals()`",
@@ -1532,8 +1628,8 @@ fn an_import_under_a_test_of_another_value_than_the_flag_may_run() {
 /// `from pkg import settings` in the chain takes the submodule only where nothing gives the
 /// package another object of the name: `pkg.settings` is then not loaded, and `import
 /// pkg.client` completes. A store on the package, wherever it is and also of `None`, leaves the
-/// plain run open, and so do another binding of the name before the package's own import of the
-/// submodule and a package without `__init__.py`, whose stores heki does not read.
+/// plain run open, and so do a binding of the name in the package, also by its own import of the
+/// submodule, and a package without `__init__.py`, whose stores heki does not read.
 /// `import pkg.settings`, which takes no attribute, stays plain.
 #[test]
 fn a_submodule_the_package_may_give_another_object_for_leaves_the_plain_run_open() {
@@ -1598,6 +1694,14 @@ fn a_submodule_the_package_may_give_another_object_for_leaves_the_plain_run_open
             in_client,
         ),
         (
+            "a name the package binds after an import of the submodule for type checkers only",
+            &[(
+                "pkg/__init__.py",
+                "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    import pkg.settings\nsettings = None\nimport pkg.client\nfrom pkg import settings\n",
+            )],
+            in_client,
+        ),
+        (
             "such a name in the package's own import",
             &[
                 ("pkg/__init__.py", "extra = None\nfrom pkg import extra\n"),
@@ -1606,15 +1710,22 @@ fn a_submodule_the_package_may_give_another_object_for_leaves_the_plain_run_open
             &["Plain run: run-not-plain (pkg)"],
         ),
         (
-            "submodules the package binds by their imports alone",
+            "a submodule the package binds by its import alone, which heki does not tell apart",
+            &[
+                ("pkg/__init__.py", "from pkg import extra\n"),
+                ("pkg/extra.py", ""),
+            ],
+            &["Plain run: run-not-plain (pkg)"],
+        ),
+        (
+            "submodules the package loads by `import`",
             &[
                 (
                     "pkg/__init__.py",
-                    "from pkg import extra, more\nfrom pkg import more, extra\nimport pkg.last as last\nfrom pkg import last\n",
+                    "import pkg.extra\nimport pkg.more as other\n",
                 ),
                 ("pkg/extra.py", ""),
                 ("pkg/more.py", "from pkg import extra\n"),
-                ("pkg/last.py", ""),
             ],
             &[],
         ),
@@ -1639,28 +1750,32 @@ fn a_submodule_the_package_may_give_another_object_for_leaves_the_plain_run_open
 
 /// A directory without `__init__.py` is a module to Python, also one of data files alone, which
 /// heki does not look for: a name taken from a package leaves "Not a submodule" open, with or
-/// without the directory, and one taken from a module that is no package does not. A module that
+/// without the directory, and "Plain run", since a compiled submodule may have the name. One taken
+/// from a module that is no package leaves neither open. A module that
 /// binds `__path__`, which leaves "Plain run" and "No dynamic loading" open, may be one to the
 /// import system.
 #[test]
 fn a_name_a_directory_may_have_leaves_not_a_submodule_open() {
-    const MAY_BE_DIRECTORY: &str = "Not a submodule: may-be-directory";
+    const MAY_BE_SUBMODULE: &[&str] = &[
+        "Plain run: run-not-plain (pkg.a)",
+        "Not a submodule: may-be-directory",
+    ];
     let common = [
         ("pyproject.toml", PACKAGE_PYPROJECT),
         ("pkg/__init__.py", "import pkg.a\n\ndata = 42\n"),
         ("pkg/a.py", "from pkg import data\n"),
     ];
     let package: &[OpenShape<'_>] = &[
-        ("no directory", &[], &[MAY_BE_DIRECTORY]),
+        ("no directory", &[], MAY_BE_SUBMODULE),
         (
             "a directory of modules",
             &[("pkg/data/table.py", "")],
-            &[MAY_BE_DIRECTORY],
+            MAY_BE_SUBMODULE,
         ),
         (
             "a directory of data files",
             &[("pkg/data/table.json", "{}\n")],
-            &[MAY_BE_DIRECTORY],
+            MAY_BE_SUBMODULE,
         ),
     ];
     let mut wrong = wrongly_open(&common, "pkg/a.py:1", package);
@@ -1934,8 +2049,8 @@ fn application_names_a_run_may_change_leave_their_premise_open() {
     assert_eq!(
         open_premises(&models),
         [
-            "src/models/processing/lifecycle.py:1 [Not a submodule: may-be-directory]",
-            "src/models/projects/project.py:1 []"
+            "src/models/processing/lifecycle.py:1 [Plain run: run-not-plain (src.models.processing.lifecycle), Not a submodule: may-be-directory]",
+            "src/models/projects/project.py:1 [Plain run: run-not-plain (src.models.processing.lifecycle)]"
         ]
     );
 }
@@ -2022,7 +2137,7 @@ fn a_module_the_project_files_lack_leaves_its_premise_open() {
         (
             "a module the package has",
             &[
-                ("pkg/__init__.py", "from pkg import _speedups\n"),
+                ("pkg/__init__.py", "import pkg._speedups\n"),
                 ("pkg/_speedups.py", "FAST = 1\n"),
             ],
             EXACT,
@@ -2404,6 +2519,14 @@ fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
             &[(
                 "pkg/extra.py",
                 "def add(pkg, directory):\n    pkg.__path__.append(directory)\n",
+            )],
+            OPEN,
+        ),
+        (
+            "the same list, on the package's spec",
+            &[(
+                "pkg/extra.py",
+                "def add(directory):\n    __spec__.submodule_search_locations.append(directory)\n",
             )],
             OPEN,
         ),

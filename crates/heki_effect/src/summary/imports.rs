@@ -41,6 +41,9 @@ const SYS_MODULES: &str = "sys.modules";
 /// of a package.
 const PACKAGE_PATH: &str = "__path__";
 
+/// The same list on the package's `__spec__`.
+const SPEC_PATH: &str = "submodule_search_locations";
+
 /// The import system's tables: the modules imports find, the finders and path hooks they ask,
 /// the directories they search, and the finders kept per directory.
 const IMPORT_TABLES: &[&str] = &[
@@ -307,7 +310,7 @@ impl Extractor<'_> {
             {
                 Some((*dst, ImportObject::Table(PACKAGE_PATH)))
             }
-            InstKind::AttrLoad { dst, attr, .. } if attr == PACKAGE_PATH => {
+            InstKind::AttrLoad { dst, attr, .. } if attr == PACKAGE_PATH || attr == SPEC_PATH => {
                 Some((*dst, ImportObject::Table(PACKAGE_PATH)))
             }
             _ => None,
@@ -894,6 +897,7 @@ impl Extractor<'_> {
             !self.f.is_class_body && LastBindings::of(self.shape).always_runs(self.shape, bb);
         let handlers = (self.import_handlers)
             .get_or_init(|| ImportHandlers::new(self.shape, &self.cx.ir().constants.shadowed));
+        let around = handlers.around(bb);
         self.imports.push(ImportSite {
             span: call.span,
             qualname: self.key.qualname.as_str().into(),
@@ -902,8 +906,9 @@ impl Extractor<'_> {
             by_root_name: false,
             spelling,
             timing: Answer::Known(self.timing_at(call.span)),
-            handled: handlers.taken_at(bb),
-            raised_again: handlers.raised_again_at(bb),
+            handled: around.handled,
+            raised_again: around.raised_again,
+            answered: around.answered,
             unconditional,
             top_level: false,
             lazy: false,
