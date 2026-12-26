@@ -66,6 +66,15 @@ struct Whole {
     baseline_never: bool,
 }
 
+/// `report` as the cache gives it back: without what no kept report has ([`Whole`]).
+pub fn as_kept(report: &Diagnostic) -> Diagnostic {
+    Diagnostic {
+        open_records: Vec::new(),
+        contract_entries: Vec::new(),
+        ..report.clone()
+    }
+}
+
 /// The related locations of a report, their messages as the cache keeps texts.
 mod kept_related {
     use super::{RelatedLocation, StoredRelated};

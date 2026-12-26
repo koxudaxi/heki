@@ -1354,9 +1354,6 @@ def save(d: dict[str, int], path: Path) -> None:
     assert!(out.contains("pkg/order_src.py:13:"), "{out}");
 }
 
-/// A connection whose `restart` and `retry` call each other: each drops the socket only through
-/// one of its calls, and `make` returns the result of a call (`MUT112`'s facts). The facts hold
-/// the places of those calls.
 const RING_A: &str = "from pkg.b import helper_b\n\n\ndef helper_a():\n    return 1\n";
 const RING_B: &str = "def helper_b():\n    return 2\n\n\nfrom pkg.a import helper_a\n";
 
@@ -1408,8 +1405,19 @@ fn a_cached_run_follows_the_circular_imports_of_the_default_rules() {
     p.write("pkg/leaf.py", "def one():\n    three = 3\n    return 1\n");
     let (_, way) = p.heki_incrementally(&cache, checks[1]);
     assert!(way.starts_with("warm (1 file analyzed again"), "{way}");
+    // A new signature moves the declarations, so the failures are judged again: the same report,
+    // which the cache keeps without the record of its open premises.
+    p.write("pkg/other.py", "def two(value):\n    return value\n");
+    p.heki_incrementally(&cache, checks[1]);
+    p.write("pkg/other.py", "def two(number):\n    return number\n");
+    let (_, way) = p.heki_incrementally(&cache, checks[1]);
+    let alone = "warm (1 file analyzed again, 1 judgment over the whole index)";
+    assert_eq!(way, alone);
 }
 
+/// A connection whose `restart` and `retry` call each other: each drops the socket only through
+/// one of its calls, and `make` returns the result of a call (`MUT112`'s facts). The facts hold
+/// the places of those calls.
 const MOVES_CONN: &str = "import time
 
 
