@@ -1413,6 +1413,15 @@ and 0.37 left out of the default rules too, run by default again.
   package has modules below it that no other entry of the list names. Write `shop.api.*` for all of them, or `shop.api.__init__` when only
   the package is meant. With `unmatched-contract-entries = "error"` the warning fails the run.
 
+### From heki 0.40 and earlier
+
+- `IMP102` runs by default, as an error: a `from` import that raises `ImportError` when a module of
+  its import cycle is imported first. A report whose claim heki cannot establish in full is heuristic
+  and stays out of a default run. Finished code rarely has an exact one. A baseline has no entry for it: run `heki
+  baseline upgrade` once ([After upgrading heki](#after-upgrading-heki)).
+- To turn it off, add `ignore = ["IMP102"]` under `[tool.heki.lint]`.
+- Its name no longer needs `extend-select`, and `select = ["ALL"]` and `select = ["IMP"]` select it.
+
 ## Effect snapshots (`MUT103`)
 
 For a library, a change of its public interface is worth reviewing: a name, a method, or a

@@ -119,7 +119,7 @@ pub(crate) fn imp104(
             let Some(d) = development_import(site, target, kind) else {
                 continue;
             };
-            if !reported.insert((site.qualname.as_str(), d)) {
+            if !reported.insert((&*site.qualname, d)) {
                 continue;
             }
             let (imported, path) = (graph.name(ModuleRef::Project(d)), graph.path(d));

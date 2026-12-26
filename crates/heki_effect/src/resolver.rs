@@ -79,6 +79,7 @@ mod init_containers;
 mod instance_tests;
 use instance_tests::{ABC_MODULES, FirstOfBoth, outside_open};
 mod models;
+mod module_table;
 mod own_changes;
 mod package_paths;
 mod passes;
@@ -184,6 +185,8 @@ use models::{
     runs_no_subclass_check,
 };
 pub use models::{FirstParam, Validator};
+use module_table::ModuleTable;
+pub(crate) use module_table::dotted_prefixes;
 use results_by_argument::ResultByArgument;
 pub use returns::{CallItems, NoItems, PassedArgument, PassedItems, ReturnFact, ReturnedItems};
 pub use sentinels::object_sentinel_calls;
@@ -5630,70 +5633,6 @@ pub struct DerivedPasses {
     completed: DerivedDecls,
 }
 
-/// The project modules by name, read as the map they are kept in but for [`Self::get`].
-#[derive(Debug, Default, Clone)]
-struct ModuleTable {
-    by_name: Metered<FxHashMap<String, Arc<ModuleDecls>>, tables::Modules>,
-    /// A bit for each name in the table ([`Self::bit`]); empty without one. A bit a removed
-    /// module set stays.
-    names: Vec<u64>,
-}
-
-impl ModuleTable {
-    /// The words of [`Self::names`]: 4 KiB, where a few thousand modules leave most bits unset.
-    const WORDS: usize = 512;
-
-    /// The module `name`. Resolving a dotted name asks for each prefix of it
-    /// ([`module_prefix`]), and most are no module: their bit says so without hashing the name.
-    #[inline]
-    fn get(&self, name: &str) -> Option<&Arc<ModuleDecls>> {
-        let (word, bit) = Self::bit(name);
-        if self.names.get(word).copied().unwrap_or(0) & bit == 0 {
-            // A read of the table like any other, for the shapes that compare its reads.
-            tables::Modules::count(1);
-            return None;
-        }
-        self.by_name.get(name)
-    }
-
-    fn insert(&mut self, module: Arc<ModuleDecls>) {
-        let (word, bit) = Self::bit(&module.module_name);
-        self.names.resize(Self::WORDS, 0);
-        self.names[word] |= bit;
-        self.by_name.insert(module.module_name.clone(), module);
-    }
-
-    fn remove(&mut self, name: &str) -> Option<Arc<ModuleDecls>> {
-        self.by_name.remove(name)
-    }
-
-    /// The word and the bit of `name`, from its length and its last four bytes.
-    fn bit(name: &str) -> (usize, u64) {
-        let tail = name.as_bytes().last_chunk().copied().unwrap_or_default();
-        let mixed = u64::from(u32::from_le_bytes(tail) ^ (name.len() as u32).rotate_right(8))
-            .wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        ((mixed >> 55) as usize, 1 << ((mixed >> 49) & 63))
-    }
-}
-
-impl std::ops::Deref for ModuleTable {
-    type Target = Metered<FxHashMap<String, Arc<ModuleDecls>>, tables::Modules>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.by_name
-    }
-}
-
-impl FromIterator<Arc<ModuleDecls>> for ModuleTable {
-    fn from_iter<I: IntoIterator<Item = Arc<ModuleDecls>>>(modules: I) -> Self {
-        let mut out = Self::default();
-        for m in modules {
-            out.insert(m);
-        }
-        out
-    }
-}
-
 /// Declarations of every project module plus derived indexes.
 #[derive(Debug, Default)]
 pub struct ProjectDecls {
@@ -6226,13 +6165,6 @@ pub(crate) struct NamedObject {
     pub(crate) object: String,
     /// [`Followed::opened`].
     opened: bool,
-}
-
-/// `a`, `a.b`, and `a.b.c` of `a.b.c`.
-pub(crate) fn dotted_prefixes(name: &str) -> impl Iterator<Item = &str> {
-    name.match_indices('.')
-        .map(|(dot, _)| &name[..dot])
-        .chain(std::iter::once(name))
 }
 
 /// Where a special method of an instance comes from ([`ProjectDecls::special_method_owner`]),
@@ -7068,9 +7000,10 @@ impl ProjectDecls {
 
     /// The module whose import name a store into `written` (`app.backend`, as the storing
     /// module's imports give it) binds again, with that name's fqn (`app.backend` for `import
-    /// pkg.models as backend`, which [`Self::canonical`] reads as the module it imported). A
-    /// store `stored` binding the module the import bound back (`app.backend = pkg.models`)
-    /// leaves it; `None` is a store or deletion of a value heki does not type.
+    /// pkg.models as backend`, which [`Self::canonical`] reads as the module it imported), or
+    /// the package whose submodule it is (`pkg.models`). A store `stored` binding the module the
+    /// import bound back (`app.backend = pkg.models`) leaves it; `None` is a store or deletion of
+    /// a value heki does not type.
     pub(super) fn import_name_stored(
         &self,
         written: &str,
@@ -7079,7 +7012,11 @@ impl ProjectDecls {
         let (holder, name) = written.rsplit_once('.')?;
         let holder = self.canonical(holder);
         let (owner, rest) = self.split_module(&holder)?;
-        let imported = owner.imports.get(name).filter(|_| rest.is_empty())?;
+        let submodule = || {
+            self.module(&member_fqn(&holder, name))
+                .map(|m| &m.module_name)
+        };
+        let imported = (owner.imports.get(name).or_else(submodule)).filter(|_| rest.is_empty())?;
         if let Some(stored) = stored {
             let back = StoredElsewhere {
                 ty: Some(Some(Ty::Ref(self.canonical(imported)))),

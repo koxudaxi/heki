@@ -3,11 +3,10 @@
 //! files, and what the package a `from` import names binds itself.
 
 use super::modules::place_of;
-use super::{ImportForm, ImportGraph, ImportSite, ModuleRef, Named, Spelling, Target};
+use super::{ImportForm, ImportGraph, ImportSite, ModuleRef, Spelling, Target};
 use crate::resolver::{ProjectDecls, dotted_prefixes};
 use crate::{ModuleInput, is_stub};
 use heki_ir::small::SmallSet;
-use heki_ir::walk::Answer;
 use heki_semantic::{RootPackage, mangling::is_private};
 use rustc_hash::FxHashSet;
 use std::path::{Path, PathBuf};
@@ -102,8 +101,8 @@ impl ImportGraph<'_> {
         let taken = match &site.form {
             ImportForm::From(taken) if name == written => {
                 let facts = self.imported(module);
-                !facts.is_some_and(|facts| facts.guarded_names.contains(taken))
-                    && !self.holds_place(&place_of(self.path(module)).join(taken))
+                !facts.is_some_and(|facts| facts.guarded_names.contains(&**taken))
+                    && !self.holds_place(&place_of(self.path(module)).join(&**taken))
             }
             ImportForm::From(taken) if written.is_empty() => {
                 decls.leaves_to_submodule(RootPackage::FILE, taken)
@@ -134,13 +133,10 @@ impl ImportGraph<'_> {
     /// The project module that the statement `site` loads by its `target`, when heki takes it for
     /// one, and the module the statement names: the same, or the package of a `from` import.
     fn module_written<'s>(&self, site: &'s ImportSite, target: &Target) -> Option<(u32, &'s str)> {
-        if let Target::Module(ModuleRef::Project(module)) = target
-            && let Answer::Known(named) = &site.modules
-            && let [Named::Module(written)] = &named[..]
-        {
-            return Some((*module, written));
+        match target {
+            Target::Module(ModuleRef::Project(module)) => Some(*module).zip(site.named_module()),
+            _ => None,
         }
-        None
     }
 
     /// The directory below which the project module `m` is at the path its name spells
@@ -186,7 +182,7 @@ impl ImportGraph<'_> {
 /// Whether the statement `site`, naming the module `written`, writes a name that Python mangles
 /// inside a class (`import __impl` in `class C` imports `_C__impl`). A dotted name is not mangled,
 /// and of a relative import only the last name may be written alone (`from .__impl import run`).
-fn writes_private_name(site: &ImportSite, written: &str) -> bool {
+pub(super) fn writes_private_name(site: &ImportSite, written: &str) -> bool {
     let alone = match site.spelling {
         Spelling::Absolute => written,
         _ => written.rsplit('.').next().unwrap_or(written),

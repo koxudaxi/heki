@@ -1303,8 +1303,9 @@ class ImportPrograms(unittest.TestCase):
 
         for rule in ("IMP102", "IMP104", "IMP201", "IMP302"):
             for (strip, way), program in self.programs(rule).items():
+                parses = way != "lazy" or sys.version_info >= (3, 15)
                 for path, text in program.files.items():
-                    if path.endswith((".py", ".pyx")):
+                    if path.endswith((".py", ".pyx")) and parses:
                         ast.parse(text, path)
                 run = program.run()
                 # The base program fails at an import of its own files for IMP102, IMP104 and IMP302.
