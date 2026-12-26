@@ -207,19 +207,11 @@ chain is a shortest one. The search does not enter:
   that runs it, at once (`re.sub(p, f, text)`) or later (`loop.call_soon(f)`, `atexit.register(f)`),
   counts where it is handed over.
 
-A function that builds an object is checked for what building it runs: the `__new__` and the
-metaclass of its class, its `__init__`, the `__post_init__` that a dataclass's generated `__init__`
-calls, and the validators of a pydantic model. That holds for a call of the class, for
-`dataclasses.replace(point, x=2)`, and for the methods of a pydantic model, each of which runs what
-pydantic runs there: `User.model_validate_json(text)` calls an `__init__` the model defines,
-`User.from_orm(row)` runs the validators but no `__init__`, and `User.model_construct()` and
-`user.model_copy()` run neither.
-
 A function a worker runs (`pool.submit(step.execute, x)`, `executor.map(f, xs)`,
-`asyncio.to_thread(f)`, `loop.run_in_executor(None, f)`, a function `@sync_to_async` decorates, or
-a `functools.partial` of one) is checked for what it does on that worker. A class handed to it
-(`pool.submit(User, row)`), or to a function it runs (`pool.submit(build, User, row)`), is built
-there. The worker waits for blocking calls. For example,
+`asyncio.to_thread(f)`, `loop.run_in_executor(None, f)`, a function `@sync_to_async` decorates) is
+checked for what it does on that worker. A class handed to it (`pool.submit(User, row)`), or to a
+function it runs (`pool.submit(build, User, row)`), is built there, with what its `__new__`, its
+metaclass and the validators of a pydantic model do. The worker waits for blocking calls. For example,
 when `pool.map(itemgetter(key), rows)` runs `row[key]` on a worker, the boundary checks
 the reads of the subscript method. A getter made with two constant keys runs the method
 once with each key. The method receives the key even if it declares a default for it. Only a lookup on the calling thread counts towards the

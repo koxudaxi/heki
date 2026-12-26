@@ -27,14 +27,12 @@ the allowed callers and resolves to a target:
   to it, a value typed `type[FinalFacts]`, and the cause of `raise ... from FinalFacts`: Python
   calls a raised class with no arguments, and the message of an `assert` is not raised), also for a dataclass or another class without an `__init__` of its own,
   through a `functools.partial` object holding the class (`make = partial(FinalFacts)`, then
-  `make()`, reported at `make()`), by handing the class to an API or a function of the project
-  that calls it (`pool.submit(FinalFacts, row)`, `map(FinalFacts, rows)`), through a library method
-  building an instance of its receiver's class (a pydantic model's
-  `FinalFacts.model_construct(...)`, `FinalFacts.model_validate({...})` of a dict,
-  `FinalFacts.model_validate_json(...)`, `facts.model_copy(...)`, and the older `parse_obj`,
-  `parse_raw`, `parse_file`, `from_orm`, `construct` and `copy`, also of `pydantic.v1`, unless a
-  class of the project defines one of these or a method they call, such as `model_validate`, and so
-  may decide what they return), and through
+  `make()`, reported at `make()`), and through a library method building an instance of its
+  receiver's class without its `__init__` (a pydantic model's `FinalFacts.model_construct(...)`,
+  `FinalFacts.model_validate({...})` of a dict, `FinalFacts.model_validate_json(...)`,
+  `facts.model_copy(...)`, and the older `parse_obj`, `parse_raw` and `parse_file`, of
+  `pydantic.v1` only `parse_obj`, unless a class of the project defines one of these or
+  `model_validate`, which they call, and so may decide what they return), and through
   `dataclasses.replace(facts, ...)` of a stdlib dataclass or `copy.replace(facts, ...)` of a
   stdlib dataclass or a `NamedTuple`, which call the class of `facts` (a class along the MRO
   defining its own `__replace__`, `_replace` or `_make` decides what `copy.replace` makes, and
