@@ -59,6 +59,8 @@ from collections.abc import Callable, Iterable, Mapping
 from threading import Thread
 from typing import Any
 
+from third_party import Base
+
 
 class Client:
     def fetch(self):
@@ -71,6 +73,19 @@ class Slow(Client):
 
 
 class Cache(OrderedDict, Client): ...
+
+
+class Remote:
+    def fetch(self):
+        return 1
+
+
+class SlowRemote(Remote):
+    def fetch(self):
+        time.sleep(1)
+
+
+class Unread(Base, Remote): ...
 
 
 class Failure(Exception):
@@ -124,6 +139,11 @@ async def of_str_pattern(x: str | Slow):  # exact
             x.fetch()
 
 
+async def of_a_base_not_read(x: dict | SlowRemote):  # heuristic
+    if isinstance(x, Remote):
+        x.fetch()
+
+
 async def of_none(x: Slow | None):  # exact
     if isinstance(x, Client):
         x.fetch()
@@ -170,7 +190,7 @@ async def of_a_library_abc(x: dict | Rows):  # heuristic
 "#;
 
 /// `Cache` is a `dict` and a `Client`, so a `dict` may pass the test of `Client`. No class
-/// derives from `str` and `Client`.
+/// derives from `str` and `Client`. `Base` may be a `dict`, as far as heki knows.
 #[test]
 fn a_library_class_passes_the_test_of_a_class_a_project_class_derives_from_too() {
     check("registered_of_both", &[("pkg/both.py", OF_BOTH)]);

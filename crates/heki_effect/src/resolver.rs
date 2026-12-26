@@ -10954,20 +10954,19 @@ impl ProjectDecls {
 
     /// [`Self::implementers`] of every family and level.
     fn family_members(&self) -> FxHashMap<(ContainerKind, FamilyLevel, Asker), FamilyMembers> {
-        let registered = &self.registered.with;
         let mut out = FxHashMap::default();
         for kind in [ContainerKind::List, ContainerKind::Dict, ContainerKind::Set] {
             for level in FamilyLevel::EVERY {
-                let registrations = (level != FamilyLevel::Builtin).then_some(registered);
+                let registered = (level != FamilyLevel::Builtin).then_some(&self.registered.with);
                 // A class of the table no project class derives from, and that nothing is
                 // registered with, adds no member.
                 let roots = ContainerFamily::within(kind, level).filter(|c| {
                     self.subclasses.contains_key(*c)
-                        || registrations.is_some_and(|r| r.contains_key(*c))
+                        || registered.is_some_and(|r| r.contains_key(*c))
                 });
                 let roots: Vec<String> = roots.map(str::to_owned).collect();
                 for asker in [Asker::Production, Asker::Tests] {
-                    let members = self.members_from(roots.iter().cloned(), registrations, asker);
+                    let members = self.members_from(roots.iter().cloned(), registered, asker);
                     out.insert((kind, level, asker), members);
                 }
             }
@@ -11686,7 +11685,7 @@ impl ProjectDecls {
             || class.starts_with("builtins.")
             || mro.contains(&"builtins.type")
             || FORWARDING_PROXIES.iter().any(forwards)
-            || family.iter().any(|c| self.may_derive(c, class))
+            || (family.iter()).any(|c| self.library_derives(c, class) != Some(false))
     }
 
     /// Every project class that (transitively) inherits from `class` whose instances the code

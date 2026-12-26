@@ -33,8 +33,7 @@ pub(super) const REGISTRATIONS_KEY: &str = "<registrations>";
 /// The classes the project registers.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Registrations {
-    /// With `copyreg` (`ModuleDecls::copy_registrations`): their canonical fqns, `*` for one
-    /// heki cannot name.
+    /// With `copyreg` (`ModuleDecls::copy_registrations`), `*` for one heki cannot name.
     pub(super) copied: Metered<FxHashSet<String>, tables::CopyRegistered>,
     /// With another class (`ModuleDecls::abc_registrations`), by its canonical fqn.
     pub(super) with: RegisteredWith,
@@ -61,8 +60,7 @@ impl ProjectDecls {
             let here = |c: &str| defining(c) == Some(&m.module_name);
             for (receiver, classes) in &m.abc_registrations {
                 let receiver = self.canonical(receiver);
-                let mro = self.mro(&receiver);
-                if mro.iter().any(|c| self.binds(c, "register")) {
+                if (self.mro(&receiver).iter()).any(|c| self.binds(c, "register")) {
                     continue;
                 }
                 let made = out.entry(receiver.clone()).or_default();
@@ -127,7 +125,9 @@ impl ProjectDecls {
                     let seen = made.filter(|r| r.by == Asker::Production || r.by == asker);
                     next.extend(seen.map(|r| (r.class.as_str(), true)));
                     if !self.is_project_class(c) {
-                        let deriving = with.keys().filter(|k| self.may_derive(k, c));
+                        let deriving = with
+                            .keys()
+                            .filter(|k| self.library_derives(k, c) != Some(false));
                         next.extend(deriving.map(|k| (k.as_str(), false)));
                     }
                     let deriving = self.direct_subclasses(c, asker).iter();
@@ -158,30 +158,23 @@ impl ProjectDecls {
         (self.class(class)).is_some_and(|d| d.members.contains(name) || d.rebinds(name))
     }
 
-    /// Whether the stubs list the class `base` outside the project for `class`, or for a base of
-    /// it outside the project (`Mapping` for a `dict`).
-    pub(crate) fn library_derives(&self, class: &str, base: &str) -> bool {
-        let stubs = StubTable::embedded();
-        let base = stubs.canonical(base);
-        let listed = |c: &String| {
-            let mro = stubs.class_mro(c).unwrap_or_default();
-            !self.is_project_class(c) && (stubs.canonical(c) == base || mro.contains(&base))
-        };
-        !self.is_project_class(base) && self.mro(class).iter().any(listed)
-    }
-
-    /// Whether `class` derives from `base`, or may through a base outside the project
-    /// ([`outside_base_along`]).
-    pub(super) fn may_derive(&self, class: &str, base: &str) -> bool {
+    /// Whether `class`, or a base of it outside the project, derives from the class `base` outside
+    /// the project (`dict` from `Mapping`), as the stubs list. `None` where a base they do not
+    /// hold may ([`outside_base_along`]).
+    pub(crate) fn library_derives(&self, class: &str, base: &str) -> Option<bool> {
         let stubs = StubTable::embedded();
         let native = NATIVE_LOCAL.contains(&base).then_some(NATIVE_LOCAL);
         let names = native.unwrap_or([base, stubs.canonical(base)]);
-        let along = |c: &String| {
-            !self.is_project_class(c) && outside_base_along(stubs, stubs.canonical(c), &names)
-        };
         // No class derives from the one of `None`.
-        let outside = !self.is_project_class(base) && base != "builtins.NoneType";
-        self.derives_from(class, base) || outside && self.mro(class).iter().any(along)
+        if self.is_project_class(base) || base == "builtins.NoneType" {
+            return Some(false);
+        }
+        let mro = self.mro(class);
+        let outside = mro.iter().filter(|c| !self.is_project_class(c));
+        let outside: Vec<&str> = outside.map(|c| stubs.canonical(c)).collect();
+        let may = |c: &&str| outside_base_along(stubs, c, &names);
+        let surely = outside.iter().any(|c| may(c) && stubs.holds_class(c));
+        (surely || !outside.iter().any(may)).then_some(surely)
     }
 
     /// Whether a true `isinstance` test of the project class `class` may pass for a value of a
@@ -229,7 +222,7 @@ impl ProjectDecls {
     /// `asker` names may hold that are instances of the class `k` too, each without a
     /// base of them that is: of a protocol `k`, the classes deriving from one implementing it
     /// ([`Self::protocol_implementers`]; `None` when heki cannot list those), else the classes
-    /// deriving from `k`, or that may through a base outside the project. The walk down a path
+    /// deriving from `k` (`None` when a base heki does not read may). The walk down a path
     /// ends at the first such class, whose subclasses a call on its instances reaches (R2). The
     /// answer is kept for the life of the indexes, as [`Self::overriding_definitions`]'s: the
     /// tests of `k` on values of `class` walk the subclasses once, whatever each rules out.
@@ -247,18 +240,25 @@ impl ProjectDecls {
                 true => Some(self.protocol_implementers(k, asker)?),
                 false => None,
             };
+            let unread = std::cell::Cell::new(false);
             let accepts = |c: &str| match roots {
                 Some(roots) => roots.iter().any(|r| self.derives_from(c, r)),
-                None => self.is_project_class(c) && self.may_derive(c, k),
+                None if self.derives_from(c, k) => true,
+                None => {
+                    let derives = self.library_derives(c, k);
+                    unread.set(unread.get() || derives.is_none());
+                    derives == Some(true) && self.is_project_class(c)
+                }
             };
-            Some(self.first_subclasses_where(class, asker, accepts).into())
+            let first = self.first_subclasses_where(class, asker, accepts);
+            (!unread.get()).then(|| first.into())
         })
     }
 
     /// The first project classes deriving from both `a` and `b`
-    /// ([`Self::first_subclasses_of_both`]), below either: one that derives from both only
-    /// through bases outside the project is not listed. `None` where an object of another class
-    /// may be an instance of both: of `object`, a protocol, or an ABC outside the project.
+    /// ([`Self::first_subclasses_of_both`]), but for one that does only through bases outside the
+    /// project. `None` where an object of another class may be an instance of both (of `object`,
+    /// a protocol, an ABC outside the project), or a base heki does not read may derive from one.
     pub(crate) fn project_classes_of_both(&self, a: &str, b: &str, asker: Asker) -> FirstOfBoth {
         let stubs = StubTable::embedded();
         let [a, b] = [a, b].map(|c| self.canonical(c));

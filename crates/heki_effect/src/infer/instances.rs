@@ -38,9 +38,8 @@ impl Engine<'_, '_> {
         tested.truncate(if past { classes.len() } else { usize::MAX });
         let open = past || passing.iter().any(|p| p.contains_key("*"));
         let is_a = |c: &str| {
-            (tested.iter()).any(|k| {
-                c == k || project.specializes(c, k, kb) || truth && project.library_derives(c, k)
-            })
+            let listed = |k| truth && project.library_derives(c, k) == Some(true);
+            (tested.iter()).any(|k| c == k || project.specializes(c, k, kb) || listed(k))
         };
         if truth {
             let candidate = |t: Ty, one: bool| t.opened_as(one.then_some(Opening::Candidate));
@@ -105,7 +104,9 @@ impl Engine<'_, '_> {
     /// see.
     fn also_instance_of(&self, o: &Obj, k: &str, most: usize) -> Option<Vec<Obj>> {
         let (project, kb, asker) = (self.cx.project, self.cx.kb, self.cx.asker());
-        if project.specializes(k, &o.class, kb) || project.library_derives(k, &o.class) {
+        if project.specializes(k, &o.class, kb)
+            || project.library_derives(k, &o.class) == Some(true)
+        {
             return Some(vec![instance_of(k)]);
         }
         let none = o.class == "builtins.NoneType";
