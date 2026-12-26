@@ -49,7 +49,8 @@ pub struct LoadHint {
 impl SemanticModel {
     /// The module names and relative paths `module`, the module the model was built from, passes
     /// as string literals to the calls of [`LoadKind`], by position. Computed by a walk over the
-    /// module.
+    /// module, which takes more stack the deeper the code is nested, as
+    /// [`crate::analyze_module`] does.
     ///
     /// A hint does not prove that the module or file is loaded, or that it exists: the call may
     /// not run, `Path("a")` opens nothing, a relative path depends on the working directory, and
@@ -251,6 +252,19 @@ impl<'a> Visitor<'a> for Finder<'_> {
     }
 
     fn visit_expr(&mut self, expr: &'a Expr) {
+        match expr {
+            Expr::Call(_) | Expr::Lambda(_) => self.visit_call_or_scope(expr),
+            Expr::BinOp(join) if join.op == Operator::Div => self.visit_call_or_scope(expr),
+            _ if generators(expr).is_some() => self.visit_call_or_scope(expr),
+            // On its own, so that a long chain of operators takes little stack.
+            _ => visitor::walk_expr(self, expr),
+        }
+    }
+}
+
+impl Finder<'_> {
+    /// A call, a `/`, or an expression with names of its own.
+    fn visit_call_or_scope(&mut self, expr: &Expr) {
         // The expression a path is joined to, and what is joined, the last part first.
         let mut parts = Vec::new();
         let mut base = expr;
@@ -265,21 +279,18 @@ impl<'a> Visitor<'a> for Finder<'_> {
         } else if let Expr::Call(call) = base {
             self.found.extend(self.call(call));
         }
-        match base {
-            Expr::Lambda(lambda) => {
-                let mut names = ScopeNames::new(self.model);
-                if let Some(parameters) = &lambda.parameters {
-                    self.visit_parameters(parameters);
-                    names.bind_parameters(parameters);
-                }
-                self.within(Scope::new(names, false), |f| f.visit_expr(&lambda.body));
+        let mut names = ScopeNames::new(self.model);
+        if let Expr::Lambda(lambda) = base {
+            if let Some(parameters) = &lambda.parameters {
+                self.visit_parameters(parameters);
+                names.bind_parameters(parameters);
             }
-            _ => {
-                let mut names = ScopeNames::new(self.model);
-                let targets = generators(base).iter().map(|g| &g.target);
-                targets.for_each(|target| names.visit_expr(target));
-                self.within(Scope::new(names, false), |f| visitor::walk_expr(f, base));
-            }
+            self.within(Scope::new(names, false), |f| f.visit_expr(&lambda.body));
+        } else if let Some(generators) = generators(base) {
+            generators.iter().for_each(|g| names.visit_expr(&g.target));
+            self.within(Scope::new(names, false), |f| visitor::walk_expr(f, base));
+        } else {
+            visitor::walk_expr(self, base);
         }
         for part in parts.iter().rev().copied().flatten() {
             self.visit_expr(part);
@@ -287,14 +298,14 @@ impl<'a> Visitor<'a> for Finder<'_> {
     }
 }
 
-/// The `for` clauses of a comprehension, none for any other expression.
-fn generators(expr: &Expr) -> &[ast::Comprehension] {
+/// The `for` clauses of a comprehension, `None` for any other expression.
+fn generators(expr: &Expr) -> Option<&[ast::Comprehension]> {
     match expr {
-        Expr::ListComp(c) => &c.generators,
-        Expr::SetComp(c) => &c.generators,
-        Expr::DictComp(c) => &c.generators,
-        Expr::Generator(c) => &c.generators,
-        _ => &[],
+        Expr::ListComp(c) => Some(&c.generators),
+        Expr::SetComp(c) => Some(&c.generators),
+        Expr::DictComp(c) => Some(&c.generators),
+        Expr::Generator(c) => Some(&c.generators),
+        _ => None,
     }
 }
 
@@ -527,7 +538,7 @@ files(\"pkg\"), files(\"pkg\") / name, resources.contents(\"pkg\")
         for (source, expected) in [
             ("def f(open): open(\"a\")\nopen(\"b\")\n", vec!["b"]),
             (
-                "class C:\n    def open(self): open(\"a\")\n    open(\"b\")\n    x = [open(\"c\") for _ in y]\n",
+                "class C:\n    def open(self): open(\"a\")\n    open(\"b\")\n    z(open(\"d\"))\n    x = [open(\"c\") for _ in y]\n",
                 vec!["a", "c"],
             ),
             ("def open(): ...\ndef f(): open(\"a\")\n", vec![]),

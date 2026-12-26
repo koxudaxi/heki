@@ -143,7 +143,9 @@ LSP diagnostics and code actions `heki_lsp::convert`. `heki check --watch`
 | Place | What it holds |
 | ----- | ------------- |
 | `heki_ast::source` | decoding of source files as CPython does |
+| `heki_ast::tokens` | what only the tokens tell: the lines of a clause's header, the text of a t-string field |
 | `heki_semantic` | scopes, bindings, PEP 709 / 649 / 695 / 810, name mangling (`mangling`) |
+| `heki_semantic::{guards, load_hints, fingerprint}` | what a library caller asks of one module, computed when asked: its dead clauses, the modules and files it names, a hash of what it runs |
 | `heki_ir::builder` | lowering of the syntax tree into the IR |
 | `heki_ir::facts` | size, lifetime, origin, and path facts both lanes share |
 | `heki_ir::small` | the ordered sets and maps the facts hold, compact for a few entries |

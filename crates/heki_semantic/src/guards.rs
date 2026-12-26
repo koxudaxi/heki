@@ -32,9 +32,10 @@ pub struct DeadClause {
     /// The text to put in the place of `span` so that the source stays valid Python: `pass` for a
     /// whole statement (which may be the only one of its suite), nothing for an `elif` or `else`
     /// clause, and `if False: pass` for the first clause of a statement whose later clauses stay.
-    /// Every clause of a module can be replaced at once. A function whose replaced code binds a
-    /// name or holds a `yield` can still run differently: Python takes the name for a local of
-    /// the function, and the function for a generator, whether or not that code runs.
+    /// Every clause of a module can be replaced at once, one inside another with that one. A
+    /// function whose replaced code binds a name or holds a `yield` can still run differently:
+    /// Python takes the name for a local of the function, and the function for a generator,
+    /// whether or not that code runs.
     pub stand_in: &'static str,
 }
 

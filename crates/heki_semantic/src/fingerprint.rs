@@ -29,6 +29,7 @@ use std::hash::{Hash, Hasher};
 ///
 /// The value is the same on every platform and for every [`heki_env::RuntimeProfile`]. It can
 /// change with a release of this crate, as the parser's tree does: store the version beside a hash.
+/// Like [`crate::analyze_module`], it takes more stack the deeper the code is nested.
 pub fn semantic_fingerprint(
     module: &ParsedModule,
     source: &str,
@@ -39,6 +40,7 @@ pub fn semantic_fingerprint(
         source,
         model,
         hash: Digest(blake3::Hasher::new()),
+        left_out: false,
     };
     fingerprint.documented_body(module.suite());
     fingerprint.hash.0.finalize()
@@ -105,6 +107,8 @@ struct Fingerprint<'m> {
     source: &'m str,
     model: &'m SemanticModel,
     hash: Digest,
+    /// Whether a clause of the function being visited was left out.
+    left_out: bool,
 }
 
 impl Fingerprint<'_> {
@@ -147,8 +151,11 @@ impl Fingerprint<'_> {
                     returns: def.returns.clone(),
                     body: ast::Suite::default(),
                 }));
+                let around = std::mem::take(&mut self.left_out);
                 self.documented_body(&def.body);
-                self.locals_of_dead_code(def);
+                if std::mem::replace(&mut self.left_out, around) {
+                    self.locals_of_dead_code(def);
+                }
             }
             Stmt::ClassDef(class) => {
                 self.leaf(&Stmt::ClassDef(ast::StmtClassDef {
@@ -231,12 +238,11 @@ impl Fingerprint<'_> {
     /// tree, an `elif` is an `if` that is the `else` of the clause above it. An `else` without a
     /// clause above it always runs: its statements count as those around it.
     fn if_statement(&mut self, stmt: &ast::StmtIf) {
-        let model = self.model;
-        let live = if_clauses(stmt)
-            .filter(|clause| !model.guards_body(GuardKind::TypeChecking, clause.body));
         let mut open = 0;
-        for clause in live {
-            if let Some(test) = clause.test {
+        for clause in if_clauses(stmt) {
+            if (self.model).guards_body(GuardKind::TypeChecking, clause.body) {
+                self.left_out = true;
+            } else if let Some(test) = clause.test {
                 self.tag(Tag::If);
                 self.expression(test);
                 self.suite(clause.body);
