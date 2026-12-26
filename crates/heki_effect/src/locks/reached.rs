@@ -167,6 +167,9 @@ impl<V: Clone, C: Chain> Reached<V, C> {
             lead.extend_from_slice(&layer.lead);
             below = layer.below.clone();
         }
+        if below.0.is_none() {
+            lead = SharedChain::new(); // No fact is behind it.
+        }
         if own.is_empty() && lead.is_empty() {
             return below;
         }

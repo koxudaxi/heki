@@ -10426,6 +10426,46 @@ fn callers_of_many_locks(n: usize) -> String {
     lines.join("\n")
 }
 
+/// One function calling a helper a thousand times below a test, each call bringing the same
+/// thousand locks behind that test: it holds one acquisition of each lock at a time, not one for
+/// each call.
+#[cfg(unix)]
+#[test]
+fn calls_bringing_the_same_locks_are_joined_as_they_come() {
+    let mut lines = vec!["import threading".to_owned()];
+    let count = 1..=1_000;
+    for i in count.clone() {
+        lines.push(format!("_L{i} = threading.Lock()\ndef take{i}():"));
+        lines.push(format!("    with _L{i}:\n        pass"));
+    }
+    lines.push("def take_all():".to_owned());
+    lines.extend(count.clone().map(|i| format!("    take{i}()")));
+    lines.push("def outer(flag):\n    if flag:".to_owned());
+    lines.extend(count.map(|_| "        take_all()".to_owned()));
+    let p = module_project("bounds_repeated_lock_calls", "", &lines.join("\n"));
+    let [other, locks] = ["EFF101", "EFF109"].map(|code| peak_memory(&p, code));
+    assert!(2 * locks < 3 * other, "{locks} against {other}");
+}
+
+/// Thousands of functions each taking one of two locks, then calling the one before: every chain
+/// to a lock has two calls at most, and no function holds the calls behind them.
+#[cfg(unix)]
+#[test]
+fn functions_taking_two_locks_in_turn_hold_short_chains() {
+    let mut lines = vec!["import threading".to_owned()];
+    lines.extend((0..2).map(|i| format!("_L{i} = threading.Lock()")));
+    for i in 0..8_500 {
+        let lock = i % 2;
+        lines.push(format!("def f{i}():\n    with _L{lock}:\n        pass"));
+        if i > 0 {
+            lines.push(format!("    f{}()", i - 1));
+        }
+    }
+    let p = module_project("bounds_two_locks_in_turn", "", &lines.join("\n"));
+    let [other, locks] = ["EFF101", "EFF109"].map(|code| peak_memory(&p, code));
+    assert!(2 * locks < 3 * other, "{locks} against {other}");
+}
+
 /// Each caller of [`callers_of_many_locks`] reaches the same locks and globals. The cache holds
 /// them once, so its size grows no faster than the module: after a first run, and after an edit
 /// that moves every place in the module. The runs after an edit read the entries back and report

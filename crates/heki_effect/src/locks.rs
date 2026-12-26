@@ -322,7 +322,9 @@ fn guards_at_call(
         return None;
     }
     let resets = guards::ResetLoops::default();
-    let through = guards::through_call(site, bc, Some(guards), None, capacities, &[], resets)?;
+    // Most acquisitions need no test, which leaves the call's own.
+    let needed = (*guards != EffectGuards::default()).then_some(guards);
+    let through = guards::through_call(site, bc, needed, None, capacities, &[], resets)?;
     let mut guards = through.guards;
     guards.once_per = None;
     guards.forced = crate::MayGiven::default();

@@ -122,6 +122,9 @@ fn a_function_holds_what_its_callees_do_not() {
             sizes.is_sorted_by(|above, below| 2 * above < *below),
             "{sizes:?}"
         );
+        // The hops in front of facts below, held only where there are such facts.
+        let lowest = facts.layers().last();
+        assert!(lowest.is_none_or(|layer| layer.lead.is_empty()));
         functions.push((all, facts));
     }
     let most = functions.iter().map(|(all, _)| all.len()).max().unwrap();
