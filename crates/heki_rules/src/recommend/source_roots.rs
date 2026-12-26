@@ -842,6 +842,15 @@ impl SourceRootTrial<'_> {
                 ));
             }
         }
+        let mut names = self.missed.current.files.iter().zip(&next.files);
+        let hidden = names
+            .position(|((now, _), (then, _))| now != then && heki_env::is_built_in_module(then));
+        if let Some(n) = hidden {
+            let (path, name) = (shown(&tree[n].path), &next.files[n].0);
+            return Some(format!(
+                "{path} would be named `{name}`, which Python finds in itself first"
+            ));
+        }
         // heki takes a module from one file (an implementation before its stub): files of one
         // kind sharing a name leave the others' definitions out.
         if let Some(files) = (next.shared.iter()).find(|f| !self.missed.current.shared.contains(*f))

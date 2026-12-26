@@ -190,7 +190,7 @@ differ is reported again. A change of imports reaches further:
 | ---------- | ---------------- | ------- |
 | an `import-boundaries` contract with `reach`, when a file's imports change | every module the contract judges | an importer's report follows the imports of every module its walk reaches, and the walks share one budget |
 | `IMP101` selected, when a file's imports change | the files reporting a cycle before and after the change | which modules import each other, and which import closes a group's cycle, depend on the imports of every module |
-| `IMP102` selected, when a file's imports, or what its body binds and runs between them, change | the files reporting a failing import before and after the change | which import fails, and for which modules imported first, depends on the imports and the order of the module bodies of every module of the cycle |
+| `IMP102`, when a file's imports, or what its body binds and runs between them, change | the files reporting a failing import before and after the change | which import fails, and for which modules imported first, depends on the imports and the order of the module bodies of every module of the cycle |
 | `IMP104` selected, when a file's imports change | the package modules importing development code before and after the change | whether a report is exact depends on whether any module of the package loads modules dynamically or switches imports to lazy ones |
 | `IMP302` selected, when a file's imports change | the files reporting an import of a distribution declared only in extras before and after the change | whether a base module loads the import depends on the imports of every module on the way |
 
@@ -238,8 +238,10 @@ $ heki check --watch
   directory named after the project appearing, or becoming a package with an `__init__.py`, and a
   workspace member's `pyproject.toml`, source roots, or packages appearing or disappearing) or a
   root `__init__.py` appearing, disappearing, or binding other names once saved: module names below a source
-  root, or the imports of a root that is a package, change with the module layout. The server does
-  the same.
+  root, or the imports of a root that is a package, change with the module layout. And so does an entry
+  of pytest's `testpaths` that starts or stops finding something, where the project sets
+  `python_files`. The server does the same; it learns of a file or directory without Python code
+  with the next Python file that changes.
 - What fails once the watch runs (a configuration that no longer parses, a watched path that
   disappears) is reported, and the watch goes on until it is fixed. A check that fails on an
   option an edit made name nothing (a class pattern of a `lambda-parameters` table whose classes

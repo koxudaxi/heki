@@ -1188,6 +1188,33 @@ fn a_run_names_every_settings_file_the_change_edits() {
     assert!(stderr.contains("edits `pyproject.toml`"), "{stderr}");
 }
 
+/// The first file below `testpaths` ends the search of the whole project for `python_files`: the
+/// reports a module of the application had none of as test code, or only as warnings, are new.
+#[test]
+fn the_first_file_testpaths_find_makes_production_code_of_the_other_files() {
+    let ini = "[pytest]\npython_files = check_*.py\ntestpaths = suite\n";
+    let sorts = "\n\ndef ordered(values: list[int]) -> list[int]:\n    list(values).sort()\n    return values\n";
+    let app = format!("{CALLS}{sorts}");
+    let files = [
+        ("pytest.ini", ini),
+        ("app/__init__.py", ""),
+        ("app/check_io.py", &app),
+    ];
+    let r = Repo::new("testpaths", &files);
+    let reports = [
+        "app/check_io.py:5:5: EFF101 ",
+        "app/check_io.py:9:5: MUT119 [error]",
+    ];
+    r.edit(&[("suite/README.md", "")]);
+    r.fails_on(&["--no-cache"], &reports);
+    r.edit(&[("suite/check_db.py", "")]);
+    for args in [&["--no-cache"][..], &[], &[]] {
+        r.fails_on(args, &reports);
+    }
+    r.commit("the suite");
+    r.passes(&[]);
+}
+
 /// The workspace and build tables decide the names of modules and which files are shipped.
 #[test]
 fn a_run_names_an_edit_of_each_workspace_and_build_table() {

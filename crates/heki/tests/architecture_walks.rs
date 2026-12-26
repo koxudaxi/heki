@@ -1110,6 +1110,14 @@ fn settings_are_read_in_one_place() {
             "let Ok(bytes) = std::fs::read(pth) else {",
         ),
         (
+            "heki_env::environment::installed",
+            "let Ok(text) = std::fs::read_to_string(path.join(\"entry_points.txt\")) else {",
+        ),
+        (
+            "heki_env::environment::native_extensions",
+            "let symbols = File::open(&path).ok().and_then(|file| {",
+        ),
+        (
             "heki_env::settings_files",
             "locked(path).unwrap_or_else(|| std::fs::read_to_string(path))",
         ),

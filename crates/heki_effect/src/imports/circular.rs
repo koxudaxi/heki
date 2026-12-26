@@ -11,19 +11,20 @@
 //! outside the group whose load may load one of the group, and, when some function or lazy
 //! import of the project may load one, any code a module body runs before the failing import.
 //!
-//! A module below a project package that the project's files lack ([`Unseen`]) is missing, or
-//! code heki does not read: a compiled extension, or a module the build generates. The runs take
-//! it to load nothing, then run each failing entry again taking it to load any module: a failure
-//! that run does not reach rests on the module loading nothing
-//! ([`CircularFailure::rests_on_unseen`]).
+//! Python has more ways to load a module than an import naming it: a hook, a name a star import
+//! lists, a lazy import another module reads, a compiled extension. The runs follow none of them.
+//! A failure is established only when every module its runs execute does nothing at its imports
+//! but plain steps ([`Reach::first_special`]); [`CircularFailure::not_plain`] names one that may do
+//! more, without telling whether that would change the run.
 
+use super::established::writes_private_name;
 use super::{
     CycleGroup, ImportFailure, ImportForm, ImportGraph, ImportHop, ModuleRef, Named, Target, Timing,
 };
 use crate::resolver::{Asker, ProjectDecls};
-use heki_ir::walk::{Answer, BitSet, Budget, Closure};
+use heki_ir::walk::{Answer, BitSet, Budget, Closure, Greatest};
 use rustc_hash::FxHashMap;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -46,11 +47,11 @@ pub struct CircularFailure {
     /// package of it that loads first) to `module`: each enters the module the next one leaves,
     /// and the one leaving `from` is where `from` is paused.
     pub chain: Vec<ImportHop>,
-    /// The import fails for some entry only while each module below a project package that the
-    /// project's files lack loads nothing (a compiled extension, a module the build generates,
-    /// or a missing one a handler takes): taken to load any module, the run of that entry stops
-    /// before the statement.
-    pub rests_on_unseen: bool,
+    /// The entries, and the modules of the chain of each one's load, not of the first's alone.
+    pub involved: BTreeSet<u32>,
+    /// A module the run of an entry executes, or one it loads, that may do more at its imports
+    /// than plain steps ([`Reach::first_special`]), or whose code may call a function that does.
+    pub not_plain: Option<u32>,
 }
 
 /// What a site may load anew ([`ImportGraph::may_load`]).
@@ -59,18 +60,6 @@ enum Load {
     Module(u32),
     /// Any module: heki cannot name what the site imports.
     Any,
-}
-
-/// What a module below a project package that the project's files lack loads, when an import
-/// may load one (`import pkg._speedups`, `from pkg import _speedups`, an import by a name
-/// under a package): Python finds it in no file heki reads (a compiled extension, a module the
-/// build generates), or not at all.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Unseen {
-    /// Nothing: the module is missing, or loads no module of the project.
-    LoadsNothing,
-    /// Any module, as code heki does not read may.
-    MayLoadAny,
 }
 
 /// Whether the site may run while its module loads: in the module body (or a class body it
@@ -152,10 +141,7 @@ impl ImportGraph<'_> {
     /// modules whose import does that. Each module of each group, and each package holding one
     /// whose import loads the group ([`GroupRun::entries`]), is imported first in turn: its
     /// parent packages load first, then the module bodies run in order through their sites, as
-    /// the module docs describe. A module below a project package that the project's files lack
-    /// is taken to load nothing, and each failing entry is run again taking it to load any
-    /// module ([`CircularFailure::rests_on_unseen`]). All runs share `budget`; past it, no
-    /// further run reports.
+    /// the module docs describe. All runs share `budget`; past it, no further run reports.
     pub fn circular_failures(&self, decls: &ProjectDecls, budget: &Budget) -> Vec<CircularFailure> {
         let groups = self.loading_groups();
         if groups.is_empty() {
@@ -167,37 +153,44 @@ impl ImportGraph<'_> {
                 group_of[m as usize] = Some(g as u32);
             }
         }
-        let reach = |unseen| Reach {
+        let reach = Reach {
             graph: self,
+            decls,
             group_of: &group_of,
-            unseen,
             any: groups.len(),
-            code: groups.len() + 1,
-            uncounted: groups.len() + 2,
+            not_plain: groups.len() + 1,
+            code: groups.len() + 2,
+            uncounted: groups.len() + 3,
             closure: Closure::new(),
             certain: Closure::new(),
             late: OnceCell::new(),
+            special: RefCell::default(),
+            special_loaded: Closure::new(),
             budget,
         };
-        let (taken, any) = (reach(Unseen::LoadsNothing), reach(Unseen::MayLoadAny));
         let mut found: BTreeMap<(u32, usize), CircularFailure> = BTreeMap::new();
         for (g, group) in groups.iter().enumerate() {
-            let failing = self.failing_imports(decls, &group.members, &group_of);
+            let failing = self.failing_imports(decls, &group.members);
             if failing.is_empty() {
                 continue;
             }
-            let run = GroupRun::new(&taken, g as u32, &group.members, &failing);
-            let again = OnceCell::new();
+            let run = GroupRun {
+                graph: self,
+                reach: &reach,
+                group: g as u32,
+                members: &group.members,
+                failing: &failing,
+                before: Closure::new(),
+            };
             for entry in run.entries() {
                 let failure = run.entry(entry);
                 if budget.spent() {
                     return found.into_values().collect();
                 }
-                if let Some((module, site, from, chain)) = failure {
-                    let again = again
-                        .get_or_init(|| GroupRun::new(&any, g as u32, &group.members, &failing));
-                    let established = again.entry(entry).is_some();
+                if let Some(((module, site, from, chain), not_plain)) = failure {
                     let name = failing[&(module, site)].1;
+                    let hops = chain.iter().flat_map(|hop| [hop.from, hop.to]);
+                    let involved: Vec<u32> = hops.chain([entry]).collect();
                     let failure =
                         (found.entry((module, site))).or_insert_with(|| CircularFailure {
                             module,
@@ -207,17 +200,19 @@ impl ImportGraph<'_> {
                             group: g as u32,
                             entries: Vec::new(),
                             chain,
-                            rests_on_unseen: false,
+                            involved: BTreeSet::new(),
+                            not_plain: None,
                         });
                     failure.entries.push(entry);
-                    failure.rests_on_unseen |= !established;
+                    failure.involved.extend(involved);
+                    failure.not_plain = failure.not_plain.or(not_plain);
                 }
             }
         }
         found.into_values().collect()
     }
 
-    /// The sites of the modules of a group (`members`, `group_of`) that raise `ImportError` if
+    /// The sites of the modules of a group (`members`) that raise `ImportError` if
     /// they run while the module they import a name from is loading and has not bound it, with
     /// that module and the name: `from M import name` of a module `M` of the group other than
     /// their own, which takes the name from `M` itself (not a submodule `M.name`, which Python
@@ -230,32 +225,25 @@ impl ImportGraph<'_> {
         &'s self,
         decls: &ProjectDecls,
         members: &[u32],
-        group_of: &[Option<u32>],
     ) -> FxHashMap<(u32, usize), (u32, &'s str)> {
         let mut out = FxHashMap::default();
         for &m in members {
             for (j, (site, target)) in self.sites(m).into_iter().flatten().enumerate() {
-                let (ImportForm::From(name), Target::Module(ModuleRef::Project(from))) =
-                    (&site.form, target)
+                let (Some((named, name)), Target::Module(ModuleRef::Project(from))) =
+                    (site.name_taken(), target)
                 else {
                     continue;
                 };
-                if *from == m
-                    || group_of[*from as usize] != group_of[m as usize]
-                    || !site.always_imports_leaving(ImportFailure::AnyImportError)
-                    || (name.starts_with("__") && name.ends_with("__"))
-                {
-                    continue;
-                }
-                let module = self.name(ModuleRef::Project(*from));
-                let named = matches!(&site.modules, Answer::Known(named)
-                    if matches!(named.as_slice(), [Named::Module(n)] if n == module));
                 // Built once for every reader of the declarations: asks as production code.
-                if named
-                    && decls.module(&format!("{module}.{name}")).is_none()
-                    && !decls.global_bound_elsewhere(module, name, Asker::Production)
+                if *from != m
+                    && members.binary_search(from).is_ok()
+                    && site.always_imports_leaving(ImportFailure::AnyImportError)
+                    && !(name.starts_with("__") && name.ends_with("__"))
+                    && named == self.name(ModuleRef::Project(*from))
+                    && decls.module(&format!("{named}.{name}")).is_none()
+                    && !decls.global_bound_elsewhere(named, name, Asker::Production)
                 {
-                    out.insert((m, j), (*from, name.as_str()));
+                    out.insert((m, j), (*from, name));
                 }
             }
         }
@@ -283,13 +271,13 @@ impl ImportGraph<'_> {
 
     /// Whether `is` holds for a project module whose code loading any of the project modules
     /// `starts` may run: one of `starts`, or a module a site of one may load, while its module
-    /// loads or, with `later`, at any time, through the project's modules. A site heki cannot
-    /// name the module of may load any module of the project. A module below a project package
-    /// that the project's files lack is taken to load nothing here: whether it may load the
-    /// import cycle is the circular run's question ([`CircularFailure::rests_on_unseen`]). One
-    /// walk visits each module once, and all of them again past a site that may load any. Each
-    /// module a site may load takes a step of `budget` (a site naming a package prefix may load
-    /// every module under it), and past it the answer is open.
+    /// loads or, with `later`, at any time, through the project's modules. A site heki cannot name the module of may load any module
+    /// of the project. A module below a project package that the project's files lack is taken to
+    /// load nothing here: a circular run that may import one is not plain
+    /// ([`CircularFailure::not_plain`]). One walk visits each module once, and all of them
+    /// again past a site that may load any. Each module a site may load takes a step of `budget`
+    /// (a site naming a package prefix may load every module under it), and past it the answer is
+    /// open.
     pub fn any_run(
         &self,
         starts: impl IntoIterator<Item = u32>,
@@ -318,7 +306,7 @@ impl ImportGraph<'_> {
                     continue;
                 }
                 loads.clear();
-                self.may_load(m, j, Unseen::LoadsNothing, &mut loads);
+                self.may_load(m, j, &mut loads);
                 if !budget.take(1 + loads.len()) {
                     return Answer::Open;
                 }
@@ -339,24 +327,22 @@ impl ImportGraph<'_> {
     /// Into `out`, what site `j` of the project module `m` may load anew ([`Load`]): the project
     /// modules its target may be, each after its parent packages, but `m` and the packages
     /// holding it, which loaded before `m` ran. Any module when heki cannot name the target, and
-    /// what a module below a project package that the project's files lack loads when the target
-    /// may be one, as `unseen` takes it.
-    fn may_load(&self, m: u32, j: usize, unseen: Unseen, out: &mut Vec<Load>) {
+    /// nothing for one the project's files lack below a project package.
+    fn may_load(&self, m: u32, j: usize, out: &mut Vec<Load>) {
         let (_, target) = self.sites(m).expect("a module with sites").at(j);
-        self.target_loads(m, target, unseen, out);
+        self.target_loads(m, target, out);
     }
 
-    fn target_loads(&self, m: u32, target: &Target, unseen: Unseen, out: &mut Vec<Load>) {
+    fn target_loads(&self, m: u32, target: &Target, out: &mut Vec<Load>) {
         match target {
             Target::Module(t) => self.named_loads(m, self.name(*t), out),
             Target::PackageOrSubmodule { package, submodule } => {
                 self.named_loads(m, self.name(*package), out);
                 self.named_loads(m, submodule, out);
-                out.extend(self.unseen_submodule(*package, submodule, unseen));
             }
             Target::AnyOf(targets) => {
                 for t in targets {
-                    self.target_loads(m, t, unseen, out);
+                    self.target_loads(m, t, out);
                 }
             }
             Target::Under(head) => {
@@ -372,35 +358,11 @@ impl ImportGraph<'_> {
                         .filter(|&i| !self.holds(ModuleRef::Project(i), m))
                         .map(Load::Module),
                 );
-                // The name the code builds may be one the project's files lack.
-                let below_a_package =
-                    (head.match_indices('.')).any(|(i, _)| self.module(&head[..i]).is_some());
-                if below_a_package && unseen == Unseen::MayLoadAny {
-                    out.push(Load::Any);
-                }
             }
             // The import of a module the project lacks runs its parent packages first.
-            Target::Missing(name) => {
-                self.named_loads(m, name, out);
-                if !name.is_empty() && unseen == Unseen::MayLoadAny {
-                    out.push(Load::Any);
-                }
-            }
+            Target::Missing(name) => self.named_loads(m, name, out),
             Target::Open => out.push(Load::Any),
         }
-    }
-
-    /// What the submodule `submodule` of a `from` import of `package` loads when the project's
-    /// files lack it, below a project package, as `unseen` takes it.
-    fn unseen_submodule(
-        &self,
-        package: ModuleRef,
-        submodule: &str,
-        unseen: Unseen,
-    ) -> Option<Load> {
-        let unseen_module =
-            matches!(package, ModuleRef::Project(_)) && self.module(submodule).is_none();
-        (unseen_module && unseen == Unseen::MayLoadAny).then_some(Load::Any)
     }
 
     /// Into `out`, the project's module `name` and its parent packages, but `m` and the
@@ -418,28 +380,77 @@ impl ImportGraph<'_> {
 
 /// What loading each project module may load while it loads ([`Reach::of`]), through every
 /// site that may run then, of any certainty, joined over the modules it reaches: bit `g` for a
-/// module of group `g`, `any` when heki cannot name a module one may load, `code` when one of
-/// them, itself included, runs code in its body ([`super::ModuleImports::code_before`]), and
-/// `uncounted` when one may load a module through no hop ([`ImportGraph::hops`]: a site heki
-/// cannot name one module of, or the submodule a `from` import may be). And what it certainly
-/// loads ([`Reach::certainly`]). A module below a project package that the project's files
-/// lack loads what `unseen` says.
+/// module of group `g`, `any` when heki cannot name a module one may load, `not_plain` when one
+/// of them, itself included, may do more at its imports than plain steps
+/// ([`Reach::first_special`]), `code` when one runs code in its body
+/// ([`super::ModuleImports::code_before`]), and `uncounted` when one may load a module through no
+/// hop ([`ImportGraph::hops`]: a site heki cannot name one module of, or the submodule a `from`
+/// import may be). And what it certainly loads ([`Reach::certainly`]).
 struct Reach<'r, 'i> {
     graph: &'r ImportGraph<'i>,
+    decls: &'r ProjectDecls,
     group_of: &'r [Option<u32>],
-    unseen: Unseen,
     any: usize,
+    not_plain: usize,
     code: usize,
     uncounted: usize,
     closure: Closure<u32, BitSet>,
     /// [`Reach::certainly`]'s.
     certain: Closure<u32, BitSet>,
-    /// [`Reach::late`], made at the first question.
+    /// [`Reach::loaded_later`], made at the first question.
     late: OnceCell<BitSet>,
+    /// [`Reach::first_special`] by module.
+    special: RefCell<FxHashMap<u32, Option<usize>>>,
+    /// [`Reach::special_module`]'s.
+    special_loaded: Closure<u32, Greatest<u32>>,
     budget: &'r Budget,
 }
 
 impl Reach<'_, '_> {
+    /// The first site of the body of `m` whose import may do more than a plain step
+    /// ([`Self::is_plain`]): site 0 when the module itself makes it so, by an import that may
+    /// be lazy, which a read of its name in any module runs, or by what an import of it finds
+    /// ([`ProjectDecls::imports_plainly`]).
+    fn first_special(&self, m: u32) -> Option<usize> {
+        let find = || {
+            let mut sites = self.graph.sites(m).into_iter().flatten();
+            let module = self.graph.name(ModuleRef::Project(m));
+            let lazy = |site: &super::ImportSite| site.lazy || site.timing == Answer::Open;
+            if sites.clone().any(|(site, _)| lazy(site)) || !self.decls.imports_plainly(module) {
+                return Some(0);
+            }
+            sites.position(|(site, target)| {
+                let runs = may_run_while_loading(site.timing) || site.under_renamed_flag;
+                runs && !self.is_plain(site, target)
+            })
+        };
+        *self.special.borrow_mut().entry(m).or_insert_with(find)
+    }
+
+    /// Whether the import loads the one module heki names, after its parent packages, and
+    /// nothing else: an `import` statement, or a `from` import that loads no other module for the
+    /// name it takes ([`ProjectDecls::gives_plainly`]). A name Python may mangle is another
+    /// module's than the one heki reads ([`writes_private_name`]). A module the project's files
+    /// lack below a directory of theirs is no library, but may be a compiled one of the project.
+    fn is_plain(&self, site: &super::ImportSite, target: &Target) -> bool {
+        let Some(written) = site.named_module() else {
+            return false;
+        };
+        let loads_one = match target {
+            Target::Module(ModuleRef::Project(_)) => (site.name_taken())
+                .is_none_or(|(package, name)| self.decls.gives_plainly(package, name)),
+            _ => {
+                let top = written.split('.').next().unwrap_or_default();
+                (target.certain()).is_some_and(|m| m.project().is_none())
+                    && !self.decls.holds_name(top)
+            }
+        };
+        loads_one
+            && matches!(site.form, ImportForm::Import | ImportForm::From(_))
+            && !site.under_renamed_flag
+            && !writes_private_name(site, written)
+    }
+
     /// The groups of the modules loading `m` loads whenever it loads (bit `g`), through the
     /// sites that run on every path through a module body, outside lazy imports, whether or
     /// not a handler may take what they raise.
@@ -470,28 +481,31 @@ impl Reach<'_, '_> {
             self.budget,
             m,
             |m| self.own(m),
-            |m, out| {
-                out.extend(
-                    self.loads_while_loading(m)
-                        .into_iter()
-                        .filter_map(|l| match l {
-                            Load::Module(w) => Some(w),
-                            Load::Any => None,
-                        }),
-                )
-            },
+            |m, out| self.loads_while_loading(m, out),
         )
     }
 
-    /// What the sites of `m` that may run while it loads may load ([`ImportGraph::may_load`]).
-    fn loads_while_loading(&self, m: u32) -> Vec<Load> {
-        let mut out = Vec::new();
+    /// Into `out`, the modules the sites of `m` that may run while it loads may load
+    /// ([`ImportGraph::may_load`]).
+    fn loads_while_loading(&self, m: u32, out: &mut Vec<u32>) {
+        let mut loads = Vec::new();
         for (j, (site, _)) in self.graph.sites(m).into_iter().flatten().enumerate() {
             if may_run_while_loading(site.timing) {
-                self.graph.may_load(m, j, self.unseen, &mut out);
+                self.graph.may_load(m, j, &mut loads);
             }
         }
-        out
+        out.extend(loads.into_iter().filter_map(|load| match load {
+            Load::Module(w) => Some(w),
+            Load::Any => None,
+        }));
+    }
+
+    /// A module that does more than plain steps among `m` and those loading it may load.
+    fn special_module(&self, m: u32) -> u32 {
+        let own = |m| Greatest(self.first_special(m).map(|_| m));
+        let next = |m, out: &mut Vec<u32>| self.loads_while_loading(m, out);
+        let found = self.special_loaded.ask(self.budget, m, own, next);
+        found.map(|found| found.0).open_means(None).unwrap_or(m)
     }
 
     fn own(&self, m: u32) -> BitSet {
@@ -514,6 +528,9 @@ impl Reach<'_, '_> {
         if facts.runs_code_before(end) {
             bits.insert(self.code);
         }
+        if self.first_special(m).is_some_and(|site| site < end) {
+            bits.insert(self.not_plain);
+        }
         let mut loads = Vec::new();
         let sites = self.graph.sites(m).into_iter().flatten().enumerate();
         for (j, (site, target)) in sites.take(end) {
@@ -521,7 +538,7 @@ impl Reach<'_, '_> {
                 continue;
             }
             loads.clear();
-            self.graph.may_load(m, j, self.unseen, &mut loads);
+            self.graph.may_load(m, j, &mut loads);
             let hops = match target.certain() {
                 Some(_) => self.graph.hops(m, j),
                 None => Vec::new(),
@@ -541,37 +558,35 @@ impl Reach<'_, '_> {
         bits
     }
 
-    /// Whether some function or lazy import of the project may load a module of group `g`
-    /// ([`Self::late`]).
-    fn late_loads(&self, g: u32) -> bool {
-        let late = self.late.get_or_init(|| self.late());
-        late.contains(g as usize) || late.contains(self.any)
-    }
-
     /// What the sites that may run after their module body has passed them (in a function, or
     /// a lazy import) may load, joined: the groups of the modules they may load, and of what
-    /// loading those may load, and `any`. Code that runs while a group's modules load may call
-    /// such a function. What loading a module may load, past the budget, is any module.
-    fn late(&self) -> BitSet {
+    /// loading those may load, `any`, and `not_plain`. Code that runs while a group's modules
+    /// load may call such a function. What loading a module may load, past the budget, is any
+    /// module.
+    fn loaded_later(&self) -> BitSet {
         let mut anything = BitSet::new();
         anything.insert(self.any);
         let anything = Rc::new(anything);
         let mut late = BitSet::new();
         let mut loads = Vec::new();
         for m in 0..self.graph.module_count() {
-            for (j, (site, _)) in self.graph.sites(m).into_iter().flatten().enumerate() {
-                if !may_run_later(site) {
+            for (j, (site, target)) in self.graph.sites(m).into_iter().flatten().enumerate() {
+                let in_function = &*site.qualname != "<module>";
+                if !(may_run_later(site) || site.under_renamed_flag && in_function) {
                     continue;
                 }
+                if !self.is_plain(site, target) {
+                    late.insert(self.not_plain);
+                }
                 loads.clear();
-                self.graph.may_load(m, j, self.unseen, &mut loads);
+                self.graph.may_load(m, j, &mut loads);
                 for load in &loads {
                     let bits = match *load {
                         Load::Module(w) => self.of(w).open_means(Rc::clone(&anything)),
                         Load::Any => Rc::clone(&anything),
                     };
-                    // The groups, and `any`.
-                    for bit in bits.iter().filter(|&b| b <= self.any) {
+                    // The groups, `any`, and `not_plain`.
+                    for bit in bits.iter().filter(|&b| b <= self.not_plain) {
                         late.insert(bit);
                     }
                 }
@@ -598,20 +613,18 @@ struct Frame {
     site: usize,
     /// The hops of the site at `site` and the next one to take, while it takes them.
     hops: Option<(Vec<ImportHop>, usize)>,
-    /// What a `from` import at `site` may load once its package has loaded
-    /// ([`Target::PackageOrSubmodule`]): the project's submodule, or a submodule the project's
-    /// files lack.
-    then: Option<Load>,
     /// The hop that started the module's load; `None` for one the entry's import starts.
     via: Option<ImportHop>,
 }
 
+/// A failing import: its module and site, the module it takes the name from, and the hops
+/// leading to it.
+type Failing = (u32, usize, u32, Vec<ImportHop>);
+
 /// What a run of a module body establishes ([`GroupRun::load`]).
 enum Step {
     Loaded,
-    /// A failing import: its module and site, the module it takes the name from, and the hops
-    /// leading to it.
-    Fails(u32, usize, u32, Vec<ImportHop>),
+    Fails(Failing),
     /// Nothing further: what happens next is not established.
     Stops,
 }
@@ -629,12 +642,8 @@ enum Enter {
 struct GroupRun<'r, 'i> {
     graph: &'r ImportGraph<'i>,
     reach: &'r Reach<'r, 'i>,
-    budget: &'r Budget,
     group: u32,
     members: &'r [u32],
-    /// Some function or lazy import of the project may load a module of the group
-    /// ([`Reach::late`]): code a module body runs may call it.
-    late_loads: bool,
     /// [`ImportGraph::failing_imports`] of the group.
     failing: &'r FxHashMap<(u32, usize), (u32, &'r str)>,
     /// [`Self::before_group`]'s.
@@ -642,24 +651,6 @@ struct GroupRun<'r, 'i> {
 }
 
 impl<'r, 'i> GroupRun<'r, 'i> {
-    fn new(
-        reach: &'r Reach<'r, 'i>,
-        group: u32,
-        members: &'r [u32],
-        failing: &'r FxHashMap<(u32, usize), (u32, &'r str)>,
-    ) -> Self {
-        Self {
-            graph: reach.graph,
-            reach,
-            budget: reach.budget,
-            group,
-            members,
-            late_loads: reach.late_loads(group),
-            failing,
-            before: Closure::new(),
-        }
-    }
-
     fn is_member(&self, m: u32) -> bool {
         self.members.binary_search(&m).is_ok()
     }
@@ -682,14 +673,10 @@ impl<'r, 'i> GroupRun<'r, 'i> {
     }
 
     /// Whether loading `w`, a module outside the group whose load may or may not run (it may
-    /// have loaded before), may load a module of the group, or run code while some function may
-    /// load one.
+    /// have loaded before), may load a module of the group.
     fn may_disturb(&self, w: u32) -> bool {
-        let disturbs = |bits: Rc<BitSet>| {
-            bits.contains(self.group as usize)
-                || bits.contains(self.reach.any)
-                || (self.late_loads && bits.contains(self.reach.code))
-        };
+        let disturbs =
+            |bits: Rc<BitSet>| bits.contains(self.group as usize) || bits.contains(self.reach.any);
         self.reach.of(w).map(disturbs).open_means(true)
     }
 
@@ -698,12 +685,11 @@ impl<'r, 'i> GroupRun<'r, 'i> {
     /// not run whole (no module of the group is imported before the entry), and it cannot be
     /// paused at an import that leads to the entry, since every way from the imports it may run
     /// before it loads a module of the group ([`Self::before_group`]) to the group is an import
-    /// of a module body (none `uncounted`, none `any`, and no function or lazy import may load
-    /// the group), which would put it in the group.
+    /// of a module body (none `uncounted`, none `any`; [`Self::plainness`] asks for those of
+    /// functions and lazy imports), which would put it in the group.
     fn not_loaded_yet(&self, w: u32) -> bool {
         let unloaded = |(may, must): (Rc<BitSet>, Rc<BitSet>)| {
-            !self.late_loads
-                && !may.contains(self.reach.any)
+            !may.contains(self.reach.any)
                 && !may.contains(self.reach.uncounted)
                 && must.contains(self.group as usize)
         };
@@ -735,7 +721,7 @@ impl<'r, 'i> GroupRun<'r, 'i> {
             let sites = self.graph.sites(m).into_iter().flatten().enumerate();
             for (j, (site, _)) in sites.take(end(&entry)) {
                 if may_run_while_loading(site.timing) {
-                    self.graph.may_load(m, j, reach.unseen, &mut loads);
+                    self.graph.may_load(m, j, &mut loads);
                 }
             }
             out.extend(loads.into_iter().filter_map(|load| match load {
@@ -744,7 +730,7 @@ impl<'r, 'i> GroupRun<'r, 'i> {
             }));
             out.extend(entry.into_iter().flat_map(|(_, parents)| parents));
         };
-        self.before.ask(self.budget, w, own, next)
+        self.before.ask(reach.budget, w, own, next)
     }
 
     /// The first site of the body of the module `m`, outside the group, that loads a module of
@@ -765,10 +751,9 @@ impl<'r, 'i> GroupRun<'r, 'i> {
     fn entered(&self, w: u32, state: &mut FxHashMap<u32, State>) -> Enter {
         let member = self.is_member(w);
         match state.get(&w).copied() {
-            Some(State::Loaded | State::Loading { .. }) => Enter::Pass,
+            Some(_) => Enter::Pass,
             None if member => Enter::Run,
             None if !self.may_disturb(w) => {
-                // Loaded before or now, it changes nothing the run reads.
                 state.insert(w, State::Loaded);
                 Enter::Pass
             }
@@ -777,22 +762,66 @@ impl<'r, 'i> GroupRun<'r, 'i> {
         }
     }
 
-    /// Whether a load the run cannot place may change what the run establishes: a module of the
+    /// Whether what site `j` of `m` may load may change what the run establishes: a module of the
     /// group that has not loaded yet, a module outside it that may disturb the group and that
     /// the run has not loaded ([`Self::may_disturb`]), or any module.
-    fn disturbs(&self, load: Load, state: &FxHashMap<u32, State>) -> bool {
-        match load {
+    fn disturbs(&self, m: u32, j: usize, state: &mut FxHashMap<u32, State>) -> bool {
+        let mut loads = Vec::new();
+        self.graph.may_load(m, j, &mut loads);
+        loads.into_iter().any(|load| match load {
             Load::Any => true,
-            Load::Module(w) => match state.get(&w) {
-                Some(State::Loaded | State::Loading { .. }) => false,
-                None => self.is_member(w) || self.may_disturb(w),
-            },
+            Load::Module(w) => !matches!(self.entered(w, state), Enter::Pass),
+        })
+    }
+
+    /// What the run that `state` leaves at a failure did besides the loads it follows: nothing is
+    /// established when code ran and may have called a function that loads a module of the group
+    /// ([`Reach::late`]). Else a module that did more than plain steps, whose handlers may raise
+    /// another exception for the failure ([`super::ImportSite::answered`]), or that ran code while
+    /// some function of the project may do more, if there is one.
+    fn plainness(&self, state: &FxHashMap<u32, State>) -> Option<Option<u32>> {
+        let reach = self.reach;
+        let late = reach.late.get_or_init(|| reach.loaded_later());
+        let late_loads = late.contains(self.group as usize) || late.contains(reach.any);
+        let mut not_plain = None;
+        for (&m, &state) in state {
+            let up_to = |at| {
+                let code = |facts: &super::ModuleImports| facts.runs_code_before(at);
+                let special = reach.first_special(m).is_some_and(|site| site <= at);
+                (self.graph.facts(m).is_none_or(code), special)
+            };
+            let (code, special) = match state {
+                // At an import of the chain, or the statement.
+                State::Loading { at } => {
+                    let sites = self.graph.sites(m).expect("a paused module has sites");
+                    let (code, special) = up_to(at);
+                    (code, special || sites.at(at).0.answered)
+                }
+                State::Loaded if self.is_member(m) => up_to(usize::MAX),
+                // The run follows none of what a module outside the group loads.
+                State::Loaded => (reach.of(m))
+                    .map(|bits| (bits.contains(reach.code), bits.contains(reach.not_plain)))
+                    .open_means((true, true)),
+            };
+            // A function may have loaded a module outside the group before, too.
+            if late_loads && (code || !self.is_member(m) && self.may_disturb(m)) {
+                return None;
+            }
+            let more = special || code && late.contains(reach.not_plain);
+            if more && not_plain.is_none_or(|(least, _)| m < least) {
+                not_plain = Some((m, special));
+            }
         }
+        Some(not_plain.map(|(m, special)| {
+            let loads = special && !self.is_member(m);
+            if loads { reach.special_module(m) } else { m }
+        }))
     }
 
     /// The failing import, its module and site, the module the name comes from, and the hops
-    /// leading to it, when `entry` is imported before any module of the group.
-    fn entry(&self, entry: u32) -> Option<(u32, usize, u32, Vec<ImportHop>)> {
+    /// leading to it, when `entry` is imported before any module of the group, with
+    /// what [`Self::plainness`] says of the run.
+    fn entry(&self, entry: u32) -> Option<(Failing, Option<u32>)> {
         let mut state: FxHashMap<u32, State> = FxHashMap::default();
         let parents = self.graph.parents(ModuleRef::Project(entry));
         let roots = (parents.into_iter().filter_map(ModuleRef::project)).chain([entry]);
@@ -804,7 +833,9 @@ impl<'r, 'i> GroupRun<'r, 'i> {
             }
             match self.load(root, &mut state) {
                 Step::Loaded => {}
-                Step::Fails(module, site, from, chain) => return Some((module, site, from, chain)),
+                Step::Fails(failing) => {
+                    return Some(failing).zip(self.plainness(&state));
+                }
                 Step::Stops => return None,
             }
         }
@@ -815,27 +846,23 @@ impl<'r, 'i> GroupRun<'r, 'i> {
     /// it has loaded, a `from` import fails, or what happens next is not established.
     fn load(&self, root: u32, state: &mut FxHashMap<u32, State>) -> Step {
         let graph = self.graph;
-        let mut frames = vec![Frame {
-            m: root,
+        let start = |m, via| Frame {
+            m,
             site: 0,
             hops: None,
-            then: None,
-            via: None,
-        }];
+            via,
+        };
+        let mut frames = vec![start(root, None)];
         state.insert(root, State::Loading { at: 0 });
         while let Some(frame) = frames.last_mut() {
             let m = frame.m;
-            // A module the run enters has import facts: one without may load any module.
-            let facts = graph
-                .facts(m)
-                .expect("a module the run enters has import facts");
             let sites = graph.sites(m).expect("a module the run enters has sites");
             let j = frame.site;
             if let Some((hops, next)) = &mut frame.hops {
                 let Some(&hop) = hops.get(*next) else {
-                    if let Some(load) = frame.then.take()
-                        && self.disturbs(load, state)
-                    {
+                    // The modules of its hops have loaded; a submodule a `from` import may
+                    // take loads after them.
+                    if self.disturbs(m, j, state) {
                         return Step::Stops;
                     }
                     frame.hops = None;
@@ -853,34 +880,24 @@ impl<'r, 'i> GroupRun<'r, 'i> {
                         .is_some_and(|f| !f.may_bind_before(name, at))
                 {
                     let chain = frames.iter().filter_map(|f| f.via).collect();
-                    return Step::Fails(m, j, from, chain);
+                    return Step::Fails((m, j, from, chain));
                 }
                 match self.entered(w, state) {
                     Enter::Pass => {}
                     Enter::Stops => return Step::Stops,
                     Enter::Run => {
                         state.insert(w, State::Loading { at: 0 });
-                        frames.push(Frame {
-                            m: w,
-                            site: 0,
-                            hops: None,
-                            then: None,
-                            via: Some(hop),
-                        });
+                        frames.push(start(w, Some(hop)));
                     }
                 }
                 continue;
             }
             if j == sites.count() {
-                // The rest of the body runs before the module has loaded.
-                if self.late_loads && facts.code_before.is_some() {
-                    return Step::Stops;
-                }
                 state.insert(m, State::Loaded);
                 frames.pop();
                 continue;
             }
-            if !self.budget.take(1) || (self.late_loads && facts.runs_code_before(j)) {
+            if !self.reach.budget.take(1) {
                 return Step::Stops;
             }
             state.insert(m, State::Loading { at: j });
@@ -895,20 +912,11 @@ impl<'r, 'i> GroupRun<'r, 'i> {
                 && target.certain().is_some()
             {
                 frame.hops = Some((graph.hops(m, j), 0));
-                frame.then = match target {
-                    Target::PackageOrSubmodule { package, submodule } => (graph.module(submodule))
-                        .filter(|&w| !graph.holds(ModuleRef::Project(w), m))
-                        .map(Load::Module)
-                        .or_else(|| graph.unseen_submodule(*package, submodule, self.reach.unseen)),
-                    _ => None,
-                };
                 continue;
             }
             // An import that may not run, or whose module heki cannot name: whatever it may
             // load.
-            let mut loads = Vec::new();
-            graph.may_load(m, j, self.reach.unseen, &mut loads);
-            if (loads.into_iter()).any(|load| self.disturbs(load, state)) {
+            if self.disturbs(m, j, state) {
                 return Step::Stops;
             }
             if (target.failure()).is_some_and(|failure| site.always_imports_leaving(failure)) {

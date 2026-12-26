@@ -47,7 +47,7 @@ use packed::{decode_frame as decode, encode_frame as encode};
 /// them: raised whenever the header or a stored type changes. [`FORMATS`] lists every version
 /// with the layout of the types it stores, and a test fails until a changed layout comes with a
 /// new version.
-const FORMAT_VERSION: u32 = 30;
+const FORMAT_VERSION: u32 = 31;
 
 /// Every format version with the fingerprint of the serialized layout of the types it stores, one
 /// `<version> <fingerprint>` line each, the current one last.
@@ -258,7 +258,7 @@ impl<'a> Loaded<'a> {
             key,
             "{requires_python:?}|{project_name:?}|{workspaces:?}|{declared:?}|{build:?}|{:?}|\
              {configured}",
-            test_files.settings()
+            test_files.in_effect()
         )
         .expect("hashing a text does not fail");
         key.digest().as_bytes().to_vec()
@@ -1957,7 +1957,7 @@ mod tests {
         let folder = Folder::new("loaded");
         let cfg = loaded_config(
             &folder.0,
-            "[pytest]\npython_files = check_*.py\ntestpaths = tests\n",
+            "[pytest]\npython_files = check_*.py\ntestpaths = src\n",
         );
         let loaded = Loaded::of(&cfg);
         let mut read_back: HekiConfig =
@@ -1990,7 +1990,7 @@ mod tests {
         );
         assert_eq!(config_inputs(&cfg), config_inputs(&cfg.clone()));
         let other = [
-            "[pytest]\npython_files = test_*.py\ntestpaths = tests\n",
+            "[pytest]\npython_files = test_*.py\ntestpaths = src\n",
             "[pytest]\npython_files = check_*.py\n",
             "[pytest]\naddopts = -p custom_plugin\n",
         ];

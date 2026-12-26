@@ -4,15 +4,15 @@
 
 use super::{Declared, installed_name, normalize_distribution, requirement_marker, table_entries};
 use crate::markers::{Conditions, Supported};
-use crate::{HekiConfig, settings_files};
+use crate::settings_files;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-/// What the `uv.lock` beside the `pyproject.toml` says ([`HekiConfig::read_uv_lock`]).
+/// What the `uv.lock` beside the `pyproject.toml` says ([`Declared::read_uv_lock`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Locked {
-    /// No rule asked for it.
+    /// Nobody asked for it.
     #[default]
     Unread,
     /// Nothing heki can use: there is no lock, uv wrote it in a format heki does not know, it is
@@ -169,27 +169,25 @@ struct Read {
     source: toml::Table,
 }
 
-impl HekiConfig {
-    /// Read [`Declared::locked`] from the `uv.lock` in the project root `root`, for a project
-    /// that declares extras: only there does a rule ask for it. The file is read once.
-    pub fn read_uv_lock(&mut self, root: &Path) {
-        let own = self.project_name.as_deref().map(normalize_distribution);
-        let asks = |d: &&mut Declared| d.locked == Locked::Unread && !d.extras.is_empty();
-        let Some(declared) = self.declared.as_mut().filter(asks) else {
+impl Declared {
+    /// Read [`Self::locked`] from the `uv.lock` in the project root `root`, for the project named
+    /// `project_name` (`project.name`). The file is read once. A project that declares no extras
+    /// leaves it [`Locked::Unread`]: the lock would only say what `dependencies` installs.
+    pub fn read_uv_lock(&mut self, root: &Path, project_name: Option<&str>) {
+        if self.locked != Locked::Unread || self.extras.is_empty() {
             return;
-        };
-        declared.locked = settings_files::read(&root.join("uv.lock"))
+        }
+        self.locked = settings_files::read(&root.join("uv.lock"))
             .ok()
-            .zip(own)
-            .and_then(|(text, own)| installed_by(&text, &own, declared))
+            .zip(project_name.map(normalize_distribution))
+            .and_then(|(text, own)| installed_by(&text, &own, self))
             .map_or(Locked::Unknown, Locked::Installs);
     }
 
     /// The path of the `uv.lock` of the project at `root`, there or not, when
     /// [`Self::read_uv_lock`] asked for it: a change of the file may change a report.
     pub fn uv_lock_asked(&self, root: &Path) -> Option<PathBuf> {
-        let declared = self.declared.as_ref()?;
-        (declared.locked != Locked::Unread).then(|| root.join("uv.lock"))
+        (self.locked != Locked::Unread).then(|| root.join("uv.lock"))
     }
 }
 
@@ -280,16 +278,11 @@ mod tests {
         std::fs::write(&lock, entry).unwrap();
         let project =
             "[project]\nname = \"acme\"\n[project.optional-dependencies]\nredis = [\"redis\"]\n";
-        let mut cfg = HekiConfig {
-            project_name: Some("acme".to_owned()),
-            declared: Declared::of(&toml::from_str(project).unwrap()),
-            ..HekiConfig::default()
-        };
-        cfg.read_uv_lock(&root);
+        let mut declared = Declared::of(&toml::from_str(project).unwrap()).unwrap();
+        declared.read_uv_lock(&root, Some("acme"));
         std::fs::remove_dir_all(&root).unwrap();
-        let read = |cfg: &HekiConfig| cfg.declared.as_ref().unwrap().locked.clone();
-        assert_eq!(read(&cfg), Locked::Installs(BTreeSet::new()));
-        cfg.read_uv_lock(&root);
-        assert_eq!(read(&cfg), Locked::Installs(BTreeSet::new()));
+        assert_eq!(declared.locked, Locked::Installs(BTreeSet::new()));
+        declared.read_uv_lock(&root, Some("acme"));
+        assert_eq!(declared.locked, Locked::Installs(BTreeSet::new()));
     }
 }

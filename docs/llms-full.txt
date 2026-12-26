@@ -170,7 +170,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: koxudaxi/heki@v0.39.0
+      - uses: koxudaxi/heki@v0.40.0
 ```
 
 It needs no baseline and no configuration. heki compares the project with the base of the pull
@@ -227,7 +227,7 @@ contracts the code keeps today, with the evidence for each. Give `heki.toml` an 
 
 ## In CI, pre-commit, and coding agents
 
-heki is pre-release, so pin the version: `uvx heki==0.39.0 check`, the tag of the action, and `rev`
+heki is pre-release, so pin the version: `uvx heki==0.40.0 check`, the tag of the action, and `rev`
 in the pre-commit hook. `uv tool install heki`, `pipx install heki`, or `pip install heki` installs
 it, and the prebuilt wheels for Linux, macOS, and Windows need no Rust toolchain
 ([Installation](https://heki.koxudaxi.dev/installation/)).
@@ -236,12 +236,12 @@ it, and the prebuilt wheels for Linux, macOS, and Windows need no Rust toolchain
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.39.0
+    rev: v0.40.0
     hooks:
       - id: heki
 ```
 
-- In [CI](https://heki.koxudaxi.dev/adoption/#continuous-integration), `uses: koxudaxi/heki@v0.39.0` runs `heki check --since` on a pull request, which needs no baseline. A project with a baseline runs `uvx heki==0.39.0 check` to check the whole repository.
+- In [CI](https://heki.koxudaxi.dev/adoption/#continuous-integration), `uses: koxudaxi/heki@v0.40.0` runs `heki check --since` on a pull request, which needs no baseline. A project with a baseline runs `uvx heki==0.40.0 check` to check the whole repository.
 - The [pre-commit hook](https://heki.koxudaxi.dev/adoption/#pre-commit) fails a commit on the reports in the staged files and on those whose call chain reaches them.
 - A coding agent runs `heki check` once before it ends its turn, through a [Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code) or the lines `heki init --agents-md` writes, and reads the help of a report as the fix to make. [Coding agents](https://heki.koxudaxi.dev/coding-agents/#the-whole-setup-end-to-end) shows the whole setup.
 - Editors show the reports through heki's [language server](https://heki.koxudaxi.dev/lsp/), and programs read them as JSON (`--output-format json`).
@@ -417,6 +417,7 @@ false ([Rule Precision](https://heki.koxudaxi.dev/precision/#certifications)). W
 - [`EFF109` (lock-reacquired-while-held)](https://heki.koxudaxi.dev/rules/lock-reacquired-while-held/)
 - [`EFF116` (generator-never-iterated)](https://heki.koxudaxi.dev/rules/generator-never-iterated/)
 - [`DATA101` (loop-carried-concat)](https://heki.koxudaxi.dev/rules/loop-carried-concat/)
+- [`IMP102` (circular-import-failure)](https://heki.koxudaxi.dev/rules/circular-import-failure/)
 - [`OPT101` (list-quadratic-concat)](https://heki.koxudaxi.dev/rules/list-quadratic-concat/)
 - [`OPT102` (set-dict-quadratic-merge)](https://heki.koxudaxi.dev/rules/set-dict-quadratic-merge/)
 
@@ -613,7 +614,7 @@ tests:
 
 ```console
 $ heki check
-Checked 4 file(s) (11 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
+Checked 4 file(s) (11 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, slow code in loops, and imports: no reports.
 Next: `heki check --select ALL` also runs the opt-in rules. `heki recommend` lists the ones worth turning on here and the parameter types the code already keeps.
 $ heki recommend
 heki recommend (experimental) on .: 4 file(s), 11 function(s); the rules of heki check make 0 report(s) now
@@ -875,7 +876,7 @@ To keep the walls the code has today too, run `heki init`, which writes the work
 (`--ci github`). Its baseline of today's findings lets the pre-commit hook pass on them:
 
 ```console
-$ uvx heki==0.39.0 init --contracts high --ci github
+$ uvx heki==0.40.0 init --contracts high --ci github
 ```
 
 Look over `heki.toml`, then commit the files `heki init` wrote with the hook:
@@ -884,7 +885,7 @@ Look over `heki.toml`, then commit the files `heki init` wrote with the hook:
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.39.0
+    rev: v0.40.0
     hooks:
       - id: heki   # heki check --touched on the staged files
 ```
@@ -1033,7 +1034,7 @@ forbid-imports = ["app.web.*"]
 - A contract's reports fail the run unless it sets `fail = false`, and leave every other warning
   and heuristic report advisory. `fail-on = "warning"` would fail on all of them, which a project
   that wants that can still set. Record today's findings in the baseline once the walls are in
-  (`uvx heki==0.39.0 check --update-baseline`, after `heki init --no-baseline`), so that only new
+  (`uvx heki==0.40.0 check --update-baseline`, after `heki init --no-baseline`), so that only new
   ones fail. A baseline refuses new findings once it exists: a wall added later records its old
   violations with `--record-contract` and its name, as [Ratchet baselines](https://heki.koxudaxi.dev/adoption/#ratchet-baselines)
   shows.
@@ -1074,7 +1075,7 @@ message = "call app.users.get_user instead, and datetime.now(timezone.utc) for t
 ```
 
 ```console
-$ uvx heki==0.39.0 check --update-baseline   # record the calls that exist today
+$ uvx heki==0.40.0 check --update-baseline   # record the calls that exist today
 ```
 
 - Without `allowed-callers`, no function may call the targets. A target can be a function of the
@@ -1561,7 +1562,7 @@ file is left, and the run says how many were.
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.39.0
+    rev: v0.40.0
     hooks:
       - id: heki
 ```
@@ -1582,7 +1583,7 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
         hooks:
           - id: heki
             name: heki
-            entry: uvx heki==0.39.0 check --touched
+            entry: uvx heki==0.40.0 check --touched
             language: system   # needs uv on PATH
             types_or: [python, pyi, toml]
             files: '\.(py|pyi|toml)$'
@@ -1602,7 +1603,7 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
             name: heki
             entry: heki check --touched
             language: python
-            additional_dependencies: [heki==0.39.0]
+            additional_dependencies: [heki==0.40.0]
             types_or: [python, pyi, toml]
             files: '\.(py|pyi|toml)$'
             pass_filenames: true
@@ -1650,7 +1651,7 @@ Start with this workflow. It fails a pull request only on what it adds, so it ne
         runs-on: ubuntu-latest
         steps:
           - uses: actions/checkout@v7
-          - uses: koxudaxi/heki@v0.39.0
+          - uses: koxudaxi/heki@v0.40.0
     ```
 
     The action fetches the base commit and runs the heki release its tag names (`with: version:` sets
@@ -1670,8 +1671,8 @@ Start with this workflow. It fails a pull request only on what it adds, so it ne
         runs-on: ubuntu-latest
         steps:
           - uses: actions/checkout@v7
-          - uses: koxudaxi/heki@v0.39.0   # what the pull request adds
-          - uses: koxudaxi/heki@v0.39.0   # the whole project, with its baseline
+          - uses: koxudaxi/heki@v0.40.0   # what the pull request adds
+          - uses: koxudaxi/heki@v0.40.0   # the whole project, with its baseline
             with:
               since: none
     ```
@@ -1689,7 +1690,7 @@ Start with this workflow. It fails a pull request only on what it adds, so it ne
             with:
               fetch-depth: 0   # for the base branch
           - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-          - run: uvx heki==0.39.0 check --since "origin/${BASE}"
+          - run: uvx heki==0.40.0 check --since "origin/${BASE}"
             env:
               BASE: ${{ github.base_ref }}
     ```
@@ -1702,7 +1703,7 @@ same form to that file: `heki init` writes over a workflow that differs only wit
 
 The other setups:
 
-- `uvx heki==0.39.0 check`, the whole project, with a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines): take it
+- `uvx heki==0.40.0 check`, the whole project, with a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines): take it
   when the old reports should be on record, with reasons, and go down over time.
 - [`--touched`](https://heki.koxudaxi.dev/adoption/#a-list-of-changed-files): take it when another tool gives you the changed files, as
   pre-commit does.
@@ -1746,7 +1747,7 @@ For code scanning, write SARIF:
 
 ```yaml
 # The job needs `permissions: security-events: write`.
-- run: uvx heki==0.39.0 check --output-format sarif > heki.sarif
+- run: uvx heki==0.40.0 check --output-format sarif > heki.sarif
 - uses: github/codeql-action/upload-sarif@v4
   if: always()
   with:
@@ -1940,7 +1941,7 @@ other. A person reviews the edit, and then the check runs without the option. Th
 `--touched` filters by explicit paths. After a checkout with `fetch-depth: 0`:
 
 ```yaml
-- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.39.0 check --touched
+- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.40.0 check --touched
   env:
     BASE: ${{ github.base_ref }}
 ```
@@ -1958,7 +1959,7 @@ excluded, or it has none) is named and stopped the same way.
 
 A deleted path has nothing to touch: `--touched` names it in a warning and shows nothing for it,
 though deleting a configuration file, a stub, or a module can change reports elsewhere. A pull
-request that deletes one should run the whole project (`uvx heki==0.39.0 check`). With
+request that deletes one should run the whole project (`uvx heki==0.40.0 check`). With
 `--no-renames`, a renamed file counts as the deletion of its old path, and the list is kept in a
 variable before it is tested, so the test holds under `set -o pipefail` too:
 
@@ -1966,9 +1967,9 @@ variable before it is tested, so the test holds under `set -o pipefail` too:
 - run: |
     deleted=$(git diff --name-only --no-renames --diff-filter=D "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore')
     if [ -n "$deleted" ]; then
-      uvx heki==0.39.0 check
+      uvx heki==0.40.0 check
     else
-      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.39.0 check --touched
+      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.40.0 check --touched
     fi
   env:
     BASE: ${{ github.base_ref }}
@@ -2244,6 +2245,15 @@ and 0.37 left out of the default rules too, run by default again.
 - An entry that names a package alone, such as `importers = ["shop.api"]`, is a warning when the
   package has modules below it that no other entry of the list names. Write `shop.api.*` for all of them, or `shop.api.__init__` when only
   the package is meant. With `unmatched-contract-entries = "error"` the warning fails the run.
+
+### From heki 0.40 and earlier
+
+- `IMP102` runs by default, as an error: a `from` import that raises `ImportError` when a module of
+  its import cycle is imported first. A report whose claim heki cannot establish in full is heuristic
+  and stays out of a default run. Finished code rarely has an exact one. A baseline has no entry for it: run `heki
+  baseline upgrade` once ([After upgrading heki](https://heki.koxudaxi.dev/adoption/#after-upgrading-heki)).
+- To turn it off, add `ignore = ["IMP102"]` under `[tool.heki.lint]`.
+- Its name no longer needs `extend-select`, and `select = ["ALL"]` and `select = ["IMP"]` select it.
 
 ## Effect snapshots (`MUT103`)
 
@@ -2530,7 +2540,7 @@ differ is reported again. A change of imports reaches further:
 | ---------- | ---------------- | ------- |
 | an `import-boundaries` contract with `reach`, when a file's imports change | every module the contract judges | an importer's report follows the imports of every module its walk reaches, and the walks share one budget |
 | `IMP101` selected, when a file's imports change | the files reporting a cycle before and after the change | which modules import each other, and which import closes a group's cycle, depend on the imports of every module |
-| `IMP102` selected, when a file's imports, or what its body binds and runs between them, change | the files reporting a failing import before and after the change | which import fails, and for which modules imported first, depends on the imports and the order of the module bodies of every module of the cycle |
+| `IMP102`, when a file's imports, or what its body binds and runs between them, change | the files reporting a failing import before and after the change | which import fails, and for which modules imported first, depends on the imports and the order of the module bodies of every module of the cycle |
 | `IMP104` selected, when a file's imports change | the package modules importing development code before and after the change | whether a report is exact depends on whether any module of the package loads modules dynamically or switches imports to lazy ones |
 | `IMP302` selected, when a file's imports change | the files reporting an import of a distribution declared only in extras before and after the change | whether a base module loads the import depends on the imports of every module on the way |
 
@@ -2578,8 +2588,10 @@ $ heki check --watch
   directory named after the project appearing, or becoming a package with an `__init__.py`, and a
   workspace member's `pyproject.toml`, source roots, or packages appearing or disappearing) or a
   root `__init__.py` appearing, disappearing, or binding other names once saved: module names below a source
-  root, or the imports of a root that is a package, change with the module layout. The server does
-  the same.
+  root, or the imports of a root that is a package, change with the module layout. And so does an entry
+  of pytest's `testpaths` that starts or stops finding something, where the project sets
+  `python_files`. The server does the same; it learns of a file or directory without Python code
+  with the next Python file that changes.
 - What fails once the watch runs (a configuration that no longer parses, a watched path that
   disappears) is reported, and the watch goes on until it is fixed. A check that fails on an
   option an edit made name nothing (a class pattern of a `lambda-parameters` table whose classes
@@ -3118,7 +3130,7 @@ The old violations go to the baseline file, which `CODEOWNERS` protects, not to 
 An agent copies the suppression comments it sees into new code, and silences a linter or a type
 checker with a `# noqa` or a `# type: ignore` as readily as heki.
 For pull requests without a baseline yet, `heki check --since origin/main` (or the 1-line GitHub
-Action `uses: koxudaxi/heki@v0.39.0`) fails only on reports the base did not have. It also denies
+Action `uses: koxudaxi/heki@v0.40.0`) fails only on reports the base did not have. It also denies
 the inline suppression comments a change adds (`# heki: ignore`, `# noqa`, `# type: ignore`, and
 other tools'). On a line the change edits it leaves the ones for other tools that the base had
 alone, and reports the ones that silence heki. A project that wants only heki's own comments
@@ -3223,7 +3235,7 @@ esac
 if command -v heki >/dev/null 2>&1; then
   set -- heki "$@"
 elif command -v uvx >/dev/null 2>&1; then
-  set -- uvx heki==0.39.0 "$@"
+  set -- uvx heki==0.40.0 "$@"
 else
   echo "heki checked nothing: neither heki nor uvx is on the path" >&2
   exit 1   # shown to you, and the turn ends
@@ -3349,11 +3361,11 @@ with the walls the code keeps today, and writes a
               fetch-depth: 0   # the base branch is compared below
           - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
           - name: Walls
-            run: uvx heki==0.39.0 check
+            run: uvx heki==0.40.0 check
           - name: The change under the settings of the base branch
             env:
               BASE: ${{ github.base_ref }}
-            run: uvx heki==0.39.0 check --since "origin/$BASE" --locked-config
+            run: uvx heki==0.40.0 check --since "origin/$BASE" --locked-config
           - name: Compare with the base branch
             shell: bash
             env:
@@ -3371,14 +3383,14 @@ with the walls the code keeps today, and writes a
                   | @tsv
                 ' "$1" | sort
               }
-              uvx heki==0.39.0 check --report-suppressed "$RUNNER_TEMP/head.json" > /dev/null || test "$?" -eq 1
-              (cd ../base && uvx heki==0.39.0 check --report-suppressed "$RUNNER_TEMP/base.json" > /dev/null || test "$?" -eq 1)
+              uvx heki==0.40.0 check --report-suppressed "$RUNNER_TEMP/head.json" > /dev/null || test "$?" -eq 1
+              (cd ../base && uvx heki==0.40.0 check --report-suppressed "$RUNNER_TEMP/base.json" > /dev/null || test "$?" -eq 1)
               keys "$RUNNER_TEMP/base.json" > "$RUNNER_TEMP/base.keys"
               keys "$RUNNER_TEMP/head.json" > "$RUNNER_TEMP/head.keys"
               new=$(diff "$RUNNER_TEMP/base.keys" "$RUNNER_TEMP/head.keys" | grep '^>' || true)
               test -z "$new" || { echo "New inline suppressions:"; echo "$new"; exit 1; }
-              (cd ../base && uvx heki==0.39.0 snapshot --config "$GITHUB_WORKSPACE/heki.toml" --target-version "$TARGET" > "$RUNNER_TEMP/base-summary.json")
-              uvx heki==0.39.0 check --select MUT103 --no-baseline --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
+              (cd ../base && uvx heki==0.40.0 snapshot --config "$GITHUB_WORKSPACE/heki.toml" --target-version "$TARGET" > "$RUNNER_TEMP/base-summary.json")
+              uvx heki==0.40.0 check --select MUT103 --no-baseline --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
                 --report-suppressed "$RUNNER_TEMP/mut103.json" --output-format github > "$RUNNER_TEMP/mut103.txt" || test "$?" -eq 1
               if grep "title=heki MUT103" "$RUNNER_TEMP/mut103.txt"; then exit 1; fi
               keys "$RUNNER_TEMP/mut103.json" > "$RUNNER_TEMP/mut103.keys"
@@ -4326,7 +4338,7 @@ The chain a blocking-call report shows (`EFF101`, both tiers, and `EFF105`) is o
 
 A test in a helper that an argument decides (`isinstance`, `hasattr`, a `None` test) follows the argument when the caller knows its exact class: a constant, a literal default of an omitted argument, a display or comprehension, an `io.StringIO` or `io.BytesIO` it constructs, or the result of a call of plain project functions whose every return is a constant or display of one class (`snapshot = permission_snapshot()`, where every return is a dict). An `async def` returns a coroutine, so its returns decide nothing, unless an override in a subclass may run instead. An instance of a subclass does not count. Such an argument fails an `isinstance` test of project classes whose bases are project classes without a metaclass or builtin classes (`wait(3)` against `class Job`, `None` against `class Failed(Exception)`). A test of an ABC, a protocol, or a class with a metaclass stays open, since its metaclass may answer otherwise. An `isinstance` test also follows the caller's own parameter passed on as itself. `self` is an instance of its method's class or of a subclass, and so is a parameter annotated with one class, without `Optional` or a `None` default, of the class it names (R2). A test of that class or of a base of it holds (`infer_model(model)` in `def wrap(model: Model)` takes the branch of `isinstance(model, Model)`), and a test of another class stays open, since a subclass may derive from both. A call's result or a loop's item decides no such test, since one typed `Model` may be `None`. A comparison of the parameter with literals (`selection == "python"`, `!=`, `in` or `not in` a tuple, list or set display of literals, a `match` case) follows a string, number or `None` argument: strings equal by their text, and numbers by their value (`True == 1`, `2.0 == 2`). A float with a fraction decides no comparison. A branch the argument rules out reaches nothing, so the effects behind it are not reported for that call. A helper that reaches one effect in several branches under different tests (`if delay is not None: time.sleep(delay)`, then the same for `backoff`) reaches it at a call unless the arguments rule out every branch, so `pause()` does not wait. With more than four such branches, or more than four tests in one, only the tests every branch needs count.
 
-The async rules `EFF101`, `EFF105`, and `EFF106` skip test code as pytest finds it (`relax-async-in-tests`, on by default): the functions of `test_*.py` and `*_test.py` files, `conftest.py`, files under `test/` or `tests/`, an app's `tests.py` (Django's test runner), and the files the `python_files` setting of the pytest settings file in use names (`pytest.toml`, `.pytest.toml`, `pytest.ini`, `.pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg`, the first one pytest takes). When `testpaths` is set, a configured name counts only below those directories, so `python_files = *.py` with `testpaths = tests` leaves `app/models.py` production code. Tier: unchanged; only which files are skipped changes. The rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) skip the same test code under `relax-slowdown-in-tests`, on by default; a report of `EFF105` in test code needs both settings set to `false`. Test code is decided by the file: a `test_*` function in any other file (a statistical `test_causality`, an endpoint `test_connection`, a benchmark in `examples/`) is production code, as pytest collects tests only from the files its `python_files` names.
+The async rules `EFF101`, `EFF105`, and `EFF106` skip test code as pytest finds it (`relax-async-in-tests`, on by default): the functions of `test_*.py` and `*_test.py` files, `conftest.py`, files under `test/` or `tests/`, an app's `tests.py` (Django's test runner), and the files the `python_files` setting of the pytest settings file in use names (`pytest.toml`, `.pytest.toml`, `pytest.ini`, `.pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg`, the first one pytest takes). When `testpaths` is set, a configured name counts only below those directories, so `python_files = *.py` with `testpaths = tests` leaves `app/models.py` production code. When none of its entries finds a file or a directory, pytest searches the whole project instead, and a configured name counts everywhere. Tier: unchanged; only which files are skipped changes. The rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) skip the same test code under `relax-slowdown-in-tests`, on by default; a report of `EFF105` in test code needs both settings set to `false`. Test code is decided by the file: a `test_*` function in any other file (a statistical `test_causality`, an endpoint `test_connection`, a benchmark in `examples/`) is production code, as pytest collects tests only from the files its `python_files` names.
 
 ## 🔧 Rules to switch on
 
@@ -4470,7 +4482,7 @@ app/sync.py:10:16: EFF106 (lock-or-tx-held-across-io) [warning, heuristic] `refr
   = related: app/sync.py:10:16: `refresh` calls `requests.get`
   = help: make the request before taking the lock and hold it only for the update
 
-Checked 2 file(s) (3 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no errors, 1 warning(s) (1 heuristic).
+Checked 2 file(s) (3 function(s)) with 13 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, slow code in loops, and imports: no errors, 1 warning(s) (1 heuristic).
 ...
 ```
 
@@ -4700,13 +4712,15 @@ Source: https://heki.koxudaxi.dev/imports/
 
 heki finds import cycles, import-order crashes, and test or development code loaded by a package, enforces `import-boundaries` contracts, and shows what a module loads with `heki inspect --imports`.
 
-The import rules know when each import runs: while its module loads, when a function runs, or only under `TYPE_CHECKING`. The contract rule `IMP201` is stable. The other rules on this page and `heki inspect` are experimental and can change between releases. None of them runs without configuration. [Rules](https://heki.koxudaxi.dev/rules/) has one page per rule, and [Imports](https://heki.koxudaxi.dev/configuration/#imports-toolhekiimports) has the settings that say which imports count.
+The import rules know when each import runs: while its module loads, when a function runs, or only under `TYPE_CHECKING`. `IMP102`, which finds imports that crash in some import order, runs by default. The contract rule `IMP201` is stable too. The other rules on this page and `heki inspect` are experimental and can change between releases, and none of these rules runs without configuration. [Rules](https://heki.koxudaxi.dev/rules/) has one page per rule, and [Imports](https://heki.koxudaxi.dev/configuration/#imports-toolhekiimports) has the settings that say which imports count.
 
 ## 🔁 Cycles and import-order crashes
 
 Two modules that import each other while they load are an import cycle. The cycle itself can work, until one import order makes a `from M import name` run before `M` has bound the name. Then Python raises `ImportError`, often only in a test run or an entry point that imports the modules in another order.
 
 An import inside a `try` whose handler takes the `ImportError` and goes on is not reported ([`IMP102`](https://heki.koxudaxi.dev/rules/circular-import-failure/) lists the handlers that count). An `except*` clause takes it as an `except` clause does. An import failure no `except*` clause takes goes on to the handlers around the `try`, since Python raises again what the clauses of a group left, and so does what a clause raises. An [import probe](https://heki.koxudaxi.dev/contracts/effects/) is found the same way: an import inside an inner `try` whose `except*` clauses do not take the failure probes when a `try` around it has an `except ImportError:` clause.
+
+`heki check` reports such an import without configuration (`IMP102`) when it can establish every premise of the claim. Finished code rarely has one, since somebody has met the failure and mended it. It shows mostly while code is being changed: in the editor, in a hook, or in the check of a pull request. To see the reports with an open premise and the cycles themselves (`IMP101`) too:
 
 ```toml
 # heki.toml
@@ -4715,7 +4729,7 @@ extend-select = ["IMP101", "IMP102"]
 fail = ["IMP101", "IMP102"]
 ```
 
-`fail` makes the reports of those rules fail the run, whatever their tier. Without it, a heuristic report is a warning.
+`fail` makes the reports of those rules fail the run, whatever their tier. Without it, a heuristic report is a warning. `ignore = ["IMP102"]` turns the default rule off.
 
 ```python
 # pkg/a.py
@@ -4741,14 +4755,14 @@ def both() -> str:
 
 ```console
 $ heki check --output-format concise
-pkg/a.py:1:19: IMP102 [error, heuristic] `<module>` imports `make_b` from `pkg.b` while `pkg.b` is still loading, at its import of `pkg.a`, and has not bound it: importing `pkg.b` while no module of the import cycle has loaded raises `ImportError` here
+pkg/a.py:1:19: IMP102 [error] `<module>` imports `make_b` from `pkg.b` while `pkg.b` is still loading, at its import of `pkg.a`, and has not bound it: importing `pkg.b` while no module of the import cycle has loaded raises `ImportError` here
 pkg/b.py:1:19: IMP101 [error, heuristic] `<module>` imports `pkg.a` while `pkg.b` loads, which closes the import cycle `pkg.a` -> `pkg.b` -> `pkg.a`
-pkg/b.py:1:19: IMP102 [error, heuristic] `<module>` imports `make_a` from `pkg.a` while `pkg.a` is still loading, at its import of `pkg.b`, and has not bound it: importing `pkg.a` while no module of the import cycle has loaded raises `ImportError` here
+pkg/b.py:1:19: IMP102 [error] `<module>` imports `make_a` from `pkg.a` while `pkg.a` is still loading, at its import of `pkg.b`, and has not bound it: importing `pkg.a` while no module of the import cycle has loaded raises `ImportError` here
 
-Found 3 error(s) in 3 file(s) (3 heuristic).
+Found 3 error(s) in 3 file(s) (1 heuristic).
 ```
 
-This output is from heki 0.9.0. The full format adds the source line and a `help`. When one import is on every cycle of the modules, the help names it, as here, where each of the two imports is:
+The full format adds the source line and a `help`. When one import is on every cycle of the modules, the help names it, as here, where each of the two imports is:
 
 ```text
   = help: every import cycle of these modules goes through this import: move it into the functions that use it, or make it `lazy`
@@ -4756,7 +4770,7 @@ This output is from heki 0.9.0. The full format adds the source line and a `help
 
 heki names an import only after one search of the import graph without it finds the cycle gone, and only a change that takes it out of what the rule counts: `lazy` from Python 3.15 on, where Python allows the keyword, and neither change for a class of imports `cycle-edges` counts. It names no import whose name code running while its module loads may read: the module body with its class bodies, decorators, defaults, bases, and the annotations the target version evaluates in place or a decorator or base class reads as it defines the class or function (`@dataclass`, `NamedTuple` as a base the class names itself, `TypedDict`, the `register` of a `singledispatch` function: one its `def` makes, not one an assignment binds, such as `show = singledispatch(f)`; a decorator called on a module global that holds an instance of a library class, as `@web.get("/")` after `web = FastAPI()`, is that class's method unless a function around the decorator binds the name itself, and one the catalog says reads the annotations only when the registered function is used, as Typer's `@app.command()`, reads them, and only may, where such code calls the object the decorator was called on, also through a module global bound to it, or hands it to a call, as `typer.main.get_command(app)` or `app.add_typer(users)`), the annotations of a function of the module such code hands first to a library function the catalog says reads the annotations of what it is passed, as `typer.run(main)`, `typing.get_type_hints(main)` or `inspect.signature(main)`, which may read them, the module's functions these call or apply as decorators, and its `__all__`. Moved into a function, such an import leaves that read unbound, and made `lazy`, it loads at the read, still while the module loads. Nor is the move offered for an import whose name an annotation outside the module's functions names (a parameter or return of a function or method, a class field, a module variable, also in a string or under `from __future__ import annotations`): something may evaluate such an annotation from the module's globals at any time, after the module has loaded too, as `typing.get_type_hints` does or a Typer application running a command, so moved into the function, the import leaves it unbound, while made `lazy`, it loads there. The annotations of a function nested in another one see that function's names and hold nothing back. Nor does it name one whose name another project module takes while that module loads: by `from m import name`, a star import of the module (for a public name), an attribute read off the module object (`import m`, then `m.name`), or the module object passed anywhere else (for any name, private ones too), also through a package that re-exports the name. A later statement of the module rebinding the name takes the import out of this only when no code runs between them (no other import, no call), so that no other module can see the import's binding. Moved, the import leaves the module without the name, so the move is offered only while no other module reads it at all. A read in a function leaves `lazy`, which loads at that read. Otherwise the help names the general ways out: import the name inside the function that uses it, import the module and read the name where it is used, or bind the name before the import of the cycle. `IMP302` names the one import every chain from the package to the reported module goes through, and `IMP201` with `reach = "import-time"` the one every chain to the forbidden module goes through, each checked the same way.
 
-A report claims the failure only from premises heki can establish, and `heki dump-open-premises` lists the ones a report leaves open ([`IMP102`](https://heki.koxudaxi.dev/rules/circular-import-failure/) lists them all). What the report rests on depends on the project. In a distribution (a `pyproject.toml` with a `[build-system]` or `[project]` table, a `setup.py`, or a `setup.cfg` that configures setuptools), every module the report names is package code, where heki's module names are the ones an installation gives, and the check for dynamic loading starts from the package's modules. A module outside the package, or one the build leaves out, leaves "Installed names" open (`not-package-code`). A project without packaging metadata is an application, and its own imports give the names. An absolute import of a module of a top-level package somewhere in the project's files (`from app.models import User`, also in a script, a test, or a function) works only when the directory heki derives the name from is on `sys.path`, so the modules of that package have heki's names. A module no such import fixes, or one another import of the project reaches under a second name (`import utils` in a script inside `app/`, beside `app/utils.py`), leaves "Spelled names" open (`not-spelled`), and so does a test module (`test-module`), which a test runner may import under a name of its own. The check for dynamic loading then starts from the modules those imports fix, since a script nothing imports runs only when it is run itself. In both kinds of project the rule stays heuristic, experimental, and opt-in until a review of its reports certifies the claim.
+A report claims the failure only from premises heki can establish, and `heki dump-open-premises --select IMP102` lists the ones a report leaves open ([`IMP102`](https://heki.koxudaxi.dev/rules/circular-import-failure/) lists them all). What the report rests on depends on the project. In a distribution (a `pyproject.toml` with a `[build-system]` or `[project]` table, a `setup.py`, or a `setup.cfg` that configures setuptools), every module the report names is package code, and so is every module on the way to the failure, also from an entry whose chain the report does not show: there heki's module names are the ones an installation gives, and the check for dynamic loading starts from the package's modules. A module outside the package, or one the build leaves out, leaves "Installed names" open (`not-package-code`). A project without packaging metadata is an application, and its own imports give the names. An absolute import of a module of a top-level package somewhere in the project's files (`from app.models import User`, also in a script, a test, or a function) works only when the directory heki derives the name from is on `sys.path`, so the modules of that package have heki's names. A module no such import fixes, or one another import of the project reaches under a second name (`import utils` in a script inside `app/`, beside `app/utils.py`), leaves "Spelled names" open (`not-spelled`), and so does a test module (`test-module`), which a test runner may import under a name of its own. The check for dynamic loading then starts from the modules those imports fix, since a script nothing imports runs only when it is run itself. In both kinds of project, a report is exact only when every module that runs before the failing import does nothing at its imports but load the module each names. A star import, an import by name, a `__getattr__` or a compiled module on the way leaves "Plain run" open (`run-not-plain`), whether or not it touches the cycle. A name taken from a package (`from app import db`, which `app/__init__.py` binds) leaves "Not a submodule" open (`may-be-directory`), since Python takes a directory `app/db` as a module too and heki does not look for one. In both, a report without an open premise is exact and fails the run, and one with an open premise is heuristic, which `--heuristic` shows.
 
 ## 📦 What package code loads while it loads
 
@@ -4790,7 +4804,7 @@ $ heki check --output-format concise
 pkg/core.py:1:27: IMP104 [warning, heuristic] `<module>` imports `tests.helpers` while `pkg.core` loads, test code outside the package (`tests/helpers.py`) that the installed package does not include
 pkg/fixtures.py:1:19: IMP302 [warning, heuristic] `<module>` imports `faker` while `pkg.fixtures` loads, which importing `pkg` loads, and the project declares `faker`, which provides it, only in the extra `fixtures`: `import pkg` needs it
 
-Checked 5 file(s) (6 function(s)) with 13 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, slow code in loops, and imports: no errors, 2 warning(s) (2 heuristic).
+Checked 5 file(s) (6 function(s)) with 14 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, slow code in loops, and imports: no errors, 2 warning(s) (2 heuristic).
 ```
 
 `IMP104` leaves out an import under `if __name__ == "__main__":`, which runs only when the module runs as a script, and gives no report in a project with a `setup.py` at its root, which may ship any file and which heki does not read. With `[tool.setuptools.packages.find]`, the packages it finds are the package code (`where`, `include`, `exclude` and `namespaces` as setuptools reads them), so `tests/` is package code when setuptools ships it, and every other module is development code. `[tool.setuptools] py-modules` adds its modules, each with the `__init__.py` of the package that holds it. Only the settings of the backend that `[build-system]` names count. Without `packages.find`, a module that the build leaves out is not package code, also below `src/`: one in no package or module the settings name, or in Hatch, uv and Flit without such a setting one outside the package named like the project. An import that importing the package module runs on every load (in the module body, on every path, not lazy) leaves no premise of its claim open when heki reads the build: setuptools, Hatch, uv or Flit, without a setting that adds files to the wheel, renames them or takes them out, and no code the package may run loads modules dynamically or switches imports to lazy ones (`sys.set_lazy_imports`, `sys.set_lazy_imports_filter`), as for `IMP102`. The claims of these rules and of `IMP102` assume that the interpreter runs without `-X lazy_imports=all` or `PYTHON_LAZY_IMPORTS=all`. A project without packaging metadata (no `[build-system]` or `[project]` table, `setup.py` or `setup.cfg` for setuptools) leaves "Package code" open, and another backend or such a setting leaves "Development code" open. One in a function, a lazy import (also one `__lazy_modules__` lists in code for a version before 3.15, which may run lazily or not), or one on a branch stays heuristic for that reason. The message of one on a branch (or in a class body) says it "may run" while the module loads. A function import says when it runs and a lazy one at its first use.
@@ -4805,12 +4819,12 @@ A runtime dependency whose `python_version` or `python_full_version` marker is f
 $ heki check --output-format concise
 pkg/__init__.py:1:8: IMP302 [warning, heuristic] `<module>` imports `typing_extensions` while `pkg` loads, and the project declares `typing-extensions`, which provides it, only in the extra `compat`: `import pkg` needs it
 
-Checked 1 file(s) (1 function(s)) with 13 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, slow code in loops, and imports: no errors, 1 warning(s) (1 heuristic).
+Checked 1 file(s) (1 function(s)) with 14 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, slow code in loops, and imports: no errors, 1 warning(s) (1 heuristic).
 ```
 
 `from tests import helpers` also resolves the module `tests/helpers.py` when `tests/` has no `__init__.py` (a namespace package), so such an import counts as test code too.
 
-`IMP104` takes the same files for test code as the async rules (see [Effects](https://heki.koxudaxi.dev/effects/)): pytest's default names, an app's `tests.py`, and the files `python_files` names in the pytest settings file in use, below its `testpaths` when it sets them. A package module that imports one of them is reported (heuristic, experimental, opt-in), and `tests.py` or a configured name is no longer treated as production code.
+`IMP104` takes the same files for test code as the async rules (see [Effects](https://heki.koxudaxi.dev/effects/)): pytest's default names, an app's `tests.py`, and the files `python_files` names in the pytest settings file in use, below its `testpaths` when one of them finds something. A package module that imports one of them is reported (heuristic, experimental, opt-in), and `tests.py` or a configured name is no longer treated as production code.
 
 ## 🧱 Architecture import boundaries
 
@@ -4886,7 +4900,7 @@ An import is not an effect: a function that only imports stays `pure`. The [fiel
 | Rule | Reports | Tier |
 | --- | --- | --- |
 | [`IMP101`](https://heki.koxudaxi.dev/rules/import-cycle/) | project modules that import each other while they load, once per group | heuristic, experimental, opt-in |
-| [`IMP102`](https://heki.koxudaxi.dev/rules/circular-import-failure/) | a `from M import name` that raises `ImportError` when a module of its cycle is imported first | heuristic, experimental, opt-in |
+| [`IMP102`](https://heki.koxudaxi.dev/rules/circular-import-failure/) | a `from M import name` that raises `ImportError` when a module of its cycle is imported first | exact, default |
 | [`IMP104`](https://heki.koxudaxi.dev/rules/development-code-import/) | a module of the distributed package that imports test code, or a module outside the source roots of a `src` layout | heuristic, experimental, opt-in |
 | [`IMP107`](https://heki.koxudaxi.dev/rules/public-api-removed/) | a public module, an exported name, a public member, or a call of a public function that the summary snapshot records and the package no longer gives or takes | exact, experimental, opt-in (once a snapshot is written) |
 | [`IMP302`](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/) | an import of a top-level package or a script's module that loads a module provided only by an extra | heuristic, experimental, opt-in |
@@ -10651,7 +10665,15 @@ one before, never by a weight: the keys of each list are given with it below.
   wildcard decides that: `app.db.*` can name code of `app.db`, and `*.db`, or a selector table
   without `modules`, code of every module. To add such a directory all the same, set `src` by hand
   and compare `heki inspect --contracts` before and after: an entry may match nothing then, and a
-  contract that lost its code reports nothing. The block is then checked whole: when it would
+  contract that lost its code reports nothing. A directory also stays out when a file of it would be
+  named like a module that Python has built in, frozen, or loaded at every start
+  (`backend/time.py`), whether or not the project imports it, as Python finds its own module first.
+  Which modules those are depends on the build of Python, and heki takes each that some build has. A
+  file named like another module of the standard library (`backend/logging.py`) is no reason, as
+  Python finds that file first. The search does not follow imports by name
+  (`import_module("api.svc.db")`): with `api` in `src` such a name is no module of the project any
+  more, and the reports that depend on it go. Compare the reports before and after in a project that
+  imports so. The block is then checked whole: when it would
   make some other import resolve into a file below a source root that does not hold the
   importing file (`import utils` in `tool.py`, below `svc_a/` and `svc_b/`, would name
   `svc_a/utils.py`), the directory that file is below stays out and the others are tried again.
@@ -10768,10 +10790,10 @@ set by design among them, so review its targets first.
 
 No candidate is drawn from a module holding test code, as `relax-async-in-tests` finds it: a
 test file (Django's `tests.py` and the files the project's pytest `python_files` setting names
-included, below `testpaths` when it is set), nor from examples and documentation code, vendored code (as "What heki
-cannot see" finds them), or a top-level folder of scripts (`scripts/`, `tools/`, `benchmarks/`)
-that the distribution does not ship: none of them is the program's code. Its classes get no ownership
-contract and its functions no boundary. Nor
+included, below its `testpaths` when one of them finds something), nor from examples and
+documentation code, vendored code (as "What heki cannot see" finds them), or a top-level folder of
+scripts (`scripts/`, `tools/`, `benchmarks/`) that the distribution does not ship: none of them is
+the program's code. Its classes get no ownership contract and its functions no boundary. Nor
 is one drawn from a module whose name, taken from its path, has a character a pattern cannot
 spell literally: a `:`, or glob syntax (`routes/[id].py`). Nor is a candidate proposed when any
 entry of its contract (including entries inherited from a `*-defaults` table) would be rejected
@@ -11622,7 +11644,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `ignore` | `[]` | Rules to disable. It is the switch for contracts too: a run warns about each declared contract whose rule it lists (`unchecked-contracts`). |
 | `per-file-ignores` | `{}` | Glob → rules disabled in matching files (project-relative POSIX paths). As in Ruff, `*` also matches `/`: `scripts/*.py` covers `scripts/tools/worker.py` too, and a glob starting with `!` matches every file the rest of it does not: `"!src/**" = ["EFF"]` turns `EFF` off everywhere but below `src/`. |
 | `severity` | `"warning"` for the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) and for `MUT110`, which reports a bug that is rarely harmful; `"error"` for the others, which report bugs that can be critical (`EFF101`: a blocked event loop holds up every other task). In test code, found as `relax-async-in-tests` finds it, `"warning"` for every default rule. The opt-in rules, the contract rules, and `invalid-syntax`, the report of a file that does not parse or decode, an `"error"`, keep their severity there | Rule → `"error"` or `"warning"`, the severity of every report of the rule, exact or heuristic, in every output, in test code too. `invalid-syntax` is accepted as a name. Without it, a heuristic report is a `warning` whatever the rule's default, unless `lint.fail` or a contract with `fail = true` makes it fail, which makes it an `error` even when this key says `"warning"`. An `error` makes `heki check` fail, so `"error"` on a rule makes its heuristic reports fail the run too. `fail-on = "warning"` makes warnings fail it. |
-| `relax-async-in-tests` | `true` | Skip `EFF101`, `EFF105`, and `EFF106` in test code as pytest finds it: the functions of `test_*.py` and `*_test.py` files, `conftest.py` files, files under `test/` or `tests/`, `tests.py` files (Django's test runner), and the files the `python_files` setting of the project's pytest settings names, below its `testpaths`. |
+| `relax-async-in-tests` | `true` | Skip `EFF101`, `EFF105`, and `EFF106` in test code as pytest finds it: the functions of `test_*.py` and `*_test.py` files, `conftest.py` files, files under `test/` or `tests/`, `tests.py` files (Django's test runner), and the files the `python_files` setting of the project's pytest settings names, below its `testpaths` when one of them finds something. |
 | `relax-slowdown-in-tests` | `true` | Skip the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) in test code, found as `relax-async-in-tests` finds it. A rule that reports a bug is not affected. `false` reports slower code in tests too. |
 | `heuristic` | `false` | Whether the rules whose code or name is not selected also show their heuristic reports (an `EFF101` report of a blocking call that only some paths make). It runs no other rule. `--heuristic` and `--no-heuristic` override it. |
 | `fail-on` | `"error"` | The least severity whose reports make `heki check` (and `--watch`) exit with code 1: `"error"`, or `"warning"` to fail on warnings too. A report of a default rule in test code and a heuristic report are warnings unless `lint.severity` sets the rule's severity, or the configuration makes them fail (`lint.fail`, or a contract with `fail = true`), in which case they are an `error`. A heuristic report can be wrong about the code, so otherwise it does not fail the run at `"error"`. Warnings are reported either way, and the language server shows them. `--fail-on` overrides it. A report of a contract with [`fail = true`](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract) fails the run at either value. |
@@ -11668,7 +11690,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
   `--select` or `--extend-select`. `heki recommend --all` counts them on any project.
 - The opt-in rules (`DATA102`, `DATA103`, `DATA104`, `DATA105`, `EFF105`,
   `EFF106`, `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF117`, `EFF118`, `EFF119`, `EFF121`, `EFF124`, `EFF125`, `EFF126`, `IMP101`,
-  `IMP102`, `IMP104`, `IMP105`, `IMP106`, `IMP107`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`,
+  `IMP104`, `IMP105`, `IMP106`, `IMP107`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`,
   `MUT111`, `MUT112`, `MUT113`, `MUT115`, `MUT118`, `MUT120`, `MUT121`, `OPT103`, `OPT110`, `OPT111`,
   `OPT112`, `OPT113`, `OPT120`, `OPT121`, `OPT130`) run only when they are selected. In `ignore`,
   a prefix covers every rule it matches, the experimental ones included.
@@ -12425,7 +12447,7 @@ Imports a contract does not allow, modules importing each other, and code or dep
 | Code | Name | Message | |
 | ---- | ---- | ------- | ------: |
 | IMP101 | [import-cycle](https://heki.koxudaxi.dev/rules/import-cycle/) | Project modules that import each other while they load (an import cycle), reported once per group at the import closing a shortest cycle. | ≈ 🔌 🧪 |
-| IMP102 | [circular-import-failure](https://heki.koxudaxi.dev/rules/circular-import-failure/) | A `from M import name` that raises `ImportError` when a module of its import cycle is imported before the others, because `M` is still loading and has not bound `name`. | ≈ 🔌 🧪 |
+| IMP102 | [circular-import-failure](https://heki.koxudaxi.dev/rules/circular-import-failure/) | A `from M import name` that raises `ImportError` when a module of its import cycle is imported before the others, because `M` is still loading and has not bound `name`. |  |
 | IMP104 | [development-code-import](https://heki.koxudaxi.dev/rules/development-code-import/) | A module of the package the project distributes imports test code, or a module outside the source roots of a src layout, by an import that runs. | ≈ 🔌 🧪 |
 | IMP105 | [lazy-name-listed-twice](https://heki.koxudaxi.dev/rules/lazy-name-listed-twice/) | A module with a `__getattr__` (PEP 562) whose `__dir__`, or another module function, returns its namespace and the table of lazy names joined as a list, while the hook or a submodule import binds a lazy name in the module: once read, the name is listed twice. | ≈ 🔌 |
 | IMP106 | [lazy-name-missing-from-dir](https://heki.koxudaxi.dev/rules/lazy-name-missing-from-dir/) | A literal `__all__` listing a name that only the module's `__getattr__` (PEP 562) serves, in a module with no `__dir__`: `dir()` of the module leaves the name out. | ≈ 🔌 |
@@ -13699,7 +13721,6 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
 | `rule.EFF114` | rule | [`EFF114`](https://heki.koxudaxi.dev/rules/recursion-error-as-value/) | 0.2.4 | - |
 | `rule.EFF115` | rule | [`EFF115`](https://heki.koxudaxi.dev/rules/async-def-as-sync-callback/) | 0.2.5 | - |
 | `rule.IMP101` | rule | [`IMP101`](https://heki.koxudaxi.dev/rules/import-cycle/) | 0.2.7 | - |
-| `rule.IMP102` | rule | [`IMP102`](https://heki.koxudaxi.dev/rules/circular-import-failure/) | 0.3.0 | - |
 | `rule.IMP104` | rule | [`IMP104`](https://heki.koxudaxi.dev/rules/development-code-import/) | 0.3.0 | - |
 | `rule.IMP107` | rule | [`IMP107`](https://heki.koxudaxi.dev/rules/public-api-removed/) | 0.36.0 | - |
 | `rule.IMP202` | rule | [`IMP202`](https://heki.koxudaxi.dev/rules/unresolved-guarded-import/) | 0.2.7 | - |
@@ -13804,14 +13825,6 @@ The development corpus has no report of it, so its precision is not measured, an
 - **Since:** 0.2.7
 
 It is new: its reports are heuristic until a review of its reports on real code bases certifies its claim, and which imports count can still change.
-
-## `rule.IMP102`
-
-- **Kind:** rule
-- **Target:** [`IMP102`](https://heki.koxudaxi.dev/rules/circular-import-failure/)
-- **Since:** 0.3.0
-
-It is new: every report rests on established premises only, but its reports are heuristic until a review of its reports on real code bases certifies its claim, and which imports and code stop a run can still change.
 
 ## `rule.IMP104`
 
@@ -14082,13 +14095,13 @@ def fetch(url, refresh):
 
 ```console
 $ heki check .
-Checked 1 file(s) (3 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
+Checked 1 file(s) (3 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, slow code in loops, and imports: no reports.
 Not shown: 1 heuristic report(s), which may be wrong about the code (`--heuristic` lists them).
 ...
 $ heki check --heuristic .
 app.py:11:12: EFF101 (async-blocking-call) [warning, heuristic] `handler` reaches the blocking call `requests.get` on the event loop
 ...
-Checked 1 file(s) (3 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no errors, 1 warning(s) (1 heuristic).
+Checked 1 file(s) (3 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, slow code in loops, and imports: no errors, 1 warning(s) (1 heuristic).
 
 heki check does not fail on 1 report(s) shown now: warnings. `fail-on = "warning"` in the lint settings makes them fail it.
 ...
@@ -14105,7 +14118,7 @@ async def handler(url, callback):
 
 ```console
 $ heki check --heuristic .
-Checked 1 file(s) (2 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
+Checked 1 file(s) (2 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, slow code in loops, and imports: no reports.
 ...
 $ heki recommend --all .
 ...
@@ -14138,8 +14151,8 @@ open: an `OPT` rewrite heki could not prove safe, a size-dependent `OPT` rewrite
 trip count the data does not decide (the code fixes or caps it, or the loop's items are not a
 parameter, the rows of a query, the lines of a file, or the entries of a directory), an `OPT113`
 join whose rule page premises do not all hold, or
-an `EFF101`, `EFF102`, `EFF103`, `EFF105`, `EFF109`, `EFF116`, `DATA101`, `IMP201`, `MUT110`, `MUT114`,
-or `MUT119` report whose rule page premises are not all established. A call heki resolved through a
+an `EFF101`, `EFF102`, `EFF103`, `EFF105`, `EFF109`, `EFF116`, `DATA101`, `IMP102`, `IMP201`, `MUT110`,
+`MUT114`, or `MUT119` report whose rule page premises are not all established. A call heki resolved through a
 declaration of the project's Python environment
 ([Library types](https://heki.koxudaxi.dev/configuration/#library-types-toolhekilibrary-types)) does not establish its
 targets: nothing pins the declaration, so a report resting on the call is heuristic. The same
@@ -14169,7 +14182,7 @@ and every violation of a declared contract, the heuristic ones included.
   text, JSON, SARIF, GitHub annotations and editors show, and an `error` fails the run.
 
 See [Rule selection](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint). `EFF101`, `EFF102`,
-`EFF103`, `EFF105`, `EFF109`, `EFF116`, `DATA101`, `IMP107`, `MUT101`, `MUT110`, `MUT111`, `MUT114`, `MUT119`, the proven tier of the eight `OPT`
+`EFF103`, `EFF105`, `EFF109`, `EFF116`, `DATA101`, `IMP102`, `IMP107`, `MUT101`, `MUT110`, `MUT111`, `MUT114`, `MUT119`, the proven tier of the eight `OPT`
 rewrite rules, and the exact tier of `OPT113` are exact (certified below); the other rules are
 heuristic. `MUT101`, `MUT111`, `OPT113`, and the six size-dependent `OPT` rules (`OPT103`, `OPT110`,
 `OPT111`, `OPT120`, `OPT121`, `OPT130`) are exact and opt-in, for their share of real harm
@@ -14471,6 +14484,17 @@ import statement of the report with Python's `ast` module and looked up the modu
 project's files. One reader read 60 reports of each run, drawn at random with at most five of one
 project.
 
+`IMP102` is certified by [Rare failures](https://heki.koxudaxi.dev/precision/#rare-failures). Its holdout run was not on the frozen corpus but
+on projects nobody had looked at before: a draw of 600 and one of 4,208, of which heki could not analyze
+one within 10 GB of memory. They have one exact report, so finished code rarely has one: about one in 4,800
+projects. The real bugs come from pull requests that fix such an import, each checked out before and
+after the fix. All 42 reports of the draws and of those pull requests, exact and heuristic, were run in
+CPython: each module a report names was imported first in a fresh interpreter, and every one raised the
+`ImportError` at the reported line. The 42 reports are 18 defects. 25 of them, of 5 defects, are exact.
+Somebody had met the failure in 7 of the 18 defects, and 4 of these have exact reports. In the other 11
+every known entry of the project loads another module of the cycle first, so the report is true but the
+failure stays hidden until someone imports the modules in another order.
+
 The row of `EFF103` counts reports over items the data decides. A run on 97 repositories
 (2026-12-22) measured the reports over any other items: 186, in 14 repositories. All were
 read, and in each the call named runs on every iteration that completes. 56 of them were also
@@ -14501,6 +14525,7 @@ judged by the classes above: 0 C / 18 P / 38 B / 0 F.
 | `EFF102` | 0.12.0 | 54 / 0 | 30 / 0 | - |
 | `IMP107` | 0.34.0 (experimental) | 61 / 0 | 14 / 0 | - |
 | `IMP201` | 0.36.0 | 962640 / 0 | 1103801 / 0 | - |
+| `IMP102` | 0.41.0 | 0 / 0 | 1 / 0 | 4 |
 
 The exact tier of the size-dependent rewrites has since asked that the data decide the loop's trip
 count, which keeps a subset of the reports their census and holdout run checked.
@@ -14797,9 +14822,9 @@ and what it does when it cannot tell.
 2. Walls are contracts you write, or that [`heki recommend`](https://heki.koxudaxi.dev/recommend/) proposes, on who may
    write, read, call, reach an effect, and import what. Which modules may import which, and
    import cycles, are walls.
-   The `import-boundaries` contracts are one of them. The opt-in rules for import cycles, circular
-   imports that fail, and imports of test code or of dependencies declared only for development or
-   in an extra ship as experimental.
+   The `import-boundaries` contracts are one of them. The rule for circular imports that fail runs
+   by default. The opt-in rules for import cycles, and for imports of test code or of dependencies
+   declared only for development or in an extra, ship as experimental.
 3. Patterns and style that one file decides belong to linters such as Ruff and isort, and type
    correctness to type checkers.
 4. An idea from another language's tools is taken when it fits the core or the walls and passes

@@ -1354,6 +1354,67 @@ def save(d: dict[str, int], path: Path) -> None:
     assert!(out.contains("pkg/order_src.py:13:"), "{out}");
 }
 
+const RING_A: &str = "from pkg.b import helper_b\n\n\ndef helper_a():\n    return 1\n";
+const RING_B: &str = "def helper_b():\n    return 2\n\n\nfrom pkg.a import helper_a\n";
+
+/// A failing circular import of a run without a selection comes and goes with edits of the other
+/// module of the cycle, and turns exact or heuristic with the name of the project, which changes
+/// the configuration. Its report is judged once for the state: an edit elsewhere checks the edited
+/// file alone.
+#[test]
+fn a_cached_run_follows_the_circular_imports_of_the_default_rules() {
+    let p = Project::new("cache_oracle_circular");
+    p.write("pyproject.toml", "[project]\nname = \"pkg\"\n")
+        .write("pkg/__init__.py", "")
+        .write("pkg/a.py", RING_A)
+        .write("pkg/b.py", RING_B)
+        .write(
+            "pkg/user.py",
+            "from pkg.leaf import one\n\n\ndef use():\n    return one()\n",
+        )
+        .write("pkg/leaf.py", "def one():\n    return 1\n");
+    let cache = p.dir.join(".heki_cache");
+    let checks = [&["check"][..], &["check", "--heuristic"]];
+    let run = |reported: bool| -> [String; 2] {
+        checks.map(|args| {
+            let ((code, out, _), way) = p.heki_incrementally(&cache, args);
+            assert_eq!(code, i32::from(reported), "{out}");
+            assert_eq!(out.contains("pkg/b.py:5:19: IMP102"), reported, "{out}");
+            way
+        })
+    };
+    assert!(run(true).iter().all(|way| way.starts_with("cold")));
+    p.write("pkg/leaf.py", "def one():\n    two = 2\n    return 1\n");
+    for way in run(true) {
+        assert!(way.starts_with("warm (1 file analyzed again"), "{way}");
+    }
+    let bound_first = "def helper_a():\n    return 1\n\n\nfrom pkg.b import helper_b\n";
+    for (text, reported) in [(bound_first, false), (RING_A, true)] {
+        p.write("pkg/a.py", text);
+        for way in run(reported) {
+            assert!(way.starts_with("warm ("), "{way}");
+        }
+    }
+    p.write("pyproject.toml", "[project]\nname = \"other\"\n");
+    let ((code, out, err), _) = p.heki_incrementally(&cache, checks[0]);
+    assert_eq!((code, out.as_str()), (0, ""), "{err}");
+    assert!(err.contains("Not shown: 1 heuristic report(s)"), "{err}");
+    p.write("pkg/leaf.py", "def one():\n    return 1\n");
+    let ((_, out, _), way) = p.heki_incrementally(&cache, checks[1]);
+    assert!(out.contains("pkg/b.py:5:19: IMP102"), "{out}{way}");
+    p.write("pkg/leaf.py", "def one():\n    three = 3\n    return 1\n");
+    let (_, way) = p.heki_incrementally(&cache, checks[1]);
+    assert!(way.starts_with("warm (1 file analyzed again"), "{way}");
+    // A new signature moves the declarations, so the failures are judged again: the same report,
+    // which the cache keeps without the record of its open premises.
+    p.write("pkg/other.py", "def two(value):\n    return value\n");
+    p.heki_incrementally(&cache, checks[1]);
+    p.write("pkg/other.py", "def two(number):\n    return number\n");
+    let (_, way) = p.heki_incrementally(&cache, checks[1]);
+    let alone = "warm (1 file analyzed again, 1 judgment over the whole index)";
+    assert_eq!(way, alone);
+}
+
 /// A connection whose `restart` and `retry` call each other: each drops the socket only through
 /// one of its calls, and `make` returns the result of a call (`MUT112`'s facts). The facts hold
 /// the places of those calls.

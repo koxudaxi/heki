@@ -49,7 +49,8 @@
 //! `heki inspect` gives thousands of functions above one chain, the size of the cache for a long
 //! chain of helpers, the classes that may implement thousands of protocols, the uses a decorator
 //! makes of the coroutine functions it is handed, and the contract entries the trial of a source
-//! root matches against thousands of files.
+//! root matches against thousands of files. No command computes the dead clauses, the load hints and
+//! the fingerprint of a module, so their shape calls the crate.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them, and `heki baseline upgrade
@@ -418,6 +419,10 @@ fn check_linear(n: usize, shape: impl Fn(usize) -> Project) -> Vec<Value> {
 fn check_past_budgets(n: usize, owners: &[&str], shape: impl Fn(usize) -> Project) -> Vec<Value> {
     past_budgets(n, owners, shape, check_counted)
 }
+
+/// The budget one large import cycle spends: `IMP102` imports each module of the cycle first in
+/// turn, and these runs share it.
+const FAILURE_RUNS: [&str; 1] = ["import_failures"];
 
 /// [`check_past_budgets`] of what `counted` runs and counts the steps of.
 fn past_budgets<T>(
@@ -13956,12 +13961,68 @@ fn failing_ring(modules: usize) -> Project {
     p
 }
 
+/// A failing import of a package that star-imports a long `__all__` once for each of its names:
+/// whether the run is plain needs no look at the list.
+#[test]
+fn repeated_star_imports_before_a_failing_import_stay_linear() {
+    let found = check_linear(300, |n| {
+        let p = Project::new(&format!("bounds_failure_past_stars_{n}"));
+        let names: String = (0..n).map(|i| format!("    \"n{i}\",\n")).collect();
+        p.write("f/__init__.py", &"from f.plugins import *\n".repeat(n));
+        p.write("f/plugins/__init__.py", &format!("__all__ = [\n{names}]\n"));
+        p.write("f/a.py", "from f.b import b\n\na = 1\n");
+        p.write("f/b.py", "b = 1\nfrom f.a import a\n");
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"f\"\n\n[tool.heki.lint]\nselect = [\"IMP102\"]\n",
+        );
+        p
+    });
+    let reported: Vec<_> = (found.iter())
+        .map(|d| (&d["path"], &d["certainty"]))
+        .collect();
+    assert_eq!(reported, [(&json!("f/b.py"), &json!("heuristic"))]);
+}
+
+/// Many pairs of modules that fail apart from each other, in a package whose `__init__` imports a
+/// long chain of modules, the last with a hook: the module that is not plain, named in the reports of
+/// all of them, is looked for once.
+#[test]
+fn the_module_that_leaves_many_runs_open_is_found_once() {
+    let n = 1_024;
+    let hook = "def __getattr__(name):\n    raise AttributeError(name)\n";
+    let found = check_linear(n, |n| {
+        let chain = (0..n).map(|i| {
+            let next = format!("import app.step{}\n", i + 1);
+            let text = if i + 1 == n { hook.to_owned() } else { next };
+            (format!("app/step{i}.py"), text)
+        });
+        let pairs = (0..n / 8).flat_map(|i| {
+            [
+                (
+                    format!("app/left{i}.py"),
+                    format!("import app.right{i}\n\nx = 1\n"),
+                ),
+                (
+                    format!("app/right{i}.py"),
+                    format!("from app.left{i} import x\n"),
+                ),
+            ]
+        });
+        let files = chain.chain(pairs).collect();
+        let p = files_under_rules("not_plain_once", "[\"IMP102\"]", n, files);
+        p.write("app/__init__.py", "import app.step0\n");
+        p
+    });
+    assert_eq!(found.len(), n / 8, "{:#?}", found.first());
+}
+
 /// Every module of the ring is an entry, and each run walks the ring: the runs share one budget
 /// proportional to the import graph, which the full ring spends; the runs before it report.
 #[test]
 fn the_runs_of_the_entries_of_one_cycle_share_one_budget() {
     let modules = 10_000;
-    let diags = check_past_budgets(modules, &["import_failures"], failing_ring);
+    let diags = check_past_budgets(modules, &FAILURE_RUNS, failing_ring);
     let reports: Vec<&Value> = (diags.iter())
         .filter(|d| d["rule_code"] == "IMP102")
         .collect();
@@ -18400,7 +18461,7 @@ fn the_names_a_module_reads_while_it_loads_are_collected_once() {
 }
 
 /// `c.a` importing `Base` from `c.b`, which imports `c.a` back, and `c.d`, which binds `m` to
-/// `names` modules one after another and reads `names` attributes off it in a function: each
+/// `names / 20` modules one after another and reads `names` attributes off it in a function: each
 /// read may be of every one of them.
 fn attributes_off_many_imports(names: usize) -> Project {
     let p = Project::new("bounds_attributes_off_imports");
@@ -18413,7 +18474,11 @@ fn attributes_off_many_imports(names: usize) -> Project {
         "c/b.py",
         "import c.a\n\n\nclass Base:\n    pass\n\n\nOWNER = c.a\n",
     );
-    let imports: String = (0..names).map(|i| format!("import m{i} as m\n")).collect();
+    let modules = 0..names.div_ceil(20);
+    for i in modules.clone() {
+        p.write(&format!("m{i}.py"), "");
+    }
+    let imports: String = modules.map(|i| format!("import m{i} as m\n")).collect();
     let reads: String = (0..names).map(|i| format!("    m.y{i}\n")).collect();
     p.write("c/d.py", &format!("{imports}\n\ndef reads():\n{reads}"));
     selecting_import_cycles(p)
@@ -26067,7 +26132,7 @@ fn repeated_self_avoiding_named_cuts_memoize_dead_subgraphs() {
         stderr.contains("`allow-imports` entry `common.X`"),
         "expected unused allowance error, got:\n{stderr}"
     );
-    let _ = check_linear(300, shape);
+    let _ = check_past_budgets(300, &FAILURE_RUNS, shape);
 }
 
 /// Repeated aliased named cuts when both `Many` witnesses lie on the breach chain and a third
@@ -26115,7 +26180,7 @@ fn repeated_aliased_named_cuts_memoize_reverse_witness_search() {
         !stderr.contains("`allow-imports` entry `a.X`"),
         "`a.X` should be marked used via third importer `c`, got:\n{stderr}"
     );
-    let _ = check_linear(320, shape);
+    let _ = check_past_budgets(320, &FAILURE_RUNS, shape);
 }
 
 /// Distinct importing modules along a chain when all importers (including an extra third
@@ -26151,7 +26216,7 @@ fn distinct_modules_on_chain_keep_reverse_witness_search_linear() {
         stderr.contains("`allow-imports` entry `a.X`"),
         "expected unused allowance error, got:\n{stderr}"
     );
-    let _ = check_linear(600, shape);
+    let _ = check_past_budgets(600, &FAILURE_RUNS, shape);
 }
 
 /// Positive `search_avoiding_self` verdicts must be memoized by `(m, w)` so many distinct modules
@@ -26195,7 +26260,7 @@ fn positive_self_avoiding_named_cuts_memoize_across_distinct_modules() {
         stderr.contains("`allow-imports` entry `unused.U`"),
         "expected unused allowance error for `unused.U`, got:\n{stderr}"
     );
-    let _ = check_linear(520, shape);
+    let _ = check_past_budgets(520, &FAILURE_RUNS, shape);
 }
 
 /// When only one importer `a` reaches many distinct named cuts `w_i.X` whose breach paths all
@@ -26229,7 +26294,7 @@ fn sole_reaching_importer_named_cuts_skip_self_held_group_walk() {
         stderr.contains("`allow-imports` entry `w*.X`"),
         "expected unused allowance error for `w*.X`, got:\n{stderr}"
     );
-    let _ = check_linear(250, shape);
+    let _ = check_past_budgets(250, &FAILURE_RUNS, shape);
 }
 
 /// Positive counterpart to `distinct_modules_on_chain_keep_reverse_witness_search_linear`:
@@ -26272,7 +26337,7 @@ fn distinct_modules_on_chain_reuse_positive_reverse_witness() {
         !stderr.contains("`allow-imports` entry `a.X`"),
         "`a.X` should be marked used via third importer `c`, got:\n{stderr}"
     );
-    let _ = check_linear(400, shape);
+    let _ = check_past_budgets(400, &FAILURE_RUNS, shape);
 }
 
 /// High fan-in module `s` imported by `a`, `b`, `c`, and `n` other reachable modules while
@@ -26318,7 +26383,7 @@ fn high_fan_in_named_cuts_reuse_third_importer_across_targets() {
         !stderr.contains("`allow-imports` entry `w*.X`"),
         "`w*.X` should be marked used via third importer `c`, got:\n{stderr}"
     );
-    let _ = check_linear(400, shape);
+    let _ = check_past_budgets(400, &FAILURE_RUNS, shape);
 }
 
 /// Negative counterpart to `high_fan_in_named_cuts_reuse_third_importer_across_targets`:
@@ -26365,7 +26430,7 @@ fn high_fan_in_named_cuts_cache_absent_third_importer_across_targets() {
         stderr.contains("`allow-imports` entry `unused.Y`"),
         "expected unused allowance error for `unused.Y`, got:\n{stderr}"
     );
-    let _ = check_linear(400, shape);
+    let _ = check_past_budgets(400, &FAILURE_RUNS, shape);
 }
 
 /// Extending cached witness chains along a chain of importers `h0 <- h1 <- ... <- hN` shares
@@ -26482,7 +26547,7 @@ fn high_fan_in_named_cuts_cache_blocked_third_importer_across_targets() {
         stderr.contains("`allow-imports` entry `unused.Y`"),
         "expected unused allowance error for `unused.Y`, got:\n{stderr}"
     );
-    let _ = check_linear(400, shape);
+    let _ = check_past_budgets(400, &FAILURE_RUNS, shape);
 }
 
 /// Many distinct parent-package groups with two importers each reaching `s` where `z.X` precedes
@@ -26664,7 +26729,7 @@ fn shared_fan_in_hub_stays_linear_across_distinct_witness_pairs() {
         stderr.contains("`allow-imports` entry `c*.X`"),
         "expected unused allowance error for `c*.X`, got:\n{stderr}"
     );
-    let _ = check_linear(240, shape);
+    let _ = check_past_budgets(240, &FAILURE_RUNS, shape);
 }
 
 /// Editing an unrelated file that sorts before all importers on a warm cached check with
@@ -26907,7 +26972,7 @@ fn overflow_reaching_hub_avoids_rescanning_helpers_across_targets() {
         stderr.contains("`allow-imports` entry `w*.X`"),
         "expected unused allowance error for `w*.X`, got:\n{stderr}"
     );
-    let _ = check_linear(300, shape);
+    let _ = check_past_budgets(300, &FAILURE_RUNS, shape);
 }
 
 /// Many attribute writes inside one private helper called many times from one caller: own writes
@@ -28517,6 +28582,26 @@ fn a_deep_chain_of_models_with_validators_stays_linear() {
     assert!(found.iter().any(|d| d["rule_code"] == "EFF101"));
 }
 
+/// A long chain of classes that each declare a field annotated with an imported name: which
+/// library classes read the fields is found once along the chain, not again for each class.
+#[test]
+fn the_readers_of_the_fields_of_a_deep_chain_stay_linear() {
+    check_linear(300, |n| {
+        let mut lines = vec![
+            "from decimal import Decimal".to_owned(),
+            "class C0:".to_owned(),
+            "    name: Decimal".to_owned(),
+        ];
+        for i in 1..n {
+            lines.push(format!("class C{i}(C{}):", i - 1));
+            lines.push("    name: Decimal".to_owned());
+        }
+        let p = Project::new(&format!("bounds_field_readers_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+}
+
 /// Many constructions of the last model of a long chain: its validators are found once, so they add
 /// a few steps per class and per call to what the constructions take without them.
 #[test]
@@ -29236,4 +29321,47 @@ fn what_a_decorator_does_with_a_coroutine_takes_linear_time() {
     });
     // One finding, with the other calls of `time.sleep` in it.
     assert_eq!(found.len(), 1);
+}
+
+/// A function binds `n` names in code under `if TYPE_CHECKING:` and as many more in code that runs,
+/// each declared `global`, and `n` clauses of the module body never run. What a library caller asks
+/// of the module takes a few times as long as parsing and analyzing it, not one list searched once
+/// per name of the other.
+#[test]
+fn what_a_caller_asks_of_one_module_takes_linear_time() {
+    const NAMES: usize = 16_000;
+    let each = |line: &str| -> String {
+        let lines = (0..NAMES).map(|i| line.replace("{}", &i.to_string()));
+        lines.collect()
+    };
+    let source = [
+        "from typing import TYPE_CHECKING\n",
+        &each("if TYPE_CHECKING: import a{}\n"),
+        "def f():\n    if TYPE_CHECKING:\n",
+        &each("        from io import open as dead{}\n"),
+        &each("    global live{}\n    from pathlib import Path as live{}\n"),
+        &each("    x{} = live{}(\"a\") / dead{}(\"b\")\n"),
+    ]
+    .concat();
+    let build = || {
+        let module = heki_ast::parse_module(&source).unwrap();
+        let profile = heki_env::RuntimeProfile::from(heki_env::PythonVersion::PY315);
+        let model = heki_semantic::analyze_module(&module, &source, profile);
+        (module, model)
+    };
+    let ((), built) = common::least_time(|| {
+        let (_, took) = common::timed(build);
+        ((), took)
+    });
+    let (module, model) = build();
+    let limit = built * 10;
+    let (found, took) = common::least_time_below(limit, || {
+        common::timed(|| {
+            let hash = heki_semantic::semantic_fingerprint(&module, &source, &model);
+            let dead = model.dead_clauses(&module).len();
+            (dead, model.load_hints(&module).len(), hash.to_hex())
+        })
+    });
+    assert_eq!((found.0, found.1), (NAMES + 1, 2 * NAMES));
+    assert!(took < limit, "{took:?}, {built:?} to build");
 }

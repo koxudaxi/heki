@@ -92,7 +92,7 @@ fn findings(
     for m in 0..graph.module_count() {
         for (j, (site, target)) in graph.sites(m).into_iter().flatten().enumerate() {
             let in_a_body = site.timing.open_means(Timing::Body) == Timing::Body;
-            if in_a_body && (site.handled.is_some() || site.raised_again.is_some()) {
+            if in_a_body && (site.handled.is_some() || site.raised_again || site.answered) {
                 let extras = declared.extras_of(graph, target).into_iter();
                 (guarded.entry(m).or_default()).extend(extras.map(|extra| (extra, j)));
             }

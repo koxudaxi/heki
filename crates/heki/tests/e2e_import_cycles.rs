@@ -1722,6 +1722,38 @@ fn an_import_whose_name_another_module_takes_while_it_loads_is_not_named() {
     assert_eq!(the_help(&p, &py315), named);
 }
 
+/// A module read through a name that may hold another module too: every name read off it may be
+/// taken from either, also below an attribute.
+#[test]
+fn an_import_whose_name_is_taken_from_one_of_two_modules_is_not_named() {
+    let py315 = ["--target-version", "py315"];
+    let p = cycle_through("from pkg.b import Base\n\n\ndef make() -> object:\n    return Base()\n");
+    p.write(
+        "pkg/d.py",
+        "def make() -> object: ...\n\n\nclass Base: ...\n",
+    );
+    let taking = |names: &str| {
+        format!(
+            "import sys\n\nimport pkg.a as first\nimport pkg.d as second\n\n\
+             chosen = first if sys.argv else second\nNAMES = [{names}]\n"
+        )
+    };
+    p.write(
+        "pkg/c.py",
+        &taking("chosen.Base.__name__, chosen.Base.__doc__"),
+    );
+    assert_eq!(the_help(&p, &py315), GENERAL_CYCLE_HELP);
+    p.write(
+        "pkg/c.py",
+        &taking("chosen.make.__name__, chosen.make.__doc__"),
+    );
+    assert_eq!(
+        the_help(&p, &py315),
+        "every import cycle of these modules goes through the import of `pkg.b` in `pkg.a`: \
+         move it into the functions of `pkg.a` that use it, or make it `lazy`"
+    );
+}
+
 /// A later statement rebinding the name hides the import's binding from other modules only
 /// when no code runs between them: another import, a call, or a truth test there may load a
 /// module that reads the name while the module loads. A `del` binds nothing in its place.

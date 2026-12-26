@@ -18,7 +18,6 @@ mod shared_walk;
 mod sites;
 pub(crate) mod tier;
 
-pub use circular::circular_failure_files;
 pub(crate) use circular::imp102;
 pub use cycles::import_cycle_files;
 pub(crate) use cycles::{ClosedCycles, imp101};
@@ -1773,7 +1772,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         };
         let related: Vec<RelatedLocation> = chain.iter().map(|step| self.related(step)).collect();
         let help = crate::message_then_help(help.as_deref(), cut);
-        let (span, qualname) = (site.span, site.qualname.as_str());
+        let (span, qualname) = (site.span, &*site.qualname);
         let cx = self.cx;
         if let Some(d) = cx.emit_in(
             self.out,

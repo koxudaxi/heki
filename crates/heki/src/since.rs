@@ -26,6 +26,7 @@ use heki_env::{
 use heki_rules::inline_policy::is_on_heki_comment;
 use heki_rules::project::{
     FileError, IGNORE_FILES, INLINE_SUPPRESSION, Project, ProjectSources, canonical, own_path,
+    rel_posix,
 };
 use heki_rules::recommend::option_arg;
 use heki_rules::{FoldedCount, RuleSelection, SNAPSHOT_RULES, SummarySnapshot};
@@ -232,7 +233,14 @@ impl SinceDiff {
             }
         }
         let mut settings = project_wide_files(&args.analysis, env).into_iter();
-        let moves = |path: &PathBuf| is_python_path(path) || is_ignore_file(path) || path.is_dir();
+        // The first file `testpaths` find makes the files elsewhere no test code.
+        let root = canonical(&env.root).unwrap_or_else(|_| env.root.clone());
+        let starts_tests = |path: &PathBuf| {
+            path.starts_with(&root) && (env.cfg.test_files).starts_at(&rel_posix(path, &root))
+        };
+        let moves = |path: &PathBuf| {
+            is_python_path(path) || is_ignore_file(path) || path.is_dir() || starts_tests(path)
+        };
         let mut read = (project.files.iter().map(|file| &file.path))
             .chain(project.errors.iter().map(|error| &error.path));
         let moves_reports = compares_snapshot
