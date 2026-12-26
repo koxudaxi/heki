@@ -796,11 +796,8 @@ impl<'r, 'i> GroupRun<'r, 'i> {
             }
         }
         Some(not_plain.map(|(m, special)| {
-            if special && !self.is_member(m) {
-                reach.special_module(m)
-            } else {
-                m
-            }
+            let loads = special && !self.is_member(m);
+            if loads { reach.special_module(m) } else { m }
         }))
     }
 

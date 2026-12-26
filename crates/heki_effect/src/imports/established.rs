@@ -3,11 +3,10 @@
 //! files, and what the package a `from` import names binds itself.
 
 use super::modules::place_of;
-use super::{ImportForm, ImportGraph, ImportSite, ModuleRef, Named, Spelling, Target};
+use super::{ImportForm, ImportGraph, ImportSite, ModuleRef, Spelling, Target};
 use crate::resolver::{ProjectDecls, dotted_prefixes};
 use crate::{ModuleInput, is_stub};
 use heki_ir::small::SmallSet;
-use heki_ir::walk::Answer;
 use heki_semantic::{RootPackage, mangling::is_private};
 use rustc_hash::FxHashSet;
 use std::path::{Path, PathBuf};
@@ -134,13 +133,10 @@ impl ImportGraph<'_> {
     /// The project module that the statement `site` loads by its `target`, when heki takes it for
     /// one, and the module the statement names: the same, or the package of a `from` import.
     fn module_written<'s>(&self, site: &'s ImportSite, target: &Target) -> Option<(u32, &'s str)> {
-        if let Target::Module(ModuleRef::Project(module)) = target
-            && let Answer::Known(named) = &site.modules
-            && let [Named::Module(written)] = &named[..]
-        {
-            return Some((*module, written));
+        match target {
+            Target::Module(ModuleRef::Project(module)) => Some(*module).zip(site.named_module()),
+            _ => None,
         }
-        None
     }
 
     /// The directory below which the project module `m` is at the path its name spells

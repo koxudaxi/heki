@@ -110,18 +110,18 @@ fn packages_above(name: &str) -> impl Iterator<Item = &str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ModuleDecls, ModuleTable};
-    use std::sync::Arc;
+    use super::{Arc, ModuleDecls, ModuleTable};
 
     #[test]
     fn a_package_whose_last_module_is_removed_leaves_no_count() {
-        let module = |name: &str| {
-            Arc::new(ModuleDecls {
-                module_name: name.to_owned(),
-                ..ModuleDecls::default()
-            })
-        };
-        let mut table = ModuleTable::from_iter(["a.b.c", "a.d"].map(module));
+        let mut table = ModuleTable::default();
+        for name in ["a.b.c", "a.d"] {
+            let module_name = name.to_owned();
+            table.insert(Arc::new(ModuleDecls {
+                module_name,
+                ..Default::default()
+            }));
+        }
         assert!(table.any_below("a.b"));
         table.remove("a.b.c");
         assert!(table.any_below("a") && !table.any_below("a.b"));

@@ -1439,9 +1439,7 @@ impl<'i> ImportGraph<'i> {
         let Answer::Known(named) = &site.modules else {
             return Target::Open;
         };
-        if let (ImportForm::From(name), [Named::Module(package)]) = (&site.form, &named[..])
-            && package.is_empty()
-        {
+        if let Some(("", name)) = site.name_taken() {
             let init = heki_semantic::RootPackage::FILE;
             return match decls.from_import(init, name) {
                 FromImport::Submodule
@@ -1452,7 +1450,7 @@ impl<'i> ImportGraph<'i> {
                 _ => Target::Open,
             };
         }
-        if let (ImportForm::From(name), [Named::Module(package)]) = (&site.form, &named[..])
+        if let Some((package, name)) = site.name_taken()
             && let Some(submodule) = namespace_submodule(package, name, decls)
         {
             return self.module_target(&submodule, decls);
