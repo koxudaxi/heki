@@ -417,7 +417,7 @@ fn mut202_follows_protected_values_through_returns() {
     assert_eq!(reader["target"], "pkg.graph.Graph.schema");
     assert_eq!(
         reader["message"],
-        "`reader` mutates the shared object returned by read-only producer `pkg.graph.Graph.schema` through `pkg.readers.schema_of`"
+        "`reader` mutates the shared object returned by read-only producer `pkg.graph.Graph.schema` of `shared-schema` through `pkg.readers.schema_of`"
     );
     // The chain goes from the wrapper's call down to the producer's call.
     assert_eq!(
@@ -4669,4 +4669,34 @@ fn each_definition_of_a_function_has_handlers_of_its_own_up_to_the_most() {
     let written = |first: u64| (0..40).map(move |i| first + 6 * i);
     let expected: Vec<u64> = written(8).chain(written(8 + 6 * 40 + 2)).collect();
     assert_eq!(lines, expected, "{diags:#?}");
+}
+
+/// The message of a change of what a producer returned names each contract the producer is of, as
+/// the messages of the other contract rules do; one without a `name` by its first producer.
+#[test]
+fn a_changed_shared_result_names_its_contracts() {
+    let p = Project::new("ro_message_names_contracts");
+    p.write(
+        "shop.py",
+        "_SETTINGS = {\"currency\": \"EUR\"}\n\n\ndef load_settings() -> dict[str, str]:\n    return _SETTINGS\n\n\ndef change() -> None:\n    load_settings()[\"currency\"] = \"USD\"\n",
+    );
+    let shared =
+        "[[readonly-returns]]\nname = \"shared-settings\"\nproducers = [\"shop.load_settings\"]\n";
+    let unnamed = "\n[[readonly-returns]]\nproducers = [\"shop.load_*\"]\n";
+    let other = "\n[[readonly-returns]]\nname = \"other\"\nproducers = [\"shop.change\"]\n";
+    for (contracts, named) in [
+        (format!("{shared}{other}"), "`shared-settings`"),
+        (
+            format!("{shared}{unnamed}"),
+            "`shared-settings` and `shop.load_*`",
+        ),
+    ] {
+        p.write("heki.toml", &contracts);
+        let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
+        assert_eq!(code, 1, "{stdout}{stderr}");
+        let expected = format!(
+            "shop.py:9:5: MUT202 [error, heuristic] `change` mutates the shared object returned by read-only producer `shop.load_settings` of {named}"
+        );
+        assert!(stdout.lines().any(|line| line == expected), "{stdout}");
+    }
 }

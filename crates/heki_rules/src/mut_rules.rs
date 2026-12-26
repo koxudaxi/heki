@@ -6743,15 +6743,14 @@ impl<'a> Mut202Fn<'a> {
         let declared = (origin.declared.as_ref()).filter(|_| self.cx.enabled("MUT202", self.unit));
         if let Some(r) = declared {
             let (through, related) = through(r, chain);
-            // The message of the first contract of the report that has one.
-            let message = (contracts.iter()).find_map(|&c| {
-                let rule = self
-                    .cx
-                    .config
-                    .readonly_returns
-                    .get(usize::try_from(c).ok()?)?;
-                rule.message.as_deref()
+            let config = self.cx.config;
+            let rules = (contracts.iter()).filter_map(|&c| {
+                let at = usize::try_from(c).ok()?;
+                (config.readonly_returns.get(at)).map(|rule| (at, rule))
             });
+            // The message of the first contract of the report that has one.
+            let message = rules.clone().find_map(|(_, rule)| rule.message.as_deref());
+            let labels = rules.map(|(at, r)| config.sources.label("readonly-returns", at, &r.name));
             let help = "change a copy (`copy.deepcopy(...)`) instead".to_owned();
             let d = self.cx.emit(
                 out,
@@ -6761,9 +6760,10 @@ impl<'a> Mut202Fn<'a> {
                 &self.shown_name(),
                 r.producer.clone(),
                 format!(
-                    "`{}` mutates the shared object returned by read-only producer `{}`{through}",
+                    "`{}` mutates the shared object returned by read-only producer `{}` of {}{through}",
                     self.shown_name(),
-                    r.producer
+                    r.producer,
+                    labels.collect::<Vec<_>>().join(" and "),
                 ),
                 crate::message_then_help(message, Some(help)),
                 &related,
