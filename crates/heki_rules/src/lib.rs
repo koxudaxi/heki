@@ -1758,18 +1758,11 @@ impl ProjectShared {
     }
 
     /// The files whose reports from the rules over the whole index differ between `before` and
-    /// this state (none when either was never judged: no check took its reports). The cache may
-    /// have given back those of one, so both are read as it keeps them.
+    /// this state (none when either was never judged: no check took its reports).
     pub fn files_changed_from(&self, before: &Self) -> Vec<PathBuf> {
-        let kept = |reports: &Vec<Diagnostic>| -> Vec<Diagnostic> {
-            reports.iter().map(stored::as_kept).collect()
-        };
         let mut changed: std::collections::BTreeSet<&PathBuf> = Default::default();
         for (now, then) in self.report_lists().zip(before.report_lists()) {
-            let differs = |path: &&PathBuf| {
-                let (now, then) = (now.get(*path), then.get(*path));
-                now != then && now.map(kept) != then.map(kept)
-            };
+            let differs = |path: &&PathBuf| !stored::kept_alike(now.get(*path), then.get(*path));
             changed.extend(now.keys().chain(then.keys()).filter(differs));
         }
         changed.into_iter().cloned().collect()

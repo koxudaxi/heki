@@ -66,13 +66,16 @@ struct Whole {
     baseline_never: bool,
 }
 
-/// `report` as the cache gives it back: without what no kept report has ([`Whole`]).
-pub fn as_kept(report: &Diagnostic) -> Diagnostic {
-    Diagnostic {
+/// Whether the cache keeps the same of the reports of a file in two states: it may have given
+/// back those of one, which are then without what no kept report has ([`Whole`]).
+pub fn kept_alike(now: Option<&Vec<Diagnostic>>, then: Option<&Vec<Diagnostic>>) -> bool {
+    let kept = |report: &Diagnostic| Diagnostic {
         open_records: Vec::new(),
         contract_entries: Vec::new(),
         ..report.clone()
-    }
+    };
+    let all = |reports: &Vec<Diagnostic>| reports.iter().map(kept).collect::<Vec<_>>();
+    now == then || now.map(all) == then.map(all)
 }
 
 /// The related locations of a report, their messages as the cache keeps texts.
