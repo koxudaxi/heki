@@ -221,11 +221,18 @@ impl ImportGraph<'_> {
             if failing.is_empty() {
                 continue;
             }
-            let runs: Vec<_> = reaches.iter().map(|_| OnceCell::new()).collect();
-            let run = |without: usize| {
-                let new = || GroupRun::new(&reaches[without], g as u32, &group.members, &failing);
-                runs[without].get_or_init(new)
+            let new = |without: usize, late: bool| {
+                GroupRun::new(&reaches[without], g as u32, &group.members, &failing, late)
             };
+            // What the functions of the project may load ([`Reach::late`]) takes a walk of every
+            // module, and only stops runs: a group no run of which fails without it needs none.
+            let without_late = new(0, false);
+            let mut entries = without_late.entries().into_iter();
+            if entries.all(|entry| without_late.entry(entry).is_none()) {
+                continue;
+            }
+            let runs: Vec<_> = reaches.iter().map(|_| OnceCell::new()).collect();
+            let run = |without: usize| runs[without].get_or_init(|| new(without, true));
             for entry in run(0).entries() {
                 let failure = run(0).entry(entry);
                 if budget.spent() {
@@ -724,7 +731,7 @@ struct GroupRun<'r, 'i> {
     group: u32,
     members: &'r [u32],
     /// Some function or lazy import of the project may load a module of the group
-    /// ([`Reach::late`]): code a module body runs may call it.
+    /// ([`Reach::late`]), where the run asks: code a module body runs may call it.
     late_loads: bool,
     /// [`ImportGraph::failing_imports`] of the group.
     failing: &'r FxHashMap<(u32, usize), (u32, &'r str)>,
@@ -738,6 +745,7 @@ impl<'r, 'i> GroupRun<'r, 'i> {
         group: u32,
         members: &'r [u32],
         failing: &'r FxHashMap<(u32, usize), (u32, &'r str)>,
+        late: bool,
     ) -> Self {
         Self {
             graph: reach.graph,
@@ -745,7 +753,7 @@ impl<'r, 'i> GroupRun<'r, 'i> {
             budget: reach.budget,
             group,
             members,
-            late_loads: reach.late_loads(group),
+            late_loads: late && reach.late_loads(group),
             failing,
             before: Closure::new(),
         }
