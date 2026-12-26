@@ -5,6 +5,12 @@
 //! and `PATH`, `PYTHONPATH` and the user site directory are never read, as they belong to the
 //! shell more than to the project.
 
+mod installed;
+mod native_extensions;
+
+pub use installed::{EntryPoint, dist_info_fingerprint, entry_points};
+pub use native_extensions::{ModuleInit, NativeExtension, native_extensions};
+
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::fmt;

@@ -20,6 +20,7 @@ mod markers;
 pub mod modes;
 pub mod problem;
 mod published;
+pub mod pytest_plugins;
 mod pytest_settings;
 pub mod regex;
 mod ruff;
@@ -28,6 +29,7 @@ pub mod segments;
 mod selector;
 pub mod settings_files;
 mod stdlib;
+pub mod uv_workspace;
 
 pub use config_schema::config_schema;
 pub use contract_names::{NamedTwice, contract_label};
@@ -1187,9 +1189,7 @@ impl WorkspaceMembers {
     /// table naming it by `path` (`{path = "packages/core", features = ["dev"]}`).
     fn of(table: &toml::Value) -> Self {
         let paths = |key: &str| -> Vec<String> {
-            table
-                .get(key)
-                .and_then(toml::Value::as_array)
+            (table.get(key).and_then(toml::Value::as_array))
                 .into_iter()
                 .flatten()
                 .filter_map(|entry| entry.as_str().or_else(|| entry.get("path")?.as_str()))
