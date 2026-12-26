@@ -52,15 +52,19 @@ pub(super) struct Registration {
 }
 
 impl ProjectDecls {
-    /// [`Registrations::with`]. A `register` the project binds in a class is no ABC's.
+    /// [`Registrations::with`]. A `register` the project binds in a class is no ABC's, nor is
+    /// one of what heki does not know to be a class (`atexit`, a `singledispatch` function).
     pub(super) fn registered_with(&self) -> RegisteredWith {
         let mut out: FxHashMap<String, Vec<Registration>> = FxHashMap::default();
+        let read = |c: &str| self.is_project_class(c) || StubTable::embedded().holds_class(c);
+        let is_class = |c: &str| read(c) || self.subclasses.contains_key(c);
+        let own = |c: &String| self.binds(c, "register");
         for m in self.modules.values() {
             let defining = |c: &str| self.split_module(c).map(|(d, _)| &d.module_name);
             let here = |c: &str| defining(c) == Some(&m.module_name);
             for (receiver, classes) in &m.abc_registrations {
                 let receiver = self.canonical(receiver);
-                if (self.mro(&receiver).iter()).any(|c| self.binds(c, "register")) {
+                if !is_class(&receiver) || self.mro(&receiver).iter().any(own) {
                     continue;
                 }
                 let made = out.entry(receiver.clone()).or_default();
@@ -116,6 +120,7 @@ impl ProjectDecls {
             let made = with.get(class).filter(|_| known).into_iter().flatten();
             let surely: FxHashSet<_> = made.filter(|r| r.surely).map(|r| &*r.class).collect();
             let budget = Budget::unmetered("heki_effect::resolver::ProjectDecls::passing");
+            let mut receivers: Vec<&String> = with.keys().collect();
             // Unmetered: the walk ends, visiting a class at most as registered and as derived.
             let _ = reach(
                 &budget,
@@ -125,10 +130,8 @@ impl ProjectDecls {
                     let seen = made.filter(|r| r.by == Asker::Production || r.by == asker);
                     next.extend(seen.map(|r| (r.class.as_str(), true)));
                     if !self.is_project_class(c) {
-                        let deriving = with
-                            .keys()
-                            .filter(|k| self.library_derives(k, c) != Some(false));
-                        next.extend(deriving.map(|k| (k.as_str(), false)));
+                        let may = |k: &mut &String| self.library_derives(k, c) != Some(false);
+                        next.extend(receivers.extract_if(.., may).map(|k| (k.as_str(), false)));
                     }
                     let deriving = self.direct_subclasses(c, asker).iter();
                     next.extend(deriving.map(|k| (k.as_str(), false)));
@@ -308,11 +311,8 @@ impl ProjectDecls {
         let taken: FxHashSet<&str> = found.iter().map(String::as_str).collect();
         let under_another =
             |c: &String| (self.mro(c).iter().skip(1)).any(|b| taken.contains(b.as_str()));
-        let mut first: Vec<String> = found
-            .iter()
-            .filter(|c| !under_another(c))
-            .cloned()
-            .collect();
+        let first = found.iter().filter(|c| !under_another(c));
+        let mut first: Vec<String> = first.cloned().collect();
         first.sort();
         first
     }

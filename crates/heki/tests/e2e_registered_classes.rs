@@ -196,11 +196,15 @@ fn a_library_class_passes_the_test_of_a_class_a_project_class_derives_from_too()
     check("registered_of_both", &[("pkg/both.py", OF_BOTH)]);
 }
 
-const REGISTERED: &str = r#"import time
+const REGISTERED: &str = r#"import atexit
+import time
 from abc import ABC, ABCMeta
 from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass
+from functools import singledispatch
 from typing_extensions import TypeIs
+
+from third_party import Kind
 
 
 class Svc(ABC):
@@ -456,6 +460,37 @@ class Table:
 
 async def with_a_library_class(x: Table | Rows):  # heuristic
     if isinstance(x, Mapping):
+        x.fetch()
+
+
+@singledispatch
+def render(x):
+    return x
+
+
+def add_renderers(kinds):
+    for kind in kinds:
+        render.register(kind, str)
+
+
+atexit.register(add_renderers)
+
+
+async def beside_a_register_of_no_class(x: Rows):  # exact
+    if isinstance(x, Mapping):
+        x.fetch()
+
+
+class Known(Kind):
+    def fetch(self):
+        time.sleep(1)
+
+
+Kind.register(Quiet)
+
+
+async def with_a_class_not_read(x: Quiet | Known):  # heuristic
+    if isinstance(x, Kind):
         x.fetch()
 
 
