@@ -48,10 +48,10 @@ impl SemanticModel {
     /// there is a guard.
     ///
     /// A clause of [`GuardKind::TypeChecking`] runs in no program, as long as `TYPE_CHECKING` is
-    /// the one of `typing`: heki takes any imported name `TYPE_CHECKING` for it, and does not look
-    /// at a parameter or a local variable of that name. A clause of [`GuardKind::MainGuard`] is
-    /// dead only for an import of the module: it runs when the module runs as a script. Its `else`
-    /// is live, and not listed.
+    /// the one of `typing`: heki takes any imported name `TYPE_CHECKING` for it, unless the name is
+    /// bound again before the test, or a function or class around the test binds it. A clause of
+    /// [`GuardKind::MainGuard`] is dead only for an import of the module: it runs when the module
+    /// runs as a script. Its `else` is live, and not listed.
     ///
     /// Of the clauses of one kind none is inside another; a clause of one kind can be inside, or
     /// the same as, one of the other kind.
