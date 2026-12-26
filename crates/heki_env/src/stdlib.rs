@@ -350,10 +350,10 @@ const BUILT_IN_MODULES: &str = "abc array atexit audioop binascii builtins cmath
     spwd stat sys syslog termios time unicodedata winreg zipimport zlib";
 
 /// Whether Python may find `module` (a dotted name; its first component decides) before it looks
-/// in the directories of a project, as it may those of the standard library that start with `_`.
+/// in the directories of a project.
 pub fn is_built_in_module(module: &str) -> bool {
     let top = module.split('.').next().unwrap_or(module);
-    top.starts_with('_') && is_stdlib_module(top) || BUILT_IN_MODULES.split(' ').any(|m| m == top)
+    BUILT_IN_MODULES.split(' ').any(|m| m == top)
 }
 
 #[cfg(test)]

@@ -1251,6 +1251,14 @@ fn a_directory_that_hides_a_built_in_module_stays_out() {
             "",
             (0, 0),
         ),
+        (
+            "private",
+            "_compression.py",
+            sleep,
+            "import helper\n",
+            "",
+            (0, 0),
+        ),
     ] {
         let file = format!("backend/{path}");
         let files = [
