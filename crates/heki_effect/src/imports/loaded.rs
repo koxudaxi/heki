@@ -15,7 +15,7 @@ type Place = (usize, usize);
 /// The place after every import.
 pub const LOADED: Place = (usize::MAX, 0);
 
-/// Whether the load of the project module `m` ends before `place`.
+/// Whether the load of the project module `m` ends before `place`. With no `refusals`, none does.
 pub fn ends_before(refusals: &[Place], m: u32, place: Place) -> bool {
     refusals.get(m as usize).is_some_and(|end| *end < place)
 }
@@ -99,12 +99,8 @@ impl ImportGraph<'_> {
 
     /// By project module, the first place where its load may end, and the first where it surely
     /// ends, in an installation without the modules of the imports `lacks` takes: at an import
-    /// whose handler ends it ([`super::ImportSite::raised_again`]), or [`LOADED`]. Empty: all.
+    /// whose handler ends it ([`super::ImportSite::raised_again`]), or [`LOADED`].
     pub fn refusals(&self, budget: &Budget, lacks: impl Fn(&Target) -> bool) -> [Vec<Place>; 2] {
-        let mut sites = (0..self.module_count()).flat_map(|m| self.sites(m).into_iter().flatten());
-        if !sites.any(|(site, target)| site.raised_again && lacks(target)) {
-            return Default::default();
-        }
         [false, true].map(|surely| {
             // In order, what the imports of a module get to: a project module, or none, the end.
             let steps = |m: u32| {
@@ -113,8 +109,8 @@ impl ImportGraph<'_> {
                     let (always, hops) = (always_loads(site, target), self.hops(m, j));
                     let checking = site.timing == Answer::Known(Timing::TypeChecking);
                     let runs = always || !surely && !checking;
-                    // What a module of the project imports below the handler is not followed.
-                    if runs && !(surely && !hops.is_empty()) && site.raised_again && lacks(target) {
+                    let external = matches!(target.certain(), Some(ModuleRef::External(_)));
+                    if runs && (!surely || external) && site.raised_again && lacks(target) {
                         steps.push(((j, 0), None));
                     }
                     if runs && !(surely && site.handled.is_some()) {

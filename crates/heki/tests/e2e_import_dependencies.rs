@@ -2812,6 +2812,11 @@ yaml = ["PyYAML"]
             vec![format!("acme/show.py:1 [{EARLIER_REFUSAL}]")],
         ),
         (
+            "the handler is around the import of the package itself",
+            one(after(&hint("import acme"), "import rich\n")),
+            vec![format!("acme/__init__.py:5 [{EARLIER_REFUSAL}]")],
+        ),
+        (
             "the import is by a constant name",
             one(after(&hint("typer = __import__(\"typer\")"), "import rich\n")),
             vec![],

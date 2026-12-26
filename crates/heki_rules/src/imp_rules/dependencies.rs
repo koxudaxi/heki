@@ -90,8 +90,11 @@ fn findings(
     // there, and its other imports of them (the names of one `from` statement, other modules of
     // the same distribution) say no more.
     let mut candidates: BTreeMap<_, FxHashMap<u32, (usize, ModuleRef)>> = BTreeMap::new();
+    // What the imports whose handler ends the load import.
+    let mut refusing: Vec<&Target> = Vec::new();
     for m in 0..graph.module_count() {
         for (j, (site, target)) in graph.sites(m).into_iter().flatten().enumerate() {
+            refusing.extend(site.raised_again.then_some(target));
             let Some(e @ ModuleRef::External(_)) = target.certain() else {
                 continue;
             };
@@ -130,7 +133,8 @@ fn findings(
             Some(m) => (only.get(&m)).is_none_or(|d| d.as_ref().is_some_and(lacked)),
             None => target.failure().is_none(),
         };
-        let [may, surely] = graph.refusals(&budget, lacks);
+        let refused = refusing.iter().find(|target| lacks(target));
+        let [may, surely] = (refused.map(|_| graph.refusals(&budget, lacks))).unwrap_or_default();
         let ended = (surely.iter().any(|end| *end != LOADED)).then(|| loads(&surely));
         let loads = ended.as_ref().unwrap_or(&unended);
         let reached = (loads.iter().zip([false, false, true]))

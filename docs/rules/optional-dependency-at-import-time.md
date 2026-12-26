@@ -42,8 +42,9 @@ lock: the claim is then about any installation without extras.
 
 Of two imports that fail in a row, such as those of two extras, each has a report, and each report
 is true: the later one shows once the first is mended. An import the project itself refuses to go
-on without is not mended, it is what the project wants, so no import of the same extra after it has
-a report (premise **Not refused before**).
+on without is not mended, it is what the project wants. When it runs on every path before the
+reported import, and every extra that has its distribution also has the reported one, there is no
+report (premise **Not refused before**).
 
 Its premises:
 
@@ -67,15 +68,17 @@ Its premises:
   clause that may match certainly matches, names `ImportError` or `ModuleNotFoundError`, and
   raises (`raise`, `raise ImportError("pip install acme[redis]") from e`, another error), the
   project means the failure, and there is no report. The same holds when the clause ends the
-  process: `sys.exit`, `exit` or `quit`. When that first clause names a type heki cannot resolve,
-  it does not certainly match, and the report stays.
+  process: `sys.exit`, `exit` or `quit`. heki goes by the name there: a function of the project
+  named `exit`, or a method `exit` of another object, counts too. When that first clause names a
+  type heki cannot resolve, it does not certainly match, and the report stays.
 - **Not refused before**: no import that runs before the reported one while the base module loads
   stands in such a handler, one that means the failure and ends the load, when what it imports is
   missing too. That is so for the reported distribution, and for one that only extras declare which
   also have the reported one: the user then sees the project's own message, not the reported
   failure. "Before" follows the order in which the bodies run, through the modules of the project
-  that the load enters. An import of another extra's distribution says nothing of this one, nor
-  does one whose handler goes on, or one that another handler around it takes.
+  that the load enters. With an extra that has only the checked distribution, the check passes and
+  the reported import still fails, so such a check says nothing, nor does one whose handler goes on,
+  or whose own error another handler around it takes.
 - **Distribution**: the distributions that may provide the imported module are, when
   `[tool.heki.imports] module-distributions` names the module or a package holding it, the ones it
   lists. Otherwise the ones the catalog lists for it (`PyYAML` provides `yaml`, `pytest` provides
@@ -207,9 +210,9 @@ class Cache:
 Import the module only inside the functions that use it, where a handler of its `ImportError` can
 name the extra to install, as in the example, give it a fallback under `except ImportError:` that
 lets the module load, or declare the distribution in `[project] dependencies`. A handler of
-`ImportError` around the import, around an import on the way, or around an import of the same extra
-that runs before it, that raises it again or with an install hint, or that ends the process, means
-the failure and leaves no report. One of `Exception` that raises it again leaves the report. When
+`ImportError` around the import, around an import on the way, or around an import that runs before
+it on every path and has its distribution only in extras with the reported one, that raises it
+again or with an install hint, or that ends the process, means the failure and leaves no report. One of `Exception` that raises it again leaves the report. When
 the import is in a module a base module loads, and one import carries every chain from a base
 module to it, the help names that import instead, the one nearest the reported import: moved into
 the functions that use it, or made `lazy` on Python 3.15 and later, it takes the report away. heki names it only after one search of

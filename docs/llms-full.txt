@@ -4811,7 +4811,7 @@ except ImportError as e:
 from pkg import fixtures
 ```
 
-`IMP302` gives no report for the import in `pkg/fixtures.py` then, nor for one of another distribution declared only beside `faker` in that extra: without the extra, the load ends at the check. A handler that ends the process (`sys.exit("install pkg[fixtures]")`) counts the same.
+`IMP302` gives no report for the import in `pkg/fixtures.py` then, nor for one of another distribution that every extra with `faker` also has: without the extra, the load ends at the check. A check on a branch or in a function leaves the report, with its premise open. A handler that ends the process (`sys.exit("install pkg[fixtures]")`) counts the same.
 
 A runtime dependency whose `python_version` or `python_full_version` marker is false on every Python `requires-python` admits installs nothing there, so it does not count as declared. Other markers, and markers heki cannot decide, still count. With `requires-python = ">=3.12"`, `dependencies = ["typing-extensions; python_version < '3.12'"]` and `typing-extensions` in the `compat` extra, `import typing_extensions` in `pkg/__init__.py` is reported:
 
