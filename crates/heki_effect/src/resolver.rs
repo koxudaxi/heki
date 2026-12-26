@@ -3609,7 +3609,7 @@ pub struct LazyListing {
     /// The names the hook returns a value for, when it decides every name by tests of the name
     /// alone and runs no other code, and the module body defines it on every path before any code
     /// that may import ([`getattr_exports::Hook::plain_serves`]). Only such a hook lets a `from`
-    /// import of a name it serves load no submodule ([`ProjectDecls::plain_hook`]).
+    /// import of a name it serves load no submodule ([`ProjectDecls::plain_hook_serves`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plain: Option<PlainServes>,
 }
@@ -8800,22 +8800,28 @@ impl ProjectDecls {
         }
     }
 
-    /// The names the `__getattr__` of the project module `package` serves, when it runs no code
-    /// that could load a module, whatever the name ([`LazyListing::plain`]), unless another
-    /// module may change the hook or a table it reads ([`Self::lazy_listing`]): `from package
-    /// import name` takes what it returns for a name it serves, and imports no submodule.
-    pub fn plain_hook(&self, package: &str) -> Option<&PlainServes> {
-        let m = self.module(package)?;
-        let listing = m.lazy_listing.as_deref()?;
-        let plain = listing.plain.as_ref()?;
+    /// Whether the `__getattr__` of the package `package` returns a value for `name` without
+    /// running any code that could load the submodule `package.name` ([`LazyListing::plain`]),
+    /// unless another module may change the hook or a table it reads ([`Self::lazy_listing`]):
+    /// `from package import name` takes what the hook returns, and imports no submodule.
+    pub fn plain_hook_serves(&self, package: &str, name: &str) -> bool {
+        let hook = self.module(package).and_then(|m| {
+            let listing = m.lazy_listing.as_deref()?;
+            Some((m, listing, listing.plain.as_ref()?))
+        });
+        let Some((m, listing, plain)) = hook else {
+            return false;
+        };
         self.read(|k| k.note(KeyKind::GrownGlobal, &format!("{package}.__getattr__")));
         // A star import after the definition may bind another hook.
         let own = matches!(
             self.late_star_binding(m, "__getattr__"),
             StarBinding::Unbound
         );
-        let fixed = own && self.lazy_listing(m).is_some() && public::hook_fixed(self, m, listing);
-        fixed.then_some(plain)
+        plain.serves(name)
+            && own
+            && self.lazy_listing(m).is_some()
+            && public::hook_fixed(self, m, listing)
     }
 
     /// How `m` lists the names its `__getattr__` serves ([`ModuleDecls::lazy_listing`]), with

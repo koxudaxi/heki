@@ -440,7 +440,7 @@ one within 10 GB of memory. They have one exact report, so finished code rarely 
 projects. The real bugs come from pull requests that fix such an import, each checked out before and
 after the fix. All 42 reports of the draws and of those pull requests, exact and heuristic, were run in
 CPython: each module a report names was imported first in a fresh interpreter, and every one raised the
-`ImportError` at the reported line. The 42 reports are 18 defects. 26 of them, of 6 defects, are exact.
+`ImportError` at the reported line. The 42 reports are 18 defects. 25 of them, of 5 defects, are exact.
 Somebody had met the failure in 7 of the 18 defects, and 4 of these have exact reports. In the other 11
 every known entry of the project loads another module of the cycle first, so the report is true but the
 failure stays hidden until someone imports the modules in another order.

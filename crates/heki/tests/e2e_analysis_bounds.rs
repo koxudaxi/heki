@@ -13960,6 +13960,29 @@ fn failing_ring(modules: usize) -> Project {
     p
 }
 
+/// A failing import of a package that star-imports a long `__all__` once for each of its names:
+/// whether the run is plain needs no look at the list.
+#[test]
+fn repeated_star_imports_before_a_failing_import_stay_linear() {
+    let found = check_linear(300, |n| {
+        let p = Project::new(&format!("bounds_failure_past_stars_{n}"));
+        let names: String = (0..n).map(|i| format!("    \"n{i}\",\n")).collect();
+        p.write("f/__init__.py", &"from f.plugins import *\n".repeat(n));
+        p.write("f/plugins/__init__.py", &format!("__all__ = [\n{names}]\n"));
+        p.write("f/a.py", "from f.b import b\n\na = 1\n");
+        p.write("f/b.py", "b = 1\nfrom f.a import a\n");
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"f\"\n\n[tool.heki.lint]\nselect = [\"IMP102\"]\n",
+        );
+        p
+    });
+    let reported: Vec<_> = (found.iter())
+        .map(|d| (&d["path"], &d["certainty"]))
+        .collect();
+    assert_eq!(reported, [(&json!("f/b.py"), &json!("heuristic"))]);
+}
+
 /// Every module of the ring is an entry, and each run walks the ring: the runs share one budget
 /// proportional to the import graph, which the full ring spends; the runs before it report.
 #[test]

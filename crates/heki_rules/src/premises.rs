@@ -1375,10 +1375,16 @@ pub const CHAIN: Premise = Premise {
     decided_in: &["heki_effect::imports::ImportGraph::circular_failures"],
 };
 
-pub const PACKAGE_MAY_GIVE_NAME: OpenCause = OpenCause {
-    id: "package-may-give-name",
-    premise: &CHAIN,
-    states: "an import of the chain takes a submodule of a package (`from pkg import name`) that may give the name otherwise: by its `__getattr__`, by a star import, through `globals()`, or from another module that stores it there, and the import then loads no submodule",
+pub const PLAIN_RUN: Premise = Premise {
+    name: "Plain run",
+    states: "each project module that runs before the statement fails, up to the import it is at or to its end, does nothing at its imports but load the one module each names after its parent packages: every import that runs while it loads is `import a.b`, `import a.b as x`, or `from m import n` with one certain target, none of them lazy, and no hook, star import, `globals()` or store of another module changes what an import of the module, or of a name of it, finds",
+    decided_in: &["heki_effect::imports::ImportGraph::circular_failures"],
+};
+
+pub const RUN_NOT_PLAIN: OpenCause = OpenCause {
+    id: "run-not-plain",
+    premise: &PLAIN_RUN,
+    states: "a module that runs before the statement, or one it loads, does more at an import than load the module it names, or its code may call a function that does: an import by name, a star import, a lazy import, a module the project's files lack, a name every module has, a `from` import of a submodule heki cannot tell from another object, or a module with a `__getattr__`, `__path__`, `__spec__`, `__package__` or `__class__` of its own; heki does not ask whether that loads a module of the cycle",
     closer: Closer::Code,
 };
 
@@ -1423,20 +1429,6 @@ pub const NOTHING_ELSE_LOADS_THE_CYCLE: Premise = Premise {
     name: "Nothing else loads the cycle",
     states: "nothing that runs before the statement may load a module of the cycle out of the order shown",
     decided_in: &["heki_effect::imports::ImportGraph::circular_failures"],
-};
-
-pub const UNSEEN_MODULE: OpenCause = OpenCause {
-    id: "unseen-module",
-    premise: &NOTHING_ELSE_LOADS_THE_CYCLE,
-    states: "code that runs before the statement may import a module below a project package that the project's files lack: a compiled extension or a module the build generates, whose code heki does not read, may load a module of the cycle first, and the report takes it to load nothing",
-    closer: Closer::None,
-};
-
-pub const NAME_MAY_LOAD: OpenCause = OpenCause {
-    id: "name-may-load",
-    premise: &NOTHING_ELSE_LOADS_THE_CYCLE,
-    states: "an import that runs before the statement may load a module of the cycle by the names it reads: `from pkg import *` loads the submodules `__all__` lists, and a name the module lacks runs its `__getattr__`; the report takes the names to load nothing",
-    closer: Closer::Code,
 };
 
 pub const SPELLED_NAMES: Premise = Premise {
@@ -1663,6 +1655,7 @@ pub const ALL: &[&Premise] = &[
     &RUNS_ON_LOAD,
     &NO_MISSING_MODULE_HANDLER,
     &CHAIN,
+    &PLAIN_RUN,
     &NOT_LOADED_BEFORE,
     &NO_IMPORT_ERROR_HANDLER,
     &NOT_A_SUBMODULE,
@@ -1772,10 +1765,8 @@ pub const CAUSES: &[&OpenCause] = &[
     &NO_DISTRIBUTION,
     &UNREAD_BUILD,
     &NOT_RUN_ON_LOAD,
-    &PACKAGE_MAY_GIVE_NAME,
+    &RUN_NOT_PLAIN,
     &MAY_BE_DIRECTORY,
-    &UNSEEN_MODULE,
-    &NAME_MAY_LOAD,
     &NOT_INSTALLED_NAMES,
     &NOT_SPELLED,
     &TEST_MODULE,
@@ -1890,6 +1881,7 @@ pub fn of_rule(code: &str) -> &'static [&'static Premise] {
         ],
         "IMP102" => &[
             &CHAIN,
+            &PLAIN_RUN,
             &NOT_LOADED_BEFORE,
             &NO_IMPORT_ERROR_HANDLER,
             &NOT_A_SUBMODULE,

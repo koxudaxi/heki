@@ -1585,13 +1585,33 @@ def _project_table(name, build=None):
 # which no run under heki's names shows. "Installed names" is stripped in a distribution,
 # "Spelled names" in an application (a project without packaging metadata).
 IMP102_WAYS = {
-    "Chain": ["in-function", "on-branch", "failing-in-function", "package-hook", "package-globals", "package-store"],
+    "Chain": ["in-function", "on-branch", "failing-in-function"],
+    "Plain run": [
+        "package-hook",
+        "package-globals",
+        "package-store",
+        "package-first",
+        "package-renamed",
+        "own-name",
+        "hook",
+        "hook-for-checkers",
+        "path-probe",
+        "alias-of-hooked",
+        "star-all",
+        "star-while-paused",
+        "by-name",
+        "fromlist",
+        "function-fromlist",
+        "lazy",
+        "unseen",
+        "unseen-handled",
+    ],
     "Not loaded before": ["package-branch"],
     "No ImportError handler": ["at-statement", "on-chain", "suppress", "exception"],
     "Not a submodule": ["submodule", "dunder", "directory", "data-directory"],
     "Not bound yet": ["defined-first", "branch-bound", "star", "getattr", "globals", "global-function"],
     "Not bound elsewhere": ["attribute", "setattr"],
-    "Nothing else loads the cycle": ["unseen", "unseen-handled", "loader-function", "decorator", "star-all", "hook"],
+    "Nothing else loads the cycle": ["loader-function", "decorator"],
     "Installed names": ["example-tree", "unnamed", "left-out"],
     "Spelled names": ["relative-only", "test-module", "short-name", "second-directory"],
     "No dynamic loading": ["sys-modules", "sys-modules-update"],
@@ -1622,6 +1642,9 @@ def imp102(rng, strip):
     way = rng.choice(IMP102_WAYS[strip]) if strip else None
     size = rng.choice([2, 3])
     names = [f"m{i}" for i in range(size)]
+    if way == "own-name":
+        # Python binds the name on every module, so taking it from the package loads no submodule.
+        names[1] = "__name__"
     head, last = names[0], names[-1]
     pkg = rng.choice(["app", "app", "app.core"])
     src = "src" if rng.random() < 0.3 else ""
@@ -1664,9 +1687,11 @@ def imp102(rng, strip):
     # relative names are its own.
     in_package = way in ("submodule", "directory", "data-directory")
     paused = _hop(rng, pkg, names[1], relative[head] and not in_package, absolute_only=in_package)
-    if way in ("package-hook", "package-globals", "package-store"):
+    if way in ("package-hook", "package-globals", "package-store", "package-first", "own-name"):
         # The package gives another object of the submodule's name, which then does not load.
         paused = f"from {'.' if relative[head] else pkg} import {names[1]}"
+    elif way == "package-renamed":
+        paused = f"from .{names[1]} import helper_{names[1]}"
     failing = f"from {'.' if relative[last] is not False else pkg + '.'}{head} import helper_{head}"
     helper = [f"def helper_{head}():", "    return 0"]
     head_chunks = []
@@ -1679,7 +1704,13 @@ def imp102(rng, strip):
         head_chunks.append(block("try:", [paused]) + block("except ImportError:", ["pass"]))
     else:
         head_chunks.append([paused])
-    if way == "defined-first":
+    if way == "package-renamed":
+        # The relative import then finds the module of the other package.
+        apart = "/".join(filter(None, [src, "apart"]))
+        files[f"{apart}/__init__.py"] = ""
+        files[f"{apart}/{names[1]}.py"] = _module([f"helper_{names[1]} = len"])
+        head_chunks.insert(0, ['__package__ = "apart"'])
+    elif way == "defined-first":
         head_chunks.insert(0, helper)
     elif way == "branch-bound":
         imports.append("import os")
@@ -1743,19 +1774,50 @@ def imp102(rng, strip):
     elif way == "decorator":
         files[f"{base}/loader.py"] = _module(block("def warm(f):", [f"import {pkg}.{names[1]}", "", "return f"]))
         init_chunks = [[f"from {pkg}.loader import warm"], ["@warm", *block("def use():", ["return None"])]]
+    elif way == "function-fromlist":
+        files[f"{base}/loader.py"] = _module(block("def warm():", [f'__import__("{pkg}", fromlist=["{names[1]}"])']))
+        init_chunks = [[f"from {pkg}.loader import warm"], ["warm()"]]
+    elif way == "fromlist":
+        init_chunks = [[f'__import__("{pkg}", fromlist=["{names[1]}"])']]
+    elif way == "by-name":
+        inner = f'import_module("{pkg}.{names[1]}").__name__'
+        init_chunks = [["from importlib import import_module"], [f'import_module("{pkg}.{head}", {inner})']]
     elif way == "star-all":
         files[f"{base}/plugins/__init__.py"] = '__all__ = ["first"]\n'
         files[f"{base}/plugins/first.py"] = _module([f"import {pkg}.{names[1]}"])
         init_chunks = [[f"from {pkg}.plugins import *"]]
-    elif way == "hook":
+    elif way == "star-while-paused":
+        files[f"{base}/bridge.py"] = _module([f"from {pkg} import *"])
+        init_chunks = [[f'__all__ = ["{names[1]}"]'], [f"import {pkg}.bridge"], ["__all__ = []"]]
+    elif way == "lazy":
+        # The read of the name from another module loads it.
+        files[f"{base}/lazy.py"] = _module([f"lazy import {pkg}.{names[1]} as late"])
+        init_chunks = [[f"from {pkg}.lazy import late"]]
+    elif way in ("hook", "hook-for-checkers"):
         serve = block('if name == "thing":', [f"import {pkg}.{names[1]}", "", "return 1"])
-        files[f"{base}/lazy.py"] = _module(block("def __getattr__(name):", [*serve, "raise AttributeError(name)"]))
+        hook = block("def __getattr__(name):", [*serve, "raise AttributeError(name)"])
+        typed = [["from typing import TYPE_CHECKING"], block("if TYPE_CHECKING:", ["thing = 1"])]
+        files[f"{base}/lazy.py"] = _module(*(typed if way == "hook-for-checkers" else []), hook)
         init_chunks = [[f"from {pkg}.lazy import thing"]]
+    elif way == "path-probe":
+        # Python asks a module for `__path__` before it takes a name from it.
+        hook = block("def __getattr__(name):", [f"import {pkg}.{names[1]}", "", "raise AttributeError(name)"])
+        files[f"{base}/lazy.py"] = _module(["thing = 1"], hook)
+        init_chunks = [[f"from {pkg}.lazy import thing"]]
+    elif way == "alias-of-hooked":
+        # The package has no attribute `side` while `side` loads: the alias asks its hook.
+        serve = block('if name == "side":', [f"import {pkg}.{names[1]}"])
+        files[f"{base}/side.py"] = _module([f"import {pkg}.back"])
+        files[f"{base}/back.py"] = _module([f"import {pkg}.side as side"])
+        init_chunks = [block("def __getattr__(name):", [*serve, "raise AttributeError(name)"]), [f"import {pkg}.side"]]
     elif way == "package-hook":
         serve = block(f'if name == "{names[1]}":', ["return dict()"])
         init_chunks = [block("def __getattr__(name):", [*serve, "raise AttributeError(name)"])]
     elif way == "package-globals":
         init_chunks = [[f'globals()["{names[1]}"] = len']]
+    elif way == "package-first":
+        # The name is bound when the first module takes it, so the submodule does not load.
+        init_chunks = [[f"{names[1]} = len", f"import {pkg}.{head}", f"from {pkg} import {names[1]}"]]
     elif way == "package-store":
         files[f"{base}/names.py"] = _module([f"import {pkg} as package"], [f"package.{names[1]} = len"])
         init_chunks = [[f"import {pkg}.names"]]

@@ -21,7 +21,7 @@ mod modules;
 mod targets;
 
 pub use change::ImportChange;
-pub use circular::{Assumption, CircularFailure};
+pub use circular::CircularFailure;
 pub use cuts::{ChainStep, path_cuts};
 pub use distributions::{DeclaredOnly, Distributions, Unsettled};
 pub use established::Unproved;

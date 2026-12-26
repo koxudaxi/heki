@@ -26274,7 +26274,7 @@ fn lsp_diagnostics_equal_a_full_check_through_circular_imports() {
             vec![save("pkg/__init__.py", "from pkg import _speedups\n")],
         )
         .present(&[("pkg/b.py", "IMP102")])
-        .leaves_open("pkg/b.py", &[NOT_PACKAGE_CODE, UNSEEN_MODULE])
+        .leaves_open("pkg/b.py", &[NOT_PACKAGE_CODE, NOT_PLAIN])
         .checks_again(&["pkg/b.py"]),
         Step::new(
             "the module's file appears",
@@ -26288,7 +26288,7 @@ fn lsp_diagnostics_equal_a_full_check_through_circular_imports() {
             vec![Action::Delete("pkg/_speedups.py")],
         )
         .present(&[("pkg/b.py", "IMP102")])
-        .leaves_open("pkg/b.py", &[NOT_PACKAGE_CODE, UNSEEN_MODULE])
+        .leaves_open("pkg/b.py", &[NOT_PACKAGE_CODE, NOT_PLAIN])
         .checks_again(&["pkg/b.py"]),
         Step::new(
             "the package imports the cycle first, whose import fails before the other",
@@ -26318,7 +26318,7 @@ fn lsp_diagnostics_equal_a_full_check_through_circular_imports() {
 }
 
 const NOT_PACKAGE_CODE: &str = "Installed names: not-package-code";
-const UNSEEN_MODULE: &str = "Nothing else loads the cycle: unseen-module";
+const NOT_PLAIN: &str = "Plain run: run-not-plain";
 const NOT_SPELLED: &str = "Spelled names: not-spelled";
 
 /// In a project without packaging metadata, `IMP102` takes the names of the modules from the
@@ -26369,25 +26369,17 @@ fn lsp_diagnostics_equal_a_full_check_through_application_module_names() {
     }
 }
 
-/// A failing circular import is exact while the names the imports read load nothing else, the
-/// packages of the chain give no name of their own, and the module the name comes from is no
-/// package: each turns heuristic and exact again with an edit of a module that is not the
-/// report's.
+/// A failing circular import is exact while every module its run executes does nothing at its
+/// imports but plain steps, and the module the name comes from is no package: the report turns
+/// heuristic and exact again with an edit of a module that is not the report's.
 #[test]
-fn lsp_diagnostics_equal_a_full_check_through_what_circular_imports_assume() {
-    const NAME_MAY_LOAD: &str = "Nothing else loads the cycle: name-may-load";
-    const MAY_GIVE_NAME: &str = "Chain: package-may-give-name";
+fn lsp_diagnostics_equal_a_full_check_through_the_steps_of_a_circular_import() {
     const MAY_BE_DIRECTORY: &str = "Not a submodule: may-be-directory";
-    const STAR: &str = "from pkg.plugins import *\n";
     const PAUSED: &str = "from pkg import b\n\nx = 1\n";
     let files = vec![
-        ("pkg/__init__.py", STAR.to_owned()),
-        (
-            "pkg/plugins/__init__.py",
-            "__all__ = [\"leaf\"]\n".to_owned(),
-        ),
-        ("pkg/plugins/leaf.py", "LEAF = 1\n".to_owned()),
-        ("pkg/plugins/first.py", "import pkg.b\n".to_owned()),
+        ("pkg/__init__.py", "import pkg.other\n".to_owned()),
+        ("pkg/other.py", "import pkg.deep\n".to_owned()),
+        ("pkg/deep.py", "DEEP = 1\n".to_owned()),
         ("pkg/a.py", PAUSED.to_owned()),
         ("pkg/b.py", "ready = 1\nfrom pkg.a import x\n".to_owned()),
     ];
@@ -26397,24 +26389,32 @@ fn lsp_diagnostics_equal_a_full_check_through_what_circular_imports_assume() {
             .leaves_open("pkg/b.py", open)
     };
     let steps = [
-        step("the names load nothing of the cycle", Vec::new(), &[]),
+        step("every import is plain", Vec::new(), &[]),
         step(
-            "a star import loads a module that loads the cycle",
-            vec![save("pkg/plugins/__init__.py", "__all__ = [\"first\"]\n")],
-            &[NAME_MAY_LOAD],
+            "a module the package loads binds a hook",
+            vec![save(
+                "pkg/deep.py",
+                "def __getattr__(name):\n    raise AttributeError(name)\n",
+            )],
+            &[NOT_PLAIN],
         ),
         step(
-            "it loads another one again",
-            vec![save("pkg/plugins/__init__.py", "__all__ = [\"leaf\"]\n")],
+            "the hook goes",
+            vec![save("pkg/deep.py", "DEEP = 1\n")],
             &[],
         ),
         step(
-            "another module changes the list",
+            "a module that is not loaded stores a hook on it",
             vec![Action::Create(
                 "pkg/extend.py",
-                "import pkg.plugins\n\npkg.plugins.__all__.append(\"first\")\n".to_owned(),
+                "import pkg.deep\n\npkg.deep.__getattr__ = str\n".to_owned(),
             )],
-            &[NAME_MAY_LOAD],
+            &[NOT_PLAIN],
+        ),
+        step(
+            "that module stores the submodule's name in the package",
+            vec![save("pkg/extend.py", "import pkg\n\npkg.b = None\n")],
+            &[NOT_PLAIN],
         ),
         step(
             "that module is deleted",
@@ -26422,32 +26422,24 @@ fn lsp_diagnostics_equal_a_full_check_through_what_circular_imports_assume() {
             &[],
         ),
         step(
-            "a hook of the package may give the name",
+            "a function no code calls imports by name",
             vec![save(
-                "pkg/__init__.py",
-                "def __getattr__(name):\n    return globals()[name]\n",
-            )],
-            &[MAY_GIVE_NAME, NAME_MAY_LOAD],
-        ),
-        step(
-            "the hook raises for the name",
-            vec![save(
-                "pkg/__init__.py",
-                "def __getattr__(name):\n    if name == \"version\":\n        return 1\n    raise AttributeError(name)\n",
+                "pkg/deep.py",
+                "def load():\n    __import__(\"pkg\", fromlist=[\"deep\"])\n",
             )],
             &[],
         ),
         step(
-            "another module stores the name in the package",
-            vec![Action::Create(
-                "pkg/extend.py",
-                "import pkg\n\npkg.b = None\n".to_owned(),
+            "code runs that may call it",
+            vec![save(
+                "pkg/other.py",
+                "from pkg.deep import load\n\nload()\n",
             )],
-            &[MAY_GIVE_NAME],
+            &[NOT_PLAIN],
         ),
         step(
-            "that module is deleted again",
-            vec![Action::Delete("pkg/extend.py")],
+            "the function imports nothing",
+            vec![save("pkg/deep.py", "def load():\n    pass\n")],
             &[],
         ),
         step(
@@ -26460,7 +26452,7 @@ fn lsp_diagnostics_equal_a_full_check_through_what_circular_imports_assume() {
         ),
     ];
     let config = format!("[project]\nname = \"pkg\"\n{}", FAILURES_LINT[0].1);
-    let name = "lsp_oracle_circular_imports_assumed";
+    let name = "lsp_oracle_circular_imports_steps";
     run_steps(Session::start_with(name, &config, files, false), &steps);
 }
 

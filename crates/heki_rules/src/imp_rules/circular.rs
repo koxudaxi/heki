@@ -2,20 +2,20 @@
 //! when a module of its import cycle is the first of the cycle imported, reported once with the
 //! modules whose import does that. The statements and their chains come from
 //! `heki_effect::imports` ([`ImportGraph::circular_failures`]). A report is exact when its
-//! failure rests on no assumption of the runs ([`CircularFailure::assumes`]: premises "Chain",
-//! "Not a submodule", and "Nothing else loads the cycle"), heki's name of every module it
-//! involves is the one a run gives it (in a distribution, package code, named as an
-//! installation names it: premise "Installed names"; in an application, a module the project's
-//! own absolute imports name: premise "Spelled names"), and no code of those modules, nor of a
-//! module it may import, loads modules in ways the graph does not follow (premise "No dynamic
-//! loading").
+//! runs do nothing at their imports but plain steps ([`CircularFailure::not_plain`]: premise
+//! "Plain run"), the name comes from no package (premise "Not a submodule"), heki's name of
+//! every module it involves is the one a run gives it (in a distribution, package code, named as
+//! an installation names it: premise "Installed names"; in an application, a module the
+//! project's own absolute imports name: premise "Spelled names"), and no code of those modules,
+//! nor of a module it may import, loads modules in ways the graph does not follow (premise "No
+//! dynamic loading").
 
 use super::{chosen_cut, cut_help, hop_text};
 use crate::premises::{self, OpenCause};
 use crate::{CheckContext, RuleConfigError};
 use heki_diagnostics::{Certainty, Diagnostic, OpenRecord};
 use heki_effect::code_kind::is_test_module;
-use heki_effect::imports::{Assumption, CircularFailure, ImportGraph, ModuleRef, Timing};
+use heki_effect::imports::{CircularFailure, ImportGraph, ModuleRef, Timing};
 use heki_effect::resolver::Distribution;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -54,35 +54,42 @@ impl Circular {
         }
     }
 
-    /// The premises `failure` leaves open: that of each assumption it rests on; "Installed
-    /// names" or "Spelled names" unless heki's name of every module it involves (its
-    /// statement's, the one paused, its entries, and those of its chain) is fixed; "No dynamic
-    /// loading" when code of the modules whose names are fixed may load modules dynamically.
-    fn open(&self, failure: &CircularFailure) -> Vec<&'static OpenCause> {
+    /// The premises `failure` leaves open, each with the module it is open in where one module
+    /// says it: "Plain run" when a module of its runs may do more than plain steps; "Not a
+    /// submodule" when the name comes from a package; "Installed names" or "Spelled names" unless
+    /// heki's name of every module it involves (its statement's, the one paused, its entries,
+    /// and those of its chain) is fixed; "No dynamic loading" when code of the modules whose
+    /// names are fixed may load modules dynamically.
+    fn open(
+        &self,
+        failure: &CircularFailure,
+        cx: &CheckContext<'_>,
+        graph: &ImportGraph<'_>,
+    ) -> Vec<(&'static OpenCause, Option<u32>)> {
         let involved: FxHashSet<u32> = [failure.module, failure.from]
             .into_iter()
             .chain(failure.entries.iter().copied())
             .chain(failure.chain.iter().flat_map(|hop| [hop.from, hop.to]))
             .collect();
-        let mut open: Vec<_> = (failure.assumes.iter())
-            .map(|assumption| match assumption {
-                Assumption::UnseenLoadsNothing => &premises::UNSEEN_MODULE,
-                Assumption::TakesTheSubmodule => &premises::PACKAGE_MAY_GIVE_NAME,
-                Assumption::NamesLoadNothing => &premises::NAME_MAY_LOAD,
-                Assumption::NoDirectory => &premises::MAY_BE_DIRECTORY,
-            })
-            .collect();
+        let mut open = Vec::new();
+        if failure.not_plain.is_some() {
+            open.push((&premises::RUN_NOT_PLAIN, failure.not_plain));
+        }
+        let from = graph.name(ModuleRef::Project(failure.from));
+        if cx.decls.module(from).is_some_and(|m| m.is_package) {
+            open.push((&premises::MAY_BE_DIRECTORY, None));
+        }
         for cause in [
             &premises::NOT_INSTALLED_NAMES,
             &premises::NOT_SPELLED,
             &premises::TEST_MODULE,
         ] {
             if (involved.iter()).any(|&m| self.names[m as usize] == Some(cause)) {
-                open.push(cause);
+                open.push((cause, None));
             }
         }
         if self.dynamic {
-            open.push(&premises::MAY_LOAD_DYNAMICALLY);
+            open.push((&premises::MAY_LOAD_DYNAMICALLY, None));
         }
         open
     }
@@ -220,12 +227,13 @@ fn report(
         &[],
     ) {
         d.related = related;
-        let open = circular.open(failure);
+        let open = circular.open(failure, cx, graph);
         let tier = premises::tier("IMP102", open.is_empty());
         d.certainty = tier.at_most(d.certainty);
         if cx.open_premises && tier == Certainty::Heuristic {
-            d.open_records = (open.iter())
-                .map(|cause| OpenRecord::from(cause.open_at(None, None)))
+            d.open_records = (open.into_iter())
+                .map(|(cause, m)| cause.open_at(None, m.map(|m| module(m).to_owned())))
+                .map(OpenRecord::from)
                 .collect();
         }
     }
