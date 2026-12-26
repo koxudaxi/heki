@@ -2,17 +2,9 @@
 
 # circular-import-failure (IMP102)
 
-Family: Imports (IMP) · Heuristic · Opt-in · Experimental · Severity `error` (a bug) · No automatic fix
+Family: Imports (IMP) · Exact · Default · Severity `error` (a bug) · No automatic fix
 
 A `from M import name` that raises `ImportError` when a module of its import cycle is imported before the others, because `M` is still loading and has not bound `name`.
-
-!!! note "Heuristic"
-
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. It has not been measured yet. See [Rule Precision](../precision.md).
-
-!!! warning "Experimental"
-
-    It is new: every report rests on established premises only, but its reports are heuristic until a review of its reports on real code bases certifies its claim, and which imports and code stop a run can still change. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable, and a prefix and `ALL` select it too. See [Experimental Features](../experimental.md).
 
 ## What it does
 Reports a `from M import name` that raises `ImportError` when a module of its import cycle is
@@ -37,9 +29,11 @@ it is still loading and do not fail there, and neither does `from pkg import sub
 ## What a report states
 
 A report states that importing one of the modules it names, while no module of the import cycle
-has been imported in the process, does not complete: unless code that runs before raises first,
-the chain of imports shown reaches the reported statement while `M` is loading and has not bound
-`name`, and the statement raises `ImportError`.
+has been imported in the process, does not complete: the chain of imports shown reaches the
+reported statement while `M` is loading and has not bound `name`, and the statement raises
+`ImportError`. The claim excepts a run in which code that runs before the statement raises first:
+the import then fails there, or completes where a handler on the way takes that error
+(`except RuntimeError: pass`).
 
 Its premises:
 
@@ -48,6 +42,32 @@ Its premises:
   module shown: its name resolved against the project's modules, a `from` import split between a
   submodule and an attribute as Python splits it, and the parent packages of a module loading
   first. The reported statement is such an import too, and takes the name from `M` itself.
+- **Plain run**: every module of the project that runs before the statement does nothing at its
+  imports but plain steps, up to the import it is at, or to its end when it has loaded. A plain step
+  loads the one module it names, after its parent packages: `import a.b`, `import a.b as x`,
+  `from m import n` where `m` is a library or a module that is no package, or `from p import n` of a
+  submodule `n` of the project's package `p`. Python has many ways to load something else at an
+  import, and heki does not follow them, nor asks whether one leads to the cycle. Any of these leaves
+  the premise open:
+  - a star import, an import by name (`importlib.import_module`, `__import__`), a `lazy import`
+    or an import `__lazy_modules__` may list, or a module that the project's files lack below a
+    directory of theirs, with or without `__init__.py`, such as a compiled extension;
+  - an import under `if flag:` in a module with `from typing import TYPE_CHECKING as flag`: the name
+    may hold something else by then;
+  - a `from` import out of a package of a name the package binds, also by its own import of the
+    submodule (`from . import speedups`): where the name is not bound yet, Python takes a submodule,
+    which may be a compiled one heki does not see, and where it is, the submodule does not load;
+  - a `from` import of a name other code stores on the module, of a name Python sets on every module
+    (`__name__`), or of a submodule of a package without `__init__.py`;
+  - an import of a name Python mangles inside a class (`from .__impl import run`);
+  - an import of the chain, or the statement, in a `try` with a clause that may take `ImportError`
+    and does anything but `raise` alone, or whose test is more than names and attributes
+    (`except errors():`), or with a `finally` body: a module that imports this one may take what is
+    raised instead (`raise RuntimeError`);
+  - a module that binds `__getattr__`, `__path__`, `__spec__`, `__package__`, `__name__`, `__class__`
+    or `__builtins__`, or may: by a star import, through `globals()`, or by a store of other code;
+  - code that runs before the statement while some function of the project has such an import: it may
+    call that function.
 - **Not loaded before**: each module the chain enters has not loaded yet. A module of the cycle
   has not, by the claim. A module outside it has not when its import imports a module of the
   cycle whenever it runs, and every way from its imports to the cycle is an import in a module
@@ -58,13 +78,13 @@ Its premises:
   exception, or a bare `except`, whose body may end without raising, no `with` block, and no
   `finally` body that may leave without raising it again, around an import of the chain or the
   statement. `except ModuleNotFoundError:` does not take it (a subclass does not take its base),
-  a clause whose body raises on every path (`raise`) takes nothing, and a clause that certainly
-  matches hides the clauses after it. A handler taking the `ModuleNotFoundError` of a module a
-  project package lacks lets the module body go on past that import, and the report then rests
-  on that module loading nothing (**Nothing else loads the cycle**).
+  a clause whose body raises on every path (`raise`) takes nothing, though one raising another
+  exception leaves **Plain run** open, and a clause that certainly matches hides the clauses after it.
 - **Not a submodule**: the project has no module `M.name` (Python falls back to a submodule of
   that name once it is loaded), and `name` is not a dunder the import system sets
-  (`__name__`, `__path__`).
+  (`__name__`, `__path__`). When `M` is a package, the premise stays open: Python also takes a
+  directory `name` in it as a module, one without `__init__.py` or with data files alone, and
+  heki does not look for such a directory.
 - **Not bound yet**: before the import `M` is paused at, `M`'s body has no statement that may
   bind `name` (an assignment, a definition, an import, also on a branch), binds no
   `__getattr__`, which a `from` import falls back to, and runs no star import. `M` has no
@@ -79,16 +99,12 @@ Its premises:
   run. When some function or lazy import of the project may load a module of the cycle, so does
   any code that runs before the statement other than imports and stores of names (a call, a
   class statement, a decorator, an operator, an attribute or item access): it may call that
-  function. A module below a project package that the project's files lack (`import
-  pkg._speedups`, `from pkg import _speedups`, or a name built under a package) is missing, or
-  code heki does not read, such as a compiled extension (`_speedups.pyx` built to
-  `_speedups.so`) or a module the build generates, which may load a module of the cycle first.
-  When code that runs before the statement may import one, heki takes it to load nothing, and
-  the report is heuristic unless the failure holds when it may load any module.
+  function.
 - **Installed names**: in a project whose packaging metadata (a `pyproject.toml` with a
   `[build-system]` or `[project]` table, a `setup.py`, or a `setup.cfg` configuring setuptools)
-  says it is a distribution, every module of the chain, the module of the statement, `M`, and
-  every module the report names is package code, which the build ships
+  says it is a distribution, every module of the chain (of each module the report names, also
+  where it shows the first one's alone), the module of the statement, `M`, and every module the
+  report names is package code, which the build ships
   ([`IMP104`](development-code-import.md) says which code that is): in a package or module the
   build backend's settings name, or without such a setting below a source root of a src layout or
   in a top-level package named like the project (`[project] name`). Only there are heki's module
@@ -120,7 +136,8 @@ Its premises:
   of them is a by-name import heki follows), calling or handing on `importlib.reload`, a
   function of `importlib.util` or `importlib.machinery`, an entry point's `load`,
   `runpy.run_module`, `runpy.run_path`, `pkgutil.walk_packages`, `pkgutil.resolve_name`, or
-  `site.addsitedir`, running code by `exec` or `eval`, changing a package's own `__path__`, and storing an object's `__class__`: an
+  `site.addsitedir`, running code by `exec` or `eval`, changing a package's own `__path__`
+  (`__spec__.submodule_search_locations` is the same list), and storing an object's `__class__`: an
   import then finds the module object heki names, and its names are the ones its body binds.
   So does calling or handing on `sys.set_lazy_imports` or `sys.set_lazy_imports_filter`
   (Python 3.15, PEP 810): `sys.set_lazy_imports("all")` makes every import lazy, and a filter
@@ -137,24 +154,49 @@ import of the chain (**Chain**), and neither is an import a module's `__lazy_mod
 for any target version: Python before 3.15 ignores the list, but code for an older target may
 also run on 3.15, where the import is lazy.
 
-Every premise but **Nothing else loads the cycle**, **Installed names**, **Spelled names** and **No
-dynamic loading** is established for every report. A report that rests on a module the project's
-files lack loading nothing leaves **Nothing else loads the cycle** open (`unseen-module`), a report
-in code heki cannot tell is package code of a build it reads leaves **Installed names** open
-(`not-package-code`), a report in an application whose imports do not fix a module's name leaves
-**Spelled names** open (`not-spelled`, or `test-module` for a test module), and one in a project
-whose package may load modules dynamically leaves **No dynamic loading** open (`dynamic-loading`).
-The rule is experimental, and all its reports are heuristic until a review of its reports certifies
-the claim (see [precision](../precision.md)).
+Every report has **Chain**, **Not loaded before**, **No ImportError handler**, **Not bound yet**,
+**Not bound elsewhere** and **Nothing else loads the cycle** established. The other premises are open in these reports:
 
-The claim also assumes that no library loads a module of the project on its own while the cycle
-loads, as a plugin manager that loads entry points may, and that none changes what the project's
-imports find, as a write to `sys.modules` does. heki does not read libraries for this, nor a
-compiled extension of the project for a change of what imports find. The project's own code
-doing either, or handing a table to code that may, leaves **No dynamic loading** open.
+| Premise | Open when | Cause |
+| ------- | --------- | ----- |
+| **Plain run** | a module that runs before the statement does more at an import than a plain step | `run-not-plain` |
+| **Not a submodule** | `M` is a package | `may-be-directory` |
+| **Installed names** | heki cannot tell that the code is package code of a build it reads | `not-package-code` |
+| **Spelled names** | the imports of an application do not fix a module's name, or it is a test module | `not-spelled`, `test-module` |
+| **No dynamic loading** | the package may load modules dynamically | `dynamic-loading` |
+
+A report with no premise open is exact. It is an error, and a default run shows it. A report with one
+open is heuristic: `--heuristic` shows it, and so does selecting the rule by its code or name.
+`heki dump-open-premises --select IMP102` lists what each report leaves open, and for **Plain run**
+names a module that does more.
+
+The claim also assumes that no library loads a module of the cycle while the cycle loads: on its
+own, as a plugin manager that loads entry points may, out of data it is handed (`pickle.loads`,
+`logging.config.dictConfig`), or by a name it is handed, unless **No dynamic loading** lists the
+function (`importlib.resources.files("pkg.data")` is not listed). It assumes that none changes what
+the project's imports find, as a write to `sys.modules` does. heki does not read libraries for this,
+nor a compiled extension of the project for a change of what imports find, and it takes a module's
+`.py` file for what runs, also where a compiled module of its name stands beside it. The project's
+own code changing what imports find, or handing a table to code that may, leaves **No dynamic
+loading** open. It assumes that a test spelled `TYPE_CHECKING`, as a name or as an attribute
+(`typing.TYPE_CHECKING`), is false when the program runs, so that an import under it never runs, and
+that no annotation imports a module of the cycle (`Annotated[int, __import__("pkg.b")]`).
 
 A report says which module, imported first, fails: importing another module of the cycle first
 may load them in an order that works.
+
+## How often it reports
+Finished code rarely has an exact report: about one in 4,800 projects. Somebody meets the failure and
+mends it, or every way into the project happens to import the modules in an order that works. The rule
+is for code that is being changed: the editor, a hook, and the check of a pull request see the import
+before anybody meets the failure.
+
+It was measured on 4,808 projects nobody had looked at before, and on pull requests that fix such an
+import. All 42 reports, exact and heuristic, were run in CPython by importing the named module first, and
+every one raised the `ImportError` at the reported line. They are 18 defects. In 7 of them somebody had
+met the failure. In the other 11 every known entry of the project imports another module of the cycle
+first, so the failure is real but hidden. 25 of the reports, of 5 defects, are exact
+([precision](../precision.md#certifications)).
 
 ## Why is this bad?
 A package whose modules import names from each other works only while it is imported through
@@ -221,13 +263,20 @@ bind the name before the import of the cycle.
 No automatic fix.
 
 ## Options
-- Its reports are errors: `lint.severity = { IMP102 = "warning" }` makes them warnings.
+- The rule runs by default. `lint.ignore = ["IMP102"]` turns it off, and
+  `lint.per-file-ignores = { "app/**" = ["IMP102"] }` does so for some files.
+- Its exact reports are errors: `lint.severity = { IMP102 = "warning" }` makes them warnings.
 
 ## Known limitations
 - Imports heki does not see (`exec`, `runpy`, a module loaded from a file path, an import a
   library function makes) are not followed, and neither is a write to `sys.modules` or a module
   object given another class. The claim's premises and assumptions above say what it takes of
   them.
+- A report whose `M` is a package, such as `from app import db` while `app/__init__.py` loads, is
+  heuristic: see **Not a submodule**.
 - A run stops, and reports nothing from that point on, at the first code that may load a module
   of the cycle out of order. An import under `if __name__ == "__main__":`, which never runs when
   the module is imported, counts as an import on a branch.
+- The runs of a project share one budget, which grows with its modules and imports. A project with
+  thousands of modules in one import cycle can spend it. The modules heki has not imported by then
+  get no report.

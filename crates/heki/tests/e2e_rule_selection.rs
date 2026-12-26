@@ -564,8 +564,8 @@ fn the_size_dependent_rewrites_are_opt_in_and_fix_applies_them_once_selected() {
 #[test]
 fn the_first_run_line_names_all_and_a_selecting_run_does_not() {
     let families = "for changes to objects other code holds, blocking calls and other side \
-                    effects, slow pandas and NumPy building, and slow code in loops";
-    let checked = format!("Checked 2 file(s) (3 function(s)) with 11 rule(s) {families}");
+                    effects, slow pandas and NumPy building, slow code in loops, and imports";
+    let checked = format!("Checked 2 file(s) (3 function(s)) with 12 rule(s) {families}");
     let hint = "Next: `heki check --select ALL` also runs the opt-in rules. `heki recommend` \
                 lists the ones worth turning on here and the parameter types the code already \
                 keeps.\n";
@@ -623,7 +623,7 @@ fn the_first_run_line_names_all_and_a_selecting_run_does_not() {
         "pyproject.toml",
         &format!("[project]\nname = \"t\"\n\n[tool.heki]\n{only_target}"),
     );
-    let checked_wait = format!("Checked 3 file(s) (5 function(s)) with 11 rule(s) {families}");
+    let checked_wait = format!("Checked 3 file(s) (5 function(s)) with 12 rule(s) {families}");
     assert_eq!(stderr(&[]), format!("{checked_wait}: no reports.\n"));
     p.write("pyproject.toml", "[project]\nname = \"t\"\n")
         .write("heki.toml", only_target);
@@ -638,7 +638,7 @@ fn the_first_run_line_names_all_and_a_selecting_run_does_not() {
     assert_eq!(
         stderr(&[]),
         format!(
-            "Checked 2 file(s) (3 function(s)) with 11 rule(s) and the declared contracts \
+            "Checked 2 file(s) (3 function(s)) with 12 rule(s) and the declared contracts \
              {families}: no reports.\n"
         )
     );
@@ -814,8 +814,8 @@ const SLOWER_CODE: [(&str, &str); 4] = [
 ];
 
 #[test]
-fn the_default_set_is_eleven_rules_and_fix_applies_the_two_rewrites() {
-    let p = Project::new("default_set_eleven");
+fn the_default_set_is_twelve_rules_and_fix_applies_the_two_rewrites() {
+    let p = Project::new("default_set_twelve");
     for (path, text) in SLOWER_CODE {
         p.write(path, text);
     }
@@ -846,7 +846,7 @@ fn the_default_set_is_eleven_rules_and_fix_applies_the_two_rewrites() {
         "{stdout}"
     );
     assert!(
-        stderr.contains("Checked 4 file(s) (8 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no errors, 3 warning(s)."),
+        stderr.contains("Checked 4 file(s) (8 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, slow code in loops, and imports: no errors, 3 warning(s)."),
         "{stderr}"
     );
     // `--fix` applies the two rewrites, and leaves the files of the rules without one.
@@ -873,7 +873,7 @@ fn the_default_set_is_eleven_rules_and_fix_applies_the_two_rewrites() {
     }
     assert_eq!(reports(&[]), found[1..2]);
     // The same loops in test code are not reported.
-    let tests = Project::new("default_set_eleven_tests");
+    let tests = Project::new("default_set_twelve_tests");
     for (path, text) in SLOWER_CODE {
         tests.write(&format!("tests/{path}"), text);
     }
@@ -952,9 +952,9 @@ fn the_text_output_counts_errors_and_warnings_in_the_report_order() {
     assert_eq!((code, out.as_str()), (0, improvements), "{err}");
     assert!(
         err.starts_with(
-            "\nChecked 1 file(s) (4 function(s)) with 12 rule(s) for changes to objects other code \
-             holds, blocking calls and other side effects, slow pandas and NumPy building, and \
-             slow code in loops: no errors, 2 \
+            "\nChecked 1 file(s) (4 function(s)) with 13 rule(s) for changes to objects other code \
+             holds, blocking calls and other side effects, slow pandas and NumPy building, \
+             slow code in loops, and imports: no errors, 2 \
              warning(s) (1 heuristic).\n"
         ),
         "{err}"

@@ -821,6 +821,34 @@ fn since_reports_what_an_edit_makes_of_unchanged_lines() {
         .only_old(3);
 }
 
+/// An edit of one module can make an old import of another one fail: the report is new, on a line
+/// that did not change.
+#[test]
+fn since_reports_the_circular_import_an_edit_of_another_module_makes_fail() {
+    let r = Repo::new("circular_import");
+    let failing = "from pkg.b import helper_b\n\n\ndef helper_a():\n    return 1\n";
+    r.init_git()
+        .write("pyproject.toml", "[project]\nname = \"pkg\"\n")
+        .write("pkg/__init__.py", "")
+        .write(
+            "pkg/a.py",
+            "def helper_a():\n    return 1\n\n\nfrom pkg.b import helper_b\n",
+        )
+        .write(
+            "pkg/b.py",
+            "def helper_b():\n    return 2\n\n\nfrom pkg.a import helper_a\n",
+        )
+        .commit_all("initial");
+    r.write("pkg/a.py", failing)
+        .only_new(&["pkg/b.py:5:19: IMP102 [error]"]);
+    r.commit_all("failing")
+        .write(
+            "pkg/a.py",
+            &format!("{failing}\n\ndef more():\n    return 3\n"),
+        )
+        .only_old(1);
+}
+
 #[test]
 fn since_follows_renamed_files_and_takes_renamed_functions_as_new() {
     let r = Repo::new("renames");
