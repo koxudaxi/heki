@@ -26513,6 +26513,52 @@ fn lsp_diagnostics_equal_a_full_check_through_the_steps_of_a_circular_import() {
     run_steps(Session::start_with(name, &config, files, false), &steps);
 }
 
+/// Two entries fail at the import of `pkg/b.py`, and the report shows the chain of `pkg.a` only.
+/// That of `pkg.c` goes through a `json.py` the build leaves out, or not, by an edit of `pkg/c.py`.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_when_the_chain_of_a_later_entry_changes() {
+    const THROUGH_JSON: &str = "import json\nimport pkg.b\n";
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        (
+            "pkg/a.py",
+            "import pkg.b\n\nx = 1\nimport pkg.c\n".to_owned(),
+        ),
+        ("pkg/b.py", "from pkg.a import x\n".to_owned()),
+        ("pkg/c.py", THROUGH_JSON.to_owned()),
+        ("json.py", "import pkg.c\nimport pkg.a\n".to_owned()),
+    ];
+    let step = |name, actions, open| {
+        Step::new(name, actions)
+            .present(&[("pkg/b.py", "IMP102")])
+            .leaves_open("pkg/b.py", open)
+    };
+    let not_shipped = &[NOT_PACKAGE_CODE][..];
+    let steps = [
+        step(
+            "the later chain leaves the package",
+            Vec::new(),
+            not_shipped,
+        ),
+        step(
+            "it stays in the package",
+            vec![save("pkg/c.py", "import pkg.a\nimport pkg.b\n")],
+            &[],
+        ),
+        step(
+            "it leaves the package again",
+            vec![save("pkg/c.py", THROUGH_JSON)],
+            not_shipped,
+        ),
+    ];
+    let config = format!(
+        "[build-system]\nrequires = [\"setuptools\"]\nbuild-backend = \"setuptools.build_meta\"\n\n[project]\nname = \"pkg\"\nversion = \"0\"\n\n[tool.setuptools]\npackages = [\"pkg\"]\n{}",
+        FAILURES_LINT[0].1
+    );
+    let name = "lsp_oracle_circular_imports_later_entry";
+    run_steps(Session::start_with(name, &config, files, false), &steps);
+}
+
 /// `pkg.a` and `pkg.b` of an application, which import each other by relative names: `pkg.a`,
 /// imported first, fails in `pkg/b.py`.
 fn relative_ring() -> Vec<(&'static str, String)> {
