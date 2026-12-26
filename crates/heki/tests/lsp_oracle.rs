@@ -26461,6 +26461,32 @@ fn lsp_diagnostics_equal_a_full_check_through_the_steps_of_a_circular_import() {
             &[],
         ),
         step(
+            "a module the package loads imports under another name of the flag",
+            vec![save(
+                "pkg/deep.py",
+                "from typing import TYPE_CHECKING as flag\n\nif flag:\n    import json\n\n\ndef load():\n    pass\n",
+            )],
+            &[NOT_PLAIN],
+        ),
+        step(
+            "it imports from a package the project has no file of",
+            vec![save(
+                "pkg/deep.py",
+                "from apart import fast\n\n\ndef load():\n    pass\n",
+            )],
+            &[],
+        ),
+        step(
+            "the project gets a file below a directory of that name",
+            vec![Action::Create("apart/seen.py", String::new())],
+            &[NOT_PLAIN],
+        ),
+        step(
+            "that file is deleted",
+            vec![Action::Delete("apart/seen.py")],
+            &[],
+        ),
+        step(
             "the import of the chain raises another error for the one it gets",
             vec![save(
                 "pkg/a.py",
