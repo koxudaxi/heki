@@ -59,23 +59,22 @@ SHAPE_MODULES = 600
 COPIES_DEPTH = 16
 
 # Heap budgets in MiB per mode: the peak at calibration plus 25 %. A change of a budget needs the
-# owner's decision (docs/development.md, Memory). recommend and recommend-owners were set again to
-# their peaks plus 25 % when they reached their budgets (123.11 and 123.95 MiB).
+# owner's decision (docs/development.md, Memory).
 HEAP_BUDGETS_MIB = {
-    "check": 89.9,
-    "watch": 101.7,
-    "owners": 107.5,
-    "recommend": 153.9,
-    "recommend-owners": 154.9,
+    "check": 74.2,
+    "watch": 65.5,
+    "owners": 93.5,
+    "recommend": 112.3,
+    "recommend-owners": 113.9,
 }
 
 # RSS budgets in MiB per platform and mode, a coarse check on every CI run: the lowest of three
 # runs at calibration plus 25 %.
 RSS_BUDGETS_MIB = {
     # Peak physical footprint.
-    "darwin": {"check": 129, "watch": 104, "owners": 151},
+    "darwin": {"check": 121, "watch": 104, "owners": 151},
     # Peak resident set size on the CI runner.
-    "linux": {"check": 172, "watch": 222, "owners": 194},
+    "linux": {"check": 167, "watch": 158, "owners": 189},
 }
 RSS_RUNS = 3
 
