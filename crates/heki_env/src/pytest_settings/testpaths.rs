@@ -108,14 +108,13 @@ impl Lookup {
 
     /// Whether `**` goes on in `entry`: a directory, or a link to one it did not follow yet.
     fn enters(&mut self, entry: &std::fs::DirEntry, parts_left: usize) -> bool {
-        let Ok(kind) = entry.file_type() else {
-            return false;
-        };
-        if !kind.is_symlink() {
-            return kind.is_dir();
+        match entry.file_type() {
+            Ok(kind) if kind.is_symlink() => {
+                let target = std::fs::canonicalize(entry.path());
+                target.is_ok_and(|dir| dir.is_dir() && self.links.insert((dir, parts_left)))
+            }
+            kind => kind.is_ok_and(|kind| kind.is_dir()),
         }
-        let target = std::fs::canonicalize(entry.path());
-        target.is_ok_and(|target| target.is_dir() && self.links.insert((target, parts_left)))
     }
 }
 

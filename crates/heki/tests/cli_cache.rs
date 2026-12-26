@@ -197,7 +197,7 @@ fn a_change_of_any_analysis_input_misses_the_stored_result() {
     let p = project();
     let pkg = p.dir.join("pkg");
     let pkg = pkg.to_str().unwrap();
-    let steps: [(&str, Change, &[&str], &str); 20] = [
+    let steps: [(&str, Change, &[&str], &str); 21] = [
         ("the first run", |_| {}, &[], ""),
         (
             "a source file",

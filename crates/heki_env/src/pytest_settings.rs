@@ -70,7 +70,7 @@ impl PytestValue {
 
     /// The value of a setting pytest registers as `args` or `paths` (`addopts`, `testpaths`,
     /// `python_files`, `pythonpath`): the words of a string ([`shell_words`]), or the elements of
-    /// an array, which are not split.
+    /// an array, which are not split. pytest reads `paths` from the folder of the settings file.
     pub fn args(&self) -> Vec<String> {
         match self {
             Self::Text(text) | Self::Scalar(text) => shell_words(text),
