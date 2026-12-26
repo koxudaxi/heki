@@ -368,6 +368,9 @@ pub enum Emits {
     /// `path=":memory:"` passed in) or only named by an annotation may be in memory. It sends
     /// its statements either way.
     IfOnDisk,
+    /// Only when the statement is no query: for a query the call returns an object that runs it
+    /// each time it is read (`duckdb.sql`).
+    UnlessReadLater,
     /// Every effect of the call, unless the library is configured otherwise: it can be set up so
     /// the call does not do them (Celery's `task_always_eager` runs the task in the caller, and
     /// kombu's in-memory transport publishes without the network). The configuration is not
@@ -4210,6 +4213,7 @@ pub(crate) mod tests {
             ecosystem_mirror::pydantic_models(),
             container_abcs(),
             ecosystem_mirror::llm_requests(),
+            ecosystem_mirror::duckdb(),
             ecosystem_mirror::event_loop_sdks(),
             results::mirror::rows(),
             file_process_and_network_rows(),
@@ -6684,19 +6688,6 @@ pub(crate) mod tests {
             (
                 s(&["pymongo.database.Database.get_collection"]),
                 returning("pymongo.collection.Collection", entry(&[])),
-            ),
-            // An in-process database that may be in memory: its statements wait on nothing known.
-            (
-                s(&["duckdb.connect"]),
-                returning("duckdb.DuckDBPyConnection", entry(&[UnpooledClientAlloc])),
-            ),
-            (
-                s(&["duckdb.DuckDBPyConnection.execute", "duckdb.execute"]),
-                returning("duckdb.DuckDBPyConnection", entry(&[DbQuery])),
-            ),
-            (
-                s(&["duckdb.DuckDBPyConnection.cursor"]),
-                returning("duckdb.DuckDBPyConnection", entry(&[])),
             ),
         ]
     }
@@ -9290,6 +9281,7 @@ pub(crate) mod tests {
             emits("sqlalchemy.engine.Engine.connect"),
             Emits::UnlessConnected
         );
+        assert_eq!(emits("duckdb.sql"), Emits::UnlessReadLater);
         assert_eq!(emits("celery.Task.delay"), Emits::UnlessConfiguredOtherwise);
         // Only database calls carry a condition on their database effects, only file system
         // calls one on their file system I/O, and a call whose configuration can switch its

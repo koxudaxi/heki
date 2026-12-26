@@ -118,6 +118,26 @@ pub(super) fn llm_requests() -> Vec<(Vec<String>, EcosystemEntry)> {
     ]
 }
 
+/// An in-process database that may be in memory: its statements wait on nothing known.
+pub(super) fn duckdb() -> Vec<(Vec<String>, EcosystemEntry)> {
+    let connection = |effects| returning("duckdb.DuckDBPyConnection", entry(effects));
+    let runs = |methods| with_prefix_all(&["duckdb", "duckdb.DuckDBPyConnection"], methods);
+    vec![
+        (s(&["duckdb.connect"]), connection(&[UnpooledClientAlloc])),
+        (runs(&["execute"]), connection(&[DbQuery])),
+        // `executemany` says the category alone.
+        (runs(&["executemany"]), connection(&[])),
+        (s(&["duckdb.DuckDBPyConnection.cursor"]), connection(&[])),
+        (
+            runs(&["sql", "query", "from_query"]),
+            EcosystemEntry {
+                emits: Emits::UnlessReadLater,
+                ..entry(&[DbQuery])
+            },
+        ),
+    ]
+}
+
 /// Event-loop SDK rows (`langchain_core`, `litellm`, `huggingface_hub`, `apscheduler`,
 /// `telegram`, `langgraph`, `watchfiles`, `model2vec`) plus `urllib.request.OpenerDirector.open`.
 pub(super) fn event_loop_sdks() -> Vec<(Vec<String>, EcosystemEntry)> {

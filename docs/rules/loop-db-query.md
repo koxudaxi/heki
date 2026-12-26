@@ -170,7 +170,7 @@ Its premises:
 - **Sends**: the last call sends a statement on every call, as the ecosystem catalog describes it
   (R3). Open in a heuristic report: a call that sends one only in some state of its session
   (`emits` in the catalog: `Session.get` answered by the identity map, `Session.flush` without
-  pending changes).
+  pending changes) or for some statements (`duckdb.sql` runs a `SELECT` when its result is read).
 
 Not part of the claim: what the loop steps through and how many items it has, how slow the statement
 is, and whether the statements could be batched. A report whose claim holds over a loop that is

@@ -5308,8 +5308,9 @@ opaque_to_layer3 = true
 # `executemany()` runs one statement for many parameter sets (no `db_query`), and the fetch
 # methods read the result. Opening the database and running a statement wait on the file only
 # when the database is on disk, which no call here establishes (`connect()` without an argument
-# opens one in memory), so they carry no blocking effect. `sql()` / `query()` are not listed: a
-# `SELECT` returns a lazy relation run when it is read, any other statement runs at once.
+# opens one in memory), so they carry no blocking effect. `sql()`, `query()` and `from_query()`
+# are one function: a `SELECT` returns a relation that runs it when it is read, any other
+# statement runs at once.
 
 [[entries]]
 symbol = "duckdb.connect"
@@ -5332,6 +5333,54 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "duckdb.execute"
 effects = ["db_query"]
+return_type = "duckdb.DuckDBPyConnection"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "duckdb.DuckDBPyConnection.sql"
+effects = ["db_query"]
+emits = "unless-read-later"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "duckdb.DuckDBPyConnection.query"
+effects = ["db_query"]
+emits = "unless-read-later"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "duckdb.DuckDBPyConnection.from_query"
+effects = ["db_query"]
+emits = "unless-read-later"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "duckdb.sql"
+effects = ["db_query"]
+emits = "unless-read-later"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "duckdb.query"
+effects = ["db_query"]
+emits = "unless-read-later"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "duckdb.from_query"
+effects = ["db_query"]
+emits = "unless-read-later"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "duckdb.DuckDBPyConnection.executemany"
+effects = ["db"]
+return_type = "duckdb.DuckDBPyConnection"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "duckdb.executemany"
+effects = ["db"]
 return_type = "duckdb.DuckDBPyConnection"
 opaque_to_layer3 = true
 

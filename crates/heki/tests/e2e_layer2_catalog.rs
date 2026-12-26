@@ -9071,3 +9071,74 @@ fn logging_and_console_output_report_only_their_files() {
         ]
     );
 }
+
+const DUCKDB_STATEMENTS: &str = r#"import duckdb
+
+
+def with_execute() -> None:
+    duckdb.execute("create table a (id integer)")
+
+
+def with_sql() -> None:
+    duckdb.sql("create table b (id integer)")
+
+
+def with_connection() -> None:
+    duckdb.connect("c.db").sql("create table c (id integer)")
+
+
+def with_query(con: duckdb.DuckDBPyConnection) -> None:
+    con.query("create table d (id integer)")
+    con.from_query("create table e (id integer)")
+
+
+def with_rows(con: duckdb.DuckDBPyConnection) -> None:
+    con.executemany("insert into a values (?)", [[1], [2]])
+
+
+def tn_opened() -> None:
+    duckdb.connect("c.db").cursor()
+
+
+def in_a_loop(ids: list[int]) -> None:
+    for i in ids:
+        duckdb.sql(f"insert into a values ({i})")
+
+
+def rows_in_a_loop(con: duckdb.DuckDBPyConnection, batches: list[list[list[int]]]) -> None:
+    for batch in batches:
+        con.executemany("insert into a values (?)", batch)
+"#;
+
+/// Every call that runs a DuckDB statement is a database call to an effect boundary, opening a
+/// connection is none. `sql` runs a `SELECT` only once its relation is read, so in a loop it may
+/// send a statement per item.
+#[test]
+fn every_way_to_run_a_duckdb_statement_reaches_the_database() {
+    let boundary = r#"[[tool.heki.effect-boundaries]]
+name = "no-database"
+scopes = ["report"]
+forbid = ["db"]
+"#;
+    let found = check_configured(
+        "catalog_duckdb",
+        boundary,
+        "report.py",
+        DUCKDB_STATEMENTS,
+        "EFF103,EFF201",
+    );
+    let db = |line, qualname| d(line, "EFF201", qualname, "no-database:db");
+    assert_eq!(
+        found,
+        vec![
+            db(5, "with_execute"),
+            db(9, "with_sql"),
+            db(13, "with_connection"),
+            db(17, "with_query"),
+            db(22, "with_rows"),
+            d(31, "EFF103 [heuristic]", "in_a_loop", "duckdb.sql"),
+            db(31, "in_a_loop"),
+            db(36, "rows_in_a_loop"),
+        ]
+    );
+}
