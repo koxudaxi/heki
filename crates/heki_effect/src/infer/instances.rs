@@ -75,10 +75,10 @@ impl Engine<'_, '_> {
             // The instances met make no type past `Ty::part_limit` classes. The tested classes
             // hold them all where none passes; the passing ones alone would leave out the rest.
             match Ty::of_part(kept, members) {
-                None if none_passed => whole(),
-                met => met,
+                None if none_passed => whole().map(|t| candidate(t, admits)),
+                met => met.map(|t| candidate(t, one)),
             }
-            .map(|t| Some(candidate(t, one)))
+            .map(Some)
         } else {
             // A metaclass's `__instancecheck__` may reject an instance of its class or of a
             // subclass, so a false test rules out only classes `type` or `abc.ABCMeta` made.

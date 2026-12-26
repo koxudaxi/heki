@@ -15727,9 +15727,8 @@ fn check_registered(name: &str, more: impl Fn(usize) -> String, tested: impl Fn(
 }
 
 /// Which ABCs let registered classes through is one set of the project
-/// (`ProjectDecls::admitting`): many tests of one ABC with many registrations, tests of each
-/// class of a chain registered with the one before, and of each class of a chain of subclasses
-/// each something is registered with.
+/// (`ProjectDecls::admitting`): many tests of one ABC with many registrations, and tests of
+/// each class of a chain registered with the one before.
 #[test]
 fn the_abcs_with_registrations_are_found_once_for_every_test() {
     let none = |_| String::new();

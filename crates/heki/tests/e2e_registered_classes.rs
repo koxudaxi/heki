@@ -127,6 +127,34 @@ else:
     class Mixed(Local): ...
 
 
+class Store: ...
+
+
+class Waiting:
+    def fetch(self):
+        time.sleep(1)
+
+
+class One(Store, Waiting): ...
+
+
+class Two(Store, Waiting): ...
+
+
+class Three(Store, Waiting): ...
+
+
+class Four(Store, Waiting): ...
+
+
+class Five(Store, Waiting): ...
+
+
+async def of_more_classes_than_a_type_holds(x: Store):  # exact
+    if isinstance(x, Waiting):
+        x.fetch()
+
+
 async def of_dict(x: dict | Slow):  # heuristic
     if isinstance(x, Client):
         x.fetch()
