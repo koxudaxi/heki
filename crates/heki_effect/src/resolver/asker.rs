@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 /// The code that asks what a project name holds (R1). A test module's stores and patches
 /// ([`super::ModuleDecls::test_module`]) run only while the test runner runs the tests, never in
 /// production, so they bind the name again for the code of test modules alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Asker {
     /// The code of a module that is no test module, and every fact of the declarations.
     Production,

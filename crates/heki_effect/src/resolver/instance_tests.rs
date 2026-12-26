@@ -1,10 +1,14 @@
-//! Which classes an `isinstance` test of a class lets through, and which project classes are
-//! instances of two classes.
+//! The classes an `isinstance` test lets through, and the project classes deriving from two.
 
-use super::{Asker, KeyKind, PLAIN_BASES, ProjectDecls, is_unknown_base};
-use heki_ir::walk::{Budget, Visit, reach};
-use heki_kb::{EffectiveEcosystemKb, StubLayers};
-use rustc_hash::FxHashSet;
+use super::{
+    Asker, KeyKind, NATIVE_LOCAL, PLAIN_BASES, ProjectDecls, is_any_callable, is_unknown_base,
+    of_any_class, outside_base_along, tables, unread_base,
+};
+use heki_ir::walk::{Budget, Metered, Visit, reach};
+use heki_kb::{EffectiveEcosystemKb, StubLayers, StubTable};
+use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// The modules of the standard library whose classes but `object`, `Generic` and `NamedTuple`
@@ -23,20 +27,169 @@ pub(super) const ABC_MODULES: &[&str] = &[
 /// ([`ProjectDecls::first_subclasses_of_both`]).
 pub(super) type FirstOfBoth = Option<Arc<[String]>>;
 
-/// The owner of the budget of the walks to the subclasses an instance of two classes may be
-/// ([`ProjectDecls::first_subclasses_where`]).
-const INTERSECTION_OWNER: &str = "heki_effect::resolver::ProjectDecls::first_subclasses_where";
+/// The key an answer that read [`Registrations::with`] notes, a name no class has.
+pub(super) const REGISTRATIONS_KEY: &str = "<registrations>";
+
+/// The classes the project registers.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(super) struct Registrations {
+    /// With `copyreg` (`ModuleDecls::copy_registrations`): their canonical fqns, `*` for one
+    /// heki cannot name.
+    pub(super) copied: Metered<FxHashSet<String>, tables::CopyRegistered>,
+    /// With another class (`ModuleDecls::abc_registrations`), by its canonical fqn.
+    pub(super) with: RegisteredWith,
+}
+
+pub(super) type RegisteredWith = Metered<FxHashMap<String, Vec<Registration>>, tables::Registered>;
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(super) struct Registration {
+    /// The canonical fqn of the class registered, `*` for one heki cannot name.
+    pub(super) class: String,
+    /// Whether a value of the class is only tested once it is registered: the module defining
+    /// it or the class it is registered with does so on every run. Another may never run.
+    surely: bool,
+    by: Asker,
+}
 
 impl ProjectDecls {
+    /// [`Registrations::with`]. A `register` the project binds in a class is no ABC's.
+    pub(super) fn registered_with(&self) -> RegisteredWith {
+        let mut out: FxHashMap<String, Vec<Registration>> = FxHashMap::default();
+        for m in self.modules.values() {
+            let defining = |c: &str| self.split_module(c).map(|(d, _)| &d.module_name);
+            let here = |c: &str| defining(c) == Some(&m.module_name);
+            for (receiver, classes) in &m.abc_registrations {
+                let receiver = self.canonical(receiver);
+                let mro = self.mro(&receiver);
+                if mro.iter().any(|c| self.binds(c, "register")) {
+                    continue;
+                }
+                let made = out.entry(receiver.clone()).or_default();
+                for (class, always) in classes {
+                    let mut class = self.canonical(class);
+                    // A name of the project that is no class (a loop's variable) names none.
+                    if self.in_project_module(&class) && !self.is_project_class(&class) {
+                        class = "*".to_owned();
+                    }
+                    // Another `class` statement of the name may make a class that is not.
+                    let one = (self.class(&class)).is_none_or(|d| d.other_bases.is_empty());
+                    let surely = *always && one && (here(&class) || here(&receiver));
+                    let by = Asker::of(m.test_module);
+                    made.push(Registration { class, surely, by });
+                }
+            }
+        }
+        out.values_mut().for_each(|made| made.sort());
+        Metered::new(out)
+    }
+
+    /// The classes an `isinstance` test of `class` in the code `asker` names lets through beside
+    /// its subclasses, each with whether the test surely does: those registered with the class, a
+    /// subclass of it, or one of those in turn, and `*` where a hook or a metaclass may pass any
+    /// class. Only what the project does counts: code outside it may register with any ABC.
+    pub(crate) fn passing(
+        &self,
+        class: &str,
+        kb: &EffectiveEcosystemKb,
+        asker: Asker,
+    ) -> Arc<BTreeMap<String, bool>> {
+        let class = &self.canonical(class);
+        let find = || {
+            let mut out = BTreeMap::new();
+            let outside = !self.is_project_class(class) && outside_open(kb.stubs(), class);
+            if !outside && !self.instance_test_open(class, kb) {
+                return out.into();
+            }
+            self.read(|k| k.note(KeyKind::ClassFact, REGISTRATIONS_KEY));
+            let any_passes = |c: &String| {
+                let meta = self.class(c).and_then(|d| d.metaclass.as_ref());
+                let checks = |m: &String| self.binds(m, "__instancecheck__");
+                self.binds(c, "__subclasshook__")
+                    || meta.is_some_and(|m| self.mro(m).iter().any(checks))
+            };
+            let below = self.subclasses_of(class, asker);
+            if self.mro(class).iter().chain(&below).any(any_passes) {
+                out.insert("*".to_owned(), false);
+            }
+            let with = &self.registered.with;
+            let known = !self.may_reject_instances(class)
+                && (self.mro(class).iter()).all(|c| self.is_project_class(c) || !unread_base(c));
+            let made = with.get(class).filter(|_| known).into_iter().flatten();
+            let surely: FxHashSet<_> = made.filter(|r| r.surely).map(|r| &*r.class).collect();
+            let budget = Budget::unmetered("heki_effect::resolver::ProjectDecls::passing");
+            // Unmetered: the walk ends, visiting a class at most as registered and as derived.
+            let _ = reach(
+                &budget,
+                [(class.as_str(), false)],
+                |(c, _), next| {
+                    let made = with.get(c).into_iter().flatten();
+                    let seen = made.filter(|r| r.by == Asker::Production || r.by == asker);
+                    next.extend(seen.map(|r| (r.class.as_str(), true)));
+                    if !self.is_project_class(c) {
+                        let deriving = with.keys().filter(|k| self.may_derive(k, c));
+                        next.extend(deriving.map(|k| (k.as_str(), false)));
+                    }
+                    let deriving = self.direct_subclasses(c, asker).iter();
+                    next.extend(deriving.map(|k| (k.as_str(), false)));
+                },
+                |(c, registered)| {
+                    if registered && !self.derives_from(c, class) {
+                        out.insert(c.to_owned(), surely.contains(c));
+                    }
+                    Visit::<()>::Expand
+                },
+            );
+            out.into()
+        };
+        self.kept(&self.kept_instances.passing, (class.clone(), asker), find)
+    }
+
+    /// Whether an `isinstance` test of `class` may fail for an instance of it: a metaclass's
+    /// `__instancecheck__` or a `__subclasshook__` may say so.
+    pub(crate) fn may_reject_instances(&self, class: &str) -> bool {
+        self.has_custom_metaclass(class)
+            || (self.mro(class).iter()).any(|c| self.binds(c, "__subclasshook__"))
+    }
+
+    /// Whether the project class `class` binds `name`, in its body or after it.
+    fn binds(&self, class: &str, name: &str) -> bool {
+        self.read(|k| k.note(KeyKind::ClassFact, class));
+        (self.class(class)).is_some_and(|d| d.members.contains(name) || d.rebinds(name))
+    }
+
+    /// Whether the stubs list the class `base` outside the project for `class`, or for a base of
+    /// it outside the project (`Mapping` for a `dict`).
+    pub(crate) fn library_derives(&self, class: &str, base: &str) -> bool {
+        let stubs = StubTable::embedded();
+        let base = stubs.canonical(base);
+        let listed = |c: &String| {
+            let mro = stubs.class_mro(c).unwrap_or_default();
+            !self.is_project_class(c) && (stubs.canonical(c) == base || mro.contains(&base))
+        };
+        !self.is_project_class(base) && self.mro(class).iter().any(listed)
+    }
+
+    /// Whether `class` derives from `base`, or may through a base outside the project
+    /// ([`outside_base_along`]).
+    pub(super) fn may_derive(&self, class: &str, base: &str) -> bool {
+        let stubs = StubTable::embedded();
+        let native = NATIVE_LOCAL.contains(&base).then_some(NATIVE_LOCAL);
+        let names = native.unwrap_or([base, stubs.canonical(base)]);
+        let along = |c: &String| {
+            !self.is_project_class(c) && outside_base_along(stubs, stubs.canonical(c), &names)
+        };
+        // No class derives from the one of `None`.
+        let outside = !self.is_project_class(base) && base != "builtins.NoneType";
+        self.derives_from(class, base) || outside && self.mro(class).iter().any(along)
+    }
+
     /// Whether a true `isinstance` test of the project class `class` may pass for a value of a
     /// class that does not derive from it. `abc.ABCMeta` passes the classes registered with the
     /// class, which code heki does not see may register (a library, a plugin, a test), and those
     /// a `__subclasshook__` accepts. So the test is open when the metaclass of the class is
     /// `abc.ABCMeta` or derives from it, or may decide the test in code heki does not read. A
-    /// class along its MRO is outside the project and no builtin, `object`, `Generic` or
-    /// `NamedTuple` ([`PLAIN_BASES`]), and it, or a class the stubs `kb` bundles list along its
-    /// MRO, is of a module [`ABC_MODULES`] names or names `abc.ABCMeta` or a metaclass deriving
-    /// from it in its stub definition (a protocol too), or the stubs do not hold it. Or one names a
+    /// class along its MRO is one outside the project [`outside_open`] says so of. Or one names a
     /// metaclass heki cannot read ([`ClassDecl::custom_metaclass`]: one it cannot resolve, a
     /// base it names no class for, unpacked keywords), or one along whose MRO a class is a class
     /// outside the project but `type` and `object` (`abc.ABCMeta` too), or a project class naming
@@ -47,16 +200,12 @@ impl ProjectDecls {
         let class = self.canonical(class);
         self.read(|k| k.note(KeyKind::ClassFact, &class));
         let decides = |m: &String| {
-            self.read(|k| k.note(KeyKind::ClassFact, m));
+            let checks = self.binds(m, "__instancecheck__");
             let plain = matches!(
                 m.as_str(),
                 "type" | "builtins.type" | "object" | "builtins.object"
             );
-            self.class(m).map_or(!plain, |d| {
-                d.custom_metaclass
-                    || d.members.contains("__instancecheck__")
-                    || d.rebinds("__instancecheck__")
-            })
+            (self.class(m)).map_or(!plain, |d| d.custom_metaclass || checks)
         };
         let outside = |c: &str| outside_open(kb.stubs(), c);
         self.is_project_class(&class)
@@ -77,14 +226,15 @@ impl ProjectDecls {
     }
 
     /// The canonical project class `class` and its project subclasses whose instances the code
-    /// `asker` names may hold that are instances of the project class `k` too, each without a
+    /// `asker` names may hold that are instances of the class `k` too, each without a
     /// base of them that is: of a protocol `k`, the classes deriving from one implementing it
     /// ([`Self::protocol_implementers`]; `None` when heki cannot list those), else the classes
-    /// deriving from `k`. The walk down a path ends at the first such class, whose subclasses a
-    /// call on its instances reaches (R2). The answer is kept for the life of the indexes, as
-    /// [`Self::overriding_definitions`]'s: the tests of `k` on values of `class` walk the
-    /// subclasses once, whatever each rules out. Filtering the answer by [`Self::rules_out`]
-    /// leaves what pruning the walk would: a class deriving from one ruled out is ruled out.
+    /// deriving from `k`, or that may through a base outside the project. The walk down a path
+    /// ends at the first such class, whose subclasses a call on its instances reaches (R2). The
+    /// answer is kept for the life of the indexes, as [`Self::overriding_definitions`]'s: the
+    /// tests of `k` on values of `class` walk the subclasses once, whatever each rules out.
+    /// Filtering the answer by [`Self::rules_out`] leaves what pruning the walk would: a class
+    /// deriving from one ruled out is ruled out.
     pub(crate) fn first_subclasses_of_both(
         &self,
         class: &str,
@@ -93,17 +243,40 @@ impl ProjectDecls {
     ) -> FirstOfBoth {
         let key = (class.to_owned(), k.to_owned(), asker);
         self.kept(&self.first_of_both, key, || {
-            let roots = if self.is_protocol(k) {
-                Some(self.protocol_implementers(k, asker)?)
-            } else {
-                None
+            let roots = match self.is_protocol(k) {
+                true => Some(self.protocol_implementers(k, asker)?),
+                false => None,
             };
             let accepts = |c: &str| match roots {
                 Some(roots) => roots.iter().any(|r| self.derives_from(c, r)),
-                None => self.derives_from(c, k),
+                None => self.is_project_class(c) && self.may_derive(c, k),
             };
             Some(self.first_subclasses_where(class, asker, accepts).into())
         })
+    }
+
+    /// The first project classes deriving from both `a` and `b`
+    /// ([`Self::first_subclasses_of_both`]), below either: one that derives from both only
+    /// through bases outside the project is not listed. `None` where an object of another class
+    /// may be an instance of both: of `object`, a protocol, or an ABC outside the project.
+    pub(crate) fn project_classes_of_both(&self, a: &str, b: &str, asker: Asker) -> FirstOfBoth {
+        let stubs = StubTable::embedded();
+        let [a, b] = [a, b].map(|c| self.canonical(c));
+        let any = |c: &String| {
+            of_any_class(c)
+                || is_any_callable(c)
+                || self.is_protocol(c)
+                || !self.is_project_class(c) && stubs.holds_class(c) && outside_open(stubs, c)
+        };
+        if any(&a) || any(&b) {
+            return None;
+        }
+        let mut both = self.first_subclasses_of_both(&a, &b, asker)?.to_vec();
+        // Every such class is below a class of the project, and below one of two outside it.
+        if !self.is_project_class(&a) {
+            both.extend_from_slice(&self.first_subclasses_of_both(&b, &a, asker)?);
+        }
+        Some(both.into())
     }
 
     /// [`Self::first_subclasses_of_both`] of the classes `accepts` takes, sorted.
@@ -113,7 +286,8 @@ impl ProjectDecls {
         asker: Asker,
         accepts: impl Fn(&str) -> bool,
     ) -> Vec<String> {
-        let budget = Budget::unmetered(INTERSECTION_OWNER);
+        let budget =
+            Budget::unmetered("heki_effect::resolver::ProjectDecls::first_subclasses_where");
         let mut found: Vec<String> = Vec::new();
         // Unmetered: the walk ends, visiting every subclass once.
         let _ = reach(

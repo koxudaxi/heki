@@ -1436,18 +1436,23 @@ pub(super) fn copy_registrations(input: &ModuleInput<'_>, decls: &ModuleDecls) -
 
 /// [`ModuleDecls::abc_registrations`]: by the fqn of the class registered with, the classes a
 /// `register` call names in any function of the module (`Mapping.register(C)`) and those a
-/// class decorator registers (`@Mapping.register`), `*` for an argument heki cannot name. A
-/// receiver heki names no global or attribute chain for (a local, `self`) is not read.
+/// class decorator registers (`@Mapping.register`), `*` for an argument heki cannot name, each
+/// with whether every run of the module body makes it. A receiver heki names no global or
+/// attribute chain for (a local, `self`) is not read.
 pub(super) fn abc_registrations(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
-) -> SmallMap<String, SmallSet<String>> {
-    let mut out: SmallMap<String, SmallSet<String>> = SmallMap::new();
+) -> SmallMap<String, SmallMap<String, bool>> {
+    let mut out: SmallMap<String, SmallMap<String, bool>> = SmallMap::new();
+    let mut add = |receiver: String, class: String, always: bool| {
+        *(out.entry(receiver).or_default().entry(class)).or_default() |= always;
+    };
     for (qualname, class) in &decls.classes {
-        for dec in &class.decorators {
+        for (inside, dec) in class.decorators.iter().enumerate() {
             if let Some(receiver) = dec.head.strip_suffix(".register") {
-                (out.entry(receiver.to_owned()).or_default())
-                    .insert(format!("{}.{qualname}", decls.module_name));
+                let class = format!("{}.{qualname}", decls.module_name);
+                // A decorator around it may replace the class it registers.
+                add(receiver.to_owned(), class, inside == 0);
             }
         }
     }
@@ -1481,7 +1486,9 @@ pub(super) fn abc_registrations(
                 _ => None,
             })
             .collect();
-        for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+        let last = f.is_module_body.then(|| LastBindings::of(&shape));
+        let insts = (f.blocks.iter()).flat_map(|b| b.insts.iter().map(move |i| (b, i)));
+        for (block, inst) in insts {
             // A module-level alias of a `register` the function passes on instead of calling,
             // or one the module binds to different methods on different paths: the classes it
             // registers are not named.
@@ -1490,7 +1497,7 @@ pub(super) fn abc_registrations(
                     decls.aliases.contains_key(name) && called.contains(&shape.copy_root(*dst));
                 if !resolved {
                     for receiver in register_names(decls, &bound, name) {
-                        out.entry(receiver).or_default().insert("*".to_owned());
+                        add(receiver, "*".to_owned(), false);
                     }
                 }
                 continue;
@@ -1514,7 +1521,9 @@ pub(super) fn abc_registrations(
             };
             let Some(receiver) = receiver else { continue };
             let class = (args.first().and_then(|c| dotted(*c))).unwrap_or_else(|| "*".to_owned());
-            out.entry(receiver).or_default().insert(class);
+            let always = block.exc_target.is_none()
+                && (last.as_ref()).is_some_and(|l| l.always_runs(&shape, block.id));
+            add(receiver, class, always);
         }
     }
     out

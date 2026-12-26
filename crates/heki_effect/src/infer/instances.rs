@@ -11,11 +11,15 @@ impl Engine<'_, '_> {
     /// of no known type is an instance of them, and so is one that may be another object than an
     /// instance it names ([`Obj::open`]); one candidate of the value's class
     /// ([`Opening::Candidate`]) is met as it is, and stays one. When the instances met are more
-    /// classes than one type holds, the tested classes stand for them whole where no instance is
-    /// one of them, and the test narrows nothing where one is or the tested classes are too many
-    /// too. False drops them unless a class has a custom metaclass. A value left with no instance
-    /// is of unknown class ([`Narrowed`]). An instance false keeps excludes the tested project
-    /// subclasses of its class ([`Obj::excluded`]).
+    /// classes than one type holds, the tested classes stand for them whole, and the test narrows
+    /// nothing where those are too many too. False drops them unless the test may fail for an
+    /// instance of its class ([`ProjectDecls::may_reject_instances`]). A value left with no
+    /// instance is of unknown class ([`Narrowed`]). An instance false keeps excludes the tested
+    /// project subclasses of its class ([`Obj::excluded`]).
+    ///
+    /// A class registered with a tested one is a tested class too ([`ProjectDecls::passing`]),
+    /// for false where it surely passes. What true leaves is one candidate where a class heki
+    /// does not list may pass, or where a type does not hold them all.
     pub(super) fn narrow(
         &self,
         t: Option<&Ty>,
@@ -23,52 +27,55 @@ impl Engine<'_, '_> {
         truth: bool,
     ) -> Option<Option<Ty>> {
         let (project, kb) = (self.cx.project, self.cx.kb);
-        let is_a = |c: &str| {
-            classes
-                .iter()
-                .any(|k| c == k || project.specializes(c, k, kb))
-        };
+        let asker = self.cx.asker();
+        let passing = classes.iter().map(|k| project.passing(k, kb, asker));
+        let passing: Vec<_> = passing.collect();
+        let registered = (passing.iter().flat_map(|p| p.iter()))
+            .filter_map(|(c, surely)| (c != "*" && (truth || *surely)).then_some(c));
+        let mut tested: Vec<String> = classes.iter().chain(registered).cloned().collect();
         let members = t.map_or(&[][..], Ty::members);
+        let most = Ty::part_limit(members);
+        let past = truth && tested.len() > most.max(classes.len());
+        tested.truncate(if past { classes.len() } else { usize::MAX });
+        let open = past || passing.iter().any(|p| p.contains_key("*"));
+        let is_a = |c: &str| {
+            (tested.iter()).any(|k| {
+                c == k || project.specializes(c, k, kb) || truth && project.library_derives(c, k)
+            })
+        };
         if truth {
+            let whole = || Ty::of_members(tested.iter().map(|k| instance_of(k)));
+            let left = |t: Ty| Some(t.opened_as(open.then_some(Opening::Candidate)));
             if members.is_empty() || members.iter().any(|o| o.open > Some(Opening::Candidate)) {
-                return Ty::of_members(classes.iter().map(|k| instance_of(k))).map(Some);
+                return whole().map(left);
             }
             let mut kept: Vec<Obj> = members.iter().filter(|o| is_a(&o.class)).cloned().collect();
             let none_passed = kept.is_empty();
-            let mut open: Vec<&String> = Vec::new();
             for o in members.iter().filter(|o| !is_a(&o.class)) {
-                for k in classes {
-                    match self.also_instance_of(o, k, Ty::part_limit(members)) {
-                        Some(both) => kept.extend(both),
-                        None => open.push(k),
-                    }
+                for k in &tested {
+                    // A tested class heki cannot meet with an instance counts whole. Beside one
+                    // that passes, the project classes that are both do, where heki lists them.
+                    let both = self.also_instance_of(o, k, most).or_else(|| {
+                        let both = (!none_passed)
+                            .then(|| project.project_classes_of_both(&o.class, k, asker));
+                        Some(self.met(o, &both??, most))
+                    });
+                    kept.extend(both.unwrap_or_else(|| vec![instance_of(k)]));
                 }
-            }
-            // A tested class heki cannot meet with an instance the value may be counts whole,
-            // unless an instance it may be is one of the tested classes.
-            if none_passed {
-                kept.extend(open.into_iter().map(|k| instance_of(k)));
             }
             if kept.is_empty() {
                 return Some(None);
             }
-            // The instances met make no type past `Ty::part_limit` classes. The tested classes
-            // hold them all where none passes; the passing ones alone would leave out the rest.
-            match Ty::of_part(kept, members) {
-                None if none_passed => Ty::of_members(classes.iter().map(|k| instance_of(k))),
-                met => met,
-            }
-            .map(Some)
+            // The tested classes hold all of more instances met than `Ty::part_limit`.
+            Ty::of_part(kept, members).or_else(whole).map(left)
         } else {
-            // A metaclass's `__instancecheck__` may reject an instance of its class or of a
-            // subclass, so a false test rules out only classes `type` or `abc.ABCMeta` made.
-            if classes.iter().any(|k| project.has_custom_metaclass(k)) {
+            if classes.iter().any(|k| project.may_reject_instances(k)) {
                 return None;
             }
             let kept: Vec<Obj> = members
                 .iter()
                 .filter(|o| !is_a(&o.class))
-                .map(|o| self.excluding(o, classes))
+                .map(|o| self.excluding(o, &tested))
                 .collect();
             if members.is_empty() || kept.as_slice() == members {
                 None
@@ -98,7 +105,7 @@ impl Engine<'_, '_> {
     fn also_instance_of(&self, o: &Obj, k: &str, most: usize) -> Option<Vec<Obj>> {
         let (project, kb) = (self.cx.project, self.cx.kb);
         let asker = self.cx.asker();
-        if project.specializes(k, &o.class, kb) {
+        if project.specializes(k, &o.class, kb) || project.library_derives(k, &o.class) {
             return Some(vec![instance_of(k)]);
         }
         let none = o.class == "builtins.NoneType";
@@ -141,10 +148,12 @@ impl Engine<'_, '_> {
             return None;
         }
         let both = project.first_subclasses_of_both(&class, k, asker)?;
-        let first: Vec<Obj> = (self.not_ruled_out(o, &both, most).into_iter())
-            .map(|c| instance_of(c))
-            .collect();
-        (!first.is_empty()).then_some(first)
+        Some(self.met(o, &both, most)).filter(|first| !first.is_empty())
+    }
+
+    fn met(&self, o: &Obj, both: &[String], most: usize) -> Vec<Obj> {
+        let first = self.not_ruled_out(o, both, most).into_iter();
+        first.map(|c| instance_of(c)).collect()
     }
 
     /// The classes of `both` the instance `o` does not rule out ([`Obj::excluded`]). Past

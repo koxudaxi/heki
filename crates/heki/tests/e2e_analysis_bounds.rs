@@ -15694,6 +15694,45 @@ fn the_implementers_of_a_container_abc_are_listed_once_through_long_chains() {
     assert_eq!(tiers, ["heuristic"]);
 }
 
+/// The classes that pass an `isinstance` test of an ABC are listed by one walk
+/// (`ProjectDecls::passing`) over its subclasses and the classes registered with them, each
+/// visited at most twice: a chain of subclasses, a chain of classes each registered with the one
+/// before, and as many registered with the ABC itself.
+#[test]
+fn the_classes_registered_with_an_abc_are_listed_once_through_long_chains() {
+    let shape = |n: usize| {
+        let mut text = String::from(
+            "import time\nfrom abc import ABC\n\n\nclass D(ABC):\n    pass\n\n\nclass R(ABC):\n    pass\n\n\nD.register(R)\n",
+        );
+        let (mut derived, mut registered) = ("D".to_owned(), "R".to_owned());
+        for i in 0..n {
+            text.push_str(&format!(
+                "\n\nclass D{i}({derived}):\n    pass\n\n\nclass R{i}(ABC):\n    pass\n\n\n\
+                 {registered}.register(R{i})\n\n\nclass Own{i}:\n    pass\n\n\n\
+                 D.register(Own{i})\n"
+            ));
+            (derived, registered) = (format!("D{i}"), format!("R{i}"));
+        }
+        text.push_str(
+            "\n\nclass Last(D):\n    def fetch(self):\n        time.sleep(1)\n\n\n\
+             async def run(x: R | Last):\n    if isinstance(x, D):\n        x.fetch()\n",
+        );
+        let p = Project::new(&format!("bounds_abc_registrations_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF101\"]\n",
+        )
+        .write("m.py", &text);
+        p
+    };
+    let diags = check_linear(400, shape);
+    let tiers: Vec<&str> = (diags.iter())
+        .filter(|d| d["rule_code"] == "EFF101")
+        .map(|d| d["certainty"].as_str().unwrap())
+        .collect();
+    assert_eq!(tiers, ["heuristic"]);
+}
+
 /// The project of `common::panels`, with the edits applied.
 fn panels_project(name: &str, edits: &[(&str, &str, &str)]) -> Project {
     let p = Project::new(name);

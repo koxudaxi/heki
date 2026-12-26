@@ -8172,6 +8172,111 @@ fn steps_sentinel_identity() -> Vec<Step> {
     ]
 }
 
+/// Which classes pass an `isinstance` test of an ABC changes with other files: a registration
+/// in a module that names both classes makes the call past a true test heuristic, and in the
+/// module of the registered class also the call past a failed one exact, where every run of the
+/// module makes it. So do a hook of a subclass, and a class deriving from the ABC and from the
+/// library class the value may be.
+fn steps_registered_classes() -> Vec<Step> {
+    const BASE: &str =
+        "from abc import ABC\n\n\nclass Svc(ABC):\n    def fetch(self):\n        return 1\n";
+    const QUIET: &str = "class Quiet:\n    def fetch(self):\n        return 1\n";
+    const USE: &str = "import time\n\nfrom pkg.passing_base import Svc\nfrom pkg.passing_quiet import Quiet\n\n\nclass Real(Svc):\n    def fetch(self):\n        time.sleep(1)\n\n\nclass Slow:\n    def fetch(self):\n        time.sleep(1)\n\n\nasync def passes(x: Quiet | Real):\n    if isinstance(x, Svc):\n        x.fetch()\n\n\nasync def fails(x: Quiet | Slow):\n    if not isinstance(x, Svc):\n        x.fetch()\n\n\nasync def beside(x: dict | Real):\n    if isinstance(x, Svc):\n        x.fetch()\n";
+    const PLUGINS: &str = "from pkg.passing_base import Svc\nfrom pkg.passing_quiet import Quiet\n\nSvc.register(Quiet)\n";
+    const HOOK: &str = "from pkg.passing_base import Svc\n\n\nclass Hooked(Svc):\n    @classmethod\n    def __subclasshook__(cls, other):\n        return hasattr(other, \"fetch\")\n";
+    const CACHE: &str = "from pkg.passing_base import Svc\n\n\nclass Cache(dict, Svc):\n    pass\n";
+    const PLAIN: Reported = &[(19, "EFF101"), (24, "EFF101 [heuristic]"), (29, "EFF101")];
+    const PASSES: Reported = &[
+        (19, "EFF101 [heuristic]"),
+        (24, "EFF101 [heuristic]"),
+        (29, "EFF101"),
+    ];
+    const SURELY: Reported = &[(19, "EFF101 [heuristic]"), (24, "EFF101"), (29, "EFF101")];
+    let own = format!("from pkg.passing_base import Svc\n\n\n{QUIET}\n\nSvc.register(Quiet)\n");
+    let on_one_path = own.replace("\nSvc.reg", "\nif __debug__:\n    Svc.reg");
+    vec![
+        Step::new(
+            "calls past the tests of an ABC nothing is registered with",
+            vec![
+                Action::Create("pkg/passing_base.py", BASE.to_owned()),
+                Action::Create("pkg/passing_quiet.py", QUIET.to_owned()),
+                Action::Create("pkg/passing_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/passing_use.py", PLAIN),
+        Step::new(
+            "a new module registers the class",
+            vec![Action::Create("pkg/passing_plugins.py", PLUGINS.to_owned())],
+        )
+        .reported("pkg/passing_use.py", PASSES),
+        Step::new(
+            "the module goes",
+            vec![Action::Delete("pkg/passing_plugins.py")],
+        )
+        .reported("pkg/passing_use.py", PLAIN),
+        Step::new(
+            "an unsaved edit registers the class in its own module",
+            vec![Action::Change("pkg/passing_quiet.py", own.clone())],
+        )
+        .reported("pkg/passing_use.py", PLAIN),
+        Step::new(
+            "the edit is saved",
+            vec![save("pkg/passing_quiet.py", &own)],
+        )
+        .reported("pkg/passing_use.py", SURELY),
+        Step::new(
+            "the registration is made on one path, saved",
+            vec![save("pkg/passing_quiet.py", &on_one_path)],
+        )
+        .reported("pkg/passing_use.py", PASSES),
+        Step::new(
+            "the module registers nothing again",
+            vec![save("pkg/passing_quiet.py", QUIET)],
+        )
+        .reported("pkg/passing_use.py", PLAIN),
+        Step::new(
+            "a subclass of the ABC in a new module binds a hook",
+            vec![Action::Create("pkg/passing_hook.py", HOOK.to_owned())],
+        )
+        .reported(
+            "pkg/passing_use.py",
+            &[
+                (19, "EFF101 [heuristic]"),
+                (24, "EFF101 [heuristic]"),
+                (29, "EFF101 [heuristic]"),
+            ],
+        ),
+        Step::new(
+            "the hook is another method",
+            vec![save(
+                "pkg/passing_hook.py",
+                &HOOK.replace("__subclasshook__", "hook"),
+            )],
+        )
+        .reported("pkg/passing_use.py", PLAIN),
+        Step::new(
+            "a class of a new module is a dict and a service",
+            vec![Action::Create("pkg/passing_cache.py", CACHE.to_owned())],
+        )
+        .reported(
+            "pkg/passing_use.py",
+            &[
+                (19, "EFF101"),
+                (24, "EFF101 [heuristic]"),
+                (29, "EFF101 [heuristic]"),
+            ],
+        ),
+        Step::new(
+            "it is a dict alone",
+            vec![save(
+                "pkg/passing_cache.py",
+                &CACHE.replace("(dict, Svc)", "(dict)"),
+            )],
+        )
+        .reported("pkg/passing_use.py", PLAIN),
+    ]
+}
+
 /// A call on a value a true `isinstance` test narrows runs the tested class's method for certain
 /// only while the class's metaclass is no `abc.ABCMeta`, which passes the classes registered
 /// with it: the report turns heuristic once the class, in another module, derives from `ABC`,
@@ -22921,6 +23026,7 @@ sessions!(editing, Session::start, {
     class_attribute_getters: steps_class_attribute_getters,
     sentinel_identity: steps_sentinel_identity,
     abc_instance_test: steps_abc_instance_test,
+    registered_classes: steps_registered_classes,
     private_names: steps_private_names,
     selector_tables: steps_selector_tables,
     function_tables: steps_function_tables,
