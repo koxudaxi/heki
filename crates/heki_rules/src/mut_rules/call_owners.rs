@@ -27,7 +27,7 @@ use heki_diagnostics::Diagnostic;
 use heki_effect::Asker;
 use heki_effect::{
     AccessKind, BoundCallee, CallHop, CallSite, ContractClass, ExternalAccess, FuncKey,
-    ModuleDecls, ProjectDecls, SiteRole,
+    ProjectDecls, SiteRole,
 };
 use heki_env::{CallOwnerTarget, FunctionEntry, flags};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1005,41 +1005,36 @@ fn add_call_report<'c>(
 /// import Kind` in `pkg`): a read of it through the module object is a use of the target
 /// ([`heki_effect::CallSite::module_member`]).
 pub(crate) fn binds_imported_name(cx: &CheckContext<'_>, m: &FunctionMatcher) -> bool {
-    let module = match m.whole().module() {
-        Some(part) => part.text(),
-        None => split_last_dot(m.whole().name().text()).map_or("", |(module, _)| module),
+    let module = module_text(m);
+    let Some(decls) = cx.decls.module(module) else {
+        return false;
     };
-    (cx.decls.module(module)).is_some_and(|decls| {
-        let bound = imported_names(cx.decls, decls, std::slice::from_ref(m));
-        (bound.iter()).any(|name| m.names_member(&format!("{module}.{name}")))
-    })
+    let mut bound = decls.imports.keys().chain(decls.aliases.keys());
+    bound.any(|name| m.names_member(&format!("{module}.{name}")))
+        || star_definition(cx.decls, m).is_some()
 }
 
-/// The names `module` binds to objects of other modules: its imports, its aliases, and what its
-/// star imports bind, as the calls of `pkg.run` read it. Of the names a star import binds, those
-/// the module exports and those a target of `matchers` ends in are looked up.
-fn imported_names<'a>(
-    project: &'a ProjectDecls,
-    module: &'a ModuleDecls,
-    matchers: &'a [FunctionMatcher],
-) -> FxHashSet<&'a str> {
-    let by_star = |name: &&str| {
-        let member = format!("{}.{name}", module.module_name);
-        !module.binds(name) && project.object_named(&member, Asker::Tests) != member
-    };
-    let starred = (module.star_imports.as_ref()).map(|_| {
-        let exported = project.public_module(&module.module_name);
-        (exported
-            .into_iter()
-            .flat_map(|m| &m.names)
-            .map(String::as_str))
-        .chain((matchers.iter()).filter_map(|m| m.whole().name().literal_last()))
-        .filter(by_star)
-    });
-    let bound = module.imports.keys().chain(module.aliases.keys());
-    (bound.map(String::as_str))
-        .chain(starred.into_iter().flatten())
-        .collect()
+/// The module `m` names a member of, as [`binds_imported_name`] reads it.
+fn module_text(m: &FunctionMatcher) -> &str {
+    match m.whole().module() {
+        Some(part) => part.text(),
+        None => split_last_dot(m.whole().name().text()).map_or("", |(module, _)| module),
+    }
+}
+
+/// The function or class of the project that the name `m` writes out (`pkg.run`) stands for
+/// where a star import binds it (`from pkg.impl import *` in `pkg`), as a call of it finds it.
+/// A call of a library function has the name the library gives it, so `m` names none there.
+fn star_definition(project: &ProjectDecls, m: &FunctionMatcher) -> Option<String> {
+    let (module, name) = (module_text(m), m.whole().name().literal_last()?);
+    let decls = project.module(module)?;
+    let member = format!("{module}.{name}");
+    if decls.star_imports.is_none() || decls.binds(name) || !m.names_member(&member) {
+        return None;
+    }
+    let definition = project.object_named(&member, Asker::Tests);
+    let found = definition != member && project.parameter_names(&definition).is_some();
+    found.then_some(definition)
 }
 
 /// How many definitions the targets of each table written name, by what matches a call of one:
@@ -1077,12 +1072,15 @@ pub(crate) fn call_definitions(
     }
     for (m, matcher) in calls.functions.matchers.iter().enumerate() {
         (matcher.methods_looked_up()).for_each(|key| name(vec![m], &key.fqn()));
+        if let Some(definition) = star_definition(cx.decls, matcher) {
+            name(vec![m], &definition);
+        }
     }
     for file in cx.index.files().values() {
-        for bound in imported_names(cx.decls, &file.decls, &calls.functions.matchers) {
+        for bound in file.decls.imports.keys().chain(file.decls.aliases.keys()) {
             let member = FuncKey {
                 module: file.module_name.clone(),
-                qualname: bound.to_owned(),
+                qualname: bound.clone(),
             };
             let naming = calls.functions.naming_module_member(&member);
             let object = || cx.decls.object_named(&member.fqn(), Asker::Tests);

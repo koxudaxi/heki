@@ -8481,7 +8481,7 @@ impl ProjectDecls {
         held: &mut FxHashMap<String, Holds>,
         depth: usize,
     ) -> Holds {
-        if s.binds(name) {
+        if s.binds_at_end(name) {
             // An import the module does not bind again holds the object it imports.
             let origin = s.fixed_import(name).cloned();
             return Holds::Yes(origin.unwrap_or_else(|| format!("{}.{name}", s.module_name)));
