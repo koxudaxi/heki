@@ -12906,9 +12906,10 @@ impl<'a> Extractor<'a> {
         handing: Handing<'_>,
         call: &Call<'_>,
     ) -> Option<(usize, bool)> {
-        let member = match handing {
-            Handing::Member { name, .. } => Some(name),
-            _ => None,
+        let (member, kept) = match handing {
+            Handing::Member { name, .. } => (Some(name), None),
+            Handing::Kept(_, kept) => (None, Some(kept)),
+            _ => (None, None),
         };
         let (callable, passed, runner, per_item, api, awaited) = match handing {
             Handing::Kept(symbol, kept) => {
@@ -12945,17 +12946,16 @@ impl<'a> Extractor<'a> {
                             (callable, &[][..], Runner::SyncFacade, None, symbol, false)
                         } else {
                             let p = per_item_call()?;
-                            let (callable, per_item) = (p.callable, Some(p));
-                            (callable, &[][..], Runner::PerItem, per_item, symbol, false)
+                            (p.callable, &[][..], Runner::PerItem, Some(p), symbol, false)
                         }
                     }
                 }
             }
         };
-        let kept = match handing {
-            Handing::Kept(_, kept) => Some(kept),
-            _ => None,
-        };
+        // `None` in the place of a callable stands for none (`sorted(xs, key=None)`).
+        if crate::guarded::is_none(self.shape, callable) {
+            return None;
+        }
         let party = kept.and_then(|k| k.party);
         // An API returning a coroutine starts the worker once the coroutine runs
         // (`asyncio.to_thread(f)`); a pool's `submit` and `map` start it at the call.
