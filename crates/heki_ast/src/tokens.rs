@@ -1,9 +1,9 @@
-//! What a parsed module's tokens tell that its tree does not: where the `:` of a header stands,
-//! and the text a t-string keeps of an expression.
+//! What a parsed module's tokens tell that its tree does not: where the `:` of a header and the
+//! `;` after a statement stand.
 
 use crate::{LineIndex, ParsedModule};
 use ruff_python_ast::token::{Token, TokenKind};
-use ruff_python_ast::{AnyNodeRef, InterpolatedElement, Stmt};
+use ruff_python_ast::{AnyNodeRef, Stmt};
 use ruff_text_size::{Ranged, TextSize};
 
 impl ParsedModule {
@@ -114,34 +114,6 @@ impl ParsedModule {
             .map_or(end, |token| token.end().to_u32())
     }
 
-    /// The text of the expression of `field`, a replacement field without `=` of an f-string or a
-    /// t-string of this module, as CPython 3.15 keeps it in the `expression` of a t-string's
-    /// `Interpolation`: everything between the `{` and the `!`, `:`, or `}` after the expression,
-    /// white space included, without its comments, and with `\n` for every line break. CPython
-    /// 3.14 drops the white space at its end. `source` is the text the module was parsed from.
-    pub fn interpolation_text(&self, source: &str, field: &InterpolatedElement) -> String {
-        let mut text = String::new();
-        let mut from = field.start().to_usize() + 1;
-        for token in self.tokens_from(field.start() + TextSize::new(1)) {
-            let ends = matches!(
-                token.kind(),
-                TokenKind::Exclamation | TokenKind::Colon | TokenKind::Rbrace
-            ) && token.start() >= field.expression.end();
-            if ends || token.kind() == TokenKind::Comment {
-                text.push_str(
-                    source
-                        .get(from..token.start().to_usize())
-                        .unwrap_or_default(),
-                );
-                from = token.end().to_usize();
-            }
-            if ends {
-                break;
-            }
-        }
-        text.replace("\r\n", "\n").replace('\r', "\n")
-    }
-
     /// The tokens that start at `at` or after it.
     fn tokens_from(&self, at: TextSize) -> &[Token] {
         let tokens = self.parsed.tokens();
@@ -151,8 +123,8 @@ impl ParsedModule {
 
 #[cfg(test)]
 mod tests {
-    use crate::raw_ast::visitor::{Visitor, walk_expr, walk_stmt};
-    use crate::raw_ast::{ElifElseClause, ExceptHandler, Expr, MatchCase, Stmt};
+    use crate::raw_ast::visitor::{Visitor, walk_stmt};
+    use crate::raw_ast::{ElifElseClause, ExceptHandler, MatchCase, Stmt};
     use crate::{LineIndex, ParsedModule, parse_module};
 
     /// The header lines of every statement and clause of a module, in the order they open.
@@ -274,37 +246,5 @@ mod tests {
         assert_eq!(module.past_semicolon(end("y")), end(";"));
         assert_eq!(module.past_semicolon(end("z")), end(" ;") + 1);
         assert_eq!(module.past_semicolon(end("w")), end("w"));
-    }
-
-    /// The texts are those of `Interpolation.expression` on CPython 3.15.
-    #[test]
-    fn a_t_string_field_keeps_the_text_of_its_expression() {
-        struct Fields<'s>(&'s ParsedModule, &'s str, Vec<String>);
-        impl<'a> Visitor<'a> for Fields<'_> {
-            fn visit_expr(&mut self, expr: &'a Expr) {
-                if let Expr::TString(t) = expr {
-                    let fields = t.value.iter().flat_map(|t| t.elements.interpolations());
-                    (self.2).extend(fields.map(|f| self.0.interpolation_text(self.1, f)));
-                }
-                walk_expr(self, expr);
-            }
-        }
-        for (source, expected) in [
-            ("t'{x}{ x }'", vec!["x", " x "]),
-            ("t'{ (x) }{( x )!r}'", vec![" (x) ", "( x )"]),
-            ("t'{x+1 !r:>5}{x + 1 :{ w }}'", vec!["x+1 ", "x + 1 "]),
-            ("t'''{\r\n  x  # c}\r\n}'''", vec!["\n  x  \n"]),
-            ("t'{x , }' t'{f(a=1)[1:2]}'", vec!["x , ", "f(a=1)[1:2]"]),
-            ("t'{t\"{ x }\"}'", vec!["t\"{ x }\"", " x "]),
-            (
-                "t'{(lambda: 1)()}{ {1: 2}[1] }'",
-                vec!["(lambda: 1)()", " {1: 2}[1] "],
-            ),
-        ] {
-            let module = parse_module(source).unwrap();
-            let mut fields = Fields(&module, source, Vec::new());
-            fields.visit_body(module.suite());
-            assert_eq!(fields.2, expected, "{source}");
-        }
     }
 }

@@ -29,20 +29,23 @@ pub struct DeadClause {
     /// body included; the whole statement when the guard decides each of its clauses. A comment
     /// between the header and the end of the body is inside, one after it is not.
     pub span: Span,
-    /// The text to put in the place of `span` so that the source stays valid Python: `pass` for a
-    /// whole statement (which may be the only one of its suite), nothing for an `elif` or `else`
-    /// clause, and `if False: pass` for the first clause of a statement whose later clauses stay.
-    /// Every clause of a module can be replaced at once, one inside another with that one. A
-    /// function whose replaced code binds a name or holds a `yield` can still run differently:
-    /// Python takes the name for a local of the function, and the function for a generator,
-    /// whether or not that code runs.
+    /// The text to put in the place of `span` so that the source still parses: `pass` for a whole
+    /// statement (which may be the only one of its suite), nothing for an `elif` or `else` clause,
+    /// and `if False: pass` for the first clause of a statement whose later clauses stay. Every
+    /// clause of a module can be replaced at once, one inside another with that one.
+    ///
+    /// Inside a function or a class the result can run differently, or not compile: Python takes
+    /// a name bound in code that never runs for a local variable all the same, and a function
+    /// with a `yield` there for a generator, and a nested function that declares a name `nonlocal`
+    /// needs the clause when only that binds it.
     pub stand_in: &'static str,
 }
 
 impl SemanticModel {
-    /// The clauses of [`Self::guards`] with their headers, by position, for a report on lines or
-    /// a tool that takes the code out. `module` is the module the model was built from. Computed
-    /// by a walk over its statements, and only when there is a guard.
+    /// The clauses of [`Self::guards`] with their headers, for a report on lines or a tool that
+    /// takes the code out: by position, an outer clause before those inside it. `module` is the
+    /// module the model was built from. Computed by a walk over its statements, and only when
+    /// there is a guard.
     ///
     /// A clause of [`GuardKind::TypeChecking`] runs in no program, as long as `TYPE_CHECKING` is
     /// the one of `typing`: heki takes any imported name `TYPE_CHECKING` for it, and does not look
@@ -61,6 +64,7 @@ impl SemanticModel {
         if !self.guards.is_empty() {
             found.visit_body(module.suite());
         }
+        (found.found).sort_by_key(|clause| (clause.span.start, std::cmp::Reverse(clause.span.end)));
         found.found
     }
 
@@ -104,15 +108,15 @@ struct DeadClauses<'m> {
 impl DeadClauses<'_> {
     fn of_statement(&mut self, stmt: &ast::StmtIf, kind: GuardKind) {
         let dead = |body: &[Stmt]| self.model.guards_body(kind, body);
-        let whole = if_clauses(stmt).all(|clause| dead(clause.body));
+        let whole = if_clauses(stmt).all(|(_, body)| dead(body));
         let clauses = if whole {
             vec![(stmt.range, "pass")]
         } else {
             let stand_ins = std::iter::once("if False: pass").chain(std::iter::repeat(""));
             if_clauses(stmt)
                 .zip(stand_ins)
-                .filter(|(clause, _)| dead(clause.body))
-                .map(|(clause, stand_in)| (clause.range, stand_in))
+                .filter(|((_, body), _)| dead(body))
+                .map(|((range, _), stand_in)| (range, stand_in))
                 .collect()
         };
         self.found
@@ -138,28 +142,11 @@ impl<'a> StatementVisitor<'a> for DeadClauses<'_> {
     }
 }
 
-/// A clause of an `if` statement: `if`, `elif`, or `else`.
-pub(crate) struct IfClause<'a> {
-    /// From its keyword to the end of its body.
-    pub range: TextRange,
-    /// `None` for an `else`.
-    pub test: Option<&'a Expr>,
-    pub body: &'a [Stmt],
-}
-
-/// The clauses of `stmt` in their order, which is the one Python tests them in.
-pub(crate) fn if_clauses(stmt: &ast::StmtIf) -> impl Iterator<Item = IfClause<'_>> {
+/// The clauses of `stmt` in their order: where each stands, from its keyword on, and its body.
+fn if_clauses(stmt: &ast::StmtIf) -> impl Iterator<Item = (TextRange, &[Stmt])> {
     let end = stmt.body.last().map_or(stmt.end(), Ranged::end);
-    let first = IfClause {
-        range: TextRange::new(stmt.start(), end),
-        test: Some(&stmt.test),
-        body: &stmt.body,
-    };
-    let later = stmt.elif_else_clauses.iter().map(|clause| IfClause {
-        range: clause.range,
-        test: clause.test.as_ref(),
-        body: &clause.body,
-    });
+    let first = (TextRange::new(stmt.start(), end), &*stmt.body);
+    let later = (stmt.elif_else_clauses.iter()).map(|clause| (clause.range, &*clause.body));
     std::iter::once(first).chain(later)
 }
 
@@ -199,12 +186,17 @@ mod tests {
 
     /// The source with its dead clauses replaced: those of an import of the module.
     fn replaced(source: &str) -> String {
-        let mut out = source.to_owned();
-        for clause in dead(source).iter().rev() {
-            let span = clause.span.start as usize..clause.span.end as usize;
-            out.replace_range(span, clause.stand_in);
+        let mut out = String::new();
+        let mut from = 0;
+        for clause in dead(source) {
+            // One inside another goes with it.
+            if clause.span.start as usize >= from {
+                out += &source[from..clause.span.start as usize];
+                out += clause.stand_in;
+                from = clause.span.end as usize;
+            }
         }
-        out
+        out + &source[from..]
     }
 
     #[test]
@@ -242,6 +234,11 @@ mod tests {
             (
                 "class C:\n    if TYPE_CHECKING:\n        if TYPE_CHECKING: x: int\n        else: y: int\n",
                 "class C:\n    pass\n",
+            ),
+            // The clauses inside a clause that stays come before the ones after it.
+            (
+                "if x:\n    if TYPE_CHECKING: import a\n    if __name__ == '__main__': b\nelif TYPE_CHECKING:\n    if __name__ == '__main__': c\nelse: d\n",
+                "if x:\n    pass\n    pass\n\nelse: d\n",
             ),
             (
                 "if TYPE_CHECKING and x:\n    import a\n",

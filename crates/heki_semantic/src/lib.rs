@@ -13,7 +13,6 @@ mod fingerprint;
 mod guards;
 mod load_hints;
 pub mod mangling;
-mod scope_names;
 mod top_level;
 
 pub use fingerprint::semantic_fingerprint;
