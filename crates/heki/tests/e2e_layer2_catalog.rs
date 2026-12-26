@@ -9108,11 +9108,19 @@ def in_a_loop(ids: list[int]) -> None:
 def rows_in_a_loop(con: duckdb.DuckDBPyConnection, batches: list[list[list[int]]]) -> None:
     for batch in batches:
         con.executemany("insert into a values (?)", batch)
+
+
+def tables_in_a_loop(con: duckdb.DuckDBPyConnection, ids: list[int]) -> None:
+    for i in ids:
+        con.sql(f"create table f{i} (id integer)")
+        con.query(f"create table g{i} (id integer)")
+        duckdb.from_query(f"drop table g{i}")
 "#;
 
 /// Every call that runs a DuckDB statement is a database call to an effect boundary, opening a
 /// connection is none. `sql` runs a `SELECT` only once its relation is read, so in a loop it may
-/// send a statement per item.
+/// send a statement per item; a statement that makes or drops a table is no query, as with
+/// `execute`.
 #[test]
 fn every_way_to_run_a_duckdb_statement_reaches_the_database() {
     let boundary = r#"[[tool.heki.effect-boundaries]]
@@ -9139,6 +9147,7 @@ forbid = ["db"]
             d(31, "EFF103 [heuristic]", "in_a_loop", "duckdb.sql"),
             db(31, "in_a_loop"),
             db(36, "rows_in_a_loop"),
+            db(41, "tables_in_a_loop"),
         ]
     );
 }

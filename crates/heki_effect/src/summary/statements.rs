@@ -170,6 +170,7 @@ fn is_sql_executor(symbol: &str) -> bool {
     SQL_EXECUTORS.contains(&method)
         && !symbol.starts_with("redis.")
         && !symbol.starts_with("postgrest.")
+        || symbol.starts_with("duckdb.") && matches!(method, "sql" | "query" | "from_query")
 }
 
 impl Extractor<'_> {
