@@ -28989,6 +28989,29 @@ fn what_registers_a_coroutine_is_decided_once_for_its_class() {
     assert_eq!(found.len(), 1);
 }
 
+/// A decorator value made with `20 * n` keywords, which decorates `n` coroutine functions: its
+/// options are not read again for each function.
+#[test]
+fn the_options_of_a_shared_decorator_are_read_once() {
+    let source = |n: usize| {
+        let options: String = (0..20 * n).map(|i| format!(", k{i}=limit")).collect();
+        let below = |i| format!("\n\n@shared\nasync def handler{i}(key):\n    time.sleep(1)\n");
+        format!(
+            "import time\n\nfrom django.db import transaction\n\nfrom settings import limit\n\nshared = transaction.atomic(using=\"replica\"{options})\n{}",
+            (0..n).map(below).collect::<String>()
+        )
+    };
+    let (small, large) = timed_linear(1_000, 10_000, |n| {
+        let p = Project::new(&format!("bounds_shared_options_{n}"));
+        p.write("app.py", &source(n));
+        let ((_, stdout, _), took) = common::timed(|| p.check(&["--output-format", "json"]));
+        let found: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        (found.len(), took)
+    });
+    // One finding, with the other calls of `time.sleep` in it.
+    assert_eq!((small, large), (1, 1));
+}
+
 /// Decorators whose wrapper uses the coroutine function `n` times, awaiting it and making tasks of
 /// it, and as many handlers under each and under a route of the project's application: what a
 /// decorator does with the function is read once for all of them.

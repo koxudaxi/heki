@@ -134,14 +134,14 @@ impl<'s, S> Told<'s, S> {
 
 pub const ON_LOOP: Premise = Premise {
     name: "On the event loop",
-    states: "the body of the `async def` runs on the thread of an event loop: it has no decorator, or each of its decorators, from the innermost up to one that registers it with an application, gives the function as it is or awaits its coroutine",
+    states: "the body of the `async def` runs on the thread of an event loop: it has no decorator, or each of its decorators, from the innermost up to one that registers it with an application, gives the function as it is, awaits its coroutine, or hands that to its caller",
     decided_in: &["heki_effect::resolver::TypeCtx::through_decorators"],
 };
 
 pub const MAY_RUN_ELSEWHERE: OpenCause = OpenCause {
     id: "may-run-elsewhere",
     premise: &ON_LOOP,
-    states: "a decorator of the `async def` may run its body on another thread. Known not to are the decorators of the cause `decorated`; those of the standard library, retries and `pytest.fixture` that heki knows by their module; the methods of the web, bot, command-line and tool-server applications the rule's page lists; and a project decorator that only returns the function, awaits a call of it in the `async def` it returns, passes it to `functools.wraps`, or reads its name, module or docstring",
+    states: "a decorator of the `async def` may run its body on another thread. Known not to are the decorators of the cause `decorated`; those of the standard library, retries and `pytest.fixture` that heki knows by their module; the methods of the web, bot, command-line and tool-server applications the rule's page lists; and a project decorator that only returns the function, awaits a call of it in the `async def` it returns, returns a call of it from the plain `def` it returns, passes it to `functools.wraps`, or reads its name, module or docstring, and uses what it returns for nothing else",
     closer: Closer::None,
 };
 

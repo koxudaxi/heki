@@ -381,27 +381,28 @@ pub(crate) fn keeps_arguments(symbol: &str, called: bool) -> bool {
 
 const FUNCTOOLS_CACHES: &[&str] = &["functools.cache", "functools.lru_cache"];
 
-/// Classes of applications, then their methods that register a function they decorate, with those
-/// these call on the object. The application awaits a coroutine function on its event loop.
+/// Classes of applications, then their methods that register a function: those handed it
+/// (`@app.before_request`), those called for a decorator (`@app.get("/")`), and what these call on
+/// the object. The application awaits a coroutine function on its event loop.
 const REGISTERS: &[&str] = &[
-    "fastapi.FastAPI fastapi.applications.FastAPI: get post put patch delete head options trace \
-     api_route websocket middleware on_event exception_handler add_api_route \
+    "fastapi.FastAPI fastapi.applications.FastAPI: | get post put patch delete head options trace \
+     api_route websocket middleware on_event exception_handler | add_api_route \
      add_api_websocket_route add_middleware add_exception_handler router",
-    "fastapi.APIRouter fastapi.routing.APIRouter: get post put patch delete head options trace \
-     api_route websocket on_event add_api_route add_api_websocket_route add_event_handler",
-    "quart.Quart quart_trio.QuartTrio: get post put patch delete route websocket before_request \
-     after_request before_serving after_serving errorhandler add_url_rule add_websocket",
-    "quart.Blueprint: get post put patch delete route websocket before_request after_request \
-     errorhandler add_url_rule add_websocket",
-    "aiohttp.web.RouteTableDef: get post put patch delete head options route",
-    "aiogram.Router aiogram.Dispatcher: message callback_query inline_query startup shutdown",
+    "fastapi.APIRouter fastapi.routing.APIRouter: | get post put patch delete head options trace \
+     api_route websocket on_event | add_api_route add_api_websocket_route add_event_handler",
+    "quart.Quart quart_trio.QuartTrio: before_request after_request before_serving after_serving | \
+     get post put patch delete route websocket errorhandler | add_url_rule add_websocket",
+    "quart.Blueprint: before_request after_request | \
+     get post put patch delete route websocket errorhandler | add_url_rule add_websocket",
+    "aiohttp.web.RouteTableDef: | get post put patch delete head options route",
+    "aiogram.Router aiogram.Dispatcher: | message callback_query inline_query startup shutdown",
     "fastmcp.FastMCP mcp.server.fastmcp.FastMCP mcp.server.MCPServer \
-     mcp.server.mcpserver.MCPServer: tool resource prompt custom_route add_tool add_resource \
-     add_prompt add_template",
-    "cyclopts.App: command default",
-    "discord.Client: event",
-    "discord.ext.commands.Bot: event command group listen add_command add_listener",
-    "discord.app_commands.CommandTree: command error add_command",
+     mcp.server.mcpserver.MCPServer: tool prompt | tool prompt resource custom_route | \
+     add_tool add_resource add_prompt add_template",
+    "cyclopts.App: command default | command default",
+    "discord.Client: event |",
+    "discord.ext.commands.Bot: event | command group listen | add_command add_listener",
+    "discord.app_commands.CommandTree: error | command | add_command",
 ];
 
 /// The methods of [`REGISTERS`] of the library class `class`.

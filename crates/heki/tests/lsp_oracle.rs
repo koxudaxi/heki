@@ -7361,9 +7361,11 @@ fn steps_decorating_method_is_inherited() -> Vec<Step> {
     ]
 }
 
-/// Whether the object of another module whose method decorates a coroutine function is a tracer.
+/// Whether the object of another module whose method decorates a coroutine function is a tracer,
+/// and whether it may be of a class of a third module.
 fn steps_decorating_object_is_held() -> Vec<Step> {
     const TRACER: &str = "from opentelemetry import trace\n\ntracer = trace.get_tracer(__name__)\n";
+    const WORKER: &str = "from opentelemetry.trace import Tracer\n\n\nclass Worker(Tracer):\n    def start_as_current_span(self, name):\n        return print\n";
     const USE: &str = "import time\n\nfrom pkg.decoh_tracer import tracer\n\n\n@tracer.start_as_current_span(\"load\")\nasync def load(key):\n    time.sleep(1)\n";
     let tracer = |label, text: &str| Step::new(label, vec![save("pkg/decoh_tracer.py", text)]);
     let exact = |step: Step| step.reported("pkg/decoh_use.py", &[(8, "EFF101")]);
@@ -7381,6 +7383,15 @@ fn steps_decorating_object_is_held() -> Vec<Step> {
         )
         .reported("pkg/decoh_use.py", &[(8, "EFF101 [heuristic]")]),
         exact(tracer("it holds a tracer again", TRACER)),
+        Step::new(
+            "a class of the project derives from the tracer's",
+            vec![Action::Create("pkg/decoh_worker.py", WORKER.to_owned())],
+        )
+        .reported("pkg/decoh_use.py", &[(8, "EFF101 [heuristic]")]),
+        exact(Step::new(
+            "no class of the project does",
+            vec![Action::Delete("pkg/decoh_worker.py")],
+        )),
     ]
 }
 

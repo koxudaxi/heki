@@ -14,7 +14,7 @@ use super::{
 use crate::decorators;
 use crate::types::Ty;
 use heki_ir::walk::{FnShape, Use};
-use heki_ir::{ConstLiteral, FunctionKind, InstKind, IrFunction, ModuleIr, Terminator, VarId};
+use heki_ir::{FunctionKind, InstKind, IrFunction, ModuleIr, Terminator, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
@@ -107,8 +107,8 @@ impl HandsCallOn {
         if decorates(f, ir, decls) {
             return Some(Self::Decorator);
         }
-        let factory = (returned(f, ir)?.1.iter())
-            .all(|r| matches!(r, Returned::Defined(g) if decorates(g, ir, decls)));
+        let factory =
+            (returned(f, ir)?.1.iter()).all(|given| given.is_some_and(|g| decorates(g, ir, decls)));
         factory.then_some(Self::Factory)
     }
 }
@@ -129,22 +129,14 @@ pub(super) fn hands_call_on<'i>(
     out
 }
 
-/// What one `return` of a function gives ([`returned`]).
-pub(super) enum Returned<'i> {
-    /// The function's first parameter, the function it decorates.
-    Decorated,
-    /// A function it defines.
-    Defined(&'i IrFunction),
-}
-
 /// What every `return` of `f`, a function of `ir`, gives, when each gives its first parameter
-/// or a function it defines, with that parameter where nothing in `f` binds its name again: a
-/// function defined in `f` reads the name when it runs. A class it defines is no function, and
-/// several `return`s of one function count once.
+/// (`None`) or a function it defines, with that parameter where nothing in `f` binds its name
+/// again: a function defined in `f` reads the name when it runs. A class it defines is no
+/// function, and several `return`s of one function count once.
 pub(super) fn returned<'i>(
     f: &'i IrFunction,
     ir: &'i ModuleIr,
-) -> Option<(Option<&'i heki_ir::ParamInfo>, Vec<Returned<'i>>)> {
+) -> Option<(Option<&'i heki_ir::ParamInfo>, Vec<Option<&'i IrFunction>>)> {
     if f.kind != FunctionKind::Sync {
         return None;
     }
@@ -177,18 +169,18 @@ pub(super) fn returned<'i>(
     let one = |value: Option<VarId>| {
         let root = shape.copy_root(value?);
         match shape.inst(root).map(|i| &i.kind) {
-            _ if decorated.is_some_and(|p| p.var == root) => Some(Returned::Decorated),
+            _ if decorated.is_some_and(|p| p.var == root) => Some(None),
             Some(InstKind::MakeClosure {
                 func_id: Some(id), ..
             }) => Some(ir.function(*id))
                 .filter(|g| !g.is_class_body)
-                .map(Returned::Defined),
+                .map(Some),
             _ => None,
         }
     };
     let mut all = (returns.into_iter().map(one)).collect::<Option<Vec<_>>>()?;
     let mut seen = FxHashSet::default();
-    all.retain(|r| !matches!(r, Returned::Defined(g) if !seen.insert(g.id)));
+    all.retain(|given| given.is_none_or(|g| seen.insert(g.id)));
     Some((decorated, all))
 }
 
@@ -199,10 +191,7 @@ fn decorates(f: &IrFunction, ir: &ModuleIr, decls: &ModuleDecls) -> bool {
     let Some((Some(decorated), all)) = returned(f, ir) else {
         return false;
     };
-    all.iter().all(|r| match r {
-        Returned::Decorated => true,
-        Returned::Defined(g) => hands_on_arguments(g, &decorated.name, decls),
-    })
+    (all.iter()).all(|given| given.is_none_or(|g| hands_on_arguments(g, &decorated.name, decls)))
 }
 
 /// Whether `g`, a function defined in a decorator, calls the decorator's parameter `name` only
@@ -252,8 +241,7 @@ fn hands_on_arguments(g: &IrFunction, name: &str, decls: &ModuleDecls) -> bool {
 }
 
 /// Whether the function of `shape` binds its cell `name` nowhere, and `allowed` holds for each
-/// use of a value it reads there. A statement uses one no instruction does (`@fn`), and what
-/// `__wrapped__` reads from the wrapper may be another way to it.
+/// instruction using a value it reads there.
 pub(super) fn uses_cell_only(
     shape: &FnShape<'_>,
     name: &str,
@@ -261,19 +249,10 @@ pub(super) fn uses_cell_only(
 ) -> bool {
     let f = shape.f;
     (f.blocks.iter().flat_map(|b| &b.insts)).all(|i| match &i.kind {
-        InstKind::LoadDeref { dst, name: n } if n == name => {
-            let uses = shape.readers(*dst);
-            !uses.is_empty() && uses.iter().all(|u| {
-                matches!(*u, Use::Inst(b, i) if allowed(*dst, &f.block(b).insts[i as usize].kind))
-            })
-        }
+        InstKind::LoadDeref { dst, name: n } if n == name => shape.readers(*dst).iter().all(
+            |u| matches!(*u, Use::Inst(b, i) if allowed(*dst, &f.block(b).insts[i as usize].kind)),
+        ),
         InstKind::StoreDeref { name: n, .. } => n != name,
-        InstKind::AttrLoad { attr: read, .. }
-        | InstKind::MethodCall { method: read, .. }
-        | InstKind::Const {
-            literal: ConstLiteral::Str(read),
-            ..
-        } => read != "__wrapped__",
         _ => true,
     })
 }

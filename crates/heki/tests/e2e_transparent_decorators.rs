@@ -754,7 +754,8 @@ async def handler(flow) -> None:
 }
 
 /// The body runs on an event loop wherever the function is called: the decorator hands the function
-/// back, or gives a coroutine function awaiting it, at once or under a name bound for that.
+/// back, or gives a coroutine function awaiting it, at once or under a name bound for that, or a
+/// plain one that returns the coroutine to its caller.
 #[test]
 fn a_decorator_running_a_coroutine_on_the_loop_keeps_the_report() {
     const DECORATORS: &str = r#"import functools
@@ -823,6 +824,32 @@ def timed(name):
     return decorate
 
 
+def announced(fn):
+    @functools.wraps(fn)
+    def wrapper(*args):
+        print(fn.__name__)
+        return fn(*args)
+
+    return wrapper
+
+
+def announced_as(name):
+    def decorate(fn):
+        def wrapper(*args):
+            if args:
+                print(name)
+                return fn(*args)
+            return fn(name)
+
+        return wrapper
+
+    return decorate
+
+
+def by_a_lambda(fn):
+    return lambda *args: fn(*args)
+
+
 "#;
     let names = [
         "plain",
@@ -831,11 +858,14 @@ def timed(name):
         "unless_cached",
         "made_first",
         "timed(\"k\")",
-        "plain\n@cached(\"k\")\n@described",
+        "announced",
+        "announced_as(\"k\")",
+        "by_a_lambda",
+        "plain\n@announced\n@cached(\"k\")\n@described",
     ];
     let uses = blocking_below(&names, "exact");
     let far = format!(
-        "import time\n\nfrom app.loops import cached, described, made_first, plain, timed, unless_cached\n\n\n{uses}"
+        "import time\n\nfrom app.loops import announced, announced_as, by_a_lambda, cached, described, made_first, plain, timed, unless_cached\n\n\n{uses}"
     );
     check(
         "deco_loop",
@@ -849,7 +879,8 @@ def timed(name):
 
 /// Every other use of the function leaves open where its body runs, also one that runs it on the
 /// loop: a task, `asyncio.run`, a list, `inspect`, `__call__`, a default, an object that decorates.
-/// So does one beside an `await` on every path: the body may have run elsewhere too.
+/// So does one beside an `await` on every path, the body may have run elsewhere too, and any use of
+/// the wrapper but giving it back.
 #[test]
 fn a_decorator_using_the_function_otherwise_leaves_the_report_heuristic() {
     const DECORATORS: &str = r#"import asyncio
@@ -857,10 +888,84 @@ import functools
 import inspect
 import time
 from concurrent.futures import ThreadPoolExecutor
+from threading import Thread
 
 import unknown
 
 HANDLERS = []
+
+
+def started_at_once(fn):
+    async def wrapper(*args):
+        return await fn(*args)
+
+    Thread(target=asyncio.run, args=(wrapper(),)).start()
+    return wrapper
+
+
+def started_by_a_helper(fn):
+    def start():
+        Thread(target=asyncio.run, args=(wrapper(),)).start()
+
+    async def wrapper(*args):
+        return await fn(*args)
+
+    start()
+    return wrapper
+
+
+def started_as_a_plain_function(fn):
+    def wrapper(*args):
+        return fn(*args)
+
+    Thread(target=lambda: asyncio.run(wrapper())).start()
+    return wrapper
+
+
+def unwrapped_by_inspect(fn):
+    @functools.wraps(fn)
+    async def wrapper(*args):
+        return await fn(*args)
+
+    HANDLERS.append(inspect.unwrap(wrapper))
+    return wrapper
+
+
+def kept_on_a_condition(fn):
+    async def wrapper(*args):
+        return await fn(*args)
+
+    HANDLERS.append(wrapper if HANDLERS else None)
+    return wrapper
+
+
+def decorating_with_the_wrapper(fn):
+    async def wrapper(*args):
+        return await fn(*args)
+
+    @wrapper
+    def job():
+        return None
+
+    return wrapper
+
+
+def returned_by_a_coroutine(fn):
+    async def wrapper(*args):
+        return fn(*args)
+
+    return wrapper
+
+
+def by_the_default_of_a_nested_function(fn):
+    async def wrapper(*args):
+        def job(call=fn):
+            return asyncio.run(call())
+
+        await asyncio.to_thread(job)
+        return await fn(*args)
+
+    return wrapper
 
 
 def on_both(fn):
@@ -1165,6 +1270,14 @@ bus = Bus()
 
 "#;
     let names = [
+        "started_at_once",
+        "started_by_a_helper",
+        "started_as_a_plain_function",
+        "unwrapped_by_inspect",
+        "kept_on_a_condition",
+        "decorating_with_the_wrapper",
+        "returned_by_a_coroutine",
+        "by_the_default_of_a_nested_function",
         "on_both",
         "awaited_first",
         "made_for_a_worker",
@@ -1243,7 +1356,8 @@ fn the_decorators_of_each_definition_of_a_name_count() {
 
 /// The listed methods of web, bot, command-line and tool-server applications register the function
 /// and hand it back, on an object the scope makes by calling the class. A parameter may be given
-/// an object of another class.
+/// an object of another class. A method handed the function registers what a call of it passes, and
+/// one called for a decorator takes the function for its first option.
 #[test]
 fn a_method_registering_a_coroutine_keeps_the_report() {
     const APPS: &[(&str, &str, &str, &str)] = &[
@@ -1310,6 +1424,48 @@ fn a_method_registering_a_coroutine_keeps_the_report() {
             "exact",
         ),
         (
+            "from quart import Quart",
+            "Quart(\"a\")",
+            ".before_request(offload)",
+            "heuristic",
+        ),
+        (
+            "from quart import Quart",
+            "Quart(\"a\")",
+            ".route",
+            "heuristic",
+        ),
+        (
+            "import discord",
+            "discord.Client()",
+            ".event(offload)",
+            "heuristic",
+        ),
+        (
+            "from fastmcp import FastMCP",
+            "FastMCP(\"a\")",
+            ".tool(\"load\", description=offload.__doc__)",
+            "exact",
+        ),
+        (
+            "from fastmcp import FastMCP",
+            "FastMCP(\"a\")",
+            ".tool(offload)",
+            "heuristic",
+        ),
+        (
+            "from fastmcp import FastMCP",
+            "FastMCP(\"a\")",
+            ".tool(name_or_fn=offload)",
+            "heuristic",
+        ),
+        (
+            "import cyclopts",
+            "cyclopts.App()",
+            ".command(**offload.options)",
+            "heuristic",
+        ),
+        (
             "from quart_trio import QuartTrio",
             "QuartTrio(\"a\")",
             ".route(\"/\")",
@@ -1344,7 +1500,7 @@ fn a_method_registering_a_coroutine_keeps_the_report() {
     let module = |(import, made, method, tier): &(&str, &str, &str, &str)| {
         let class = made.split('(').next().unwrap();
         format!(
-            "{import}\nimport time\n\napp = {made}\n\n\n@app{method}\nasync def on_a_global():\n    time.sleep(5)  # {tier} EFF101\n\n\ndef attach(app: {class}):\n    @app{method}\n    async def on_a_parameter():\n        time.sleep(5)  # heuristic EFF101\n\n\ndef create():\n    app = {made}\n\n    @app{method}\n    async def on_a_local():\n        time.sleep(5)  # {tier} EFF101\n\n    return app\n"
+            "{import}\nimport time\n\nfrom unknown import offload\n\napp = {made}\n\n\n@app{method}\nasync def on_a_global():\n    time.sleep(5)  # {tier} EFF101\n\n\ndef attach(app: {class}):\n    @app{method}\n    async def on_a_parameter():\n        time.sleep(5)  # heuristic EFF101\n\n\ndef create():\n    app = {made}\n\n    @app{method}\n    async def on_a_local():\n        time.sleep(5)  # {tier} EFF101\n\n    return app\n"
         )
     };
     let modules: Vec<(String, String)> = (APPS.iter().enumerate())
@@ -1614,11 +1770,15 @@ def offload(fn):
         "tenacity.retry(retry_error_callback=offload)",
         "backoff.on_exception(backoff.expo, OSError, max_tries=telemetry.TRIES)",
         "transaction.atomic(\"replica\")",
+        "transaction.atomic(using=\"replica\", savepoint=telemetry.SAVEPOINT)",
+        "tenacity.retry(**unknown.options)",
     ];
     let open = [
         "tenacity.retry(offload)",
         "tenacity.retry(*unknown.options)",
         "transaction.atomic(offload)",
+        "transaction.atomic(using=offload)",
+        "transaction.atomic(**unknown.options)",
         "tracer.start_span(\"load\")",
         "spans.start_as_current_span(\"load\")",
     ];
@@ -1629,6 +1789,40 @@ def offload(fn):
     );
     let files = [("telemetry.py", TELEMETRY), ("views.py", &*views)];
     check("deco_library_rows", "EFF101", &files);
+}
+
+/// A tracer a module holds may be of a class of the project, whose own method, or one it inherits
+/// from another base, decorates.
+#[test]
+fn a_tracer_class_of_the_project_leaves_the_report_heuristic() {
+    const OFFLOADS: &str =
+        "    def start_as_current_span(self, name):\n        return unknown.offload\n";
+    const VIEWS: &str = r#"import time
+
+from opentelemetry.trace import Tracer
+
+from app.tracers import WorkerTracer
+
+tracers: list[Tracer] = [WorkerTracer()]
+tracer = tracers[0]
+
+
+@tracer.start_as_current_span("load")
+async def load():
+    time.sleep(5)  # heuristic EFF101
+"#;
+    let own = format!("class WorkerTracer(Tracer):\n{OFFLOADS}");
+    let inherited =
+        format!("class Offloads:\n{OFFLOADS}\n\nclass WorkerTracer(Offloads, Tracer):\n    pass\n");
+    for (name, classes) in [("own", own), ("inherited", inherited)] {
+        let tracers =
+            format!("import unknown\nfrom opentelemetry.trace import Tracer\n\n\n{classes}");
+        check(
+            &format!("deco_tracer_{name}"),
+            "EFF101",
+            &[("app/tracers.py", &tracers), ("app/views.py", VIEWS)],
+        );
+    }
 }
 
 /// The scope holding a `def` evaluates its decorators, when it runs the `def`: where a class body,
