@@ -22894,6 +22894,7 @@ impl<'a> TypeCtx<'a> {
     /// class, and the one through the library class object with the instance passed first
     /// (`httpx.Client.get(self, url)`), which runs the same method on the same instance.
     fn runs_replaced(&self, class: &str, symbol: &str) -> bool {
+        // The catalog and the subclasses are kept by the listed name.
         let symbol = &*self.project.listed_name(self.kb, symbol);
         let class = self.project.listed(self.kb, (class, ""));
         let names = !self.kb.replaceable_names(symbol).is_empty();
