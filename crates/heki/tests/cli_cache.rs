@@ -669,6 +669,36 @@ fn traced(dir: &Path, args: &[&str]) -> ((i32, String, String), String) {
     ((code, out, err.concat()), way)
 }
 
+/// A file heki does not read the encoding of may patch `builtins`, and one whose bytes are no
+/// text cannot run. A run from the kept analysis tells them apart, also where the file was unread
+/// before and is unread now, and where only another file changed.
+#[test]
+fn a_kept_run_knows_whether_an_unread_file_may_patch_builtins() {
+    let p = project();
+    p.write("pkg/build.py", "def build(items):\n    xs = list()\n    for item in items:\n        xs = xs + [item]\n    return xs\n");
+    let other = p.dir.join("pkg/other.py");
+    let legacy: &[u8] = b"# coding: cp1252\nx = 1\n";
+    let args = ["--select", "OPT101"];
+    std::fs::write(&other, legacy).unwrap();
+    assert!(!check(&p.dir, &args, &[]).1.contains("OPT101"));
+    for (bytes, module, reported) in [
+        (legacy, "x = 1\n", false),
+        (b"x = '\xff'\n", "x = 1\n", true),
+        (b"x = '\xff'\n", "x = 2\n", true),
+        (legacy, "x = 2\n", false),
+    ] {
+        std::fs::write(&other, bytes).unwrap();
+        p.write("pkg/mod.py", module);
+        let (found, way) = traced(&p.dir, &args);
+        assert!(way.starts_with("heki cache: warm ("), "{way}");
+        assert_eq!(found.1.contains("OPT101"), reported, "{found:?}");
+        assert_eq!(
+            found,
+            check(&p.dir, &["--select", "OPT101", "--no-cache"], &[])
+        );
+    }
+}
+
 /// The module layout is part of the key: a run after a switch of it (an `__init__.py` at the
 /// project root renames every module under it) restores nothing of a run before, and prints what
 /// a run with no cache prints.

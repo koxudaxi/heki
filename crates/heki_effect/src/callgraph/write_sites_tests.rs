@@ -1,5 +1,7 @@
 use super::*;
-use crate::positions;
+use crate::numbered_hops;
+use crate::positions::{self, Tokens};
+use crate::tests::project;
 use std::path::PathBuf;
 
 fn new_object() -> NewArg {
@@ -330,8 +332,8 @@ fn join_facts_in_keeps_widened_run_monotonic_across_scc_passes() {
     let mut widened = WidenedWriteBuckets::default();
     let mut pass1: SmallSet<TypedFieldWrite> = (0..10u32)
         .map(|i| TypedFieldWrite {
-            class_qualname: "m.Model".to_owned(),
-            attr: "x".to_owned(),
+            class_qualname: "m.Model".into(),
+            attr: "x".into(),
             kind: WriteKind::DirectAttr,
             fresh: false,
             obj_params: 1u64 << i,
@@ -343,15 +345,15 @@ fn join_facts_in_keeps_widened_run_monotonic_across_scc_passes() {
 
     let mut pass2 = SmallSet::from([
         TypedFieldWrite {
-            class_qualname: "m.Model".to_owned(),
-            attr: "x".to_owned(),
+            class_qualname: "m.Model".into(),
+            attr: "x".into(),
             kind: WriteKind::DirectAttr,
             fresh: false,
             obj_params: 1u64 << 12,
         },
         TypedFieldWrite {
-            class_qualname: "m.Model".to_owned(),
-            attr: "x".to_owned(),
+            class_qualname: "m.Model".into(),
+            attr: "x".into(),
             kind: WriteKind::DirectAttr,
             fresh: false,
             obj_params: 1u64 << 13,
@@ -439,4 +441,95 @@ fn own_site_insert_and_template_chain_selection_cover_merge_paths() {
     let tmpls = build_own_templates(false, false, &owner, &s3, &s3);
     assert_eq!(tmpls.len(), 1);
     assert_eq!(tmpls[0].via_chain.len(), 1);
+}
+
+/// Functions that reach the same writes hold one set of them, also those of a cycle of calls and
+/// what iterating their results runs, and so do the summaries read back from one cache entry,
+/// where sets that differ hold one of each name.
+#[test]
+fn functions_reaching_the_same_writes_hold_one_set() {
+    let source = r#"
+class Model:
+    def __init__(self):
+        self.fields = []
+        self.name = ""
+
+def one(): Model()
+def other(): return Model()
+def more(model: Model):
+    model.name = "used"
+    Model()
+def ping(n):
+    pong(n - 1)
+    Model()
+def pong(n):
+    ping(n - 1)
+    Model()
+
+def stream(model: Model):
+    model.name = "used"
+    yield model
+def handed(model: Model): return stream(model)
+def handed_too(model: Model): return stream(model)
+"#;
+    let index = project(&[("m.py", source)]);
+    let summary = |q: &str| {
+        let (module, qualname) = ("m".to_owned(), q.to_owned());
+        index.summary(&FuncKey { module, qualname }).unwrap()
+    };
+    let writes = |q: &str| &summary(q).typed_field_writes;
+    assert_eq!(writes("one").len(), 2);
+    for q in ["other", "ping", "pong"] {
+        assert!(Arc::ptr_eq(writes("one"), writes(q)), "{q}");
+    }
+    let [handed, too] = ["handed", "handed_too"].map(|q| {
+        assert!(writes(q).is_empty());
+        let iterated = summary(q).iterated.as_ref().expect("a stream");
+        &iterated.typed_field_writes
+    });
+    assert_eq!(handed.len(), 1);
+    assert!(Arc::ptr_eq(handed, too));
+    let both = ["one", "other"].map(|q| summary(q).clone());
+    let written = numbered_hops(|| Tokens::of(&both, None)).unwrap();
+    let again = numbered_hops(|| written.read::<[EffectSummary; 2]>()).unwrap();
+    assert_eq!(again, both);
+    let [one, other] = again.map(|s| s.typed_field_writes);
+    assert!(Arc::ptr_eq(&one, &other));
+    let overlapping = ["one", "more"].map(|q| summary(q).clone());
+    let written = numbered_hops(|| Tokens::of(&overlapping, None)).unwrap();
+    let again = numbered_hops(|| written.read::<[EffectSummary; 2]>()).unwrap();
+    assert_eq!(again, overlapping);
+    let [one, more] = again.map(|s| s.typed_field_writes);
+    assert_eq!((one.len(), more.len()), (2, 3));
+    for (a, b) in one.iter().flat_map(|a| more.iter().map(move |b| (a, b))) {
+        assert!(Arc::ptr_eq(&a.class_qualname, &b.class_qualname));
+        assert_eq!(Arc::ptr_eq(&a.attr, &b.attr), a.attr == b.attr);
+    }
+    // Outside an entry each is written in full.
+    let whole = Tokens::of(&both, None).unwrap();
+    assert_eq!(whole.read::<[EffectSummary; 2]>(), Some(both));
+}
+
+/// The number of a value not read before it, or of one of another type, is damage, and so is a
+/// value beside a number or in place of neither.
+#[test]
+fn the_number_of_a_shared_value_not_read_is_damage() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(transparent)]
+    struct Shared<T: Serialize + serde::de::DeserializeOwned + Eq + Send + Sync + 'static>(
+        #[serde(with = "crate::hops::once")] Arc<T>,
+    );
+    let one = Shared(Arc::new(7_u32));
+    let written = |number: Option<usize>, whole: Option<u32>| {
+        numbered_hops(|| Tokens::of(&(&one, (number, whole)), None)).unwrap()
+    };
+    let read = |tokens: Tokens| numbered_hops(|| tokens.read::<(Shared<u32>, Shared<u32>)>());
+    let (first, same) = read(written(Some(0), None)).unwrap();
+    assert!(first == one && Arc::ptr_eq(&first.0, &same.0));
+    assert!(read(written(None, Some(8))).is_some());
+    for (number, whole) in [(Some(1), None), (Some(0), Some(7)), (None, None)] {
+        assert_eq!(read(written(number, whole)), None);
+    }
+    let of_another_type = written(Some(0), None);
+    assert!(numbered_hops(|| of_another_type.read::<(Shared<u32>, Shared<u64>)>()).is_none());
 }
