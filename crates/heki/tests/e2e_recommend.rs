@@ -1693,7 +1693,8 @@ fn a_comment_naming_a_rule_is_not_among_those_the_rule_brings() {
 #[test]
 fn comments_of_one_baseline_entry_are_judged_together() {
     let entry = "version = 2\n\n[[entries]]\npath = \"app.py\"\nqualname = \"g\"\nrule_code = \"inline-suppression\"\ntarget = \"# noqa\"\ncount = 1\n";
-    let regressions = |report: &Value, code: &str| rule(report, code)["baseline"]["regressions"].clone();
+    let regressions =
+        |report: &Value, code: &str| rule(report, code)["baseline"]["regressions"].clone();
     let compared = ["--baseline", "b.toml"];
 
     let p = Project::new("recommend_rules_comments_of_one_entry");
