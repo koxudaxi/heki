@@ -2001,9 +2001,8 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         related.extend(cx.decls.ancestors_of(&class));
         related.insert(class.clone());
         let in_place = |s: &EffectSummary| {
-            s.typed_field_writes.iter().any(|w| {
-                w.attr == attr && IN_PLACE.contains(&w.kind) && related.contains(&w.class_qualname)
-            })
+            let mut of_attr = s.typed_field_writes.iter().filter(|w| *w.attr == *attr);
+            of_attr.any(|w| IN_PLACE.contains(&w.kind) && related.contains(&*w.class_qualname))
         };
         let mut family = self.u.classes.family(cx.decls, &class);
         family.sort_by(|a, b| a.key.cmp(&b.key));
