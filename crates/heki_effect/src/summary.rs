@@ -15427,9 +15427,9 @@ impl<'a> Extractor<'a> {
         // An awaited call never blocks the loop itself; loop-sensitive
         // effects (`DbQuery`, `UnpooledClientAlloc`, ...) are kept for EFF102 / EFF103. A schema
         // or setting statement is no data query, though running it still blocks.
-        let ddl = self.runs_ddl(&symbol, args.first().copied());
+        let (statement, ddl) = self.statement_of(entry, &symbol, passed);
         // A connection option does not wait on the database (`PRAGMA busy_timeout = 5000`).
-        let setting = ddl && self.runs_connection_setting(&symbol, args.first().copied());
+        let setting = ddl && self.runs_connection_setting(&symbol, statement);
         // A wait on a future or a child process known to be done returns at once.
         let finished = (entry.waits_until_done.zip(passed.recv)).is_some_and(|(on, r)| {
             self.guards
@@ -15533,7 +15533,7 @@ impl<'a> Extractor<'a> {
         };
         // Keep `unconditional` for direct calls; guard propagated summary with `NotDdl`.
         let mut summary_unconditional = unconditional;
-        if let Some(param) = self.sql_statement_param(&symbol, args, &effects) {
+        if let Some(param) = self.sql_statement_param(&symbol, statement, &effects) {
             self.apply_sql_param_guards(
                 param,
                 complete,

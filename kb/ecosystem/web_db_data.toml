@@ -5321,6 +5321,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "duckdb.DuckDBPyConnection.execute"
 effects = ["db_query"]
+params = ["query"]
 return_type = "duckdb.DuckDBPyConnection"
 opaque_to_layer3 = true
 
@@ -5333,6 +5334,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "duckdb.execute"
 effects = ["db_query"]
+params = ["query"]
 return_type = "duckdb.DuckDBPyConnection"
 opaque_to_layer3 = true
 
@@ -5340,47 +5342,55 @@ opaque_to_layer3 = true
 symbol = "duckdb.DuckDBPyConnection.sql"
 effects = ["db_query"]
 emits = "unless-read-later"
+params = ["query"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "duckdb.DuckDBPyConnection.query"
 effects = ["db_query"]
 emits = "unless-read-later"
+params = ["query"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "duckdb.DuckDBPyConnection.from_query"
 effects = ["db_query"]
 emits = "unless-read-later"
+params = ["query"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "duckdb.sql"
 effects = ["db_query"]
 emits = "unless-read-later"
+params = ["query"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "duckdb.query"
 effects = ["db_query"]
 emits = "unless-read-later"
+params = ["query"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "duckdb.from_query"
 effects = ["db_query"]
 emits = "unless-read-later"
+params = ["query"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "duckdb.DuckDBPyConnection.executemany"
 effects = ["db"]
+params = ["query"]
 return_type = "duckdb.DuckDBPyConnection"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "duckdb.executemany"
 effects = ["db"]
+params = ["query"]
 return_type = "duckdb.DuckDBPyConnection"
 opaque_to_layer3 = true
 
