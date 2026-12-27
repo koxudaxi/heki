@@ -2,7 +2,10 @@
 //! those of the file.
 
 use heki_ast::raw_ast::visitor::transformer::{Transformer, walk_expr};
-use heki_ast::raw_ast::{self as ast, AnyStringFlags, Expr, InterpolatedStringElement, Stmt};
+use heki_ast::raw_ast::{
+    self as ast, AnyStringFlags, Expr, InterpolatedStringElement, InterpolatedStringLiteralElement,
+    Stmt,
+};
 use heki_ast::{TextRange, parse_expression};
 use std::borrow::Cow;
 
@@ -20,38 +23,45 @@ pub(crate) fn read_strings(body: &mut [Stmt], source: &str) {
     LineEnds { source }.visit_body(body);
 }
 
-/// A `\r` in the value of a literal is a line end or stands for an escape (`\r`, `\x0d`, `\15`):
-/// only the parser tells them apart, so it reads such a literal again.
+/// A `\r` in the value of a literal is a line end or stands for an escape (`\r`, `\x0d`, `\15`).
+/// Only the parser tells them apart, so it reads a literal again whose source holds a line end too.
 struct LineEnds<'s> {
     source: &'s str,
 }
 
 impl LineEnds<'_> {
-    fn text(&self, range: TextRange) -> Cow<'_, str> {
-        as_read(self.source.get(range.to_std_range()).unwrap_or_default())
+    /// The source of a literal with `\n` for its line ends, if it has others.
+    fn other_text(&self, range: TextRange) -> Option<String> {
+        let text = self.source.get(range.to_std_range())?;
+        text.contains('\r').then(|| as_read(text).into_owned())
     }
 
     fn visit_elements(&self, elements: &mut [InterpolatedStringElement], flags: AnyStringFlags) {
         for element in elements {
             match element {
-                InterpolatedStringElement::Literal(literal) if literal.value.contains('\r') => {
-                    // The text may end in a quote or a backslash, which the field keeps from the
-                    // closing quotes.
-                    let prefix = if flags.is_raw_string() { "rf" } else { "f" };
-                    let quotes = ast::StringFlags::quote_str(flags);
-                    let text = self.text(literal.range);
-                    let read = parse_expression(&format!("{prefix}{quotes}{text}{{0}}{quotes}"));
-                    if let Some(text) = read.as_ref().and_then(heki_ast::fstring_head) {
-                        literal.value = text.into();
-                    }
-                }
-                InterpolatedStringElement::Literal(_) => {}
+                InterpolatedStringElement::Literal(literal) => self.visit_text(literal, flags),
                 InterpolatedStringElement::Interpolation(field) => {
                     self.visit_expr(&mut field.expression);
                     if let Some(spec) = &mut field.format_spec {
                         self.visit_elements(&mut spec.elements, flags);
                     }
                 }
+            }
+        }
+    }
+
+    /// The text between two fields of an f-string or a t-string.
+    fn visit_text(&self, literal: &mut InterpolatedStringLiteralElement, flags: AnyStringFlags) {
+        if literal.value.contains('\r')
+            && let Some(text) = self.other_text(literal.range)
+        {
+            // The text may end in a quote or a backslash, which the field keeps from the closing
+            // quotes.
+            let prefix = if flags.is_raw_string() { "rf" } else { "f" };
+            let quotes = ast::StringFlags::quote_str(flags);
+            let read = parse_expression(&format!("{prefix}{quotes}{text}{{0}}{quotes}"));
+            if let Some(text) = read.as_ref().and_then(heki_ast::fstring_head) {
+                literal.value = text.into();
             }
         }
     }
@@ -71,7 +81,8 @@ impl Transformer for LineEnds<'_> {
 
     fn visit_string_literal(&self, literal: &mut ast::StringLiteral) {
         if literal.value.contains('\r')
-            && let Some(Expr::StringLiteral(read)) = parse_expression(&self.text(literal.range))
+            && let Some(text) = self.other_text(literal.range)
+            && let Some(Expr::StringLiteral(read)) = parse_expression(&text)
         {
             literal.value = read.value.to_str().into();
         }
@@ -79,7 +90,8 @@ impl Transformer for LineEnds<'_> {
 
     fn visit_bytes_literal(&self, literal: &mut ast::BytesLiteral) {
         if literal.value.contains(&b'\r')
-            && let Some(Expr::BytesLiteral(read)) = parse_expression(&self.text(literal.range))
+            && let Some(text) = self.other_text(literal.range)
+            && let Some(Expr::BytesLiteral(read)) = parse_expression(&text)
         {
             literal.value = read.value.bytes().collect();
         }
@@ -113,7 +125,7 @@ mod tests {
     }
 
     /// Sources with a line end wherever Python takes one, inside and outside of strings.
-    const SOURCES: [&str; 24] = [
+    const SOURCES: [&str; 25] = [
         "if x:\n    # one\n    y = (1,\n\n  2)\n\x0c\nz = 1 + \\\n  2\n",
         "'''doc\n'''\ndef f():\n    '''doc\n    '''\n    return '''a\nb'''\n",
         "x = '''a\nb''', r'''a\nb''', u'''a\nb''', b'''a\nb''', rb'''a\nb'''\n",
@@ -123,6 +135,7 @@ mod tests {
         "x = '''\\r\n\\n\\x0d\n\\15\\015\n\\157\\u000d\n\\U0000000d\n\\N{CARRIAGE RETURN}\n\\z\n'''\n",
         "x = b'''\\r\n\\x0d\n\\15\n\\u000d\n'''\n",
         "x = r'''\\r\n'''\n",
+        "x = '\\r', b'\\r', f'\\r{y}', t'{y:\\r}\\r'\n",
         "x = \"\"\"'\\r\n\"'\"\"\", '''\\'''\\r\n\"'''\n",
         "x = '''a\n''' 'b' \"c\\r\" '''\n'''\n",
         "x = '''a\n''' f'''b\n\\r{y}''' '''c\n\\r'''\n",

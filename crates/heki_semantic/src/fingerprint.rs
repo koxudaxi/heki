@@ -42,9 +42,12 @@ mod line_ends;
 /// comments that tools read, and before Python 3.14 whether a module without annotations that run
 /// has an `__annotations__`. The hash covers this module alone, not those it imports.
 ///
-/// The value is the same on every platform and for every [`heki_env::RuntimeProfile`]. It can
-/// change with a release of this crate, as the parser's tree does: store the version beside a hash.
-/// Like [`crate::analyze_module`], it takes more stack the deeper the code is nested.
+/// The value is the same on every platform, and for every [`heki_env::RuntimeProfile`] and
+/// [`crate::ModuleIdentity`] that `model` was built with, except in a module whose
+/// `__lazy_modules__` only the identity makes readable (`[__package__ + ".a"]`) or is named by the
+/// annotation of a local variable, which counts as a use of it before Python 3.14 only. The value
+/// can change with a release of this crate, as the parser's tree does: store the version beside a
+/// hash. Like [`crate::analyze_module`], it takes more stack the deeper the code is nested.
 pub fn semantic_fingerprint(
     module: &ParsedModule,
     source: &str,
