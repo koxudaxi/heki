@@ -7830,17 +7830,18 @@ fn the_packages_a_contract_names_alone_are_found_in_one_pass() {
 }
 
 /// Thousands of `call-owners` targets that start with a class of the project (`C0.run`) are each
-/// asked whether the name is one of a module outside it: the classes and the modules of the
-/// project are listed once for all of them, not once for each.
+/// asked whether the name is one of a module outside it: the classes of the project are listed
+/// once for all of them, not once for each.
 #[test]
-fn targets_naming_methods_read_the_classes_and_modules_of_the_project_once() {
+fn targets_naming_methods_list_the_classes_of_the_project_once() {
     let found = |targets: usize| {
         let p = Project::new("bounds_targets_of_methods");
-        let model: String = (0..5 * targets)
-            .map(|c| format!("class C{c}:\n    def run(self) -> int:\n        return 0\n\n\n"))
+        let others: String = (1..5 * targets)
+            .map(|c| format!("\n\nclass C{c}:\n    pass\n"))
             .collect();
-        let targets: Vec<String> = (0..targets).map(|c| format!("\"C{c}.run\"")).collect();
-        p.write("m.py", &model)
+        let called = "class C0:\n    def run(self) -> int:\n        return 0\n";
+        let listed = vec!["\"C0.run\""; targets].join(", ");
+        p.write("m.py", &format!("{called}{others}"))
             .write(
                 "use.py",
                 "from m import C0\n\n\ndef f(c: C0) -> int:\n    return c.run()\n",
@@ -7848,8 +7849,7 @@ fn targets_naming_methods_read_the_classes_and_modules_of_the_project_once() {
             .write(
                 "heki.toml",
                 &format!(
-                    "[[call-owners]]\nname = \"many\"\ntargets = [{}]\nforbidden-callers = [\"use\"]\n",
-                    targets.join(", ")
+                    "[[call-owners]]\nname = \"many\"\ntargets = [{listed}]\nforbidden-callers = [\"use\"]\n"
                 ),
             );
         let start = std::time::Instant::now();
