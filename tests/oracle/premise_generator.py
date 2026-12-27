@@ -1614,6 +1614,7 @@ IMP102_WAYS = {
         "translated",
         "handler-test",
         "unseen-namespace",
+        "second-root",
     ],
     "Not loaded before": ["package-branch"],
     "No ImportError handler": ["at-statement", "on-chain", "suppress", "exception"],
@@ -1671,6 +1672,8 @@ def imp102(rng, strip):
         pkg = "lib.app"
     if application:
         src = ""
+    if way == "second-root":
+        src = "src"
     base = "/".join(filter(None, [src, *pkg.split(".")]))
     files = {}
     if not application:
@@ -1862,6 +1865,11 @@ def imp102(rng, strip):
         files[f"{apart}/seen.py"] = "FAST = 1\n"
         files[f"{apart}/_speedups.pyx"] = _module([f"import {pkg}.{names[1]}"], ["FAST = 1"])
         init_chunks = [["from apart import _speedups"]]
+    elif way == "second-root":
+        # Python finds the file beside `src` first, and heki takes the one below it.
+        files["shared.py"] = _module([f"import {pkg}.{names[1]}"])
+        files["src/shared.py"] = ""
+        init_chunks = [["import shared"]]
     elif way == "package-store":
         files[f"{base}/names.py"] = _module([f"import {pkg} as package"], [f"package.{names[1]} = len"])
         init_chunks = [[f"import {pkg}.names"]]
@@ -1884,7 +1892,8 @@ def imp102(rng, strip):
         files["tools/report.py"] = _module([f"from app.{head} import helper_{head}"])
     fails = strip in (None, "Installed names", "Spelled names")
     fails_at = [f"{base}/{last}.py", _line_of(last_text, statement)] if fails else None
-    return ImportProgram(files, f"{pkg}.{head}", roots=[src], fails_at=fails_at)
+    roots = ["", src] if way == "second-root" else [src]
+    return ImportProgram(files, f"{pkg}.{head}", roots=roots, fails_at=fails_at)
 
 
 # The ways `imp104` strips each premise of its claim: the installed package imports the module,

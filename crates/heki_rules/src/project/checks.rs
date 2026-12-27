@@ -1,7 +1,7 @@
 //! What the rules find in a project whose index is built, and what `pure` finds of functions.
 
 use super::check_reads::CheckReads;
-use super::{Indexed, KeptState, ParsedFile};
+use super::{Indexed, KeptState, Project};
 use crate::allowance_uses::{AllowanceUses, par};
 use crate::eff_rules::{LeftSearches, Purities, judge_left};
 use crate::imp_rules::mark_left_walks;
@@ -16,6 +16,17 @@ use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
+
+impl Project {
+    /// The files that may patch `builtins` when they run: the modules that do
+    /// ([`super::ParsedFile::patches_builtins`]), and those heki cannot read
+    /// ([`super::FileError::may_patch_builtins`]).
+    pub fn patching_builtins(&self) -> impl Iterator<Item = &Path> {
+        let read = (self.files.iter()).filter(|f| f.patches_builtins());
+        let unread = (self.errors.iter()).filter(|e| e.may_patch_builtins());
+        (read.map(|f| f.path.as_path())).chain(unread.map(|e| e.path.as_path()))
+    }
+}
 
 impl Indexed {
     /// What `pure` forbids of what each of the functions `keys` of the files `units` does: the
@@ -155,9 +166,7 @@ impl Indexed {
             snapshot: self.snapshot.as_ref(),
             covered: part.then_some(&run_covers as &(dyn Fn(&str) -> bool + Sync)),
             decls: Some(&self.decls),
-            project_patches_builtins: Some(
-                self.project.files.iter().any(ParsedFile::patches_builtins),
-            ),
+            project_patches_builtins: Some(self.project.patching_builtins().next().is_some()),
             texts: Some(&texts),
             open_premises,
             layout: ProjectLayout {
