@@ -2,7 +2,7 @@
 //! from other modules itself.
 
 use crate::name_uses::NameUses;
-use crate::{GuardKind, ModuleImport, ScopeId, SemanticModel};
+use crate::{GuardKind, ModuleImport, ScopeId, SemanticModel, mangling};
 use heki_ast::ParsedModule;
 use heki_ast::raw_ast::{Expr, Operator, Stmt};
 use rustc_hash::FxHashMap;
@@ -81,7 +81,9 @@ impl SemanticModel {
                 || (loads.get(name)).is_some_and(|load| {
                     load.last > import.span.start && !(load.module.is_some() && loaded_it())
                 })
-                || uses.bindings_of(&import.bound_name) != 1
+                || uses.bindings_of(name) != 1
+                // `global __x` in the class `C` declares `_C__x`.
+                || mangling::unmangled(name).next().is_some()
                 || !self.top_level.holds_import(import.span)
                 || last_star > Some(import.span.start)
         };
@@ -373,6 +375,7 @@ mod tests {
             ("from m import a\nif x: a = 1", "a?"),
             ("from m import a\ndef f():\n    global a\n    a = 1", "a?"),
             ("from m import a\ndef f(): a = 1", "a?"),
+            ("from m import a as _C__a", "_C__a?"),
             ("a = 1\nfrom m import a", "a?"),
             ("from m import a\nfrom n import *", "a?"),
             ("from n import *\nfrom m import a", "a"),

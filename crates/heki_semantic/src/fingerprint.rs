@@ -9,9 +9,11 @@ use line_ends::{as_read, read_strings};
 use rustc_hash::FxHashSet;
 use std::hash::{Hash, Hasher};
 
+mod functions;
 mod line_ends;
 mod parts;
 
+pub use functions::FunctionFingerprint;
 pub use parts::{InitEdge, InitUse, ModuleFingerprints, module_fingerprints};
 
 /// A hash of the module's syntax tree for a caller that keeps something until the module may
@@ -138,21 +140,24 @@ fn reduce(body: &mut Suite, documented: bool, unreached: Option<&Unreached<'_>>)
     }
 }
 
-/// The suites of a statement that is no definition.
+/// The suites of a statement that is no definition, in the order of the source.
 fn suites(stmt: &mut Stmt) -> Vec<&mut Suite> {
     match stmt {
         Stmt::For(each) => vec![&mut each.body, &mut each.orelse],
         Stmt::While(each) => vec![&mut each.body, &mut each.orelse],
         Stmt::With(with) => vec![&mut with.body],
-        Stmt::If(branch) => (branch.elif_else_clauses.iter_mut())
-            .map(|clause| &mut clause.body)
-            .chain([&mut branch.body])
+        Stmt::If(branch) => std::iter::once(&mut branch.body)
+            .chain((branch.elif_else_clauses.iter_mut()).map(|clause| &mut clause.body))
             .collect(),
         Stmt::Match(choice) => (choice.cases.iter_mut()).map(|c| &mut c.body).collect(),
-        Stmt::Try(tried) => (tried.handlers.iter_mut())
-            .map(|ast::ExceptHandler::ExceptHandler(handler)| &mut handler.body)
-            .chain([&mut tried.body, &mut tried.orelse, &mut tried.finalbody])
-            .collect(),
+        Stmt::Try(tried) => {
+            let handlers = (tried.handlers.iter_mut())
+                .map(|ast::ExceptHandler::ExceptHandler(handler)| &mut handler.body);
+            std::iter::once(&mut tried.body)
+                .chain(handlers)
+                .chain([&mut tried.orelse, &mut tried.finalbody])
+                .collect()
+        }
         _ => Vec::new(),
     }
 }

@@ -24,7 +24,8 @@ mod top_level;
 pub use executable::{BranchPoint, BranchTarget, ExecutableCode, ExecutableStmt};
 pub use exports::{Exports, Reexport};
 pub use fingerprint::{
-    InitEdge, InitUse, ModuleFingerprints, module_fingerprints, semantic_fingerprint,
+    FunctionFingerprint, InitEdge, InitUse, ModuleFingerprints, module_fingerprints,
+    semantic_fingerprint,
 };
 pub use guards::{DeadClause, Guard, GuardKind};
 use guards::{is_main_guard, sorted_guards};
@@ -2060,8 +2061,7 @@ pub fn analyze_module(
     analyze_module_as(module, source, profile, None)
 }
 
-/// Where a module sits in its project: what relative imports and the module's own
-/// `__name__` / `__package__` resolve to.
+/// Where a module sits in its project: what its relative imports, `__name__` and `__package__` give.
 #[derive(Debug, Clone, Copy)]
 pub struct ModuleIdentity<'a> {
     pub name: &'a str,

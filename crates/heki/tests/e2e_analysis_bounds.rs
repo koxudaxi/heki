@@ -29831,6 +29831,44 @@ fn a_fingerprint_reads_strings_with_other_line_ends_in_linear_time() {
 /// of other modules, one of them long and a decorator of every function, and strings of `__all__`:
 /// the parts of the hash, a comparison that follows every edge, and the exports take time and room
 /// in the size of the module.
+/// The hashes and the exports of a module, which cost little beside the model and repeat no more
+/// than the source holds.
+fn parts_and_exports(source: &str) -> (heki_semantic::ModuleFingerprints, heki_semantic::Exports) {
+    let profile = heki_env::RuntimeProfile::from(heki_env::PythonVersion::PY315);
+    let build = || {
+        let module = heki_ast::parse_module(source).unwrap();
+        let model = heki_semantic::analyze_module(&module, source, profile);
+        (module, model)
+    };
+    let (_, built) = common::least_time(|| ((), common::timed(build).1));
+    let (module, model) = build();
+    let identity = heki_semantic::ModuleIdentity {
+        name: "m",
+        is_package: false,
+        root_is_package: false,
+    };
+    let limit = built * 10;
+    let ((parts, exports, same), took) = common::least_time_below(limit, || {
+        common::timed(|| {
+            let parts =
+                heki_semantic::module_fingerprints(&module, source, &model, identity, profile);
+            let same = parts.same_for(&parts, ["C0"]);
+            assert_eq!(same, !parts.intra_module_is_open);
+            (parts, model.exports(&module), same)
+        })
+    });
+    assert!(took < limit, "{took:?}, {built:?} to build");
+    let told = parts.init_edges.iter().map(|edge| match &edge.by {
+        heki_semantic::InitUse::HandedTo(Some(name)) => edge.symbol.len() + name.len(),
+        _ => edge.symbol.len(),
+    });
+    let used = parts.symbol_edges.values().flatten().map(String::len);
+    let functions = parts.functions.iter().map(|f| f.qualname.len());
+    let told: usize = told.chain(used).chain(functions).sum();
+    assert!(told < source.len(), "{told} bytes of names");
+    (parts, exports)
+}
+
 #[test]
 fn the_parts_and_exports_of_a_module_take_linear_time() {
     const FUNCTIONS: usize = 3_000;
@@ -29846,35 +29884,37 @@ fn the_parts_and_exports_of_a_module_take_linear_time() {
     let source: String = std::iter::once(format!("from {long} import long\n__all__ = []\n"))
         .chain(functions)
         .collect();
-    let profile = heki_env::RuntimeProfile::from(heki_env::PythonVersion::PY315);
-    let build = || {
-        let module = heki_ast::parse_module(&source).unwrap();
-        let model = heki_semantic::analyze_module(&module, &source, profile);
-        (module, model)
-    };
-    let (_, built) = common::least_time(|| ((), common::timed(build).1));
-    let (module, model) = build();
-    let identity = heki_semantic::ModuleIdentity {
-        name: "m",
-        is_package: false,
-        root_is_package: false,
-    };
-    let limit = built * 10;
-    let ((same, symbols, taken, told), took) = common::least_time_below(limit, || {
-        common::timed(|| {
-            let parts =
-                heki_semantic::module_fingerprints(&module, &source, &model, identity, profile);
-            let exports = model.exports(&module);
-            let same = parts.same_for(&parts, ["C0"]);
-            let told = (parts.init_edges.iter()).map(|edge| match &edge.by {
-                heki_semantic::InitUse::HandedTo(Some(name)) => name.len(),
-                _ => 0,
-            });
-            let told: usize = told.sum();
-            (same, parts.symbol_fps.len(), exports.reexports.len(), told)
-        })
-    });
-    assert_eq!((same, symbols, taken), (true, 2 * FUNCTIONS, FUNCTIONS + 1));
-    assert!(told < source.len(), "{told} bytes of names");
-    assert!(took < limit, "{took:?}, {built:?} to build");
+    let (parts, exports) = parts_and_exports(&source);
+    let symbols = parts.symbol_fps.len();
+    assert_eq!(
+        (symbols, exports.reexports.len()),
+        (2 * FUNCTIONS, FUNCTIONS + 1)
+    );
+    // The line of a `def p` with its body counts for the class and for the function.
+    let of_functions = parts.functions.iter().map(|f| f.executable_lines.len());
+    let lines = of_functions.sum::<usize>() + parts.top_level_lines.len();
+    assert_eq!(
+        (parts.functions.len(), lines),
+        (3 * FUNCTIONS, 15 * FUNCTIONS + 2)
+    );
+}
+
+#[test]
+fn the_parts_of_a_module_repeat_no_long_name() {
+    const USES: usize = 3_000;
+    let long = "m".repeat(20 * USES);
+    let each = |text: &dyn Fn(usize) -> String| (0..USES).map(text).collect::<String>();
+    let source = [
+        each(&|i| format!("@n{i}.mark\n")),
+        format!("def {long}():\n"),
+        each(&|i| format!("    global g{i}\n    g{i} = {long}\n")),
+        each(&|i| format!("def f{i}(): {long}()\n")),
+        format!("class C{long}:\n"),
+        each(&|i| format!("    def f{i}(self): pass\n    class D{i}: pass\n")),
+        format!("@{long}{}\ndef last(): pass\n", ".a".repeat(USES)),
+    ]
+    .concat();
+    let (parts, _) = parts_and_exports(&source);
+    assert!(parts.intra_module_is_open);
+    assert_eq!(parts.functions.len(), USES + 1);
 }

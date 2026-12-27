@@ -1,7 +1,8 @@
 //! The hash of a module in two levels: what its import runs, and what each of its functions and
 //! classes runs later, with the names that lead from one to another.
 
-use super::{digest, reduced, suites};
+use super::functions::Functions;
+use super::{FunctionFingerprint, digest, reduced, suites};
 use crate::guards::is_main_guard;
 use crate::module_loads::IMPORTERS;
 use crate::name_uses::{NameUses, literal_getattr};
@@ -50,20 +51,37 @@ const MODULE_ANNOTATIONS: [&str; 2] = ["__annotate__", "__annotations__"];
 /// The modules whose generic types keep what they get in brackets and call nothing of it.
 const GENERIC_TYPES: [&str; 4] = ["builtins", "collections", "collections.abc", "typing"];
 
-/// The longest name [`InitUse::HandedTo`] tells: many decorators can share one.
-const LONGEST_NAME: usize = 255;
+/// The longest name that is told, in bytes: many edges can repeat it.
+pub(super) const LONGEST_NAME: usize = 255;
 
 /// The hashes of a module in parts ([`module_fingerprints`]), for a caller that keeps a result
 /// while the code behind it stays the same, though other code of the file changes.
 ///
-/// Each statement counts in exactly one hash, in the form [`crate::semantic_fingerprint`] gives
-/// it. All hashes of two sources are equal when their semantic fingerprints are.
+/// [`Self::module_init_fp`] and [`Self::symbol_fps`] hold each statement once, in the form
+/// [`crate::semantic_fingerprint`] gives it, and so do [`Self::top_level`] and
+/// [`Self::functions`]. All hashes of two sources are equal when their semantic fingerprints are.
 ///
-/// [`Self::same_for`] compares two versions of a file. A caller that reads the fields has to
-/// follow the edges as it does: a symbol whose own hash is equal can still run a changed one.
+/// [`Self::same_for`] compares two versions of a file by the names that a caller uses. A caller
+/// that reads the fields has to follow the edges as it does: a symbol whose own hash is equal can
+/// still run a changed one. For a caller that has recorded a run, the functions that ran and
+/// [`Self::top_level`] are enough: those a function calls are in the record too.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ModuleFingerprints {
+    /// The [`crate::semantic_fingerprint`].
+    pub module: blake3::Hash,
+    /// The hash of the module without the bodies of its functions: also of the functions that
+    /// nothing uses, with their names, parameters and annotations, which other code can look at
+    /// without a call. [`Self::module_init_fp`] leaves these out where the import does not need
+    /// them.
+    pub top_level: blake3::Hash,
+    /// The lines of [`Self::top_level`] on which Python runs a statement
+    /// ([`FunctionFingerprint::executable_lines`]).
+    pub top_level_lines: Vec<u32>,
+    /// Every function and method of the module, also those in functions, in the order of the
+    /// source, without those that `if TYPE_CHECKING:` keeps from being defined. The body of one
+    /// whose name is longer than 255 bytes counts to the code around it instead.
+    pub functions: Vec<FunctionFingerprint>,
     /// What the import of the module runs, in its order: the statements of the module body and of
     /// the bodies of classes, and of a function its decorators, parameters, defaults, annotations
     /// and type parameters. It says nothing of the functions they call ([`Self::init_edges`]).
@@ -73,13 +91,13 @@ pub struct ModuleFingerprints {
     /// uses the name, no other code binds it, and no import statement follows or is lazy, which may
     /// lead back to the module. So a new function below the imports without a decorator, a computed
     /// default, or an annotation that Python evaluates at once leaves this hash as it is.
-    pub module_init_fp: [u8; 32],
+    pub module_init_fp: blake3::Hash,
     /// What runs later, by the name the module body binds: the body of a function, or the bodies of
     /// the methods of a class and of the classes in it. Several definitions of a name (under `if`
     /// and `else`, overloads) are in one hash. `__main__` is the code under
     /// `if __name__ == "__main__":`. A name without an entry is bound by a statement in
     /// [`Self::module_init_fp`], or not at all.
-    pub symbol_fps: FxHashMap<String, [u8; 32]>,
+    pub symbol_fps: FxHashMap<String, blake3::Hash>,
     /// The symbols each symbol may use, sorted: those its definition names, in bases, decorators
     /// and annotations too, also in quotes. A local variable that has the name of a symbol counts
     /// as a use of it. A variable that functions bind through `global` leads to those functions,
@@ -142,7 +160,10 @@ impl ModuleFingerprints {
     /// `false` proves no difference. `true` says nothing of the code of other modules, nor of what
     /// [`crate::semantic_fingerprint`] leaves out, such as docstrings and line numbers. Nor does it
     /// tell a function defined above from one defined below a call of the module body that leads
-    /// into another module, or loads one, which looks the function up here by itself.
+    /// into another module, or loads one, which looks the function up here by itself. Nor does it
+    /// see that the code reads the module through `from __main__ import name`, through
+    /// `sys.modules` where `sys` got another name by assignment, or, before Python 3.14, through
+    /// `__annotations__` in the body of a class.
     pub fn same_for<'n>(
         &'n self,
         other: &'n Self,
@@ -155,7 +176,7 @@ impl ModuleFingerprints {
 
     /// The hashes of the code that the import of the module and a use of `names` may run, `None`
     /// when that may be any code of the module.
-    fn reached(&self, names: &[&str]) -> Option<BTreeMap<&str, &[u8; 32]>> {
+    fn reached(&self, names: &[&str]) -> Option<BTreeMap<&str, &blake3::Hash>> {
         let used = names
             .iter()
             .copied()
@@ -204,6 +225,8 @@ pub fn module_fingerprints(
     profile: RuntimeProfile,
 ) -> ModuleFingerprints {
     let body = reduced(module, source, model);
+    let whole = digest(std::slice::from_ref(&body), source);
+    let functions = Functions::of(body.clone(), module, source, model, profile);
     let uses = NameUses::of(&body, |_| false);
     let mut edges = Edges::of(&body, &uses.bindings, model, identity, profile);
     let sorted = |names: &FxHashSet<&str>| {
@@ -268,9 +291,13 @@ pub fn module_fingerprints(
     let is_open = at_import.contains(ANY_NAME)
         || symbol_edges.values().flatten().any(|name| name == ANY_NAME);
     ModuleFingerprints {
-        module_init_fp: digest(&[init], source).into(),
+        module: whole,
+        top_level: functions.top_level,
+        top_level_lines: functions.top_level_lines,
+        functions: functions.found,
+        module_init_fp: digest(&[init], source),
         symbol_fps: (later.into_iter())
-            .map(|(name, code)| (name, digest(&code, source).into()))
+            .map(|(name, code)| (name, digest(&code, source)))
             .collect(),
         intra_module_is_open: is_open,
         symbol_edges,
@@ -362,7 +389,8 @@ fn take_later_code(
 /// Finds the names each symbol and the import of the module use.
 struct Edges<'m> {
     /// The names of the module: those its body binds, and those a function binds through `global`.
-    names: FxHashSet<&'m str>,
+    /// Each with the name that edges tell for it: [`ANY_NAME`] when it is too long to repeat.
+    names: FxHashMap<&'m str, &'m str>,
     /// The names bound to the module itself or to a package around it, each with the attributes
     /// that lead from there to the module.
     itself: FxHashMap<&'m str, Vec<&'m str>>,
@@ -389,7 +417,7 @@ struct Edges<'m> {
     /// The class around the code, for the names it mangles.
     class: Option<String>,
     /// The functions and classes in the bodies of all classes.
-    members: FxHashSet<&'m str>,
+    members: FxHashSet<Cow<'m, str>>,
     /// What the class body that is visited has bound to a `property`, in the statements right above
     /// that run one after another.
     properties: FxHashSet<String>,
@@ -420,27 +448,31 @@ impl<'m> Edges<'m> {
         identity: ModuleIdentity<'m>,
         profile: RuntimeProfile,
     ) -> Self {
+        // A scope keeps the first place that binds a name, which `TYPE_CHECKING` may guard.
         let bound = (model.scopes[0].bindings.iter())
-            .filter(|binding| !model.in_type_checking(binding.span.start))
-            .map(|binding| binding.name.as_str());
-        let mut names: FxHashSet<&str> = (model.scopes.iter())
+            .map(|binding| binding.name.as_str())
+            .filter(|name| bindings.contains_key(name));
+        let own = [SCRIPT, ANY_NAME].into_iter().chain(MODULE_ANNOTATIONS);
+        let is_long = |name: &&str| name.len() > LONGEST_NAME;
+        let names: FxHashMap<&str, &str> = (model.scopes.iter())
             .flat_map(|scope| scope.global_decls.iter().map(String::as_str))
             .chain(bound)
+            .chain(own)
+            .map(|name| (name, if is_long(&name) { ANY_NAME } else { name }))
             .collect();
-        names.extend([SCRIPT, ANY_NAME]);
-        names.extend(MODULE_ANNOTATIONS);
+        let long: FxHashSet<&str> = names.keys().copied().filter(is_long).collect();
         let stars = model
             .star_imports
             .iter()
             .filter(|star| !star.in_type_checking);
         let last_star = stars.map(|star| star.span.start).max();
         let is_builtin = |name: &&str| last_star.is_none() && !bindings.contains_key(name);
-        let nested = model
-            .classes
-            .iter()
-            .filter(|class| class.parent_class.is_some());
+        let nested = model.classes.iter().filter_map(|class| {
+            let around = &model.classes[class.parent_class?.0 as usize];
+            Some(mangling::mangle(&around.name, &class.name))
+        });
         let methods = model.classes.iter().flat_map(|class| &class.methods);
-        let members = methods.chain(nested.map(|class| &class.name));
+        let members = methods.map(|name| name.as_str().into()).chain(nested);
         let mut edges = Self {
             names,
             itself: FxHashMap::default(),
@@ -456,13 +488,15 @@ impl<'m> Edges<'m> {
                 || profile.pep649_deferred_annotations,
             owner: None,
             class: None,
-            members: members.map(String::as_str).collect(),
+            members: members.collect(),
             properties: FxHashSet::default(),
             at_import: true,
             in_annotation: false,
             defined: FxHashSet::from_iter([SCRIPT, ANY_NAME]),
-            placed: FxHashSet::default(),
-            read: FxHashMap::default(),
+            read: (long.iter())
+                .map(|name| (*name, FxHashSet::from_iter([ANY_NAME])))
+                .collect(),
+            placed: long,
             init: FxHashSet::default(),
             handed: FxHashSet::default(),
         };
@@ -672,7 +706,7 @@ impl<'m> Edges<'m> {
                 _ => calling.push(decorator),
             }
         }
-        if is_property && calling.is_empty() {
+        if is_property && calling.is_empty() && self.class.is_some() {
             self.properties.insert(def.name.to_string());
         } else {
             self.properties.remove(def.name.as_str());
@@ -928,11 +962,14 @@ impl Visitor<'_> for Edges<'_> {
                     self.note_use(ANY_NAME);
                 }
             }
-            // An annotation in a string names what it would name without the quotes.
+            // An annotation in a string names what it would name without the quotes, but the
+            // compiler mangles nothing in it.
             Expr::StringLiteral(text) if self.in_annotation => {
                 let words = text.value.to_str();
                 let words = words.split(|c: char| c != '_' && !c.is_alphanumeric());
+                let class = self.class.take();
                 self.when(false, |edges| words.for_each(|word| edges.read_name(word)));
+                self.class = class;
             }
             _ => {}
         }
@@ -970,6 +1007,12 @@ mod tests {
 
     fn parts(source: &str) -> ModuleFingerprints {
         parts_on(source, PythonVersion::PY315)
+    }
+
+    /// Whether the import and the symbols are the same in both.
+    fn run_alike(a: &ModuleFingerprints, b: &ModuleFingerprints) -> bool {
+        let edges = a.symbol_edges == b.symbol_edges && a.init_edges == b.init_edges;
+        changed(a, b).is_empty() && edges && a.intra_module_is_open == b.intra_module_is_open
     }
 
     /// The names whose hash differs, `import` for that of the import.
@@ -1075,6 +1118,7 @@ if __name__ == '__main__':
             ("class C:\n    def m(): pass\n    n = m", "C"),
             ("class C:\n    class D: pass\n    x: D() = 1", "C"),
             ("class C:\n    def __m(): pass\n    X = __m()", "C"),
+            ("class C:\n    class __D: pass\n    __D()", "C"),
             ("class C:\n    def m(self): m()", ""),
             // Python hands the class to the objects it holds.
             ("class C: x = d()", "C"),
@@ -1274,6 +1318,14 @@ f
             ("def g():\n    def h(): f()", "g: f"),
             ("def g():\n    class D(f): pass", "g: f"),
             ("def g(f): f()", "g: f"),
+            (
+                "from typing import TYPE_CHECKING\nif TYPE_CHECKING: from m import h\nelse:\n    def h(): f()\ndef g(): h()",
+                "g: h, h: f",
+            ),
+            (
+                "@property\ndef p(x): f()\n@p.setter\ndef g(x): pass",
+                "g: p, p: f",
+            ),
             ("def g(x): x.f()", ""),
             ("def g(): X", ""),
             ("@f\ndef g(): pass", "g: f"),
@@ -1302,7 +1354,11 @@ f
                 "def _C__f(): pass\nclass C:\n    def g(self): __f()",
                 "C: _C__f",
             ),
-            // A name in quotes is that of an attribute, which the compiler does not mangle.
+            // The compiler mangles no name in quotes.
+            (
+                "def __f(): pass\nclass C:\n    def g(self) -> '__f()': pass",
+                "C: __f",
+            ),
             ("def g(x): getattr(x, 'f')", ""),
             ("def g(): getattr(X.f, 'f', f)", "g: f"),
             ("import pkg.mod as me\ndef g(): getattr(me, 'f').x", "g: f"),
@@ -1323,6 +1379,29 @@ f
                 .collect();
             assert_eq!(edges.join(", "), expected, "{rest}");
         }
+    }
+
+    #[test]
+    fn a_name_too_long_to_repeat_leads_to_any() {
+        let long = "f".repeat(LONGEST_NAME + 1);
+        let of = |value: &str| {
+            parts(&format!(
+                "def {long}(x=1):\n    def inner(): return {value}\ndef g(): {long}()\ndef h(): pass\n"
+            ))
+        };
+        let (a, b) = (of("1"), of("2"));
+        assert!(a.same_for(&b, ["h"]));
+        assert!(!a.same_for(&b, ["g"]));
+        assert!(!a.same_for(&b, [&*long]));
+        assert_eq!(
+            (&*a.symbol_edges["g"], a.symbol_edges.len()),
+            (&["*".to_owned()][..], 2)
+        );
+        let listed: Vec<&str> = a.functions.iter().map(|f| f.qualname.as_str()).collect();
+        assert_eq!(
+            (listed, a.top_level == b.top_level),
+            (vec!["g", "h"], false)
+        );
     }
 
     #[test]
@@ -1482,7 +1561,7 @@ def __getattr__(name): return 4
             ("X = globals()\n", false),
         ] {
             let (before, after) = (parts(&format!("{f}{other}")), parts(&format!("{other}{f}")));
-            let is_same = before == after
+            let is_same = run_alike(&before, &after)
                 || other == "X = globals()\n" && { before.module_init_fp == after.module_init_fp };
             assert_eq!(is_same, same, "{other}");
         }
@@ -1495,7 +1574,7 @@ def __getattr__(name): return 4
         for (import, same) in [("import a\n", true), ("lazy import a\n", false)] {
             let before = parts(&format!("{import}{f}{use_it}"));
             let after = parts(&format!("{import}{use_it}{f}"));
-            assert_eq!(before == after, same, "{import}");
+            assert_eq!(run_alike(&before, &after), same, "{import}");
         }
     }
 
@@ -1538,7 +1617,8 @@ def __getattr__(name): return 4
             ("def g(): from .h import x\ng()\n", true),
         ] {
             let (before, after) = (format!("{f}{import}"), format!("{import}{f}"));
-            assert_eq!(of(&before, true) == of(&after, true), same, "{import}");
+            let (before, after) = (of(&before, true), of(&after, true));
+            assert_eq!(run_alike(&before, &after), same, "{import}");
         }
     }
 
@@ -1604,7 +1684,14 @@ from typing import TYPE_CHECKING
 def f(x: \"b\"): return 'a\\nb' # why
 class C(f): pass
 ";
-        assert_eq!(parts(source), parts(other));
+        let hashes = |source: &str| {
+            let parts = parts(source);
+            let of = |f: &FunctionFingerprint| (f.qualname.clone(), f.signature, f.body);
+            let functions: Vec<_> = parts.functions.iter().map(of).collect();
+            (parts.module, parts.top_level, functions)
+        };
+        assert!(run_alike(&parts(source), &parts(other)));
+        assert_eq!(hashes(source), hashes(other));
         assert_eq!(parts(source), parts(&source.replace('\n', "\r\n")));
         let whole = |source: &str| {
             let module = parse_module(source).unwrap();
@@ -1612,6 +1699,7 @@ class C(f): pass
             semantic_fingerprint(&module, source, &model)
         };
         assert_eq!(whole(source), whole(other));
+        assert_eq!(whole(source), parts(source).module);
     }
 
     #[test]

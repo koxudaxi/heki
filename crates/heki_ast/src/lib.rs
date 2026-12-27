@@ -804,7 +804,9 @@ pub fn dotted_name(expr: &ruff_python_ast::Expr) -> Option<String> {
     match expr {
         ruff_python_ast::Expr::Name(n) => Some(n.id.to_string()),
         ruff_python_ast::Expr::Attribute(a) => {
-            Some(format!("{}.{}", dotted_name(&a.value)?, a.attr.as_str()))
+            let mut name = dotted_name(&a.value)? + ".";
+            name.push_str(&a.attr);
+            Some(name)
         }
         _ => None,
     }
