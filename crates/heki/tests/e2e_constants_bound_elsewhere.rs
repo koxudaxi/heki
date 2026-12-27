@@ -123,6 +123,30 @@ fn a_constant_the_tests_bind_decides_the_branches_of_production_code() {
     );
 }
 
+/// The store opens the branch the module's own value keeps closed.
+#[test]
+fn a_call_behind_a_flag_another_module_sets_runs() {
+    let check = |cli: &str, mark: &str| {
+        let work = format!(
+            "from time import sleep\n\nIS_SYNC = False\n\n\nasync def poll():\n    if IS_SYNC:\n        \
+             sleep(1){mark}\n"
+        );
+        check_tiers(
+            "constant-opens",
+            "EFF101",
+            &[("app/work.py", &work), ("app/cli.py", cli)],
+        );
+    };
+    check(
+        "from app import work\n\n\ndef main():\n    return work.IS_SYNC\n",
+        "",
+    );
+    check(
+        "from app import work\n\n\ndef main():\n    work.IS_SYNC = True\n",
+        "  # exact EFF101",
+    );
+}
+
 /// The branch the store opens deletes a name whose load the function takes for one that raises.
 #[test]
 fn a_name_another_module_deletes_may_be_unbound() {
