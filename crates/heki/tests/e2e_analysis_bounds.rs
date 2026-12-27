@@ -29735,6 +29735,43 @@ fn the_loads_of_one_module_take_linear_time() {
     assert_eq!(found, NAMES + 2 * NAMES + 1 + 2 * NAMES);
 }
 
+/// Statements one after the other and in many clauses, each class of a chain with the tests of all
+/// above it, a class in a class that each of many others inherits, and a chain of fixtures.
+#[test]
+fn the_lines_that_run_and_what_pytest_collects_take_linear_time() {
+    const NAMES: usize = 4_000;
+    let each = |line: &str| line_for_each(NAMES, line);
+    let source = [
+        "import pytest\nfrom typing import TYPE_CHECKING\nmarks = [pytest.mark.a]\n",
+        &each("if TYPE_CHECKING: import a{}\n"),
+        "if x: pass\n",
+        &each("elif x{}:\n    @marks\n    def test_f{}(a): x = a\n"),
+        "class TestC:\n    class TestIn:\n        x = 1\n",
+        &each("        y{} = 1\n"),
+        &each("class TestC{}(TestC):\n    def test_c{}(self): pass\nTestC = TestC{}\n"),
+        "@pytest.fixture\ndef a(f0): pass\n",
+        &each("@pytest.fixture\ndef f{}(tmp_path): pass\n"),
+    ]
+    .concat();
+    let lines = heki_ast::LineIndex::from_source(&source);
+    let profile = heki_env::RuntimeProfile::from(heki_env::PythonVersion::PY315);
+    let (statements, branches, tests, is_cut_off) =
+        asked_of_one_module(&source, |module, model| {
+            let code = model.executable_code(module, &lines, profile);
+            let pytest = model.pytest_module(module, &lines);
+            (
+                code.statements.len(),
+                code.branches.len(),
+                pytest.tests.len(),
+                pytest.may_hold_unlisted_tests,
+            )
+        });
+    assert!(statements > 10 * NAMES, "{statements}");
+    assert_eq!(branches, NAMES + 1);
+    assert!(tests >= NAMES, "{tests}");
+    assert!(is_cut_off);
+}
+
 fn line_for_each(count: usize, line: &str) -> String {
     let lines = (0..count).map(|i| line.replace("{}", &i.to_string()));
     lines.collect()
