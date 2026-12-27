@@ -8,7 +8,7 @@ use crate::shared_tables::OncePerState;
 use crate::{CheckContext, SummarySnapshot};
 use heki_effect::DeclKeys;
 use heki_effect::imports::{ImportGraph, ImportTargets, Named, ProjectModules};
-use heki_ir::walk::Metered;
+use heki_ir::walk::{Budget, Metered};
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -68,6 +68,14 @@ impl ImportTables {
             (self.targets.get(), before.targets.get()),
             (Some((now, _)), Some((then, _))) if now != then
         )
+    }
+
+    /// The budget of the walks from the importers that the `exclude` of one contract exempts
+    /// ([`super::allowances::mark_exempt_importers`]). `None` where this state resolved no
+    /// targets: no import changed since the state before it, whose budget was the same.
+    pub(crate) fn exempt_budget(&self) -> Option<Budget> {
+        let (targets, _) = self.targets.get()?;
+        Some(Budget::of_graph("import_boundaries", targets.size()))
     }
 }
 

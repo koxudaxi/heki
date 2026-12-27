@@ -165,7 +165,8 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   entry, as a call there does not. These searches share one budget per boundary, in proportion
   to the project's call edges: each function, call site, and callee a search checks takes a
   step of it. Once it is spent, a search does not run, or stops where it is, and the entries it
-  would judge count as used.
+  would judge count as used. The budget is that of the whole run also where the cache keeps the
+  analysis of the files that did not change.
 - A [function table](advanced.md#function-tables) is an entry as well, judged as a whole: it is
   reported when no function it selects allowed an access.
 - Each contract is judged by itself: a group several contracts use is judged in each that

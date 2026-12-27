@@ -2,7 +2,10 @@
 
 use super::packed;
 use heki_effect::resolver::ModuleDecls;
+use heki_effect::{DeclKeys, FileSummary, KeyKind, ProjectIndex};
 use heki_rules::project::ParsedFile;
+use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
 /// What a later run reads of a file before its entry, to tell whether the edits since reach
@@ -20,6 +23,32 @@ pub(super) struct Glance {
     pub(super) readers: u32,
     /// [`imports_digest`] of the file, 0 when it does not parse.
     pub(super) imports: u64,
+}
+
+/// The files whose summaries read each module of `index` by name ([`Glance::readers`]), counted
+/// in one pass over what the summaries read.
+pub(super) fn readers_of(index: &ProjectIndex) -> FxHashMap<&str, u32> {
+    let modules: FxHashMap<u64, &str> = (index.files().values())
+        .map(|f| {
+            let module = f.module_name.as_str();
+            (DeclKeys::hash_of(KeyKind::Module, module), module)
+        })
+        .collect();
+    let files: Vec<&FileSummary> = index.files().values().collect();
+    (files.into_par_iter())
+        .fold(FxHashMap::default, |mut counts: FxHashMap<&str, u32>, f| {
+            let read = f.decl_reads.hashes().iter();
+            for module in read.filter_map(|hash| modules.get(hash)) {
+                *counts.entry(*module).or_default() += 1;
+            }
+            counts
+        })
+        .reduce(FxHashMap::default, |mut all, counts| {
+            for (module, n) in counts {
+                *all.entry(module).or_default() += n;
+            }
+            all
+        })
 }
 
 /// The digest of pass 1 of a module's declarations, the same for the same declarations

@@ -10,6 +10,7 @@
 
 use super::{Findings, Holders, ImportContracts, Imported, Reach, Run, graphs};
 use crate::allowance_uses::Judging;
+use crate::eff_rules::{Searching, count_budget};
 use crate::{CheckContext, RuleConfigError};
 use heki_effect::imports::{ImportGraph, ModuleRef};
 use heki_env::HekiConfig;
@@ -138,6 +139,7 @@ pub(super) fn mark_exempt_importers(
             exempting.iter().for_each(|&p| marks.set(p));
         }
     }
+    count_budget(cx, Searching::ExemptImporters(c), &budget);
 }
 
 /// What judges the `allow-imports` entries naming the steps the walks of one contract stop,

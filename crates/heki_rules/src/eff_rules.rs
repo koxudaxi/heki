@@ -1071,8 +1071,9 @@ mod unretained_task;
 mod unshielded_cleanup;
 mod yield_in_scope;
 
-use bare_searches::{Later, judge_or_leave};
-pub(crate) use bare_searches::{LeftSearches, judge_left};
+use bare_searches::{Later, count_steps, judge_or_leave, project_call_edges, search_budget};
+pub(crate) use bare_searches::{LeftSearches, count_budget, judge_left};
+pub use bare_searches::{SearchSteps, Searching};
 pub use folding::{FoldedCount, ROOT_CAUSE_GROUP_THRESHOLD, fold_root_causes};
 pub(crate) use lattice::boundary_reports_unresolved;
 pub(crate) use lattice::{
@@ -2272,13 +2273,6 @@ pub(crate) enum EnvironmentUse {
     Random,
 }
 
-/// The project's resolved call edges: what the bare searches of `unused-allowances` are
-/// budgeted by.
-fn project_call_edges(cx: &CheckContext<'_>) -> usize {
-    let sites = cx.index.files().values().flat_map(|file| &file.call_sites);
-    sites.map(|site| site.project_callees().len()).sum()
-}
-
 /// What the calls in every module pass besides lambdas to the parameter the passed-to table
 /// `to` names, from each file ([`heki_effect::FileSummary::passed_functions`]).
 pub(crate) fn passed_functions<'i>(
@@ -2494,12 +2488,9 @@ fn boundaries<'a>(
         let held = || (Rc::clone(&scopes_held), place);
         let marks = EffectMarks::of(cx.allowance_uses, p.contract.index);
         let bare = (marks.is_on()).then(|| {
-            let budget = Budget::of_graph(
-                "effect_boundaries_unused_allowances",
-                *call_edges.get_or_init(|| cx.decls.apart(|| project_call_edges(cx))),
-            );
+            let edges = call_edges.get_or_init(|| cx.decls.apart(|| project_call_edges(cx.index)));
             Box::new(Boundary {
-                search_budget: Some(budget),
+                search_budget: Some(search_budget(*edges)),
                 ..Boundary::new(Arc::clone(&p.contract), held())
             })
         });
@@ -2547,6 +2538,7 @@ pub(crate) fn eff201(
         out.extend(searched.reports);
         judge_or_leave(cx, (&boundaries, &sites), &unit.input.path, searched.later);
     }
+    count_steps(cx, &boundaries);
     Ok(())
 }
 
