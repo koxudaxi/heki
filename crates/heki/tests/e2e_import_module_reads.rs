@@ -546,7 +546,11 @@ fn a_contract_counts_the_name_reads_it_judges() {
         let view: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}{err}"));
         let contracts = view["contracts"].as_array().unwrap();
         let judged = (contracts.iter()).find(|c| c["name"] == "no-private");
-        assert_eq!(judged.unwrap()["checked_sites"], checked, "{forbidden}: {out}");
+        assert_eq!(
+            judged.unwrap()["checked_sites"],
+            checked,
+            "{forbidden}: {out}"
+        );
     }
 }
 
