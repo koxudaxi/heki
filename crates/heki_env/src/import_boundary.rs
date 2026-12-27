@@ -50,8 +50,8 @@ pub struct ImportBoundaryRule {
     #[schemars(extend("enum" = modes::UNRESOLVED))]
     pub unresolved: Option<String>,
     /// `"report"`: a module an importer reaches by value without importing it
-    /// (`pkg._impl.helper()`, `sys.modules["pkg._impl"]`) counts as an import of it;
-    /// `"ignore"` (default) does not.
+    /// (`pkg._impl.helper()`, `sys.modules["pkg._impl"]`) counts as an import of it, and a name
+    /// it reads of a module (`m._f()`) as an import of the name; `"ignore"` (default) does not.
     #[schemars(extend("enum" = modes::MODULE_READS))]
     pub module_reads: Option<String>,
     /// The help of every `IMP201` report of this contract.

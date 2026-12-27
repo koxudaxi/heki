@@ -250,7 +250,7 @@ pub(crate) fn propagate_with_budget(
                 }
             }
             for &c in slice {
-                own_templates.update_func(index, &nodes[sccs[c][0]]);
+                own_templates.settle(index, &nodes[sccs[c][0]]);
             }
         }
         for c in cycles {
@@ -318,6 +318,7 @@ pub(crate) fn propagate_with_budget(
                     }
                 }
             }
+            (scc.iter()).for_each(|&i| own_templates.reached.keep(index, &nodes[i]));
             if !imports {
                 continue;
             }
@@ -905,6 +906,7 @@ fn recompute(
         s.imported = imports_through_calls(index, local.imported.as_deref(), sites, |_| false);
     }
     s.refresh_typed_field_writes_in(func, widened);
+    own_templates.reached.reuse(&mut s);
     s
 }
 
@@ -4035,10 +4037,8 @@ pub(crate) fn entry_changes_at_call(
 /// none of the caller's parameters), any write of the field counts.
 fn records_write(bc: &BoundCallee, facts: &EffectSummary, w: &IndirectWrite<'_>) -> bool {
     if w.obj_params == 0 {
-        return facts
-            .typed_field_writes
-            .iter()
-            .any(|own| own.class_qualname == w.class && own.attr == w.attr);
+        let mut own = facts.typed_field_writes.iter();
+        return own.any(|own| *own.class_qualname == *w.class && *own.attr == *w.attr);
     }
     facts
         .typed_field_write_sites
