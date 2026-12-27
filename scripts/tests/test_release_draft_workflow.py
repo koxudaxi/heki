@@ -110,8 +110,8 @@ def test_a_failed_analysis_stops_neither_the_others_nor_the_draft(
 @pytest.mark.parametrize(
     ("dry_run", "missing", "names"),
     [
-        ("", "5", "It lacks #5, whose"),
-        ("false", "5 12 7", "It lacks #5, #12, #7, whose"),
+        ("", "5", "The analysis of #5 failed or was refused, so the draft"),
+        ("false", "5 12 7", "The analysis of #5, #12, #7 failed or was refused, so the draft"),
         ("true", "5", "The analysis of #5 failed or was refused, so this dry run"),
     ],
 )
@@ -137,7 +137,7 @@ def test_the_last_step_fails_and_names_the_missing_pull_requests(
     assert result.stdout.startswith("::error title=Release Draft::")
     assert names in result.stdout
     # A dry run may analyze a pull request that the draft or a release holds: it claims neither.
-    assert ("incomplete" in result.stdout and "Rerun" in result.stdout) == (dry_run != "true")
+    assert ("the draft release" in result.stdout and "Rerun" in result.stdout) == (dry_run != "true")
 
 
 @pytest.mark.parametrize(
