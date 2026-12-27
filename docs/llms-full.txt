@@ -5677,7 +5677,10 @@ unresolved = "report"
   is judged by itself, private or not, and is allowed when only allowed code reads the property.
   A target that writes the name out (`pkg.graph.Node.order`) does not count it: such a contract is
   about who replaces or drops the value. Neither does one with `guarded-by`, for which
-  `heki inspect --contracts` still counts the property as a place it checks.
+  `heki inspect --contracts` still counts the property as a place it checks. heki does not see a
+  read through `hasattr` or `object.__getattribute__`, an `abstractmethod` imported under another
+  name, or that a class has no place for the value (`__slots__ = ()`), and of two definitions in
+  the branches of a condition it reports the first.
 - With `unresolved = "report"`, a constant key written in the `__dict__` of an object of unknown
   class (`node.__dict__["cache"] = v`, `vars(node)["cache"] = v`, `node.__dict__.update(cache=v)`,
   `del node.__dict__["cache"]`) is `MUT205` when the wildcard matches the key, also when no class

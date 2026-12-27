@@ -59,8 +59,8 @@ pub(super) enum FirstCallers {
     All,
     /// Only those keeping the accesses with the function (`!Handover::hands_over`).
     KeptBy(Handover),
-    /// The functions reading the property it is the getter of: a read that awaits or iterates
-    /// nothing makes the coroutine or generator all the same.
+    /// The functions reading the property it is the getter of: a read that awaits nothing makes
+    /// the coroutine all the same.
     Reads,
 }
 
@@ -70,10 +70,6 @@ impl FirstCallers {
             Self::All | Self::Reads => true,
             Self::KeptBy(handover) => !handover.hands_over(c),
         }
-    }
-
-    pub(super) fn are_reads(self) -> bool {
-        matches!(self, Self::Reads)
     }
 }
 

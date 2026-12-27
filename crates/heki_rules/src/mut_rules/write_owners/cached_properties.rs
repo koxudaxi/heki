@@ -3,32 +3,43 @@
 //! `__dict__` of the instance, under the property's name.
 
 use super::{JudgeState, OwnerRule};
-use crate::mut_rules::{
-    Accessed, ContractTarget, FirstCallers, MemberPattern, Named, WriteSiteView, matched_name,
-    member_text, outside_allowed,
-};
+use crate::mut_rules::{Accessed, FirstCallers, Named, matched_name, member_text, outside_allowed};
 use crate::{CheckContext, message_then_help};
 use heki_ast::Place;
-use heki_effect::{FuncKey, NewArg, TypedFieldWriteSite, WriteKind, is_stub};
+use heki_effect::{FuncKey, is_stub};
 use heki_semantic::mangling;
+use rustc_hash::FxHashMap;
 
-/// Whether a target of `rule` counts the values cached properties keep. A name written out is
-/// the state the contract is about, whose getter fills it: the contract watches who drops or
-/// replaces it. No caller of a property holds a lock for it (`guarded-by`).
-fn counts_kept_values(rule: &OwnerRule) -> bool {
-    rule.allowance.guarded_by().is_none() && rule.targets.iter().any(names_by_wildcard)
+/// The store a `cached_property` makes in an instance of `class` and the targets that name it, by
+/// the place of their contract and their place there.
+pub(super) struct KeptValue<'c> {
+    getter: &'c FuncKey,
+    place: Place,
+    class: String,
+    member: String,
+    hits: Vec<(usize, usize)>,
 }
 
-fn names_by_wildcard(target: &ContractTarget) -> bool {
-    target.attr.as_ref().is_some_and(MemberPattern::is_glob)
+/// The targets that count the values cached properties keep, by the classes they cover. A name
+/// written out is the state the contract is about, whose getter fills it: the contract watches
+/// who drops or replaces it. No caller of a property holds a lock for it (`guarded-by`).
+fn counting(rules: &[OwnerRule]) -> FxHashMap<&str, Vec<(usize, usize)>> {
+    let mut by_class: FxHashMap<&str, Vec<(usize, usize)>> = FxHashMap::default();
+    let rules = (rules.iter().enumerate()).filter(|(_, r)| r.allowance.guarded_by().is_none());
+    for (r, rule) in rules {
+        for (k, t) in (rule.targets.iter().enumerate()).filter(|(_, t)| t.is_wildcard()) {
+            for class in &t.classes {
+                by_class.entry(class).or_default().push((r, k));
+            }
+        }
+    }
+    by_class
 }
 
-/// The store each `cached_property` of the project makes, by its getter.
-pub(super) fn kept_values<'c>(
-    cx: &CheckContext<'c>,
-    rules: &[OwnerRule],
-) -> Vec<(&'c FuncKey, TypedFieldWriteSite)> {
-    if !rules.iter().any(counts_kept_values) {
+/// The stores of the `cached_property` getters of the project that a target of `rules` names.
+pub(super) fn kept_values<'c>(cx: &CheckContext<'c>, rules: &[OwnerRule]) -> Vec<KeptValue<'c>> {
+    let counting = counting(rules);
+    if counting.is_empty() {
         return Vec::new();
     }
     (cx.defined_functions().into_iter())
@@ -36,24 +47,19 @@ pub(super) fn kept_values<'c>(
             let span = getter.kept.as_ref()?.stored_value?;
             let path = cx.index.file_of(key).filter(|path| !is_stub(path))?;
             let class = getter.owner_class_qualname.as_deref()?;
-            let store = TypedFieldWriteSite {
-                class_qualname: cx.decls.canonical(&format!("{}.{class}", key.module)),
-                attr: mangling::member_name(&key.qualname).into_owned(),
-                kind: WriteKind::DictDirect,
+            let class = cx.decls.canonical(&format!("{}.{class}", key.module));
+            let attr = mangling::member_name(&key.qualname);
+            let named = counting.get(class.as_str())?.iter().copied();
+            let hits: Vec<_> = named
+                .filter(|&(r, k)| rules[r].targets[k].matches_entry(&class, &attr, None))
+                .collect();
+            (!hits.is_empty()).then(|| KeptValue {
+                getter: key,
                 place: Place::new(path, span),
-                via_chain: Default::default(),
-                obj_params: 1,
-                fresh: false,
-                key: None,
-                construction: NewArg::Old,
-                contexts: 0,
-                through_protocol: false,
-                key_from: Default::default(),
-                passed: false,
-                indirect: None,
-                accessor: None,
-            };
-            Some((key, store))
+                member: member_text(&class, &attr, None),
+                class,
+                hits,
+            })
         })
         .collect()
 }
@@ -65,73 +71,64 @@ impl<'c> JudgeState<'c> {
         &mut self,
         cx: &CheckContext<'c>,
         rules: &[OwnerRule],
-        (getter, store): (&'c FuncKey, &'c TypedFieldWriteSite),
+        store: &'c KeptValue<'c>,
     ) {
-        let view = WriteSiteView::of_own(store);
-        let member = member_text(view.class_qualname, view.attr, None);
-        let reach = Accessed::of_class(&member, view.class_qualname);
-        // Reading the property stores the coroutine or the generator, whose body runs later.
-        let runs_later = (cx.index.summary(getter)).is_some_and(|s| s.is_async || s.is_generator);
-        let first = match runs_later {
-            true => FirstCallers::Reads,
-            false => FirstCallers::All,
+        let (getter, member) = (store.getter, &store.member);
+        let reach = Accessed::of_class(member, &store.class);
+        let first = match cx.index.summary(getter) {
+            // Reading the property stores the coroutine, whose body runs later.
+            Some(s) if s.is_async => FirstCallers::Reads,
+            _ => FirstCallers::All,
         };
-        for (r, rule) in rules.iter().enumerate() {
-            if !counts_kept_values(rule) {
+        let first_param: u64 = 1;
+        for &(r, k) in &store.hits {
+            let rule = &rules[r];
+            let (allowance, t) = (&rule.allowance, &rule.targets[k]);
+            allowance.marks.judge((cx, "MUT201", getter), || false);
+            if allowance.allows(getter)
+                || !allowance.in_scope(getter)
+                || allowance.owns(cx, getter, &t.classes, (first_param, first_param))
+            {
                 continue;
             }
-            let allowance = &rule.allowance;
-            for (_, (k, t, _)) in rule.written(cx, getter, view) {
-                if !names_by_wildcard(t) {
-                    continue;
-                }
-                allowance.marks.judge((cx, "MUT201", getter), || false);
-                if allowance.allows(getter)
-                    || !allowance.in_scope(getter)
-                    || allowance.owns(cx, getter, &t.classes, (view.obj, view.obj))
-                {
-                    continue;
-                }
-                let (sites, _) = self.views.calls(cx, allowance.made);
-                let (judged, obj) = allowance.judged_access(cx.decls, getter, view.obj);
-                let Some(entering) =
-                    outside_allowed(cx, sites, allowance, &t.classes, &judged, obj, first)
-                else {
-                    continue;
-                };
-                let named = format!("`{}`", matched_name(&t.text, || member.clone()));
-                let name = Named {
-                    target: &t.text,
-                    named: &named,
-                    rank: k,
-                    contract: r,
-                };
-                let mut way_out = "leave the property out of the target with `exclude`".to_owned();
-                if !allowance.has_forbidden() {
-                    let name = getter.fqn();
-                    way_out.push_str(&format!(", or name `{name}` in `allowed-writers`"));
-                }
-                let help = message_then_help(rule.note.as_deref(), Some(way_out));
-                let message = || {
-                    let place =
-                        allowance.where_text("write owners", "forbidden writers", &rule.label);
-                    format!(
-                        "`{}` writes {named} (the value its `cached_property` keeps) {place}",
-                        getter.qualname
-                    )
-                };
-                self.reports.add(
-                    &store.place.path,
-                    getter,
-                    store.place.span,
-                    (r, name, reach),
-                    (getter.fqn(), store.place.span),
-                    help.as_deref(),
-                    message,
-                    Vec::new,
-                    &entering,
-                );
+            let (sites, _) = self.views.calls(cx, allowance.made);
+            let (judged, obj) = allowance.judged_access(cx.decls, getter, first_param);
+            let Some(entering) =
+                outside_allowed(cx, sites, allowance, &t.classes, &judged, obj, first)
+            else {
+                continue;
+            };
+            let named = format!("`{}`", matched_name(&t.text, || member.clone()));
+            let name = Named {
+                target: &t.text,
+                named: &named,
+                rank: k,
+                contract: r,
+            };
+            let mut way_out = "leave the property out of the target with `exclude`".to_owned();
+            if !allowance.has_forbidden() {
+                let name = getter.fqn();
+                way_out.push_str(&format!(", or name `{name}` in `allowed-writers`"));
             }
+            let help = message_then_help(rule.note.as_deref(), Some(way_out));
+            let message = || {
+                let place = allowance.where_text("write owners", "forbidden writers", &rule.label);
+                format!(
+                    "`{}` writes {named} (the value its `cached_property` keeps) {place}",
+                    getter.qualname
+                )
+            };
+            self.reports.add(
+                &store.place.path,
+                getter,
+                store.place.span,
+                (r, name, reach),
+                (getter.fqn(), store.place.span),
+                help.as_deref(),
+                message,
+                Vec::new,
+                &entering,
+            );
         }
     }
 }

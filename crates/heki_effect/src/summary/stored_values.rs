@@ -4,7 +4,7 @@ use crate::resolver::{TypeCtx, Val};
 use crate::{EffectSummary, KeptFacts};
 use heki_ast::Span;
 use heki_ir::walk::Answer;
-use heki_ir::{IrFunction, Must, Paths, Progress, VarId};
+use heki_ir::{FunctionKind, IrFunction, Must, Paths, Progress, VarId};
 use rustc_hash::FxHashMap;
 
 /// Whether the body never returns normally: it always raises, or never ends.
@@ -25,14 +25,12 @@ pub(super) fn keep_stored_value(
     types: &FxHashMap<VarId, Val>,
     s: &mut EffectSummary,
 ) {
-    if !runs || !s.is_cached_property || s.is_abstract() {
-        return;
-    }
     let owner = "heki_effect::summary::keep_stored_value";
-    let gives_value = s.is_async
-        || s.is_generator
-        || !crate::with_paths(cx, f, types, owner, |paths, _| never_returns(paths, f));
-    if gives_value {
+    let gives_value = || {
+        f.kind != FunctionKind::Sync
+            || !crate::with_paths(cx, f, types, owner, |paths, _| never_returns(paths, f))
+    };
+    if runs && s.is_cached_property && !s.is_abstract() && gives_value() {
         s.kept_mut().stored_value = Some(f.span);
     }
 }

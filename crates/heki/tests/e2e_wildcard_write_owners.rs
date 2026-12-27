@@ -197,6 +197,11 @@ class Model(abc.ABC):
         raise NotImplementedError
 
     @cached_property
+    def _endless(self):  # writes _endless
+        while True:
+            yield 1
+
+    @cached_property
     @abc.abstractmethod
     def _of_subclasses(self): ...
 

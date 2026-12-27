@@ -839,8 +839,8 @@ pub(crate) fn mut201(
         has_guarded,
         accessor_writes: rules.iter().map(|_| AccessorWrites::default()).collect(),
     };
-    for (getter, store) in &kept_values {
-        state.judge_kept_value(cx, rules, (getter, store));
+    for kept in &kept_values {
+        state.judge_kept_value(cx, rules, kept);
     }
     for path in paths {
         let file = &cx.index.files()[path];

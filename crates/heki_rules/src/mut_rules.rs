@@ -3603,9 +3603,8 @@ struct Caller<'a> {
     via: Option<&'a FuncKey>,
 }
 
-/// The call sites running `facts` of `callee` ([`heki_effect::ProjectIndex::delivery`]), or that
-/// may run them `later` ([`heki_effect::ProjectIndex::run_at`]), by caller and in source order. A
-/// generator caller's body is its iteration (`Facts::Result`).
+/// The call sites running `facts` of `callee` (`ProjectIndex::delivery`), also `later` ones
+/// (`run_at`), by caller and in source order. A generator caller's body is its `Facts::Result`.
 fn callers_of<'a>(
     index: &'a ProjectIndex,
     sites: &SitesByCaller<'a>,
@@ -3903,7 +3902,8 @@ fn walk_callers(
     while i < states.len() && (names || outside.is_none()) {
         let (callee, facts, obj) = (states[i].func.clone(), states[i].facts, states[i].obj);
         let first = if i == 0 { first } else { FirstCallers::All };
-        let mut callers = callers_of(cx.index, sites, &callee, (facts, first.are_reads()));
+        let later = matches!(first, FirstCallers::Reads);
+        let mut callers = callers_of(cx.index, sites, &callee, (facts, later));
         callers.retain(|c| first.follows(c));
         if callers.is_empty() {
             // A function without project callers, outside every allowed context.

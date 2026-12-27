@@ -86,7 +86,13 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
     let mut unique: FxHashMap<(usize, &str), bool> = FxHashMap::default();
     // Whether each target may hold a function, by the place [`GlobFamilies`] goes by.
     let mut functions: FxHashMap<(usize, usize), bool> = FxHashMap::default();
-    // Whether each target gains a key ([`ContractTarget::gains`]), by the same place.
+    // The targets of each rule that gain keys, and whether one gains a key its glob names.
+    let gaining = |table: &Strict<'_, OwnerRule>| {
+        let targets = table.all.targets.iter().enumerate();
+        let gaining = targets.filter(|(_, t)| t.is_wildcard() && !t.classes.is_empty());
+        gaining.map(|(k, _)| k).collect::<Vec<_>>()
+    };
+    let gaining: Vec<_> = strict.iter().map(gaining).collect();
     let mut gained: FxHashMap<(usize, usize, &str), bool> = FxHashMap::default();
     let mut reports = MergedReports::default();
     for (key, s) in cx.defined_functions() {
@@ -107,11 +113,12 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                 let reports_new = table.all.unresolved == UnresolvedMode::Report;
                 let is_new = hits.is_empty();
                 if let Some(key) = dict_key(w).filter(|_| is_new || reports_new) {
-                    let mut gains = |k: usize, t: &ContractTarget| {
-                        *(gained.entry((table.contract, k, key))).or_insert_with(|| t.gains(key))
+                    let gains = |k: &usize| {
+                        let t = &table.all.targets[*k];
+                        t.names_new(key)
+                            && *(gained.entry((r, *k, key))).or_insert_with(|| t.gains(key))
                     };
-                    let targets = table.all.targets.iter().enumerate();
-                    hits.extend(targets.filter(|(k, t)| gains(*k, t)).map(|(k, _)| k));
+                    hits.extend(gaining[r].iter().copied().filter(gains));
                     hits.sort_unstable();
                     hits.dedup();
                 }
@@ -314,11 +321,14 @@ pub(crate) fn dict_key(w: &UnresolvedWriteSite) -> Option<&str> {
 /// not declare, so a glob names its key though no class has the name. An assignment of such a name
 /// (`obj.new = v`) is what any object gets ([`ContractTarget::matches_on_unknown`]).
 impl ContractTarget {
+    /// Whether the target names whole attributes by a glob.
+    pub(super) fn is_wildcard(&self) -> bool {
+        self.key.is_none() && self.attr.as_ref().is_some_and(MemberPattern::is_glob)
+    }
+
     /// Whether the glob of the target names `key`, before its exclusions.
     pub(crate) fn names_new(&self, key: &str) -> bool {
-        self.key.is_none()
-            && self.attr.as_ref().is_some_and(MemberPattern::is_glob)
-            && self.matches_attr(key)
+        self.is_wildcard() && self.matches_attr(key)
     }
 
     /// Whether the target takes `key` as a member an object of its family gets. The classes that
