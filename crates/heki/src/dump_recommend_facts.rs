@@ -246,7 +246,7 @@ pub(crate) fn run(args: &DumpRecommendFactsArgs) -> Result<ExitCode> {
         },
     };
     // Written as it is serialized: the text of a large project's facts is never held at once.
-    let mut out = std::io::stdout().lock();
+    let mut out = crate::streams::stdout();
     serde_json::to_writer_pretty(&mut out, &facts)?;
     writeln!(out)?;
     drop(out);

@@ -3,8 +3,8 @@
 //! parallel parse → semantic model → IR, inline-suppression filtering, and the index the
 //! commands that report from `heki check`'s analysis build.
 
-use crate::allowance_uses::AllowanceUses;
-use crate::allowance_uses::par;
+use crate::allowance_uses::{AllowanceUses, par};
+use crate::inline_policy::Suppressed;
 use crate::{ModuleUnit, RuleConfigError, RuleSelection, SummarySnapshot, find_rule};
 use globset::{GlobSet, GlobSetBuilder};
 use heki_ast::{LineIndex, Span};
@@ -38,7 +38,7 @@ mod checks;
 mod facts;
 mod file_reports;
 mod left_out;
-mod modules;
+pub(crate) mod modules;
 mod names;
 mod places;
 mod settings;
@@ -948,6 +948,9 @@ impl ProjectFile<()> {
     }
 
     pub(crate) fn parse(self, runtime: RuntimeProfile) -> Result<ParsedFile, FileError> {
+        // The text of an open document was never decoded.
+        heki_ast::source_encoding(self.source.as_bytes())
+            .map_err(|e| FileError::unreadable(&self.path, &e.into()))?;
         let parsed = heki_ast::parse_module(&self.source)
             .map_err(|errs| FileError::syntax(&self.path, &self.source, &errs))?;
         let identity = heki_semantic::ModuleIdentity {
@@ -1173,6 +1176,8 @@ pub enum FileErrorKind {
     Unreadable,
     /// The bytes of the file are not text in its declared encoding.
     Undecodable,
+    /// The file declares an encoding heki does not read. Python runs it when it knows the encoding.
+    UnreadEncoding,
     /// The file changed on disk while `--fix` was fixing it: its fixes were not written.
     ChangedWhileFixing,
 }
@@ -1183,22 +1188,14 @@ impl FileErrorKind {
     /// `heki init` may exclude it. An unreadable file may be readable on the next run: the run
     /// failed there.
     pub fn is_report(self) -> bool {
-        matches!(self, Self::Syntax | Self::Undecodable)
+        matches!(
+            self,
+            Self::Syntax | Self::Undecodable | Self::UnreadEncoding
+        )
     }
 }
 
 impl FileError {
-    /// A read error of the file at `path`: bytes that are not text in the file's encoding
-    /// (`InvalidData`) make it undecodable, any other error leaves it unreadable.
-    pub fn unreadable(path: &Path, cause: &std::io::Error) -> Self {
-        let kind = if cause.kind() == std::io::ErrorKind::InvalidData {
-            FileErrorKind::Undecodable
-        } else {
-            FileErrorKind::Unreadable
-        };
-        Self::new(display_path(path), kind, cause.to_string())
-    }
-
     /// The first of the syntax errors `errs` of `source`, the text of the file at `path`.
     pub fn syntax(path: &Path, source: &str, errs: &[heki_ast::ParseError]) -> Self {
         let first = &errs[0];
@@ -1230,10 +1227,8 @@ impl FileError {
 impl Explain for FileError {
     fn explain(&self) -> Problem {
         let message = match self.kind {
-            FileErrorKind::Unreadable | FileErrorKind::Undecodable => {
-                format!("cannot read the file: {}", self.message)
-            }
-            _ => self.message.clone(),
+            FileErrorKind::Syntax | FileErrorKind::ChangedWhileFixing => self.message.clone(),
+            _ => format!("cannot read the file: {}", self.message),
         };
         let problem = Problem::new(message);
         let problem = match self.position {
@@ -1244,7 +1239,9 @@ impl Explain for FileError {
             FileErrorKind::Syntax => problem
                 .help("fix the syntax error")
                 .docs(Docs::CheckedFiles),
-            FileErrorKind::Unreadable | FileErrorKind::Undecodable => problem
+            FileErrorKind::Unreadable
+            | FileErrorKind::Undecodable
+            | FileErrorKind::UnreadEncoding => problem
                 .help("make the file readable UTF-8 text, or exclude it with `extend-exclude`")
                 .docs(Docs::CheckedFiles),
             FileErrorKind::ChangedWhileFixing => problem
@@ -2044,14 +2041,14 @@ fn retain_unsuppressed_recording<'f>(
     run: &RulesRun<'_>,
     mut hidden: Option<&mut Vec<Hidden>>,
 ) {
-    // For each file, its suppressions and the rules each one suppressed reports of.
-    let mut ignores: FxHashMap<&Path, (&ParsedFile, InlineIgnores, Vec<FxHashSet<String>>)> = files
+    // For each file, its suppressions and what each one suppressed.
+    let mut ignores: FxHashMap<&Path, (&ParsedFile, InlineIgnores, Vec<Suppressed>)> = files
         .into_iter()
         .map(|p| {
             let ignores = InlineIgnores::from_comments(&p.source, &p.comments, |word| {
                 find_rule(word).is_some()
             });
-            let suppressed = vec![FxHashSet::default(); ignores.suppressions().len()];
+            let suppressed = vec![Suppressed::default(); ignores.suppressions().len()];
             (p.path.as_path(), (p, ignores, suppressed))
         })
         .collect();
@@ -2065,7 +2062,7 @@ fn retain_unsuppressed_recording<'f>(
         for (_, ign, suppressed) in ignoring.into_iter() {
             for i in ign.suppressing(d.line, &d.rule_code, &d.rule_slug) {
                 if judged {
-                    suppressed[i].insert(d.rule_code.clone());
+                    suppressed[i].add(d, run.selection);
                 }
                 if kept && let Some(hidden) = hidden.as_deref_mut() {
                     hidden.push(Hidden {
@@ -2089,13 +2086,13 @@ fn retain_unsuppressed_recording<'f>(
             report.at(&file.path, &lines, s.span, qualname)
         };
         if run.inline_reported() {
-            for (report, span, qualname) in run.selection.inline_policy().reports(file, ign, &lines)
-            {
+            let policy = run.selection.inline_policy();
+            for (report, span, qualname) in policy.reports(file, ign, suppressed, &lines) {
                 diags.push(report.at(&file.path, &lines, span, &qualname));
             }
         }
         for (s, suppressed) in ign.suppressions().iter().zip(suppressed) {
-            if let Some(report) = suppression_report(file, s, suppressed, run) {
+            if let Some(report) = suppression_report(file, s, &suppressed.rules, run) {
                 diags.push(at(report, s));
             }
         }

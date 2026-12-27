@@ -14,11 +14,12 @@ use crate::eff_rules::{
 use crate::gates::tables_of;
 use crate::inspect::ContractRole;
 use crate::mut_rules::{
-    Allowance, AllowanceKeys, ContractClasses, ContractTarget, EXTERNAL, FunctionMatcher,
-    FunctionMatchers, MemberPattern, Overrides, ReadOnlyProducers, References, UnresolvedMode,
-    call_owner_targets, entry_matchers, named_part, namespace_form, overrides_in,
-    parse_read_targets, parse_targets, patterns, places, project_classes, summary_call_target,
+    Allowance, AllowanceKeys, ContractClasses, ContractTarget, FunctionMatcher, FunctionMatchers,
+    MemberPattern, Overrides, ReadOnlyProducers, References, UnresolvedMode, call_owner_targets,
+    entry_matchers, named_part, namespace_form, overrides_in, parse_read_targets, parse_targets,
+    patterns, places, project_classes, split_item, summary_call_target,
 };
+use crate::outside_names::EXTERNAL;
 use crate::{
     CheckContext, DottedPattern, NamePart, RuleConfigError, RuleSelection, last_name,
     qualname_spellings, split_last_dot,
@@ -151,6 +152,8 @@ pub(crate) struct ConfigContracts {
     locks: Vec<(DottedPattern, String)>,
     /// [`Contracts::computed_reads`].
     computed_reads: bool,
+    /// [`Contracts::keyed_read`].
+    keyed_reads: Vec<MemberPattern>,
     /// The last names of the `call-owners` targets with `unresolved = "report"`.
     unresolved_calls: Vec<MemberPattern>,
     /// [`Contracts::references`] and [`Contracts::reference_bases`].
@@ -261,6 +264,8 @@ struct ExternalNames {
     /// The `forbid-calls` entries of the boundaries, and the `call-owners` targets (`None`: too
     /// many globs).
     calls: Option<FunctionMatchers>,
+    /// The `allow-calls` entries of the boundaries (`None`: too many globs).
+    allowed_calls: Option<FunctionMatchers>,
     /// The `forbid-reads` entries of the boundaries, and the `read-owners` targets (`None`: too
     /// many globs).
     reads: Option<FunctionMatchers>,
@@ -279,8 +284,9 @@ struct ExternalNames {
     /// `global-state`.
     process_state: FxHashSet<String>,
     probes: bool,
-    /// [`Contracts::reads_modules`].
-    module_reads: bool,
+    /// The `forbid-imports` entries of the import boundaries that count what is read of modules
+    /// ([`Contracts::reads_modules`], [`Contracts::may_forbid_name`]).
+    module_reads: Option<crate::patterns::PartIndex>,
 }
 
 impl ExternalNames {
@@ -360,6 +366,12 @@ impl ExternalNames {
                 .collect(),
                 "effect-boundaries.forbid-calls",
             ),
+            allowed_calls: matchers(
+                (config.effect_boundaries.iter())
+                    .flat_map(|b| b.allow_calls.iter().filter_map(FunctionEntry::pattern))
+                    .collect(),
+                "effect-boundaries.allow-calls",
+            ),
             reads: matchers(read_names, "effect-boundaries.forbid-reads"),
             writes: matchers(
                 write_owners.iter().map(String::as_str).collect(),
@@ -370,8 +382,7 @@ impl ExternalNames {
             nondeterminism,
             process_state,
             probes: forbidding(CatalogToken::ImportProbes),
-            module_reads: (config.import_boundaries.iter())
-                .any(|b| b.module_reads.as_deref() == Some("report")),
+            module_reads: crate::imp_rules::forbidden_names(config),
         }
     }
 
@@ -396,7 +407,7 @@ impl ExternalNames {
             && self.nondeterminism.is_empty()
             && self.process_state.is_empty()
             && !self.probes
-            && !self.module_reads
+            && self.module_reads.is_none()
     }
 }
 
@@ -554,6 +565,10 @@ impl ConfigContracts {
                 })
                 .collect(),
             computed_reads: !boundary_reads(true).is_empty(),
+            keyed_reads: distinct_last_names(
+                (config.read_owners.iter()).flat_map(|r| entries_named(&r.targets)),
+                "read-owners.targets",
+            ),
             unresolved_reads: (read_names.into_iter())
                 .chain(boundary_reads(false))
                 .collect(),
@@ -625,6 +640,21 @@ fn last_names(
     )
 }
 
+/// The texts naming the attributes the entries `targets` name with a key, those of the
+/// `exclude` entries of a table included.
+fn entries_named(targets: &[AttributeEntry]) -> Vec<&str> {
+    (targets.iter())
+        .flat_map(|entry| match entry {
+            AttributeEntry::Table(table) if table.key_text().is_none() => {
+                entries_named(&table.exclude)
+            }
+            AttributeEntry::Table(_) => vec![entry.member_text()],
+            AttributeEntry::Pattern(text) if split_item(text).is_some() => vec![text.as_str()],
+            AttributeEntry::Pattern(_) | AttributeEntry::Names(_) => Vec::new(),
+        })
+        .collect()
+}
+
 /// The patterns of the last dotted names of `targets`, each once, those outside the project
 /// (`<external>._*`) included. A bad glob is the configuration error of the contract's rules,
 /// which parse its entries, and is left out here: a contract whose rules do not run is not
@@ -638,7 +668,7 @@ fn distinct_last_names(
     // kept once.
     let mut seen = FxHashSet::default();
     targets
-        .map(|t| last_name(t.as_ref()).to_owned())
+        .map(|t| last_name(named_part(t.as_ref())).to_owned())
         .filter(|name| seen.insert(name.clone()))
         .filter_map(|name| {
             MemberPattern::new(&name, None, &ContractClasses::default(), context).ok()
@@ -739,6 +769,10 @@ impl Contracts for ConfigContracts {
         self.guarded_reads.iter().any(|p| p.matches(name))
     }
 
+    fn keyed_read(&self, attr: &str) -> bool {
+        self.observes_every_access || self.keyed_reads.iter().any(|p| p.matches(attr))
+    }
+
     fn names_lock(&self, classes: &[ContractClass], attr: &str) -> bool {
         (self.locks.iter())
             .any(|(holder, name)| name == attr && classes.iter().any(|c| holder.matches_class(c)))
@@ -767,6 +801,11 @@ impl Contracts for ConfigContracts {
             || self.external.process_state.contains(symbol)
             || names(&self.external.calls)
             || names(&self.external.reads)
+    }
+
+    fn allowed_call(&self, symbol: &str) -> bool {
+        (self.external.allowed_calls.as_ref())
+            .is_some_and(|m| !m.naming_external(symbol).is_empty())
     }
 
     fn reads_external(&self) -> bool {
@@ -824,7 +863,15 @@ impl Contracts for ConfigContracts {
     }
 
     fn reads_modules(&self) -> bool {
-        self.external.module_reads
+        self.external.module_reads.is_some()
+    }
+
+    fn may_forbid_name(&self, module: &str, name: &str) -> bool {
+        let mut entries = Vec::new();
+        if let Some(index) = &self.external.module_reads {
+            index.find(&format!("{module}.{name}"), &mut entries);
+        }
+        !entries.is_empty()
     }
 
     fn references(&self) -> bool {
@@ -913,6 +960,7 @@ pub fn summary_contracts(
     if contracts.producers.is_empty()
         && !contracts.ownership
         && contracts.unresolved_reads.is_empty()
+        && contracts.keyed_reads.is_empty()
         && contracts.unresolved_calls.is_empty()
         && contracts.references == References::Ignored
         && !contracts.module_members
@@ -1165,7 +1213,7 @@ impl Declared {
             let context = "read-owners.targets";
             let targets =
                 parse_read_targets(cx, &all_classes, &rule.targets, "read-owners", context)?;
-            read_targets.extend(targets);
+            read_targets.extend(targets.into_iter().filter(|t| t.key.is_none()));
         }
         let mut call_targets = Vec::new();
         for rule in &config.call_owners {

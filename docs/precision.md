@@ -284,8 +284,10 @@ Exact claims hold in every run consistent with ten assumptions:
   pytest's own fixtures. A parameter of a test pytest collects by default, or of a fixture, with
   no annotation and no default reads as annotated with the type of the fixture pytest binds to
   its name: its return annotation or what its body gives, for a generator fixture what it
-  yields. pytest's lookup decides the fixture: the test's class and each class enclosing it
-  (with their bases), its module, the nearest
+  yields. pytest reads no annotation: a parameter annotated `Any` or `object` reads as annotated
+  with the type of pytest's own fixture, or of a catalog plugin's, where the lookup finds that
+  one. A test left out by `__test__ = False` is not collected. pytest's lookup decides the
+  fixture: the test's class and each class enclosing it (with their bases), its module, the nearest
   `conftest.py` up to the project root (by the file's directory: in a `src` layout
   `src/conftest.py`, the module `src.conftest`, covers only the tests below `src/`, and the
   project root's `conftest.py` the others), the plugins any `pytest_plugins` of

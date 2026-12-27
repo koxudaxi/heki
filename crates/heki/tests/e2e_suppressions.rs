@@ -543,11 +543,13 @@ const INLINE_REPORTED: &str =
 #[test]
 fn inline_suppressions_report_each_comment_that_suppresses_a_heki_rule() {
     let source = "\
-def fill(items: list[int]) -> None:
-    for i in range(3):
+def fill(n: int) -> list[int]:
+    items: list[int] = []
+    for i in range(n):
         items.insert(0, i)  # heki: ignore[OPT121]
         items.insert(0, -i)  # noqa
         items.append(i)  # noqa: E501
+    return items
 ";
     let p = project("inline_reported", INLINE_REPORTED, source);
     let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
@@ -557,8 +559,8 @@ def fill(items: list[int]) -> None:
     assert_eq!(
         found(&reports),
         [
-            (3, "inline-suppression", "# heki: ignore[OPT121]"),
-            (4, "inline-suppression", "# noqa"),
+            (4, "inline-suppression", "# heki: ignore[OPT121]"),
+            (5, "inline-suppression", "# noqa"),
         ],
         "{stdout}"
     );
@@ -580,6 +582,44 @@ def fill(items: list[int]) -> None:
         let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
         assert_eq!(code, 0, "{stderr}");
         assert!(json_reports(&stdout).is_empty(), "{config}: {stdout}");
+    }
+}
+
+/// `"report"` counts a bare `# noqa` where it hides a report. An entry an older baseline has for
+/// another one matches nothing: the run passes with a note, `report-unused-suppressions` and
+/// `baseline-exact` fail on it, and `--update-baseline` removes it.
+#[test]
+fn a_baseline_entry_of_a_bare_noqa_that_hides_nothing_matches_no_report() {
+    let source = "import time\n\n\nasync def handler():\n    y = 1  # noqa\n    time.sleep(1)  # noqa\n    return y\n";
+    let entry = |qualname: &str| {
+        format!(
+            "[[entries]]\npath = \"a.py\"\nqualname = \"{qualname}\"\nrule_code = \"inline-suppression\"\ntarget = \"# noqa\"\ncount = 1\n\n"
+        )
+    };
+    let old = format!("version = 2\n\n{}{}", entry("<module>"), entry("handler"));
+    let update = ["check", "--baseline", "b.toml", "--update-baseline"];
+    for (name, setting, fails) in [
+        ("noqa_entry_off", "", false),
+        (
+            "noqa_entry_unused",
+            "report-unused-suppressions = true\n",
+            true,
+        ),
+        ("noqa_entry_exact", "baseline-exact = true\n", true),
+    ] {
+        let lint = format!("[tool.heki.lint]\ninline-suppressions = \"report\"\n{setting}");
+        let p = project(name, &lint, source);
+        p.write("b.toml", &old);
+        let (code, stdout, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
+        assert_eq!((code, stdout.as_str()), (i32::from(fails), ""), "{stderr}");
+        let entry = "baseline entry a.py::<module> inline-suppression `# noqa`";
+        assert!(stderr.contains(entry), "{stderr}");
+        let (code, _, stderr) = p.heki(&update);
+        assert_eq!(code, 0, "{stderr}");
+        let updated = p.read("b.toml");
+        assert_eq!(updated.matches("# noqa").count(), 1, "{updated}");
+        assert!(updated.contains("handler"), "{updated}");
+        assert_eq!(p.heki(&["check", "--baseline", "b.toml"]).0, 0);
     }
 }
 

@@ -8,6 +8,7 @@
 use super::{
     KeyKind, ModuleDecls, ProjectDecls, TypeCtx, decorator_parts, module_prefix, split_top_level,
 };
+use crate::infer::names_no_class;
 use crate::types::Ty;
 use crate::{FuncKey, ModuleInput};
 use heki_ast::Span;
@@ -22,6 +23,9 @@ use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
+use test_flags::{TEST_FLAG, opted_out};
+
+mod test_flags;
 
 /// The key [`PytestDecls::parametrized`] holds for a parametrize mark whose names are no
 /// literals: it may name any parameter.
@@ -42,9 +46,6 @@ const GENERATE_TESTS: &str = "pytest_generate_tests";
 
 /// The module or class attribute pytest reads the marks of its tests from.
 const PYTESTMARK: &str = "pytestmark";
-
-/// The attribute of a module, class, or function that tells pytest whether to collect it.
-const TEST_FLAG: &str = "__test__";
 
 /// pytest's builtin plugins every release heki models has, which an entry of `pytest_plugins`
 /// names by their bare name: pytest imports `pytester` as `_pytest.pytester`, whatever module of
@@ -451,42 +452,6 @@ impl PytestDecls {
             (self.imported_marks.entry(place).or_default()).extend(imported);
         }
         self.read_test_flags(body, &defs, &mut read_names);
-    }
-
-    /// The literal `__test__` values `body` sets ([`Self::test_flags`]): a class body's own, and
-    /// for a module body its own and those it sets on its functions and classes.
-    fn read_test_flags(
-        &mut self,
-        body: &IrFunction,
-        defs: &FxHashMap<VarId, &InstKind>,
-        read_names: &mut ReadNames<'_>,
-    ) {
-        let mut found: Vec<(String, VarId)> = Vec::new();
-        for i in body.blocks.iter().flat_map(|b| &b.insts) {
-            match &i.kind {
-                InstKind::StoreGlobal { name, value } if name == TEST_FLAG => {
-                    found.push((String::new(), *value));
-                }
-                InstKind::AttrStore { obj, attr, value } if attr == TEST_FLAG => {
-                    found.push((read_names.dotted(*obj).unwrap_or_default(), *value));
-                }
-                kind if body.is_class_body => {
-                    let named = kind.dst().filter(|&d| body.var_name(d) == Some(TEST_FLAG));
-                    found.extend(named.map(|d| (body.qualname.clone(), d)));
-                }
-                _ => {}
-            }
-        }
-        for (place, var) in found {
-            match defs.get(&read_names.shape.copy_root(var)) {
-                Some(InstKind::Const {
-                    literal: ConstLiteral::Bool(set),
-                    ..
-                }) => self.test_flags.insert(place, *set),
-                // A value heki cannot read: pytest's default holds as far as heki knows.
-                _ => self.test_flags.remove(&place),
-            };
-        }
     }
 }
 
@@ -1637,11 +1602,27 @@ impl TypeCtx<'_> {
     /// nearest: the lookup from the fixture's own place, joined with every other fixture of
     /// the project with that name.
     pub(crate) fn fixture_param(&self, f: &IrFunction, i: usize) -> Option<Ty> {
-        if f.params[i].annotation.is_some() {
-            return None;
+        match f.params[i].annotation {
+            Some(_) => None,
+            None => self.fixture_bound(f, i),
         }
-        let (own, mut requester) = self.fixture_request(f, i)?;
+    }
+
+    /// What parameter `i` of `f`, annotated with `declared`, holds: pytest reads no annotation, so
+    /// one of `Any` or `object` leaves it the catalog's own fixture of its name where the lookup
+    /// finds that one. The catalog is asked first: a parameter of another name reads nothing of
+    /// the project's tests.
+    pub(crate) fn fixture_under_any(&self, f: &IrFunction, i: usize, declared: Ty) -> Ty {
+        let named = names_no_class(&declared).then_some(f.params[i].name.as_str());
+        (named.and_then(|name| <Ty as Binding>::builtin(self, name)))
+            .filter(|own| self.fixture_bound(f, i).as_ref() == Some(own))
+            .unwrap_or(declared)
+    }
+
+    /// [`Self::fixture_param`], whatever the parameter is annotated with.
+    fn fixture_bound(&self, f: &IrFunction, i: usize) -> Option<Ty> {
         let name = f.params[i].name.as_str();
+        let (own, mut requester) = self.fixture_request(f, i)?;
         requester.overriding = own.filter(|fixture| fixture.name == name);
         let nearest = self.fixture_lookup(name, &requester)?;
         let Some(own) = own else {
@@ -1670,10 +1651,7 @@ impl TypeCtx<'_> {
         i: usize,
     ) -> Option<(Option<&'f Fixture>, Requester<'f>)> {
         let p = &f.params[i];
-        if p.has_default || p.is_vararg || p.is_kwarg {
-            return None;
-        }
-        if !self.kb.pytest_discovery_known() {
+        if !fixture_bindable(p) || !self.kb.pytest_discovery_known() {
             return None;
         }
         let pytest = self.module.pytest.as_deref();
@@ -1894,14 +1872,9 @@ impl TypeCtx<'_> {
     /// with an `__init__` or `__new__`.
     pub(crate) fn collected_tests(&self) -> Vec<CollectedTest> {
         let module = self.module_name();
-        let off = |decls: &ModuleDecls, place: &str| {
-            let flag = decls
-                .pytest
-                .as_deref()
-                .and_then(|d| d.test_flags.get(place));
-            flag == Some(&false)
-        };
-        if !self.kb.pytest_discovery_known() || !collected_file(self.module) || off(self.module, "")
+        if !self.kb.pytest_discovery_known()
+            || !collected_file(self.module)
+            || opted_out(self.module, "")
         {
             return Vec::new();
         }
@@ -1940,7 +1913,7 @@ impl TypeCtx<'_> {
             if name.starts_with("test")
                 && decls.functions.contains_key(qualname)
                 && fixture.is_none()
-                && !off(decls, qualname)
+                && !opted_out(decls, qualname)
             {
                 out.push(CollectedTest {
                     module: module.to_owned(),
@@ -2029,9 +2002,7 @@ impl TypeCtx<'_> {
                 Some((module, c[module.len()..].strip_prefix('.')?, decls))
             })
             .collect();
-        let flag = (project.iter()).find_map(|(_, qualname, decls)| {
-            decls.pytest.as_deref()?.test_flags.get(*qualname).copied()
-        });
+        let flag = self.test_flag(class);
         let named = names.last().is_some_and(|n| n.starts_with("Test"));
         let constructed = ["__init__", "__new__"]
             .iter()
@@ -2372,8 +2343,8 @@ impl TypeCtx<'_> {
     /// Where the lookup of the test `f` starts, when pytest's default discovery collects it: a
     /// `def test*` or `async def test*` at module level of a `test_*.py` or `*_test.py` module,
     /// or a method `test*` of a class `Test*` that has no `__init__` or `__new__` and derives
-    /// from project classes only (pytest passes no fixtures to a `unittest.TestCase`). Every
-    /// decorator is one of pytest's marks.
+    /// from project classes only (pytest passes no fixtures to a `unittest.TestCase`), none of
+    /// them left out by a `__test__` set false. Every decorator is one of pytest's marks.
     fn collected_test<'f>(&'f self, f: &'f IrFunction) -> Option<Requester<'f>> {
         let module = self.module_name();
         let marks_only = self.marks_only(f, self.module, false);
@@ -2381,6 +2352,8 @@ impl TypeCtx<'_> {
             || !marks_only
             || !matches!(f.kind, FunctionKind::Sync | FunctionKind::Async)
             || !f.name.starts_with("test")
+            || opted_out(self.module, "")
+            || opted_out(self.module, &f.qualname)
         {
             return None;
         }
@@ -2399,7 +2372,7 @@ impl TypeCtx<'_> {
                     .any(|m| self.project.mro_method(&fqn, m).is_some());
                 let outside = (self.project.mro_of(&fqn).iter())
                     .any(|c| c != "builtins.object" && !self.project.is_project_class(c));
-                !constructed && !outside
+                !constructed && !outside && self.test_flag(&fqn) != Some(false)
             });
             if !test_class || !collected {
                 return None;

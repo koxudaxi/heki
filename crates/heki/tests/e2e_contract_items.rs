@@ -404,7 +404,7 @@ fn items_entries_are_judged_and_write_targets_only() {
     assert_eq!(code, 2, "{stdout}{stderr}");
     assert!(
         stderr.contains(
-            "invalid read-owners target `pkg.containers.Imports[*]`: a container entry (`Class.attr[\"key\"]`) or the items of a class (`Class[*]`) is a write target only"
+            "invalid read-owners target `pkg.containers.Imports[*]`: the items of a class (`Class[*]`) are a write target only"
         ),
         "{stderr}"
     );
