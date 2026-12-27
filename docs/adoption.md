@@ -1003,9 +1003,9 @@ without its remote), a symbolic link to a Python file changed, a submodule is go
 checked out moved to another commit and has analyzed files.
 
 A submodule that is not checked out, which is what `actions/checkout` does by default, is an empty
-directory for heki. A change that moves it to another commit changes no file of the project, so the
-findings `<ref>` had stay old ones. heki checks the code in a submodule only when it is checked out,
-with and without `--since`.
+directory for heki, or none in a sparse checkout. A change that moves it to another commit changes
+no file of the project, so the findings `<ref>` had stay old ones. heki checks the code in a
+submodule only when it is checked out, with and without `--since`.
 
 `--since` also denies the suppression comments of every tool on added and modified lines, as
 [`lint.inline-suppressions = { deny = "all" }`](configuration.md#denying-inline-suppressions) does,

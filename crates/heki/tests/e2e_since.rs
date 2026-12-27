@@ -1450,23 +1450,29 @@ fn since_takes_a_submodule_that_is_not_checked_out_for_an_empty_directory() {
     let whole = Repo::new("submodule_checked_out");
     let source = library.dir.to_str().unwrap();
     let allow = "protocol.file.allow=always";
+    let vendored = "libs/vendored";
     whole
         .init_git()
-        .write("app.py", &calls_helper("vendored.helpers", ""))
+        .write("app.py", &calls_helper("libs.vendored.helpers", ""))
         .write("old.py", &handler(""))
-        .git(&["-c", allow, "submodule", "add", source, "vendored"]);
+        .git(&["-c", allow, "submodule", "add", source, vendored]);
     whole.commit_all("initial");
-    let r = Repo {
-        dir: common::fresh_dir("since_submodule_left_out"),
-    };
-    r.git(&["clone", "-q", whole.dir.to_str().unwrap(), "."]);
-    let move_to = |digit: &str, path: &str| {
-        let entry = format!("160000,{},{path}", digit.repeat(40));
-        r.git(&["update-index", "--add", "--cacheinfo", &entry]);
+    library.write("more.py", "x = 1\n").commit_all("more");
+    whole.git(&["-C", vendored, "pull", "-q", "--ff-only"]);
+    whole.commit_all("moved");
+    // A clone without the submodule, whose index moves it from the commit `HEAD` has.
+    let cloned = |name: &str, options: &[&str]| {
+        let r = Repo {
+            dir: common::fresh_dir(&format!("since_{name}")),
+        };
+        let from = whole.dir.to_str().unwrap();
+        r.git(&[&["clone", "-q"], options, &[from, "."]].concat());
+        r.git(&["reset", "-q", "--soft", "HEAD~1"]);
+        r
     };
 
     // A change of the submodule alone changes no file of the project.
-    move_to("1", "vendored");
+    let r = cloned("submodule_left_out", &[]);
     let (code, stdout, stderr) = r.since_head(&[]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(
@@ -1474,7 +1480,7 @@ fn since_takes_a_submodule_that_is_not_checked_out_for_an_empty_directory() {
         "{stderr}"
     );
     // Neither side has the module `app.py` imports from it.
-    r.write("app.py", &calls_helper("vendored.helpers", LOG_LINE))
+    r.write("app.py", &calls_helper("libs.vendored.helpers", LOG_LINE))
         .write("old.py", &handler(LOG_LINE))
         .only_old(1);
     r.write("new.py", &handler(""))
@@ -1482,25 +1488,37 @@ fn since_takes_a_submodule_that_is_not_checked_out_for_an_empty_directory() {
     std::fs::remove_file(r.dir.join("new.py")).unwrap();
     // `HEAD` has nothing where the change adds one.
     std::fs::create_dir(r.dir.join("added")).unwrap();
-    move_to("2", "added");
+    let commit = library.git(&["rev-parse", "HEAD"]);
+    let entry = format!("160000,{},added", commit.trim());
+    r.git(&["update-index", "--add", "--cacheinfo", &entry]);
     r.only_old(1);
 
+    // A sparse checkout has not even the directory.
+    let sparse = cloned("submodule_sparse", &["--sparse"]);
+    assert!(!sparse.dir.join("libs").exists());
+    sparse.write("old.py", &handler(LOG_LINE)).only_old(1);
+
     // Files that something else put there may be others than those of the base, and Git does not
-    // say what one that is gone held.
+    // say what one that is gone held, whether the change or a hand removed it.
     let not_analyzed = || {
         let (code, stdout, stderr) = r.since_head(&[]);
         assert_eq!(code, 1, "{stdout}{stderr}");
         assert!(stdout.contains("old.py:6:5: EFF101"), "{stdout}");
         assert!(
-            stderr.contains("(the submodule `vendored` changed"),
+            stderr.contains("(the submodule `libs/vendored` changed"),
             "{stderr}"
         );
     };
-    r.write("vendored/helpers.py", WAITS);
+    let place = r.dir.join(vendored);
+    r.write("libs/vendored/helpers.py", WAITS);
     not_analyzed();
-    std::fs::remove_file(r.dir.join("vendored/helpers.py")).unwrap();
+    std::fs::remove_file(place.join("helpers.py")).unwrap();
     r.only_old(1);
-    r.git(&["rm", "-q", "-f", "vendored"]);
+    std::fs::remove_dir(&place).unwrap();
+    not_analyzed();
+    std::fs::create_dir(&place).unwrap();
+    r.only_old(1);
+    r.git(&["rm", "-q", "-f", vendored]);
     not_analyzed();
 }
 

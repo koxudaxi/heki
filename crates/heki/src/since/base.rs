@@ -267,12 +267,16 @@ pub(super) const LINK: &str = "120000";
 pub(super) const SUBMODULE: &str = "160000";
 
 /// Whether `entry` of `git diff --raw` is a submodule of both sides that is not checked out at
-/// `place`. Git leaves an empty directory there whatever commit it names, so the change moves no
-/// file of the project. One with files, or gone, may have held others at the base.
+/// `place`. Git leaves an empty directory there whatever commit it names, and none in a sparse
+/// checkout without it, so the change moves no file of the project. One with files may have held
+/// others at the base, and so may one whose directory is deleted, which has no mode now.
 pub(super) fn is_empty_submodule(entry: &str, place: &Path) -> bool {
     let mut modes = entry.trim_start_matches(':').split(' ').take(2);
     modes.all(|mode| mode == SUBMODULE)
-        && (place.read_dir()).is_ok_and(|mut files| files.next().is_none())
+        && match place.read_dir() {
+            Ok(mut files) => files.next().is_none(),
+            Err(e) => e.kind() == ErrorKind::NotFound,
+        }
 }
 
 /// What the files of the base and their modules are called now: a file keeps its reports when it
