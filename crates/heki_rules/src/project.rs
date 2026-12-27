@@ -799,7 +799,7 @@ pub fn data_directories<'a, C>(
             let found = found(&name, &held_in.join(dir.file_name()?))?;
             Some((name, found))
         })
-        .chain((beside.into_iter().flatten()).map(|name| (name, ModuleFound::File)))
+        .chain(beside.into_iter().flatten())
         .collect()
 }
 

@@ -619,6 +619,9 @@ pub enum ModuleFound {
     /// The project's module of that name, analyzed or not: left out of the analysis, or an
     /// extension module, built or still to build from its source.
     File,
+    /// A [`Self::File`] beside an analyzed package that an import finds as it is: the module is
+    /// in the import graph ([`ProjectDecls::is_left_out`]).
+    LeftOut,
     /// A directory of the project without `__init__.py` that holds a module or another file: a
     /// namespace package, with no name of its own.
     Namespace,
@@ -654,9 +657,9 @@ pub(super) fn import_finds(
             return ImportFinds::Nothing;
         }
         match module_found(project, &format!("{}.{name}", m.module_name)) {
-            ModuleFound::File | ModuleFound::Namespace => ImportFinds::Submodule,
             ModuleFound::Open => ImportFinds::Open,
             ModuleFound::Nothing => ImportFinds::Nothing,
+            _ => ImportFinds::Submodule,
         }
     };
     names.iter().map(|name| finds(name)).collect()

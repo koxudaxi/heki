@@ -6,7 +6,7 @@ use super::{
     ExcludeSet, Project, ProjectEnv, ProjectError, canonical_allowing_missing, display_path,
     exclude_set, is_excluded, module_of, rel_posix, relative_path, walk_project,
 };
-use heki_effect::{ProjectTree, is_stub};
+use heki_effect::{ModuleFound, ProjectTree, is_stub};
 use heki_ir::walk::Budget;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,8 +23,12 @@ pub(super) fn module_in(name: &str) -> Option<&str> {
 }
 
 /// The modules in the directories of the packages among `files` (module names and paths) that no
-/// file of them defines, whatever leaves them out: an import finds them there.
-pub(super) fn modules_beside(files: &[(&str, &Path)], tree: &ProjectTree) -> Vec<String> {
+/// file of them defines, whatever leaves them out: an import finds them there. The source of an
+/// extension module is none until it is built.
+pub(super) fn modules_beside(
+    files: &[(&str, &Path)],
+    tree: &ProjectTree,
+) -> Vec<(String, ModuleFound)> {
     let analyzed: FxHashSet<&str> = files.iter().map(|&(module, _)| module).collect();
     let mut found = Vec::new();
     let packages = (files.iter()).filter(|(_, file)| file.ends_with("__init__.py"));
@@ -33,14 +37,15 @@ pub(super) fn modules_beside(files: &[(&str, &Path)], tree: &ProjectTree) -> Vec
         let entries = canonical_allowing_missing(&dir).map(|dir| tree.entries(&dir));
         for path in entries.unwrap_or_default() {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let (module, file) = match module_in(&name) {
+            let importable = |_: &&str| [".py", ".so", ".pyd"].iter().any(|s| name.ends_with(s));
+            let (module, file) = match module_in(&name).filter(importable) {
                 Some(module) => (module, path.clone()),
                 None => (&*name, path.join("__init__.py")),
             };
             let named = !module.contains('.') && module != "__init__";
             let module = format!("{package}.{module}");
             if named && !analyzed.contains(module.as_str()) && tree.is_file(&file) {
-                found.push(module);
+                found.push((module, ModuleFound::LeftOut));
             }
         }
     }

@@ -101,8 +101,8 @@ impl ProjectDecls {
     pub fn is_left_out(&self, name: &str) -> bool {
         let package = name.rsplit_once('.').map_or("", |(package, _)| package);
         self.module(name).is_none()
-            && self.data_directories.get(name) == Some(&ModuleFound::File)
-            && self.search_under(package) == Search::Project
+            && self.data_directories.get(name) == Some(&ModuleFound::LeftOut)
+            && self.search_under(package) != Search::Anywhere
     }
 }
 

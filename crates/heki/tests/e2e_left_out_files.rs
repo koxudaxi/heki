@@ -630,6 +630,76 @@ fn a_module_left_out_that_a_step_may_take_is_told_once() {
     assert_eq!(judged(&files, keys), [told]);
 }
 
+/// The name that a package binds is what `from pkg import sub` takes, whatever file beside it the
+/// run leaves out: the contract judges the import as without the file.
+#[test]
+fn a_name_the_package_binds_is_no_module_left_out() {
+    for binding in ["sub = 1\n", "from other import sub\n"] {
+        for (keys, reported) in [
+            ("forbid-imports = [\"pkg.sub\"]", 1),
+            (
+                "forbid-imports = [\"pkg\"]\nallow-imports = [\"pkg.sub\"]",
+                0,
+            ),
+        ] {
+            for reach in ["statement", "all"] {
+                let p = Project::new("left_out_bound");
+                p.write("pkg/__init__.py", binding)
+                    .write("other.py", "sub = 1\n")
+                    .write("app.py", "from pkg import sub\n")
+                    .write(".hekiignore", "/pkg/sub.py\n")
+                    .write(
+                        "heki.toml",
+                        &format!("[[import-boundaries]]\nname = \"w\"\nimporters = [\"app\"]\n{keys}\nreach = \"{reach}\"\n"),
+                    );
+                let reports = || p.heki(&["check", "--output-format", "concise"]).1;
+                let without = reports();
+                assert_eq!(without.matches("IMP201").count(), reported, "{without}");
+                p.write("pkg/sub.py", "");
+                assert_eq!(reports(), without, "{binding}{keys}");
+            }
+        }
+    }
+}
+
+/// Only a file that an import finds is a module: no source of an extension module, and none in a
+/// package that looks elsewhere. A package that adds a directory to its path looks in its own
+/// first. A snapshot that records the module, which `IMP107` compares with, changes nothing.
+#[test]
+fn a_module_left_out_is_a_file_an_import_finds() {
+    let added = "from pkgutil import extend_path\n\n__path__ = extend_path(__path__, __name__)\n";
+    for (package, file, found) in [
+        ("", "sub.py", true),
+        ("", "sub/__init__.py", true),
+        ("", "sub.cpython-315-x86_64-linux-gnu.so", true),
+        ("", "sub.cp315-win_amd64.pyd", true),
+        ("", "sub.pyx", false),
+        ("", "sub.cpp", false),
+        (added, "sub.py", true),
+        ("__path__ = [\"elsewhere\"]\n", "sub.py", false),
+    ] {
+        let p = Project::new("left_out_kinds");
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"pkg\"\n\n[tool.heki.lint]\nextend-select = [\"IMP107\"]\n\n[[tool.heki.import-boundaries]]\nname = \"w\"\nlayers = [\"*.sub\", \"app\"]\n",
+        )
+        .write("pkg/__init__.py", package)
+        .write("pkg/sub.py", "x = 1\n")
+        .write("app.py", "from pkg import sub\n");
+        assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+        std::fs::remove_file(p.dir.join("pkg/sub.py")).unwrap();
+        p.write(".hekiignore", "/pkg/sub*\n")
+            .write(&format!("pkg/{file}"), "");
+        let judged = || {
+            let (_, out, _) = p.heki(&["check", "--output-format", "concise"]);
+            out.contains("IMP201")
+        };
+        assert_eq!(judged(), found, "{package}{file} with the snapshot");
+        std::fs::remove_file(p.dir.join(".heki-summary-snapshot.json")).unwrap();
+        assert_eq!(judged(), found, "{package}{file}");
+    }
+}
+
 /// heki does not know the names of a module left out. A walk reports a forbidden one by its own
 /// name, and a name that a step takes only where the contract forbids that name alone. The
 /// importer's own import says which names it takes.

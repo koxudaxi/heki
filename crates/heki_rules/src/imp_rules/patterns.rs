@@ -227,7 +227,6 @@ impl ImportPattern {
             && let Some(decls) = decls
             && decls.module(module).is_some_and(|m| m.may_bind(name))
             && decls.module(text).is_none()
-            && !decls.is_left_out(text)
         {
             return Ok(Self::Name {
                 module: NamePart::new(module, text, context)?,
