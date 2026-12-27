@@ -3,22 +3,39 @@
 
 use super::{ImportForm, ImportGraph, ModuleRef, Named, ProjectModules, Target, Timing};
 use crate::ProjectIndex;
-use crate::resolver::ProjectDecls;
+use crate::resolver::{ProjectDecls, packages_above};
 use heki_ir::walk::Answer;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 impl ImportGraph<'_> {
     /// The module that a site of `target` imports and what loading it runs, outermost first: the
-    /// packages above it, and the module itself unless no analyzed file defines it.
+    /// packages above it, and the module itself unless it is [`Target::Missing`].
     pub fn loaded_by<'t>(&'t self, target: &'t Target) -> Option<(&'t str, Vec<ModuleRef>)> {
         if let Target::Missing(name) = target {
-            let above = (name.match_indices('.')).filter_map(|(i, _)| self.module(&name[..i]));
-            return Some((name, above.map(ModuleRef::Project).collect()));
+            return Some((name, self.packages_above(name, false)));
         }
         let m = target.certain()?;
         let loaded = self.parents(m).into_iter().chain([m]);
         Some((self.name(m), loaded.collect()))
+    }
+
+    /// The parent packages importing the module `m` of a site loads first, outermost first:
+    /// those of the project's that the project has, and every one outside it.
+    pub fn parents(&self, m: ModuleRef) -> Vec<ModuleRef> {
+        self.packages_above(self.name(m), matches!(m, ModuleRef::External(_)))
+    }
+
+    /// The packages above the module `name`, one of the project or `external`, outermost first.
+    fn packages_above(&self, name: &str, external: bool) -> Vec<ModuleRef> {
+        let module = |package| {
+            if external {
+                return (self.targets.external_id(package)).map(ModuleRef::External);
+            }
+            let analyzed = self.module(package).map(ModuleRef::Project);
+            analyzed.or_else(|| self.left_out(package))
+        };
+        packages_above(name).filter_map(module).collect()
     }
 
     /// The modules each import of the files of `index` that runs may load, deepest first, each list once:

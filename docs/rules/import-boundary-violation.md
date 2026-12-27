@@ -31,8 +31,10 @@ What an import loads is decided as Python decides it:
 - An import of a module below a package of the project that no analyzed file defines (left out of
   the run, or missing) is reported when the contract forbids that module by `forbid-imports`,
   `layers`, `independent`, `entry-packages`, or `relative-imports`. A contract that only lists the
-  modules it allows does not judge it. `from a.b import c` is such an import when the directory of
-  the package `a.b` has a file of `a.b.c` that the run leaves out, and `a.b` binds no other `c`.
+  modules it allows does not judge it. `from a.b import c` is such an import when the run analyzes
+  the package `a.b`, the directory of the package has a file of `a.b.c` that the run leaves out, and
+  `a.b` binds no other `c`. Where a `__getattr__` of `a.b` returns a value for `c`, the import takes
+  that value and does not load the module.
 
 A module pattern is a whole module name or a glob whose `*` spans dots (`pkg.backend.*` names
 `pkg.backend` and every module below it), or a group: `<stdlib>`,

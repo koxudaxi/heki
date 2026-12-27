@@ -11,7 +11,7 @@
 use super::{Findings, Holders, ImportContracts, Imported, Reach, Run, graphs};
 use crate::allowance_uses::Judging;
 use crate::{CheckContext, RuleConfigError};
-use heki_effect::imports::{ImportGraph, ModuleRef, Target};
+use heki_effect::imports::{ImportGraph, ModuleRef};
 use heki_env::HekiConfig;
 use heki_ir::walk::{Answer, Budget, Closure, Visit, reach_breadth_first};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -37,7 +37,7 @@ pub(crate) fn mark_left_walks(cx: &CheckContext<'_>) -> Result<Vec<PathBuf>, Rul
         return Ok(Vec::new());
     }
     let contracts = ImportContracts::new(cx.config, cx.allowance_uses, Some(cx.decls))?;
-    let graph = graphs::project_graph(cx);
+    let graph = graphs::project_graph(cx).with_left_out();
     let checked = super::checked_modules(cx, &graph);
     if !mark_walks(cx, &contracts, &graph, &checked)? {
         return Ok(Vec::new());
@@ -1247,7 +1247,6 @@ fn mark_group_findings(
     group_len: usize,
 ) {
     let (contracts, graph) = (run.contracts, run.graph);
-    let contract = &contracts.contracts[c];
 
     // 1. Direct imports (`own = Some(importer)`) and own counted sites (`own = true`) of each
     // checked importer.
@@ -1262,7 +1261,7 @@ fn mark_group_findings(
             let _ = contracts.violates(c, imported, &contracts.matched(imported.name));
         }
         for (_, site, target) in run.counted(c, m) {
-            let _ = run.verdict(c, m, site, &target, true, true);
+            let _ = run.verdict(c, m, site, target, true, true);
         }
     }
 
@@ -1287,10 +1286,10 @@ fn mark_group_findings(
             continue;
         };
         for (_, site, target) in run.counted(c, r) {
-            if matches!(*target, Target::Module(_)) && !contract.forbidden.names() {
+            if !run.judges_past(c, target) {
                 continue;
             }
-            let _ = run.verdict(c, r, site, &target, false, true);
+            let _ = run.verdict(c, r, site, target, false, true);
         }
     }
 }

@@ -27,24 +27,19 @@ pub(super) fn module_in(name: &str) -> Option<&str> {
 pub(super) fn modules_beside(files: &[(&str, &Path)], tree: &ProjectTree) -> Vec<String> {
     let analyzed: FxHashSet<&str> = files.iter().map(|&(module, _)| module).collect();
     let mut found = Vec::new();
-    for (package, file) in files
-        .iter()
-        .filter(|(_, file)| file.ends_with("__init__.py"))
-    {
+    let packages = (files.iter()).filter(|(_, file)| file.ends_with("__init__.py"));
+    for (package, file) in packages {
         let dir = Path::new(".").join(file.parent().unwrap_or(file));
         let entries = canonical_allowing_missing(&dir).map(|dir| tree.entries(&dir));
         for path in entries.unwrap_or_default() {
-            let name = path.file_name().and_then(|name| name.to_str());
-            let Some(name) = name.filter(|name| !name.starts_with("__init__.")) else {
-                continue;
-            };
-            let (module, file) = match module_in(name) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let (module, file) = match module_in(&name) {
                 Some(module) => (module, path.clone()),
-                None if name.contains('.') => continue,
-                None => (name, path.join("__init__.py")),
+                None => (&*name, path.join("__init__.py")),
             };
+            let named = !module.contains('.') && module != "__init__";
             let module = format!("{package}.{module}");
-            if !analyzed.contains(module.as_str()) && tree.is_file(&file) {
+            if named && !analyzed.contains(module.as_str()) && tree.is_file(&file) {
                 found.push(module);
             }
         }

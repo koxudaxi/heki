@@ -2,16 +2,18 @@
 //! checks of one state of the index and the declarations share it.
 
 use super::{ImportSite, ModuleRef, Target};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// What the import sites of a project resolved to ([`super::ImportGraph::into_targets`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportTargets {
     /// How many project modules there are, those without targets here included.
     modules: usize,
-    /// The modules outside the project, in the order the graph named them.
+    /// The modules outside the project, in the order the graph named them, and those that the run
+    /// leaves out ([`ModuleRef::LeftOut`]).
     externals: Vec<String>,
     external_ids: FxHashMap<String, u32>,
+    pub(super) left_out: FxHashSet<u32>,
     /// By project module, what its sites load; none for a module left without facts.
     resolved: FxHashMap<u32, Resolved>,
     /// How many sites are resolved.
@@ -20,11 +22,13 @@ pub struct ImportTargets {
 
 /// What one project module imports.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Resolved {
+pub(super) struct Resolved {
     /// By import site.
-    targets: Vec<Target>,
+    pub(super) targets: Vec<Target>,
+    /// `targets` with the modules that the run leaves out, when a site loads one.
+    pub(super) with_left_out: Option<Vec<Target>>,
     /// [`super::ImportGraph::loads`].
-    loads: Vec<ModuleRef>,
+    pub(super) loads: Vec<ModuleRef>,
 }
 
 impl ImportTargets {
@@ -54,14 +58,17 @@ impl ImportTargets {
         id
     }
 
-    pub(super) fn insert(&mut self, module: u32, targets: Vec<Target>, loads: Vec<ModuleRef>) {
-        self.sites += targets.len();
-        self.resolved.insert(module, Resolved { targets, loads });
+    pub(super) fn insert(&mut self, module: u32, resolved: Resolved) {
+        self.sites += resolved.targets.len();
+        self.resolved.insert(module, resolved);
     }
 
-    /// What each site of `module` loads; none when it was left without facts.
-    pub(super) fn of(&self, module: u32) -> Option<&[Target]> {
-        (self.resolved.get(&module)).map(|resolved| resolved.targets.as_slice())
+    /// What each site of `module` loads, with `left_out` also a module that the run leaves out;
+    /// none when it was left without facts.
+    pub(super) fn of(&self, module: u32, left_out: bool) -> Option<&[Target]> {
+        let resolved = self.resolved.get(&module)?;
+        let with_left_out = resolved.with_left_out.as_ref().filter(|_| left_out);
+        Some(with_left_out.unwrap_or(&resolved.targets))
     }
 
     pub(super) fn loads(&self, module: u32) -> &[ModuleRef] {
@@ -70,7 +77,7 @@ impl ImportTargets {
 
     /// The nodes and edges of the graph these make, the size its walks are budgeted by.
     pub(super) fn size(&self) -> usize {
-        self.modules + self.sites + self.externals.len()
+        self.modules + self.sites + self.externals.len() - self.left_out.len()
     }
 }
 

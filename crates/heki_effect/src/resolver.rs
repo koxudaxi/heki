@@ -186,7 +186,7 @@ use models::{
 };
 pub use models::{FirstParam, Validator};
 use module_table::ModuleTable;
-pub(crate) use module_table::dotted_prefixes;
+pub(crate) use module_table::{dotted_prefixes, packages_above};
 use results_by_argument::ResultByArgument;
 pub use returns::{CallItems, NoItems, PassedArgument, PassedItems, ReturnFact, ReturnedItems};
 pub use sentinels::object_sentinel_calls;

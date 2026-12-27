@@ -147,10 +147,9 @@ pub(super) struct Imported<'n> {
 
 impl<'n> Imported<'n> {
     pub(super) fn of(graph: &'n ImportGraph<'_>, m: ModuleRef) -> Self {
-        let project = matches!(m, ModuleRef::Project(_));
         Self {
-            analyzed: project,
-            ..Self::named(graph.name(m), project)
+            analyzed: m.project().is_some(),
+            ..Self::named(graph.name(m), !matches!(m, ModuleRef::External(_)))
         }
     }
 
@@ -228,6 +227,7 @@ impl ImportPattern {
             && let Some(decls) = decls
             && decls.module(module).is_some_and(|m| m.may_bind(name))
             && decls.module(text).is_none()
+            && !decls.is_left_out(text)
         {
             return Ok(Self::Name {
                 module: NamePart::new(module, text, context)?,

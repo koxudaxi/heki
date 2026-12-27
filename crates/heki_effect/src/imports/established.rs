@@ -63,7 +63,7 @@ impl ImportGraph<'_> {
         import: (&ImportSite, &Target),
         decls: &ProjectDecls,
     ) -> Option<Unproved> {
-        let place = (m, import.0.span);
+        let place = (m, import.0.span, import.1.certain());
         let known = self.unproved.borrow().get(&place).copied();
         known.unwrap_or_else(|| {
             let answer = self.unproved_at(m, import, decls);
@@ -148,7 +148,9 @@ impl ImportGraph<'_> {
         let place = place_of(self.path(m));
         let directory = place.ancestors().nth(name.split('.').count())?;
         let spelled = dotted_prefixes(name).all(|prefix| {
-            self.module(prefix).is_none_or(|m| {
+            // The code of a package that the run leaves out may change where Python looks below it.
+            let read = self.left_out(prefix).is_none();
+            read && self.module(prefix).is_none_or(|m| {
                 let path = self.path(m);
                 !is_stub(path)
                     && !self.modules.is_shared(prefix)

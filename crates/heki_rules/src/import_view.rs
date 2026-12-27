@@ -206,7 +206,7 @@ fn site_report(
         alternatives(graph, target, &mut may_load, &mut missing);
     }
     let group = certain.map(|m| match m {
-        ModuleRef::Project(_) => "project",
+        ModuleRef::Project(_) | ModuleRef::LeftOut(_) => "project",
         ModuleRef::External(_) => {
             let name = graph.name(m);
             if heki_env::is_stdlib_module(name.split('.').next().unwrap_or(name)) {

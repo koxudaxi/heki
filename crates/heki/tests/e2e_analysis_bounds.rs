@@ -7691,6 +7691,33 @@ fn modules_like_entries_that_name_none_are_found_under_a_budget() {
     assert_eq!(named(2_000), few);
 }
 
+/// Two thousand modules import the same two modules of files left out, of which one is a package
+/// above an analyzed module: each import asks for them by their names, and looks through no list
+/// of the modules of the project.
+#[test]
+fn imports_of_modules_left_out_take_linear_time() {
+    let found = check_linear(2_000, |n| {
+        let p = Project::new("bounds_modules_left_out");
+        p.write(".hekiignore", "/pkg/sub.py\n/pkg/low/__init__.py\n")
+            .write(
+                "heki.toml",
+                "[[import-boundaries]]\nname = \"w\"\nimporters = [\"app.*\"]\nforbid-imports = [\"pkg.sub\", \"pkg.low\"]\nreach = \"all\"\n",
+            )
+            .write("pkg/__init__.py", "")
+            .write("pkg/sub.py", "")
+            .write("pkg/low/__init__.py", "")
+            .write("pkg/low/deep.py", "");
+        for i in 0..n {
+            p.write(
+                &format!("app/m{i}.py"),
+                "import pkg.low.deep\nfrom pkg import sub\n",
+            );
+        }
+        p
+    });
+    assert_eq!(found.len(), 2 * 2_000, "{:?}", found.first());
+}
+
 /// The patterns of a contract are written out of their braces once for all the packages it names
 /// alone, of which each is compared with the others.
 #[test]

@@ -48,7 +48,7 @@ pub const NO_ONE_FILE: OpenCause = OpenCause {
 pub const OUTSIDE_THE_PROJECT: OpenCause = OpenCause {
     id: "outside-the-project",
     premise: &MODULE_LOADED,
-    states: "an import on the way names a module that is no file of the project",
+    states: "an import on the way names a module that no analyzed file of the project defines",
     closer: Closer::None,
 };
 
