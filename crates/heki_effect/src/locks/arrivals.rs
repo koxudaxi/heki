@@ -121,7 +121,7 @@ pub(super) fn every_taken<'f>(
 /// Add to the function's own acquisitions in `facts` those its `calls` bring. Its local facts
 /// are `local`. With `on_every_return`, it takes on every return each lock that every
 /// implementation of a call does which has returned whenever the function does
-/// ([`crate::OnEveryReturn::returned`]), but for one it may give back
+/// ([`crate::OnEveryReturn::surely_returned`]), but for one it may give back
 /// ([`crate::LockFacts::gives_back`]).
 pub(crate) fn take_through_calls(
     index: &ProjectIndex,
@@ -144,7 +144,8 @@ pub(crate) fn take_through_calls(
     let mut arrivals: SmallMap<Cow<'_, ObjRef>, Arrival<'_>> = own.collect();
     for (c, call) in calls.iter().enumerate() {
         // A lock every implementation takes is taken the first one's way.
-        let first = on_every_return && call.site.on_every_return.returned && call.is_first(index);
+        let first =
+            on_every_return && call.site.on_every_return.surely_returned() && call.is_first(index);
         let targets = first.then(|| index.must_targets(call.path, call.site));
         let mut every = every_taken(index, &targets.flatten().unwrap_or_default());
         every.retain(|lock, _| !facts.lock_facts().gives_back.contains(&**lock));

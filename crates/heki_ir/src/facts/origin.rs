@@ -26,8 +26,7 @@
 
 use super::paths::{Scalar, scalar};
 use super::{
-    FnIndex, ItemStep, ModuleConstants, Must, PathReader, Paths, Progress, comprehension_id,
-    is_immutable_kind,
+    FnIndex, ItemStep, Must, PathReader, Paths, Progress, comprehension_id, is_immutable_kind,
 };
 use crate::walk::{Answer, Budget, Closure, Def, Fallible, KeySet, Use, Visit, reach};
 use crate::{
@@ -208,7 +207,6 @@ type Fact = Fallible<KeySet<ItemOrigin>>;
 /// once, whichever loop asks it.
 pub struct ItemOrigins<'m> {
     ir: &'m ModuleIr,
-    constants: &'m ModuleConstants,
     indexes: RefCell<FxHashMap<FunctionId, Rc<FnIndex<'m>>>>,
     /// Per function, the values whose object something in it may grow
     /// ([`FnIndex::grown_vars`]), decided once for all its questions.
@@ -219,11 +217,9 @@ pub struct ItemOrigins<'m> {
 }
 
 impl<'m> ItemOrigins<'m> {
-    /// `constants` are those of `ir` the code reading the answers takes as fixed.
-    pub fn new(ir: &'m ModuleIr, constants: &'m ModuleConstants) -> Self {
+    pub fn new(ir: &'m ModuleIr) -> Self {
         Self {
             ir,
-            constants,
             indexes: RefCell::new(FxHashMap::default()),
             grown: RefCell::new(FxHashMap::default()),
             returned_grows: true,
@@ -234,10 +230,10 @@ impl<'m> ItemOrigins<'m> {
     /// The origins of what the module's functions return, as a call's result gives them to its
     /// caller: a `return` lets no other code grow the object it hands back, since what the
     /// caller then does with it is the caller's own code, which its own walk reads.
-    pub fn of_returns(ir: &'m ModuleIr, constants: &'m ModuleConstants) -> Self {
+    pub fn of_returns(ir: &'m ModuleIr) -> Self {
         Self {
             returned_grows: false,
-            ..Self::new(ir, constants)
+            ..Self::new(ir)
         }
     }
 
@@ -317,7 +313,7 @@ impl<'m> ItemOrigins<'m> {
             self.indexes
                 .borrow_mut()
                 .entry(f)
-                .or_insert_with(|| Rc::new(FnIndex::new(self.ir.function(f), self.constants))),
+                .or_insert_with(|| Rc::new(FnIndex::new(self.ir.function(f), &self.ir.constants))),
         )
     }
 
@@ -421,7 +417,7 @@ impl<'m> ItemOrigins<'m> {
                 is_lazy_import: false,
                 ..
             } => {
-                let m = self.constants;
+                let m = &self.ir.constants;
                 // The items of a string, or of a tuple of strings, are fixed too; those of another
                 // display are values the walk does not follow.
                 let constant = m.ints.contains_key(name)

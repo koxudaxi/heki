@@ -517,7 +517,7 @@ pub(crate) fn eff102_103(
         if calls.is_empty() {
             continue;
         }
-        let origins = item_origins.get_or_init(|| tcx.item_origins());
+        let origins = item_origins.get_or_init(|| ItemOrigins::new(unit.input.ir));
         let verdicts = established_loop_calls(cx, unit, &tcx, f, origins, &calls);
         let mut query_help_state = QueryHelpState::new(f, shape);
         for (q, verdict) in calls.iter().zip(verdicts) {
@@ -781,12 +781,10 @@ fn established_loop_calls(
                           progress: Progress,
                           steps: &mut dyn FnMut(OpenStep) -> ControlFlow<()>|
          -> Option<Option<DataOrigins>> {
-            let mut open = false;
-            if paths.on_every_iteration(li, q.at, progress) != Answer::Known(Must::Every) {
-                open = true;
-                if steps(OpenStep::Premise(&premises::NOT_EVERY_ITERATION)).is_break() {
-                    return None;
-                }
+            let every = Answer::Known(Must::Every);
+            let mut open = !paths.sure(|p| p.on_every_iteration(li, q.at, progress) == every);
+            if open && steps(OpenStep::Premise(&premises::NOT_EVERY_ITERATION)).is_break() {
+                return None;
             }
             let fixed = match q.claim.over_the_data {
                 true => OpenStep::Premise(&premises::FIXED_BY_THE_CODE),

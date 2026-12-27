@@ -1,95 +1,95 @@
 //! The path facts of a function (`heki_ir::Paths`) as the effect lane reads them, with what the
 //! catalog and the project's declarations know beyond the IR.
 
-use crate::resolver::{Callee, ModuleDecls, Symbol, TypeCtx, Val};
+use crate::resolver::{Callee, Symbol, TypeCtx, Val};
 use heki_ir::walk::{Answer, Budget};
 use heki_ir::{
-    FnIndex, InstKind, IrFunction, ItemOrigins, ModuleBindings, ModuleConstants, ModuleIr,
-    PathReader, Paths, VarId,
+    BlockId, FnIndex, InstKind, IrFunction, ModuleBindings, ModuleConstants, Must, PathReader,
+    Paths, Progress, VarId,
 };
 use rustc_hash::FxHashMap;
-use std::borrow::Cow;
+use serde::{Deserialize, Serialize};
 
-/// What the path facts read of a module.
-pub(crate) struct ModuleFacts {
-    bindings: ModuleBindings,
-    /// [`TypeCtx::lasting_constants`] where they are not all the constants of the module.
-    fewer_constants: Option<Box<ModuleConstants>>,
+/// Whether a caller has made a call whenever it returns normally (`heki_ir::Paths`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct OnEveryReturn {
+    /// The call was made, also on a path where it raised.
+    pub called: bool,
+    /// The call returned.
+    pub returned: bool,
+    /// No path reaches the call: it is behind a branch the code decides against (`if
+    /// _IS_SYNC:` with `_IS_SYNC = False`, a loop over an empty iterable). Set only where the
+    /// path facts establish it, so a site they do not place counts as reached.
+    pub unreached: bool,
+    /// Only a constant other code binds again decides one of the flags above
+    /// ([`Paths::sure`]), which no exact claim takes then.
+    pub open: bool,
+}
+
+impl OnEveryReturn {
+    pub(crate) fn of(paths: &Paths<'_, '_>, at: (BlockId, usize), unreached: bool) -> Self {
+        let every = |p: &Paths<'_, '_>, progress| {
+            p.on_every_return(at, progress) == Answer::Known(Must::Every)
+        };
+        let ran = |p: &Paths<'_, '_>| (every(p, Progress::Called), every(p, Progress::Returned));
+        let (called, returned) = ran(paths);
+        Self {
+            called,
+            returned,
+            unreached,
+            open: !paths.sure(|p| ran(p) == (called, returned)),
+        }
+    }
+
+    /// These flags of a point of a class body (a call, or the `class` statement of a nested
+    /// class) in the code that runs the body, from `body`, that code's flags of its `class`
+    /// statement. The point has run whenever the code returns only when the body has returned
+    /// too: an exception the body raised before the point may have been caught there.
+    pub(crate) fn through(self, body: Self) -> Self {
+        Self {
+            called: self.called && body.returned,
+            returned: self.returned && body.returned,
+            unreached: self.unreached || body.unreached,
+            open: self.open || body.open,
+        }
+    }
+
+    /// Whether the call returned for an exact claim.
+    pub(crate) fn surely_returned(self) -> bool {
+        self.returned && !self.open
+    }
 }
 
 impl TypeCtx<'_> {
-    fn module_facts(&self) -> &ModuleFacts {
-        self.module_facts.get_or_init(|| {
-            let mut bindings = ModuleBindings::of(self.ir());
-            let stated = (self.project).stated_elsewhere(self.module_name(), self.asker());
-            let stated = stated.inspect(|name| bindings.forget(name));
-            let changing = stated.filter(|name| rebindable(self.module, name));
-            let kept = constants_without(&self.ir().constants, changing);
-            ModuleFacts {
-                fewer_constants: match kept {
-                    Cow::Borrowed(_) => None,
-                    Cow::Owned(kept) => Some(Box::new(kept)),
-                },
-                bindings,
+    /// The module's bindings ([`ModuleBindings`]).
+    fn bindings(&self) -> &ModuleBindings {
+        self.bindings.get_or_init(|| ModuleBindings::of(self.ir()))
+    }
+
+    /// The constants of the module without those the code binds again through the module object
+    /// (`work.OFFLINE = True`), which the module's own stores do not show; `None` without one.
+    fn open_constants(&self) -> Option<&ModuleConstants> {
+        let open = self.open_constants.get_or_init(|| {
+            let own = &self.ir().constants;
+            let kept = |name: &String| {
+                let fqn = format!("{}.{name}", self.module_name());
+                !(self.project).rebound_elsewhere_canonical(&fqn, self.asker())
+            };
+            let mut open = Box::new(own.clone());
+            open.bools.retain(|name, _| kept(name));
+            open.ints.retain(|name, _| kept(name));
+            open.strs.retain(|name, _| kept(name));
+            open.str_tuples.retain(|name, _| kept(name));
+            open.displays.retain(|name, _| kept(name));
+            if *open == *own {
+                return None;
             }
-        })
+            // A comprehension over a table has the size the table's own value gives it.
+            open.comprehensions.clear();
+            Some(open)
+        });
+        open.as_deref()
     }
-
-    /// The constants of the module without those a statement of another project module binds
-    /// again, as the module's code reads them: a test of such a name decides no branch, and a
-    /// loop over it no round. A claim about every run rests on these.
-    pub fn lasting_constants(&self) -> &ModuleConstants {
-        (self.module_facts().fewer_constants.as_deref()).unwrap_or(&self.ir().constants)
-    }
-
-    /// The origins of the items of the module's collections.
-    pub fn item_origins(&self) -> ItemOrigins<'_> {
-        ItemOrigins::new(self.ir(), self.lasting_constants())
-    }
-}
-
-/// [`TypeCtx::lasting_constants`] for the declarations of a module, made before the project is
-/// known: without every number, boolean and text another module can bind again.
-pub(crate) fn own_lasting_constants<'a>(
-    module: &ModuleDecls,
-    ir: &'a ModuleIr,
-) -> Cow<'a, ModuleConstants> {
-    let own = &ir.constants;
-    let names = (own.bools.keys().chain(own.ints.keys()))
-        .chain(own.strs.keys())
-        .chain(own.str_tuples.keys())
-        // `typing.TYPE_CHECKING`, by a name an import binds or through the module.
-        .filter(|name| !name.contains('.') && !module.imports.contains_key(name.as_str()));
-    constants_without(
-        own,
-        names.map(String::as_str).filter(|n| rebindable(module, n)),
-    )
-}
-
-/// Whether the constant `name` of `module` lacks `Final`, with which type checkers refuse to
-/// bind it again.
-fn rebindable(module: &ModuleDecls, name: &str) -> bool {
-    let literal = module.literal_constants.get(name).map(|c| c.rebindable);
-    let text = || module.str_constants.get(name).map(|c| c.rebindable);
-    literal.or_else(text).unwrap_or(true)
-}
-
-fn constants_without<'a, 'n>(
-    own: &'a ModuleConstants,
-    names: impl Iterator<Item = &'n str>,
-) -> Cow<'a, ModuleConstants> {
-    let mut kept = Cow::Borrowed(own);
-    for name in names {
-        let kept = kept.to_mut();
-        kept.bools.remove(name);
-        kept.ints.remove(name);
-        kept.strs.remove(name);
-        kept.str_tuples.remove(name);
-        kept.displays.remove(name);
-        // What a comprehension gives may rest on it.
-        kept.comprehensions.clear();
-    }
-    kept
 }
 
 /// Run `read` on the path facts of `f`, charged to `owner`'s budget. The reader knows the
@@ -97,7 +97,8 @@ fn constants_without<'a, 'n>(
 /// which methods a value's class has (likewise), and which context managers never suppress an
 /// exception: an instance of a class (of each class of a union) whose catalog entry says
 /// `exit_suppresses = false` and that no project subclass it may be gives an exit of its own, or
-/// the result of a call whose entry says so (`types` are the inferred values of `f`).
+/// the result of a call whose entry says so (`types` are the inferred values of `f`). With the
+/// constants another module binds again left open, they are in [`Paths::open`].
 pub fn with_paths<R>(
     cx: &TypeCtx<'_>,
     f: &IrFunction,
@@ -105,11 +106,7 @@ pub fn with_paths<R>(
     owner: &'static str,
     read: impl FnOnce(&Paths<'_, '_>, &FnIndex<'_>) -> R,
 ) -> R {
-    let module = cx.module_facts();
-    let mut ix = FnIndex::new(f, cx.lasting_constants());
-    if module.fewer_constants.is_some() {
-        ix = ix.redeciding_trips();
-    }
+    let ix = FnIndex::new(f, &cx.ir().constants);
     let member = |module: &str, attr: &str| {
         let fqn = format!("{module}.{attr}");
         cx.kb.lookup(&fqn).is_some() || !matches!(cx.project.symbol(&fqn), Symbol::External)
@@ -168,12 +165,17 @@ pub fn with_paths<R>(
         _ => false,
     };
     let reader = PathReader {
-        bindings: Some(&module.bindings),
+        bindings: Some(cx.bindings()),
         module_member: &member,
         attribute_found: &attribute,
         exit_suppresses: &suppresses,
     };
     let budget = Budget::of_function(owner, f);
-    let paths = Paths::new(&ix, &reader, &budget);
+    // A budget of its own: the facts without it answer as they would alone.
+    let open_budget = Budget::of_function(owner, f);
+    let open_ix = cx.open_constants().map(|c| FnIndex::new(f, c));
+    let open = (open_ix.as_ref()).map(|ix| Paths::new(ix, &reader, &open_budget));
+    let mut paths = Paths::new(&ix, &reader, &budget);
+    paths.open = open.as_ref();
     read(&paths, &ix)
 }

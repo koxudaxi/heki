@@ -129,7 +129,7 @@ pub(crate) fn data101(
         if hits.is_empty() {
             continue;
         }
-        let origins = item_origins.get_or_init(|| tcx.item_origins());
+        let origins = item_origins.get_or_init(|| ItemOrigins::new(unit.input.ir));
         let verdicts = established_updates(cx, unit, (&tcx, types()), f, origins, &hits);
         for (hit, verdict) in hits.iter().zip(verdicts) {
             let established = verdict.exact;
@@ -305,9 +305,10 @@ impl UpdateDecision<'_, '_> {
             told.step(&premises::PREVIOUS_VALUE_NOT_HELD);
         }
         let every_iteration = || {
-            self.paths
-                .on_every_iteration(li, hit.position, Progress::Returned)
-                == Answer::Known(Must::Every)
+            self.paths.sure(|p| {
+                p.on_every_iteration(li, hit.position, Progress::Returned)
+                    == Answer::Known(Must::Every)
+            })
         };
         if !told.stopped && !every_iteration() {
             told.step(&premises::NOT_EVERY_ITERATION);

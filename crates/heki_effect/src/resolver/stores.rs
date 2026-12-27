@@ -8152,8 +8152,6 @@ pub(super) struct Elsewhere {
     unnamed_reach: UnnamedReach,
     /// What reading the relations of the project's classes gives ([`super::relations`]).
     pub(super) relations: Metered<super::relations::Reads, tables::Relations>,
-    /// The globals statements bind or delete ([`ProjectDecls::stated_elsewhere`]).
-    pub(super) stated: Metered<super::foreign_globals::StatedGlobals, tables::ElsewhereStated>,
 }
 
 /// The code that sees the stores of one attribute on the instances of a class of another module
@@ -8478,8 +8476,6 @@ impl Elsewhere {
         out.extend(globals.into_iter().chain(in_tests).cloned());
         let relations = changed_keys(&self.relations, &after.relations);
         out.extend(relations.into_iter().map(|attr| untyped_key(attr)));
-        let stated = changed_keys(&self.stated, &after.stated);
-        out.extend(stated.into_iter().cloned());
         out.extend(changed_keys(&self.attrs, &after.attrs).into_iter().cloned());
         out.extend(
             changed_keys(&self.attrs_in_tests, &after.attrs_in_tests)
@@ -8491,10 +8487,16 @@ impl Elsewhere {
                 .into_iter()
                 .map(|c| c.trim_end_matches('*').to_owned()),
         );
-        let unnamed = changed_keys(&self.unnamed, &after.unnamed);
-        out.extend(unnamed.into_iter().cloned());
-        let handed_on = changed_keys(&self.handed_on, &after.handed_on);
-        out.extend(handed_on.into_iter().cloned());
+        out.extend(
+            changed_keys(&self.unnamed, &after.unnamed)
+                .into_iter()
+                .cloned(),
+        );
+        out.extend(
+            changed_keys(&self.handed_on, &after.handed_on)
+                .into_iter()
+                .cloned(),
+        );
         out.extend(names_in_one(&self.unnamed_in_tests, &after.unnamed_in_tests).cloned());
         let untyped = changed_keys(&self.untyped_attrs, &after.untyped_attrs);
         out.extend(untyped.into_iter().map(|attr| untyped_key(attr)));
@@ -8854,7 +8856,6 @@ impl ProjectDecls {
             .collect();
         out.opened = self.read_from_handed_on(&out.handed_on);
         out.relations = Metered::new(self.relation_reads());
-        out.stated = Metered::new(self.globals_stated());
         out
     }
 

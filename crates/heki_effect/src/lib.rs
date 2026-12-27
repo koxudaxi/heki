@@ -33,7 +33,7 @@ pub mod capacity;
 pub mod cli_boundary;
 pub mod code_kind;
 mod paths;
-pub use paths::with_paths;
+pub use paths::{OnEveryReturn, with_paths};
 mod construction;
 pub mod consumption;
 mod contracts;
@@ -438,6 +438,8 @@ pub struct MustExec {
     /// No path returns normally (the function always raises, or never ends): whatever runs
     /// "whenever it returns" holds of it.
     pub never_returns: bool,
+    /// Only a constant other code binds again decides [`Self::never_returns`].
+    pub open: bool,
     /// The function's name is bound to more than one definition (`def` under `if` and `else`):
     /// a call runs one of them, and neither one's facts are the call's (R1 holds for names
     /// bound once).
@@ -606,7 +608,7 @@ impl MustExec {
             return None;
         }
         if self.never_returns {
-            return Some(&[]);
+            return (!self.open).then_some(&[]);
         }
         self.effects.get(&e).map(Vec::as_slice)
     }
@@ -623,19 +625,6 @@ pub enum CallCycle {
     Reaches,
     /// The function itself is on a call cycle.
     On,
-}
-
-/// Whether a caller has made a call whenever it returns normally (`heki_ir::Paths`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct OnEveryReturn {
-    /// The call was made, also on a path where it raised.
-    pub called: bool,
-    /// The call returned.
-    pub returned: bool,
-    /// No path reaches the call: it is behind a branch the code decides against (`if
-    /// _IS_SYNC:` with `_IS_SYNC = False`, a loop over an empty iterable). Set only where the
-    /// path facts establish it, so a site they do not place counts as reached.
-    pub unreached: bool,
 }
 
 /// The bit of `e` in a mask of execution effects (`CallTarget::Layer2::unconditional`).
@@ -3969,10 +3958,11 @@ impl CallSite {
     /// Whether the caller has had the call's effect `e` whenever it returns normally, as its
     /// must-facts take it ([`Self::progress_for`]).
     pub fn made_on_every_return(&self, e: ExecEffectKind) -> bool {
-        match self.progress_for(e) {
-            heki_ir::Progress::Called => self.on_every_return.called,
-            heki_ir::Progress::Returned => self.on_every_return.returned,
-        }
+        !self.on_every_return.open
+            && match self.progress_for(e) {
+                heki_ir::Progress::Called => self.on_every_return.called,
+                heki_ir::Progress::Returned => self.on_every_return.returned,
+            }
     }
 
     /// Whether the callees run in another process or interpreter, on copies of the arguments

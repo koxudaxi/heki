@@ -859,8 +859,7 @@ pub(super) fn record_return_facts(
     decls: &mut ModuleDecls,
     kb: &EffectiveEcosystemKb,
 ) {
-    let constants = crate::paths::own_lasting_constants(decls, input.ir);
-    let origins = ItemOrigins::of_returns(input.ir, &constants);
+    let origins = ItemOrigins::of_returns(input.ir);
     let mut candidates: FxHashMap<&str, Vec<Returns>> = FxHashMap::default();
     let mut ruled_out: Vec<&str> = Vec::new();
     let mut passed: FxHashMap<&str, Option<PassedItems>> = FxHashMap::default();

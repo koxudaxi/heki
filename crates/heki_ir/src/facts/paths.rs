@@ -382,12 +382,6 @@ impl ModuleBindings {
         out
     }
 
-    /// These but `name`, which code outside the module binds again or deletes.
-    pub fn forget(&mut self, name: &str) {
-        self.once.remove(name);
-        self.modules.remove(name);
-    }
-
     /// Whether the module binds `name` once, on every path through its body, and nothing else
     /// binds or deletes it: whenever one of its functions runs, the name holds what that binding
     /// bound (an import a rewrite can reuse, say).
@@ -629,6 +623,8 @@ pub struct Paths<'p, 'a> {
     pub budget: &'p Budget,
     on_return: OnceCell<Answer<Dominance>>,
     on_iteration: RefCell<FxHashMap<usize, Answer<Dominance>>>,
+    /// The facts of the same function that decide fewer branches ([`Self::sure`]).
+    pub open: Option<&'p Self>,
 }
 
 impl<'p, 'a> Paths<'p, 'a> {
@@ -675,7 +671,14 @@ impl<'p, 'a> Paths<'p, 'a> {
             budget,
             on_return: OnceCell::new(),
             on_iteration: RefCell::new(FxHashMap::default()),
+            open: None,
         }
+    }
+
+    /// Whether `holds` of these facts, and of those that leave more branches open: what an exact
+    /// claim asks. What the function may do at all is asked of these facts alone.
+    pub fn sure(&self, holds: impl Fn(&Self) -> bool) -> bool {
+        holds(self) && self.open.is_none_or(holds)
     }
 
     /// Whether the point `at` (instruction `at.1` of block `at.0`) has run, to `progress`,

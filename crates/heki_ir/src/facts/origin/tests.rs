@@ -21,7 +21,7 @@ fn origins_at(src: &str, name: &str, marker: &str, version: PythonVersion) -> Ve
         .iter()
         .find(|f| f.name == name)
         .expect("function");
-    let origins = ItemOrigins::new(&ir, &ir.constants);
+    let origins = ItemOrigins::new(&ir);
     let budget = Budget::of_function("test", f);
     let line_of = |at: u32| src[..at as usize].lines().count();
     let mut out = Vec::new();
@@ -512,7 +512,7 @@ def f(db):
         .find(|f| f.name.contains("genexpr"))
         .unwrap();
     let creator = ir.functions.iter().find(|f| f.name == "f").unwrap();
-    let origins = ItemOrigins::new(&ir, &ir.constants);
+    let origins = ItemOrigins::new(&ir);
     let budget = Budget::of_function("test", g);
     let found = origins.of_loop(&budget, g.id, 0);
     let Answer::Known(set) = found else {
