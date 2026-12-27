@@ -4,8 +4,12 @@
 //! `pkg.api`, and `monkeypatch.setenv("K", v)` the entry `K` of `os.environ`. The one reading of
 //! the rows, for the write sites of the contracts and for the types of what the call stores.
 
-use crate::resolver::{self, ModuleDecls, ProjectDecls, Symbol};
+use crate::consumption::resolve_inst;
+use crate::readonly::container_call_receiver;
+use crate::resolver::{self, Callee, ModuleDecls, ProjectDecls, Symbol, TypeCtx, Val};
+use heki_ir::{BinOpKind, InstKind, VarId};
 use heki_kb::{EffectiveEcosystemKb, Patch, PatchWrites};
+use rustc_hash::FxHashMap;
 
 /// The object holding what a patch call replaces: an argument, or the object a dotted string
 /// names (the part before its last name).
@@ -85,6 +89,76 @@ pub(crate) fn argument_at<A: Copy>(
     at: Option<usize>,
 ) -> Option<A> {
     argument(&slots(patch, args, kwargs), at)
+}
+
+/// The container argument a call of `patch`'s callable changes in place, and the container method
+/// the change amounts to: `heapq.heappush(heap, x)` changes `heap` as `heap.append(x)` does.
+pub(crate) fn changed_argument<'p, A: Copy>(
+    patch: &'p Patch,
+    args: &[A],
+    kwargs: &[(Option<&str>, A)],
+) -> Option<(A, &'p str)> {
+    let method = patch.method.as_deref()?;
+    Some((argument_at(patch, args, kwargs, patch.object)?, method))
+}
+
+/// The operator whose in-place method is `method` (`__iadd__` of `operator.iadd`).
+pub(crate) fn in_place_operator(method: &str) -> Option<BinOpKind> {
+    use BinOpKind::{Add, BitAnd, BitOr, BitXor, Mult, Sub};
+    [Add, Mult, BitOr, BitAnd, Sub, BitXor]
+        .into_iter()
+        .find(|op| op.in_place_method() == method)
+}
+
+/// The positional arguments before the first `*` argument of a call, whose positions are known.
+pub(crate) fn placed<A>(args: &[A], star_from: Option<u8>) -> &[A] {
+    let known = star_from.map_or(args.len(), usize::from);
+    &args[..known.min(args.len())]
+}
+
+impl TypeCtx<'_> {
+    /// The value the call `kind` changes in place as a builtin container: the receiver of a
+    /// container's changing method ([`container_call_receiver`]), or an argument of a library
+    /// function ([`Self::argument_changed_by`]).
+    pub fn changed_by(&self, kind: &InstKind, types: &FxHashMap<VarId, Val>) -> Option<VarId> {
+        container_call_receiver(kind).or_else(|| self.argument_changed_by(kind, types))
+    }
+
+    /// The argument the library function the call `kind` runs changes in place
+    /// (`random.shuffle(xs)`, `operator.setitem(d, k, v)`), `types` giving what its variables
+    /// hold. A patch the library undoes is no change of a value the code shares.
+    fn argument_changed_by(&self, kind: &InstKind, types: &FxHashMap<VarId, Val>) -> Option<VarId> {
+        let (InstKind::Call {
+            args,
+            kwargs,
+            star_from,
+            ..
+        }
+        | InstKind::MethodCall {
+            args,
+            kwargs,
+            star_from,
+            ..
+        }) = kind
+        else {
+            return None;
+        };
+        let Callee::External(symbol) = resolve_inst(self, types, kind) else {
+            return None;
+        };
+        let patch = (self.kb.patch(&symbol)).filter(|p| p.undo.is_none() && !p.patcher)?;
+        let args = placed(args, *star_from);
+        let kwargs: Vec<_> = kwargs.iter().map(|(k, v)| (k.as_deref(), *v)).collect();
+        if let Some((ItemContainer::Arg(container), _)) = patch_item(patch, args, &kwargs) {
+            return Some(container);
+        }
+        let (changed, method) = changed_argument(patch, args, &kwargs)?;
+        let changes = in_place_operator(method).is_none_or(|op| {
+            matches!(types.get(&changed).map(Val::tied), Some(Val::Inst(class, _))
+                if self.project.operator_changes_in_place(class, op))
+        });
+        changes.then_some(changed)
+    }
 }
 
 /// The container and the key of the item a call of an item row replaces or deletes: an argument
@@ -172,6 +246,8 @@ pub(crate) fn patch_writes<A: Copy>(
             })
             .collect(),
         PatchWrites::Item | PatchWrites::State => Vec::new(),
+        // The change of an argument as a container method makes it ([`changed_argument`]).
+        PatchWrites::Items if patch.method.is_some() => Vec::new(),
         PatchWrites::Items => vec![PatchWrite::Items {
             holder,
             name,

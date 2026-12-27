@@ -24,8 +24,8 @@ use heki_effect::{
     Hold, Holds, ITEMS_ATTR, NameEnds, ObjectTarget, ProjectDecls, ProjectIndex,
     PropagatedFieldWrite, ResultCache, ReturnStep, SelfAttrWrite, Shared, SharedHop, SiteRole,
     TypeCtx, TypedFieldReadSite, TypedFieldWriteSite, Unresolved, UnresolvedWriteSite, Val,
-    WriteHook, WriteKind, at_block_starts, attr_writes, container_call_receiver,
-    initializes_own_self, is_initializer, self_attr_writes,
+    WriteHook, WriteKind, at_block_starts, attr_writes, initializes_own_self, is_initializer,
+    self_attr_writes,
 };
 use heki_env::modes::{
     self, ATTRIBUTION, FRESH_OBJECTS, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER, UNRESOLVED,
@@ -5942,15 +5942,14 @@ impl<'a> Mut202Fn<'a> {
         })
     }
 
-    /// The receiver `inst` changes in place as a builtin container: a call of one of a
-    /// container's changing methods with arguments it takes ([`container_call_receiver`]:
-    /// `rows.append(x)`), unless the project methods it resolves to are every implementation it
-    /// can run. A class that defines a method of that name runs its own
+    /// The value a call `inst` changes in place as a builtin container ([`TypeCtx::changed_by`]:
+    /// `rows.append(x)`, `random.shuffle(rows)`), unless the project methods it resolves to are
+    /// every implementation it can run. A class that defines a method of that name runs its own
     /// (`resolver.reverse(name)`), and what that method changes is in its summary. A value that
     /// may be a builtin `list` as well as an instance of a project subclass of it may run the
     /// builtin's method.
     fn container_method_receiver(&self, inst: &Inst) -> Option<VarId> {
-        let recv = container_call_receiver(&inst.kind)?;
+        let recv = self.tcx.changed_by(&inst.kind, &self.types)?;
         let shape = self.shape();
         let runs_only_project = site_call(&|v| shape.inst(v), self.sites, inst, false).is_some()
             && (self.tcx)

@@ -28,7 +28,7 @@ use crate::one_at_a_time;
 use crate::order_flow;
 use crate::ownership::{self, LocalOrigins, Origins, ParamRole, ReturnOrigins, Source};
 use crate::partial::Partial;
-use crate::patches::{self, Holder, ItemContainer, Name, Named, PatchWrite};
+use crate::patches::{self, Holder, Name, Named, PatchWrite};
 use crate::raises;
 use crate::readonly::{
     self, ContainerKind, ContractSharing, Derivation, ItemFlow, ProtectedReturn, ResultCache,
@@ -15290,44 +15290,8 @@ impl<'a> Extractor<'a> {
         // What the default rules read of a call (a write by name, a patch, a wait) is the API's
         // when one makes it.
         let written = by != MadeBy::Api;
-        if let Some(patch) = self.cx.kb.patch(&symbol).filter(|_| written) {
-            // A patcher used as a decorator replaces its target in the function it decorates.
-            if !(patch.patcher && self.decorates(span)) {
-                let kwargs: Vec<(Option<&str>, VarId)> = (passed.kwargs.iter())
-                    .map(|(k, v)| (k.as_deref(), *v))
-                    .collect();
-                let string = |v: VarId| match self.resolved_str(v) {
-                    Some(text) => Some(Some(text)),
-                    None => matches!(self.val(v), Some(Val::Inst(c, _)) if c == "builtins.str")
-                        .then_some(None),
-                };
-                let site = self.patch_undo_site(&symbol, patch, (args, &kwargs), string, span);
-                let writes = patches::patch_writes(patch, args, &kwargs, string);
-                if let Some(site) = site {
-                    (self.summary.patch_undos.get_or_insert_with(Box::default)).insert(site);
-                }
-                for write in writes {
-                    self.patch_write(write, patch.deletes, span);
-                }
-                if let Some((container, key)) = patches::patch_item(patch, args, &kwargs) {
-                    let key_const = self.resolved_str(key);
-                    match container {
-                        ItemContainer::Arg(container) => {
-                            let deletes = patch.deletes;
-                            self.subscript_write(
-                                container,
-                                key_const.as_deref(),
-                                key,
-                                deletes,
-                                span,
-                            );
-                        }
-                        ItemContainer::Library(container) => {
-                            self.external_write(container, key_const, WriteKind::ContainerMut, span)
-                        }
-                    }
-                }
-            }
+        if written {
+            self.patch_call(&symbol, &passed, span);
         }
         if written && (symbol == "builtins.setattr" || symbol == "builtins.object.__setattr__") {
             let Some(obj) = args.first() else { return };

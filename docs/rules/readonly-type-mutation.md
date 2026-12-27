@@ -83,7 +83,8 @@ Its premises:
   `dataclass_transform`, `Final`, `ReadOnly`). Established from the declarations.
 - **Instance**: the object is an instance of the class or of a subclass, by construction or
   annotation (assumption R2).
-- **Changed in place**: an item store, a mutator method, or a helper changing its argument. Open
+- **Changed in place**: an item store, a mutator method, a function of the standard library that
+  changes its argument (`random.shuffle(config.tags)`), or a helper changing its argument. Open
   through a helper: a change on one of its paths is enough.
 - **Changeable object**: the field may hold an object that a change does not reject: some
   construction or copy stores a mutable container or a value of a class heki does not know

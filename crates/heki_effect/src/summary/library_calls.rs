@@ -5,8 +5,9 @@ use super::later_runs::Kept;
 use super::object_steps::ObjectAt;
 use super::{BLOCKING_EFFECTS, Call, Extractor, Passed, container_mutator};
 use crate::environment::{self, AccessKind, ExternalAccess};
-use crate::resolver::{BoundArg, Callee};
-use crate::{Runner, SharedHop, guards};
+use crate::patches::{self, ItemContainer};
+use crate::resolver::{BoundArg, Callee, Val};
+use crate::{ContainerChange, Runner, SharedHop, WriteKind, guards, iterations};
 use heki_ast::Span;
 use heki_ir::small::SmallSet;
 use heki_ir::{BlockId, VarId};
@@ -108,6 +109,73 @@ impl Extractor<'_> {
         }
         if made.by != MadeBy::Api || self.opt_in.callbacks {
             self.external_call(symbol.to_owned(), passed, made);
+        }
+    }
+
+    /// The writes of a call at `span` of the catalog's `[[patches]]` row of `symbol`: what it
+    /// replaces in another object, or the argument it changes in place.
+    pub(super) fn patch_call(&mut self, symbol: &str, passed: &Passed<'_>, span: Span) {
+        let Some(patch) = self.cx.kb.patch(symbol) else {
+            return;
+        };
+        // A patcher used as a decorator replaces its target in the function it decorates.
+        if patch.patcher && self.decorates(span) {
+            return;
+        }
+        let args = passed.args;
+        let kwargs: Vec<(Option<&str>, VarId)> = (passed.kwargs.iter())
+            .map(|(k, v)| (k.as_deref(), *v))
+            .collect();
+        let string = |v: VarId| match self.resolved_str(v) {
+            Some(text) => Some(Some(text)),
+            None => {
+                matches!(self.val(v), Some(Val::Inst(c, _)) if c == "builtins.str").then_some(None)
+            }
+        };
+        let site = self.patch_undo_site(symbol, patch, (args, &kwargs), string, span);
+        let writes = patches::patch_writes(patch, args, &kwargs, string);
+        if let Some(site) = site {
+            (self.summary.patch_undos.get_or_insert_with(Box::default)).insert(site);
+        }
+        for write in writes {
+            self.patch_write(write, patch.deletes, span);
+        }
+        let placed = patches::placed(args, passed.star_from);
+        if let Some((container, key)) = patches::patch_item(patch, placed, &kwargs) {
+            let key_const = self.resolved_str(key);
+            match container {
+                ItemContainer::Arg(container) => {
+                    let deletes = patch.deletes;
+                    self.subscript_write(container, key_const.as_deref(), key, deletes, span);
+                    let (bb, index) = self.pos;
+                    if deletes {
+                        self.container_change(container, ContainerChange::Resizes, span);
+                    } else if !self.key_present(bb, index, container, key) {
+                        self.container_change(container, ContainerChange::StoresItems, span);
+                    }
+                }
+                ItemContainer::Library(container) => {
+                    self.external_write(container, key_const, WriteKind::ContainerMut, span)
+                }
+            }
+        }
+        if let Some((changed, method)) = patches::changed_argument(patch, placed, &kwargs) {
+            self.changed_as_by(changed, method, span);
+        }
+    }
+
+    /// The change in place at `span` of the container `changed` that the container method
+    /// `method` would make. An in-place operator (`operator.iadd(xs, ys)`) changes only an
+    /// object whose class has it, as `xs += ys` does.
+    fn changed_as_by(&mut self, changed: VarId, method: &str, span: Span) {
+        if patches::in_place_operator(method)
+            .is_some_and(|op| !self.has_in_place_operator(changed, op))
+        {
+            return;
+        }
+        self.container_method(changed, method, (&[], &[]), false, span);
+        if let Some(change) = iterations::method_change(method) {
+            self.container_change(changed, change, span);
         }
     }
 
