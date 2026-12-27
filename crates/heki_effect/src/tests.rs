@@ -4,8 +4,7 @@
 use super::*;
 use ExecEffectKind::*;
 use heki_ast::parse_module;
-use heki_env::project_layout::standard_source_roots;
-use heki_env::{PythonVersion, RuntimeProfile};
+use heki_env::{PythonVersion, RuntimeProfile, project_layout::standard_source_roots};
 use heki_ir::build_module_ir;
 use heki_kb::EffectiveEcosystemKb;
 use heki_semantic::analyze_module;

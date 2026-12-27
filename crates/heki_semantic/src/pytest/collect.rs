@@ -10,8 +10,8 @@ use heki_env::is_stdlib_module;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
 
-/// The names a module may take from the classes it derives from and the tests it may list, all
-/// together: each class of a chain has all tests of the ones above it.
+/// The names the classes of a module may inherit, all together, and then the names and marks of what
+/// it may list: each class of a chain has all tests of the ones above it.
 const MOST_INHERITED: usize = 200_000;
 
 /// The marks one name may stand for: each use of the name takes them all over.
@@ -138,6 +138,8 @@ struct Marks<'a> {
     arguments: Vec<&'a str>,
     cases: usize,
     has_dynamic_cases: bool,
+    /// A `parametrize` among them may have no values.
+    may_lack_cases: bool,
     /// There may be others.
     is_open: bool,
 }
@@ -150,6 +152,7 @@ impl Default for Marks<'_> {
             arguments: Vec::new(),
             cases: 1,
             has_dynamic_cases: false,
+            may_lack_cases: false,
             is_open: false,
         }
     }
@@ -166,6 +169,7 @@ impl<'a> Marks<'a> {
         self.arguments.extend(&other.arguments);
         self.cases = self.cases.saturating_mul(other.cases);
         self.has_dynamic_cases |= other.has_dynamic_cases;
+        self.may_lack_cases |= other.may_lack_cases;
         self.is_open |= other.is_open;
     }
 
@@ -175,6 +179,7 @@ impl<'a> Marks<'a> {
         self.has_dynamic_cases |= other.has_dynamic_cases || self.cases != other.cases;
         self.fixtures.extend(&other.fixtures);
         self.arguments.extend(&other.arguments);
+        self.may_lack_cases |= other.may_lack_cases;
         self.is_open |= other.is_open;
         self
     }
@@ -224,6 +229,8 @@ struct Collector<'a> {
     keywords: BTreeSet<&'a str>,
     /// What is left of [`MOST_INHERITED`].
     left: usize,
+    /// A listed test has a `parametrize` that may have no values.
+    may_lack_cases: bool,
     out: PytestModule,
 }
 
@@ -250,21 +257,27 @@ pub(super) fn collect<'a>(
         classes: Vec::new(),
         keywords: BTreeSet::new(),
         left: MOST_INHERITED,
+        may_lack_cases: false,
         out: PytestModule::default(),
     };
     collector.run(module.suite());
+    collector.left = MOST_INHERITED;
     let names = collector.scopes.swap_remove(0);
     let mut everywhere = Everywhere::of(model, &names);
     everywhere.visit_body(module.suite());
     collector.list(&names);
     let Everywhere {
-        marks,
+        mut marks,
         has_assertion,
         has_unread_marks,
         has_dynamic_collection,
         may_bind_tests,
         ..
     } = everywhere;
+    if collector.may_lack_cases {
+        // pytest gives one to the case it makes then, which one is a setting.
+        marks.extend(["skip", "xfail"]);
+    }
     let mut out = collector.out;
     out.all_marks = marks.into_iter().map(str::to_owned).collect();
     out.keywords = collector.keywords.into_iter().map(str::to_owned).collect();
@@ -824,8 +837,12 @@ impl<'a> Collector<'a> {
                 // Without a value pytest makes one case, which it skips.
                 marks.cases = marks.cases.saturating_mul(values.len().max(1));
                 marks.has_dynamic_cases |= values.iter().any(Expr::is_starred_expr);
+                marks.may_lack_cases |= values.iter().all(Expr::is_starred_expr);
             }
-            None => marks.has_dynamic_cases = true,
+            None => {
+                marks.has_dynamic_cases = true;
+                marks.may_lack_cases = true;
+            }
         }
         let is_foreign = values.is_none_or(|values| self.value_of(values).is_foreign());
         marks.is_open |= is_foreign;
@@ -1151,6 +1168,7 @@ impl<'a> Collector<'a> {
         let (first_line, def_line) = self.lines_of(function);
         let is_async = function.def.is_async;
         self.out.has_unread_marks |= marks.is_open;
+        self.may_lack_cases |= marks.may_lack_cases;
         self.out.may_have_case_ids |= marks.names.contains(&"parametrize");
         if self.spend(marks.len()) {
             self.out.tests.push(PytestTestItem {

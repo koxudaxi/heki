@@ -607,6 +607,23 @@ fn a_mark_that_is_not_read_leaves_the_marks_open() {
 }
 
 #[test]
+fn a_parametrize_without_values_gives_a_mark() {
+    let skip = PytestFilterExpr::parse("skip or xfail").unwrap();
+    for (values, expected) in [
+        ("[1]", ThreeValued::False),
+        ("[1, *range(2)]", ThreeValued::False),
+        ("[]", ThreeValued::Unknown),
+        ("[*range(0)]", ThreeValued::Unknown),
+        ("range(0)", ThreeValued::Unknown),
+    ] {
+        let source =
+            format!("import pytest\n@pytest.mark.parametrize('a', {values})\ndef test_a(a): ...\n");
+        let module = read(&source);
+        assert_eq!(module.eval_mark_expr(&skip, true), expected, "{values}");
+    }
+}
+
+#[test]
 fn marks_under_a_condition_are_not_those_of_every_test() {
     for (pytestmark, expected) in [
         ("pytestmark = m.a\n", &["a"][..]),
@@ -761,5 +778,5 @@ fn a_long_chain_of_classes_is_cut_off_and_open() {
     }
     let module = read(&source);
     assert!(module.may_hold_unlisted_tests);
-    assert!(module.tests.len() <= 200_000);
+    assert!((1_000..=200_000).contains(&module.tests.len()));
 }

@@ -157,8 +157,8 @@ impl SemanticModel {
     ///
     /// Not listed is what has no instructions: `global` and `nonlocal`, an annotation without a
     /// value that the version leaves for later or drops, and code the compiler sees that no run
-    /// reaches (after a `return`, under `if False:`, beside `if True:`, after a `while True:`
-    /// without a `break`).
+    /// reaches (after a `return` or an `assert False`, under `if False:`, beside `if True:`, after a
+    /// `while True:` without a `break`). Asserts count, as they do without `python -O`.
     ///
     /// Not listed either, though Python has code for it: docstrings, and the body of a
     /// `typing.overload` signature that is `...` or `pass`, which nothing calls. An annotation that
@@ -585,6 +585,9 @@ impl Collector<'_> {
                 self.record(lines, is_excluded);
                 match stmt {
                     Stmt::Return(_) | Stmt::Raise(_) | Stmt::Continue(_) => Leaves::NOT,
+                    Stmt::Assert(assert) if constant_truth(&assert.test) == Some(false) => {
+                        Leaves::NOT
+                    }
                     Stmt::Break(_) => Leaves {
                         breaks: true,
                         ..Leaves::NOT

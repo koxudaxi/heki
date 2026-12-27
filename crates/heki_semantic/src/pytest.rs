@@ -84,7 +84,8 @@ pub struct PytestTestItem {
     /// The line of its `def`.
     pub def_line: u32,
     /// How many cases the `parametrize` marks of the function, its classes and the module make of
-    /// it, 1 without any.
+    /// it, 1 without any. Each value of a fixture with `params` makes as many again, which is not
+    /// counted: [`PytestModule::may_have_case_ids`] tells of it.
     pub static_cases: usize,
     /// `static_cases` may be wrong, or the ids of the cases are computed: the values of a
     /// `parametrize` are not written out in it, or a decorator is not read.
@@ -118,7 +119,8 @@ pub struct PytestModule {
     pub may_have_case_ids: bool,
     /// The marks that every test of the module has by its `pytestmark`, sorted.
     pub module_marks: Vec<String>,
-    /// Every mark the module names anywhere, sorted.
+    /// Every mark the module names anywhere, sorted, and those pytest gives to a `parametrize`
+    /// without values when there may be one.
     pub all_marks: Vec<String>,
     /// The attributes its test functions get, by which `-k` finds them too, sorted.
     pub keywords: Vec<String>,

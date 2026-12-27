@@ -157,6 +157,8 @@ fn code_the_compiler_drops_is_no_statement() {
             &[1, 2, 3],
         ),
         ("def f():\n    return\n    a\nb\n", &[1, 2, 4]),
+        ("def f():\n    assert False, x\n    a\nb\n", &[1, 2, 4]),
+        ("def f():\n    assert True\n    a\n", &[1, 2, 3]),
         (
             "def f():\n    if x:\n        return\n    else:\n        raise\n    a\n",
             &[1, 2, 3, 5],
