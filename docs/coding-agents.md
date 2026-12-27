@@ -526,8 +526,8 @@ Action `uses: koxudaxi/heki@v0.41.0`) fails only on reports the base did not hav
 comments that silence heki on the lines the change adds or edits. A new `# type: ignore` or
 `# noqa: E501` passes it. For work with coding agents, deny those too: set
 `lint.inline-suppressions = { deny = "all" }`, which `heki init --agent` writes. On a line the change
-edits, the ones for other tools that the base had are left alone. Add `--locked-config` when an agent may
-edit `heki.toml` or the baseline: the run then uses the settings of the base branch, and nothing the
+edits, the ones for other tools that the base had are left alone. Add `--locked-config` when an
+agent may edit `heki.toml` or the baseline: the run then uses the settings of the base branch, and nothing the
 change does to them loosens its check
 ([A change that edits its own check](adoption.md#a-change-that-edits-its-own-check)).
 [`lint.inline-suppressions`](configuration.md#denying-inline-suppressions) written as a table

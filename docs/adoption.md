@@ -1015,8 +1015,8 @@ hides no heki report, so it passes.
 
 To fail on the new suppression comments of every tool, for example where coding agents write code,
 set `lint.inline-suppressions = { deny = "all" }`, which `heki init --agent` writes. A comment for
-other tools that the code had at `<ref>` is not reported again when its line moves within the function or
-is reformatted, or when the code beside it changes. heki compares the text of these comments and
+other tools that the code had at `<ref>` is not reported again when its line moves within the
+function or is reformatted, or when the code beside it changes. heki compares the text of these comments and
 counts them in each function, and for the code outside functions in each class body and file. So one
 more comment of the same text in a function is new, and so is one with another code in its list, one
 that went to another function, or a comment that now holds for the whole file or the lines below it.
@@ -1152,8 +1152,8 @@ variable before it is tested, so the test holds under `set -o pipefail` too:
 A baseline, `report-unused-suppressions`, and `require-suppression-codes` do not stop a new
 `# heki: ignore[EFF101]`, `# noqa: EFF101`, or bare `# noqa` from hiding a report, and the run
 still exits 0. [`inline-suppressions = "report"`](configuration.md#denying-inline-suppressions)
-makes each such comment a report of its own (a bare `# noqa` where it hides a report), for a project that keeps every exception in the
-baseline. Its table form, with `deny`, makes a new suppression comment fail the run, other tools'
+makes each such comment a report of its own (a bare `# noqa` where it hides a report), for a project
+that keeps every exception in the baseline. Its table form, with `deny`, makes a new suppression comment fail the run, other tools'
 comments included, where no `allow` table allows it. A baseline that records the comments keeps
 one entry per text and scope, so a comment that replaces a recorded one with the same text in the
 same function, on another call, does not fail: the heki reports the comments hide tell it. What
