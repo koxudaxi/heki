@@ -3250,3 +3250,71 @@ fn a_not_allowed_submodule_names_the_star_form() {
     );
     assert_eq!(helps("shop.db.__init__", ""), [json!(null), json!(null)]);
 }
+
+/// A package whose `__init__.py` does not parse tells heki no name it binds: an entry names the
+/// module below it that exists, and the run judges the rest of the contract and reports the
+/// syntax error.
+#[test]
+fn an_entry_names_the_module_of_a_package_that_does_not_parse() {
+    let contract = r#"
+[[tool.heki.import-boundaries]]
+name = "no-deep"
+importers = ["app"]
+forbid-imports = ["pkg.sub.deep", "pkg.lex"]
+"#;
+    let run = |name: &str, init: &str| {
+        let p = project(name, contract);
+        p.write("pkg/__init__.py", "")
+            .write("pkg/lex.py", "")
+            .write("pkg/sub/__init__.py", init)
+            .write("pkg/sub/deep.py", "")
+            .write("app.py", "import pkg.lex\nimport pkg.sub.deep\n");
+        p.check(&["--output-format", "concise"])
+    };
+    let (code, stdout, stderr) = run("imp_unread_package", "def broken(:\n");
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let found: Vec<&str> = (stdout.lines())
+        .filter_map(|line| line.split_once(" [error").map(|(place, _)| place))
+        .collect();
+    // Importing the package raises, so nothing after it loads.
+    assert_eq!(
+        found,
+        [
+            "app.py:1:8: IMP201",
+            "pkg/sub/__init__.py:1:12: invalid-syntax"
+        ]
+    );
+    // A package that parses and binds the name is still read both ways.
+    let (code, _, stderr) = run("imp_read_package", "def deep():\n    pass\n");
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains("entry `pkg.sub.deep` names both the module `pkg.sub.deep` and the name `deep` the package `pkg.sub` binds"),
+        "{stderr}"
+    );
+}
+
+/// A library the catalog knows, by its own name or by that of the distribution installing it, is
+/// no misspelled module of the project, though its name is like one's and no file imports it. A
+/// name of no such library is one.
+#[test]
+fn a_known_library_is_no_misspelled_project_module() {
+    let warned = |name: &str, entry: &str| {
+        let p = project(
+            name,
+            &format!(
+                "[[tool.heki.import-boundaries]]\nname = \"http\"\nimporters = [\"app.*\"]\nforbid-imports = [\"{entry}\"]\n"
+            ),
+        );
+        p.write("app/__init__.py", "import json\n")
+            .write("tests/__init__.py", "")
+            .write("tests/test_app.py", "import app\n")
+            .write("aerial.py", "");
+        p.check(&[])
+            .2
+            .contains("names no module in the analyzed files")
+    };
+    assert!(!warned("imp_known_library", "requests.*"));
+    assert!(!warned("imp_known_distribution", "serial.*"));
+    assert!(warned("imp_unknown_distribution", "aerials.*"));
+    assert!(warned("imp_unknown_library", "testss.*"));
+}

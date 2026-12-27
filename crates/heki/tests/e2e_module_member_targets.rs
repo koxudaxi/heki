@@ -330,3 +330,80 @@ fn what_holds_a_last_segment_glob_is_anchored_at_its_top_level_module() {
         assert_eq!(warnings, Vec::from_iter(unmatched), "{target}");
     }
 }
+
+/// `pkg` and `pkg._api` take their names from `pkg.impl` with star imports, `pkg` through a
+/// second one, and `pkg` lists none of them in its `__all__`.
+fn starred(name: &str, target: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "heki.toml",
+        &format!(
+            "[lint]\nselect = [\"MUT204\"]\n\n[[call-owners]]\nname = \"root-name\"\ntargets = [\"{target}\"]\nforbidden-callers = [\"app\"]\n"
+        ),
+    )
+    .write("pkg/__init__.py", "from pkg._api import *\n\n__all__ = []\n")
+    .write("pkg/_api.py", "from pkg.impl import *\n")
+    .write(
+        "pkg/impl.py",
+        "from time import sleep\n\n\ndef ship():\n    return 1\n\n\ndef shift():\n    return 2\n\n\ndef _pack():\n    return 3\n\n\ndef gone():\n    return 4\n\n\ndel gone\nLIMIT = 5\n",
+    )
+    .write(
+        "app.py",
+        "import pkg\nimport pkg._api\n\n\ndef run():\n    pkg.sleep(0)\n    return pkg.ship()\n\n\ndef inner():\n    return pkg._api.ship()\n",
+    );
+    p
+}
+
+/// How many definitions `heki inspect --contracts` counts for the one contract of `p`.
+fn definitions(p: &Project) -> u64 {
+    let (code, out, err) = p.heki(&["inspect", "--contracts", "--output-format", "json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let inspected: Value = serde_json::from_str(&out).unwrap();
+    (inspected["contracts"][0]["matched_definitions"].as_u64()).unwrap()
+}
+
+/// A target names the project function a star import binds, as the calls through the module
+/// object read it: in a public module and a private one, also when the `__all__` of the module
+/// leaves the name out. `heki inspect --contracts` counts that function.
+#[test]
+fn a_target_names_the_project_function_a_star_import_binds() {
+    for (name, target, line, caller) in [
+        ("module_member_star", "pkg.ship", 7, "run"),
+        ("module_member_star_private", "pkg._api.ship", 11, "inner"),
+    ] {
+        let p = starred(name, target);
+        let (reports, errors) = run(&p);
+        assert_eq!(errors, Vec::<String>::new(), "{target}");
+        assert_eq!(
+            reports,
+            [report("app.py", line, caller, "calls", target)],
+            "{target}"
+        );
+        assert_eq!(definitions(&p), 1, "{target}");
+    }
+}
+
+/// Not of the project's functions are a private name, which the star import leaves out, a name
+/// its module deletes, a value, a name no module has, and a library function, whose calls have
+/// the name the library gives it.
+#[test]
+fn a_target_a_star_import_binds_to_no_project_function_names_nothing() {
+    for (name, target) in [
+        ("module_member_star_left_out", "pkg._pack"),
+        ("module_member_star_deleted", "pkg.gone"),
+        ("module_member_star_value", "pkg.LIMIT"),
+        ("module_member_star_missing", "pkg.shop"),
+        ("module_member_star_library", "pkg.sleep"),
+    ] {
+        let p = starred(name, target);
+        let (reports, errors) = run(&p);
+        assert_eq!(reports, [], "{target}");
+        assert_eq!(errors.len(), 1, "{target}: {errors:?}");
+        assert!(
+            errors[0].contains(&format!("`targets` entry `{target}`"))
+                && errors[0].contains("names no function, method, or class"),
+            "{errors:?}"
+        );
+        assert_eq!(definitions(&p), 0, "{target}");
+    }
+}

@@ -12903,9 +12903,10 @@ impl<'a> Extractor<'a> {
         handing: Handing<'_>,
         call: &Call<'_>,
     ) -> Option<(usize, bool)> {
-        let member = match handing {
-            Handing::Member { name, .. } => Some(name),
-            _ => None,
+        let (member, kept) = match handing {
+            Handing::Member { name, .. } => (Some(name), None),
+            Handing::Kept(_, kept) => (None, Some(kept)),
+            _ => (None, None),
         };
         let (callable, passed, runner, per_item, api, awaited) = match handing {
             Handing::Kept(symbol, kept) => {
@@ -12942,17 +12943,16 @@ impl<'a> Extractor<'a> {
                             (callable, &[][..], Runner::SyncFacade, None, symbol, false)
                         } else {
                             let p = per_item_call()?;
-                            let (callable, per_item) = (p.callable, Some(p));
-                            (callable, &[][..], Runner::PerItem, per_item, symbol, false)
+                            (p.callable, &[][..], Runner::PerItem, Some(p), symbol, false)
                         }
                     }
                 }
             }
         };
-        let kept = match handing {
-            Handing::Kept(_, kept) => Some(kept),
-            _ => None,
-        };
+        // `None` in the place of a callable stands for none (`sorted(xs, key=None)`).
+        if crate::guarded::is_none(self.shape, callable) && !crate::consumption::tests_truth(api) {
+            return None;
+        }
         let party = kept.and_then(|k| k.party);
         // An API returning a coroutine starts the worker once the coroutine runs
         // (`asyncio.to_thread(f)`); a pool's `submit` and `map` start it at the call.
@@ -15424,9 +15424,9 @@ impl<'a> Extractor<'a> {
         // An awaited call never blocks the loop itself; loop-sensitive
         // effects (`DbQuery`, `UnpooledClientAlloc`, ...) are kept for EFF102 / EFF103. A schema
         // or setting statement is no data query, though running it still blocks.
-        let ddl = self.runs_ddl(&symbol, args.first().copied());
+        let (statement, ddl) = self.statement_of(entry, &symbol, passed);
         // A connection option does not wait on the database (`PRAGMA busy_timeout = 5000`).
-        let setting = ddl && self.runs_connection_setting(&symbol, args.first().copied());
+        let setting = ddl && self.runs_connection_setting(&symbol, statement);
         // A wait on a future or a child process known to be done returns at once.
         let finished = (entry.waits_until_done.zip(passed.recv)).is_some_and(|(on, r)| {
             self.guards
@@ -15530,7 +15530,7 @@ impl<'a> Extractor<'a> {
         };
         // Keep `unconditional` for direct calls; guard propagated summary with `NotDdl`.
         let mut summary_unconditional = unconditional;
-        if let Some(param) = self.sql_statement_param(&symbol, args, &effects) {
+        if let Some(param) = self.sql_statement_param(&symbol, statement, &effects) {
             self.apply_sql_param_guards(
                 param,
                 complete,

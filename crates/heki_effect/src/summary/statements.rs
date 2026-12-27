@@ -170,6 +170,7 @@ fn is_sql_executor(symbol: &str) -> bool {
     SQL_EXECUTORS.contains(&method)
         && !symbol.starts_with("redis.")
         && !symbol.starts_with("postgrest.")
+        || symbol.starts_with("duckdb.") && matches!(method, "sql" | "query" | "from_query")
 }
 
 impl Extractor<'_> {
@@ -191,17 +192,18 @@ impl Extractor<'_> {
     pub(super) fn sql_statement_param(
         &self,
         symbol: &str,
-        args: &[VarId],
+        statement: Option<VarId>,
         effects: &heki_ir::small::SmallSet<heki_kb::ExecEffectKind>,
     ) -> Option<u8> {
         if !effects.contains(&heki_kb::ExecEffectKind::DbQuery) || !is_sql_executor(symbol) {
             return None;
         }
-        args.first().copied().and_then(|v| self.own_param(v))
+        statement.and_then(|v| self.own_param(v))
     }
 
     /// Add `ValueTest::NotDdl` input/given guards and clear unconditional `DbQuery` when a
-    /// DB-API executor takes parameter `param` directly as its SQL statement.
+    /// DB-API executor takes parameter `param` directly as its SQL statement. A statement that is
+    /// no DDL is certainly a query only where the call sends every other one.
     pub(super) fn apply_sql_param_guards(
         &self,
         param: u8,
@@ -218,8 +220,10 @@ impl Extractor<'_> {
                 holds: true,
             },
         ));
-        *unconditional &= !crate::effect_bit(heki_kb::ExecEffectKind::DbQuery);
-        if self.opt_in.must_effects && complete {
+        let query = crate::effect_bit(heki_kb::ExecEffectKind::DbQuery);
+        let sends = *unconditional & query != 0;
+        *unconditional &= !query;
+        if sends && complete {
             given.push((
                 heki_kb::ExecEffectKind::DbQuery,
                 param,
@@ -259,15 +263,24 @@ impl Extractor<'_> {
         }
     }
 
-    /// Whether the call of `symbol`, given `statement` first, runs a schema or setting statement
-    /// (`cur.execute("CREATE TABLE IF NOT EXISTS ...")`): it is a statement executor, and every
-    /// text the code lets the statement be is DDL. Other calls' first arguments are no
-    /// statements (a Redis key named `created_at`).
-    pub(super) fn runs_ddl(&self, symbol: &str, statement: Option<VarId>) -> bool {
-        is_sql_executor(symbol) && statement.is_some_and(|v| self.is_ddl_var(v))
+    /// The argument a statement executor takes its statement from, the first or the one passed
+    /// by the name `entry` gives the first parameter, and whether the call of `symbol` runs a
+    /// schema or setting statement (`cur.execute("CREATE TABLE IF NOT EXISTS ...")`): it is a
+    /// statement executor, and every text the code lets the statement be is DDL. Other calls'
+    /// first arguments are no statements (a Redis key named `created_at`).
+    pub(super) fn statement_of(
+        &self,
+        entry: &heki_kb::EcosystemEntry,
+        symbol: &str,
+        passed: super::Passed<'_>,
+    ) -> (Option<VarId>, bool) {
+        let keyword = entry.params.first().map(String::as_str);
+        let statement = passed.var((Some(0), keyword));
+        let ddl = is_sql_executor(symbol) && statement.is_some_and(|v| self.is_ddl_var(v));
+        (statement, ddl)
     }
 
-    /// Whether the call of `symbol`, given `statement` first, only reads or sets an option of its
+    /// Whether the call of `symbol`, given `statement`, only reads or sets an option of its
     /// connection (`conn.execute("PRAGMA busy_timeout = 5000")`): it is a statement executor,
     /// and every text the code lets the statement be is such a pragma. It does not wait on the
     /// database.
