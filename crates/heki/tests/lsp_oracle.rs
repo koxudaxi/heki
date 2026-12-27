@@ -1475,6 +1475,11 @@ const LC_SETTINGS: &str = "PAUSE = 0\n";
 const LC_SETTINGS_WAIT: &str = "PAUSE = 1\n";
 const LC_SETTINGS_COMPUTED: &str = "BASE = 2\nPAUSE = BASE - 2\n";
 const LC_USE: &str = "import time\n\nfrom pkg.lc_settings import PAUSE\n\n\nasync def nap():\n    time.sleep(PAUSE)\n";
+const CB_WORK: &str = "from time import sleep\n\nOFFLINE = False\n\n\ndef load():\n    if OFFLINE:\n        return None\n    sleep(1)\n";
+const CB_WEB: &str = "from pkg import cb_work\n\n\nasync def show():\n    cb_work.load()\n";
+const CB_CLI: &str = "from pkg import cb_work\n\n\ndef main():\n    return cb_work.OFFLINE\n";
+const CB_CLI_STORES: &str =
+    "from pkg import cb_work\n\n\ndef main():\n    cb_work.OFFLINE = True\n";
 const LC_REBIND: &str = "def configure():\n    return None\n";
 const LC_REBIND_STORES: &str =
     "import pkg.lc_settings\n\n\ndef configure():\n    pkg.lc_settings.PAUSE = 5\n";
@@ -2296,6 +2301,9 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/ml_base.py", ML_BASE),
         ("pkg/ml_use.py", ML_USE),
         ("pkg/lc_rebind.py", LC_REBIND),
+        ("pkg/cb_work.py", CB_WORK),
+        ("pkg/cb_web.py", CB_WEB),
+        ("pkg/cb_cli.py", CB_CLI),
         ("pkg/eq_engines.py", EQ_ENGINES),
         ("pkg/eq_use.py", EQ_USE),
         ("pkg/wit_repo.py", WIT_REPO),
@@ -6117,6 +6125,20 @@ fn steps_imported_constants() -> Vec<Step> {
             vec![save("pkg/lc_rebind.py", LC_REBIND)],
         )
         .absent(&[("pkg/lc_use.py", "EFF101")]),
+        // `heki_effect::paths::ModuleFacts`: the constant decides a branch while no other module
+        // binds it.
+        Step::new(
+            "another module binds the flag a function tests",
+            vec![save("pkg/cb_cli.py", CB_CLI_STORES)],
+        )
+        .present(&[("pkg/cb_web.py", "EFF101 [heuristic]")])
+        .absent(&[("pkg/cb_web.py", "EFF101")]),
+        Step::new(
+            "it only reads the flag again",
+            vec![save("pkg/cb_cli.py", CB_CLI)],
+        )
+        .present(&[("pkg/cb_web.py", "EFF101")])
+        .absent(&[("pkg/cb_web.py", "EFF101 [heuristic]")]),
     ]
 }
 

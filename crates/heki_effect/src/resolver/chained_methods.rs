@@ -9,6 +9,7 @@
 
 use super::{LocalNames, ModuleDecls, NameBinding, is_summarized_function};
 use crate::ModuleInput;
+use crate::paths::own_lasting_constants;
 use heki_ir::walk::{Answer, Budget, Def, FnShape, Visit, reach};
 use heki_ir::{
     BlockId, FnIndex, FunctionKind, InstKind, IrFunction, PathReader, Paths, Progress, VarId,
@@ -47,6 +48,7 @@ pub(super) fn chained_methods(
             }
         }
     }
+    let constants = std::cell::OnceCell::new();
     for f in functions {
         let (Some(owner), Some(this)) = (&f.owner_class_qualname, f.params.first()) else {
             continue;
@@ -59,7 +61,8 @@ pub(super) fn chained_methods(
         {
             continue;
         }
-        let ix = FnIndex::new(f, &input.ir.constants);
+        let constants = constants.get_or_init(|| own_lasting_constants(decls, input.ir));
+        let ix = FnIndex::new(f, constants);
         let calls = calls_of_next(&ix.shape, f, owner);
         if calls.is_empty() {
             continue;

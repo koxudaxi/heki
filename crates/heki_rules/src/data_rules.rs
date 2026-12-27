@@ -129,7 +129,7 @@ pub(crate) fn data101(
         if hits.is_empty() {
             continue;
         }
-        let origins = item_origins.get_or_init(|| ItemOrigins::new(unit.input.ir));
+        let origins = item_origins.get_or_init(|| tcx.item_origins());
         let verdicts = established_updates(cx, unit, (&tcx, types()), f, origins, &hits);
         for (hit, verdict) in hits.iter().zip(verdicts) {
             let established = verdict.exact;

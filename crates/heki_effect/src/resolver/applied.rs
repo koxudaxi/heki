@@ -13,11 +13,12 @@ use crate::ThroughDecorators;
 use crate::decorators::{self, Decorator};
 use crate::fs_paths::call_operands;
 use crate::lambdas::name_path;
+use crate::paths::own_lasting_constants;
 use crate::types::Ty;
 use heki_ir::walk::{Answer, Budget, Def, FnShape, Use, Visit, reach};
 use heki_ir::{
-    BlockId, FnIndex, FunctionId, FunctionKind, GlobalStores, InstKind, IrFunction, ModuleIr,
-    ParamInfo, PathReader, Paths, Progress, Terminator, VarId,
+    BlockId, FnIndex, FunctionId, FunctionKind, GlobalStores, InstKind, IrFunction,
+    ModuleConstants, ModuleIr, ParamInfo, PathReader, Paths, Progress, Terminator, VarId,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -190,6 +191,7 @@ impl<'a> TypeCtx<'a> {
     fn wrappers(&self) -> Box<[Wrapper]> {
         let ir = self.ir;
         let mut cells = Cells::new(ir);
+        let constants = std::cell::LazyCell::new(|| own_lasting_constants(self.module, ir));
         let own = |f: &&'a IrFunction| {
             f.enclosing == Some(ir.module_fn)
                 && f.decorators.is_empty()
@@ -201,7 +203,7 @@ impl<'a> TypeCtx<'a> {
                     (w.decorators.iter()).all(|d| d.ends_with(&format!("({name})")))
                         && self.only_wraps(w)
                 });
-                let runs = one.map(|(w, name)| runs_wrapped(w, name, ir));
+                let runs = one.map(|(w, name)| runs_wrapped(w, name, &constants));
                 let (runs_plain, runs_coroutine) = runs.unwrap_or_default();
                 let on_loop = self.leaves_on_loop(f);
                 let given = |w: &Option<&_>| w.is_some_and(|w| self.leaves_on_loop(w));
@@ -597,8 +599,8 @@ fn wrapper_of<'i>(
 /// and an `async def` that has awaited what the call returns on every path a coroutine function.
 /// Another callable `w` hands the function to (`executor.submit(fn)`) may run it on another
 /// thread or not at all, and so may a call past the budget.
-fn runs_wrapped(w: &IrFunction, name: &str, ir: &ModuleIr) -> (bool, bool) {
-    let ix = FnIndex::new(w, &ir.constants);
+fn runs_wrapped(w: &IrFunction, name: &str, constants: &ModuleConstants) -> (bool, bool) {
+    let ix = FnIndex::new(w, constants);
     let shape = &ix.shape;
     let is_call = |v: VarId| {
         matches!(shape.inst(shape.copy_root(v)).map(|i| &i.kind), Some(InstKind::Call {

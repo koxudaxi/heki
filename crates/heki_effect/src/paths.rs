@@ -1,10 +1,93 @@
 //! The path facts of a function (`heki_ir::Paths`) as the effect lane reads them, with what the
 //! catalog and the project's declarations know beyond the IR.
 
-use crate::resolver::{Callee, Symbol, TypeCtx, Val};
+use crate::resolver::{Callee, ModuleDecls, Symbol, TypeCtx, Val};
 use heki_ir::walk::{Answer, Budget};
-use heki_ir::{FnIndex, InstKind, IrFunction, PathReader, Paths, VarId};
+use heki_ir::{
+    FnIndex, InstKind, IrFunction, ItemOrigins, ModuleBindings, ModuleConstants, ModuleIr,
+    PathReader, Paths, VarId,
+};
 use rustc_hash::FxHashMap;
+use std::borrow::Cow;
+
+/// What the path facts read of a module.
+pub(crate) struct ModuleFacts {
+    bindings: ModuleBindings,
+    /// [`TypeCtx::lasting_constants`] where they are not all the constants of the module.
+    fewer_constants: Option<Box<ModuleConstants>>,
+}
+
+impl TypeCtx<'_> {
+    fn path_facts(&self) -> &ModuleFacts {
+        self.path_facts.get_or_init(|| {
+            let (project, asker) = (self.project, self.asker());
+            let kept = constants_without(self.module, self.ir(), |name, rebindable| {
+                let fqn = format!("{}.{name}", self.module_name());
+                project.constant_rebound(&fqn, rebindable, asker)
+            });
+            ModuleFacts {
+                bindings: ModuleBindings::of(self.ir()),
+                fewer_constants: match kept {
+                    Cow::Borrowed(_) => None,
+                    Cow::Owned(kept) => Some(Box::new(kept)),
+                },
+            }
+        })
+    }
+
+    /// The constants of the module without the numbers, booleans and texts another project
+    /// module may bind again, as the module's code reads them: a test of such a name decides no
+    /// branch, and a loop over it no round. A claim about every run rests on these.
+    pub fn lasting_constants(&self) -> &ModuleConstants {
+        (self.path_facts().fewer_constants.as_deref()).unwrap_or(&self.ir().constants)
+    }
+
+    /// The origins of the items of the module's collections.
+    pub fn item_origins(&self) -> ItemOrigins<'_> {
+        ItemOrigins::new(self.ir(), self.lasting_constants())
+    }
+}
+
+/// [`TypeCtx::lasting_constants`] for the declarations of a module, made before the project is
+/// known: without every constant another module can bind again.
+pub(crate) fn own_lasting_constants<'a>(
+    module: &ModuleDecls,
+    ir: &'a ModuleIr,
+) -> Cow<'a, ModuleConstants> {
+    constants_without(module, ir, |_, rebindable| rebindable)
+}
+
+/// The constants of `ir` without those `rebound`, asked of each name and of whether it lacks
+/// `Final`.
+fn constants_without<'a>(
+    module: &ModuleDecls,
+    ir: &'a ModuleIr,
+    rebound: impl Fn(&str, bool) -> bool,
+) -> Cow<'a, ModuleConstants> {
+    let own = &ir.constants;
+    let gone = |name: &&String| {
+        // A name an import binds is `typing.TYPE_CHECKING`, which nothing binds again.
+        if name.contains('.') || module.imports.contains_key(name.as_str()) {
+            return false;
+        }
+        let literal = (module.literal_constants.get(name.as_str())).map(|c| c.rebindable);
+        let text = || (module.str_constants.get(name.as_str())).map(|c| c.rebindable);
+        rebound(name, literal.or_else(text).unwrap_or(true))
+    };
+    let names = (own.bools.keys().chain(own.ints.keys()))
+        .chain(own.strs.keys())
+        .chain(own.str_tuples.keys());
+    let gone: Vec<&String> = names.filter(gone).collect();
+    let mut kept = Cow::Borrowed(own);
+    for name in gone {
+        let kept = kept.to_mut();
+        kept.bools.remove(name);
+        kept.ints.remove(name);
+        kept.strs.remove(name);
+        kept.str_tuples.remove(name);
+    }
+    kept
+}
 
 /// Run `read` on the path facts of `f`, charged to `owner`'s budget. The reader knows the
 /// module's bindings, which members modules have (a catalog entry, or a project declaration),
@@ -19,7 +102,7 @@ pub fn with_paths<R>(
     owner: &'static str,
     read: impl FnOnce(&Paths<'_, '_>, &FnIndex<'_>) -> R,
 ) -> R {
-    let ix = FnIndex::new(f, &cx.ir().constants);
+    let ix = FnIndex::new(f, cx.lasting_constants());
     let member = |module: &str, attr: &str| {
         let fqn = format!("{module}.{attr}");
         cx.kb.lookup(&fqn).is_some() || !matches!(cx.project.symbol(&fqn), Symbol::External)
@@ -78,7 +161,7 @@ pub fn with_paths<R>(
         _ => false,
     };
     let reader = PathReader {
-        bindings: Some(cx.bindings()),
+        bindings: Some(&cx.path_facts().bindings),
         module_member: &member,
         attribute_found: &attribute,
         exit_suppresses: &suppresses,

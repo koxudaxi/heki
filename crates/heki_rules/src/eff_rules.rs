@@ -518,7 +518,7 @@ pub(crate) fn eff102_103(
         if calls.is_empty() {
             continue;
         }
-        let origins = item_origins.get_or_init(|| ItemOrigins::new(unit.input.ir));
+        let origins = item_origins.get_or_init(|| tcx.item_origins());
         let verdicts = established_loop_calls(cx, unit, &tcx, f, origins, &calls);
         let mut query_help_state = QueryHelpState::new(f, shape);
         for (q, verdict) in calls.iter().zip(verdicts) {

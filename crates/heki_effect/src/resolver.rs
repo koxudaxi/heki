@@ -15965,7 +15965,6 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     class_body_facts(input, &mut decls);
     len_caps(input, &mut decls);
     init_containers::init_containers(input, &mut decls);
-    chained_methods::chained_methods(input, &mut decls, kb);
     let rebinding = class_attrs_rebound(input, &decls, &import_targets, kb);
     for ((class, attr), later) in rebinding.rebound {
         if let Some(c) = decls.classes.get_mut(&class) {
@@ -15979,6 +15978,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     }
     decls.str_constants = str_constants(input, &decls, &stores);
     decls.literal_constants = literal_constants(input, &decls);
+    chained_methods::chained_methods(input, &mut decls, kb);
     decls.file_constants = file_constants(input, &decls, &stores);
     decls.object_sentinels = sentinels::object_sentinels(input, &decls);
     sentinels::named_attrs(input, &mut decls, kb);
@@ -21447,8 +21447,8 @@ pub struct TypeCtx<'a> {
     captured: std::sync::OnceLock<FxHashMap<String, Vec<usize>>>,
     /// The module's sort key definitions and what distinguishes their results, on first use.
     pub(crate) sort_keys: crate::order_flow::SortKeys,
-    /// The module's bindings for the path facts, built on first use.
-    bindings: std::cell::OnceCell<heki_ir::ModuleBindings>,
+    /// What the path facts read of the module, built on first use.
+    pub(crate) path_facts: std::cell::OnceCell<crate::paths::ModuleFacts>,
     /// [`Self::applied`] of every function of the module, read on first use.
     applied: OnceCell<applied::AppliedByFunction>,
     /// [`Self::validators_run`] by class, asked once per module as [`Self::taken`] is.
@@ -21591,7 +21591,7 @@ impl<'a> TypeCtx<'a> {
             scopes: crate::infer::Scopes::default(),
             captured: std::sync::OnceLock::new(),
             sort_keys: crate::order_flow::SortKeys::default(),
-            bindings: std::cell::OnceCell::new(),
+            path_facts: std::cell::OnceCell::new(),
             applied: OnceCell::new(),
             validators_run: RefCell::default(),
             repeated: std::cell::OnceCell::new(),
@@ -21685,12 +21685,6 @@ impl<'a> TypeCtx<'a> {
             self.fixture_joins.borrow_mut().clear();
             self.fixture_renames.borrow_mut().clear();
         }
-    }
-
-    /// The module's bindings ([`heki_ir::ModuleBindings`]).
-    pub(crate) fn bindings(&self) -> &heki_ir::ModuleBindings {
-        self.bindings
-            .get_or_init(|| heki_ir::ModuleBindings::of(self.ir))
     }
 
     pub fn module_name(&self) -> &str {

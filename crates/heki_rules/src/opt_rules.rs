@@ -85,7 +85,14 @@ pub(crate) fn opt(
     if !any_enabled {
         return;
     }
-    let mut trip_counts = TripCounts::new(cx, unit);
+    let tcx = OnceCell::new();
+    let mut trip_counts = TripCounts {
+        cx,
+        unit,
+        tcx: &tcx,
+        origins: None,
+        budgets: FxHashMap::default(),
+    };
     let mut elements = ElementHashes::new(cx, unit);
     let module = (unit.input.path.as_path(), unit.analyzed_source());
     for c in analyze_module(unit.input.ir, module, cx.soundness, opts) {
@@ -311,25 +318,15 @@ fn rewrite_open_records(c: &OptCandidate, trips: Option<OpenRecord>) -> Vec<Open
 /// "Trip count open" for the loops of one module's size-dependent rewrites (Safety ×
 /// Profitability): the type context, the items' origins, and a walk budget
 /// for each function, made when a rewrite first asks.
-struct TripCounts<'a, 'c> {
+struct TripCounts<'a, 'c, 't> {
     cx: &'c CheckContext<'a>,
     unit: &'c crate::UnitRun<'c, 'a>,
-    tcx: Option<TypeCtx<'c>>,
-    origins: ItemOrigins<'c>,
+    tcx: &'t OnceCell<TypeCtx<'c>>,
+    origins: Option<ItemOrigins<'t>>,
     budgets: FxHashMap<FunctionId, Budget>,
 }
 
-impl<'a, 'c> TripCounts<'a, 'c> {
-    fn new(cx: &'c CheckContext<'a>, unit: &'c crate::UnitRun<'c, 'a>) -> Self {
-        Self {
-            cx,
-            unit,
-            tcx: None,
-            origins: ItemOrigins::new(unit.input.ir),
-            budgets: FxHashMap::default(),
-        }
-    }
-
+impl TripCounts<'_, '_, '_> {
     /// Why the data does not decide the trip count of the loop `c` pays off over, as the record
     /// of "Trip count open"; `None` when it does, or when `c` pays off from one iteration
     /// (`OPT101`, `OPT102`). The code fixes or caps the count (`OptCandidate::fixed_trips`), or the
@@ -344,15 +341,16 @@ impl<'a, 'c> TripCounts<'a, 'c> {
             return Some(premises::TRIP_COUNT_FIXED.open_at(None, at_most));
         }
         let (cx, unit) = (self.cx, self.unit);
-        let tcx = self.tcx.get_or_insert_with(|| unit.type_ctx(cx));
+        let tcx = self.tcx.get_or_init(|| unit.type_ctx(cx));
         let ir = unit.input.ir;
+        let origins = self.origins.get_or_insert_with(|| tcx.item_origins());
         let budget = self.budgets.entry(f).or_insert_with(|| {
             Budget::of_function(
                 "heki_rules::opt_rules::TripCounts::open_record",
                 ir.function(f),
             )
         });
-        let origin = DataOrigins::of_loop_items(tcx, &self.origins, budget, (f, li)).err()?;
+        let origin = DataOrigins::of_loop_items(tcx, origins, budget, (f, li)).err()?;
         Some(premises::trip_count_cause(origin).open_at(None, None))
     }
 }
@@ -1435,7 +1433,7 @@ pub(crate) fn opt113(
     let constants = cx.fixed_constants(unit);
     let creators = Creators::new(cx, &tcx, &no_types, unit, &constants);
     // Asked only for a reported join.
-    let origins = ItemOrigins::new(unit.input.ir);
+    let origins = tcx.item_origins();
     for f in &unit.input.ir.functions {
         if f.is_class_body || f.loops.len() < 2 {
             continue;
