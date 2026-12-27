@@ -268,13 +268,13 @@ impl SemanticModel {
 }
 
 /// The names of `typing.overload` in a module.
-struct Overload<'m> {
+pub(crate) struct Overload<'m> {
     functions: FxHashSet<&'m str>,
     modules: FxHashSet<&'m str>,
 }
 
 impl<'m> Overload<'m> {
-    fn of(model: &'m SemanticModel) -> Self {
+    pub(crate) fn of(model: &'m SemanticModel) -> Self {
         let typing = |name: &str| ["typing", "typing_extensions"].contains(&name);
         let bound = |takes: &dyn Fn(&crate::ModuleImport) -> bool| {
             (model.imports.iter().filter(|import| takes(import)))
@@ -291,6 +291,15 @@ impl<'m> Overload<'m> {
 
     /// Whether `def` is a signature whose body never runs.
     fn holds(&self, def: &ast::StmtFunctionDef) -> bool {
+        self.decorates(def)
+            && past_docstring(&def.body).iter().all(|stmt| match stmt {
+                Stmt::Pass(_) => true,
+                Stmt::Expr(e) => e.value.is_ellipsis_literal_expr(),
+                _ => false,
+            })
+    }
+
+    pub(crate) fn decorates(&self, def: &ast::StmtFunctionDef) -> bool {
         let is_overload = |decorator: &ast::Decorator| match &decorator.expression {
             Expr::Name(name) => self.functions.contains(name.id.as_str()),
             Expr::Attribute(member) => {
@@ -300,11 +309,6 @@ impl<'m> Overload<'m> {
             _ => false,
         };
         def.decorator_list.iter().any(is_overload)
-            && past_docstring(&def.body).iter().all(|stmt| match stmt {
-                Stmt::Pass(_) => true,
-                Stmt::Expr(e) => e.value.is_ellipsis_literal_expr(),
-                _ => false,
-            })
     }
 }
 

@@ -80,7 +80,7 @@ impl<'m> ImportStatement<'m> {
 }
 
 /// The functions that load a module by its name.
-const IMPORTERS: [&str; 2] = ["import_module", "__import__"];
+pub(crate) const IMPORTERS: [&str; 2] = ["import_module", "__import__"];
 
 impl SemanticModel {
     /// The import statements of the module, the star imports after the others.

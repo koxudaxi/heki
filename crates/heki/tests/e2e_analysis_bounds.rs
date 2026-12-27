@@ -30131,6 +30131,120 @@ fn a_fingerprint_reads_strings_with_other_line_ends_in_linear_time() {
     assert_eq!(of(&source), of(&source.replace('\n', "\r\n")));
 }
 
+/// The hashes and the exports of a module, which cost little beside the model, tell no name of more
+/// than 255 bytes, and repeat no more than the source holds.
+fn parts_and_exports(source: &str) -> (heki_semantic::ModuleFingerprints, heki_semantic::Exports) {
+    let profile = heki_env::RuntimeProfile::from(heki_env::PythonVersion::PY315);
+    let build = || {
+        let module = heki_ast::parse_module(source).unwrap();
+        let model = heki_semantic::analyze_module(&module, source, profile);
+        (module, model)
+    };
+    let (_, built) = common::least_time(|| ((), common::timed(build).1));
+    let (module, model) = build();
+    let identity = heki_semantic::ModuleIdentity {
+        name: "m",
+        is_package: false,
+        root_is_package: false,
+    };
+    let limit = built * 10;
+    let ((parts, exports), took) = common::least_time_below(limit, || {
+        common::timed(|| {
+            let parts =
+                heki_semantic::module_fingerprints(&module, source, &model, identity, profile);
+            let same = parts.same_for(&parts, ["C0"]);
+            assert_eq!(same, !parts.intra_module_is_open);
+            (parts, model.exports(&module))
+        })
+    });
+    assert!(took < limit, "{took:?}, {built:?} to build");
+    let symbols = parts.init_edges.iter().map(|edge| &edge.symbol);
+    let handed = parts.init_edges.iter().filter_map(|edge| match &edge.by {
+        heki_semantic::InitUse::HandedTo(name) => name.as_ref(),
+        _ => None,
+    });
+    let used = parts.symbol_edges.values().flatten();
+    let functions = parts.functions.iter().map(|f| &f.qualname);
+    let told = symbols.chain(handed).chain(used).chain(functions);
+    let told: Vec<usize> = told.map(String::len).collect();
+    assert!(told.iter().all(|length| *length <= 255));
+    assert!(told.iter().sum::<usize>() < source.len());
+    (parts, exports)
+}
+
+/// Functions and classes that each use the next one, and the last the first, by its name, in
+/// quotes and as an attribute of the module, with decorators, properties, `global` variables, names
+/// of other modules, one of them long and a decorator of every function, and strings of `__all__`:
+/// the parts of the hash, a comparison that follows every edge, and the exports take time and room
+/// in the size of the module.
+#[test]
+fn the_parts_and_exports_of_a_module_take_linear_time() {
+    const FUNCTIONS: usize = 3_000;
+    let functions = (0..FUNCTIONS).map(|i| {
+        let next = (i + 1) % FUNCTIONS;
+        format!(
+            "from other import n{i}\nimport m as m{i}\n__all__ += ['n{i}']\n@n{i}.mark\n@long\ndef f{i}(x: 'f{next}'):\n    \
+             global g{i}\n    g{i} = g{next}\n    return f{next}, m{i}.f{next}.a.a\n\
+             class C{i}:\n    @property\n    def p(self): pass\n    @p.setter\n    def p(self, x): m{i}.C{next}\n"
+        )
+    });
+    let long = "m".repeat(20 * FUNCTIONS);
+    let source: String = std::iter::once(format!("from {long} import long\n__all__ = []\n"))
+        .chain(functions)
+        .collect();
+    let (parts, exports) = parts_and_exports(&source);
+    let symbols = parts.symbol_fps.len();
+    assert_eq!(
+        (symbols, exports.reexports.len()),
+        (2 * FUNCTIONS, FUNCTIONS + 1)
+    );
+    // The line of a `def p` with its body counts for the class and for the function.
+    let of_functions = parts.functions.iter().map(|f| f.executable_lines.len());
+    let lines = of_functions.sum::<usize>() + parts.top_level_lines.len();
+    assert_eq!(
+        (parts.functions.len(), lines),
+        (3 * FUNCTIONS, 15 * FUNCTIONS + 2)
+    );
+}
+
+/// A long name that the source holds a few times and many edges and functions would repeat: that
+/// of a function with many decorators and `global` names, and of a class with many methods and
+/// private classes, whose names the compiler joins with it.
+#[test]
+fn the_parts_of_a_module_repeat_no_long_name() {
+    const USES: usize = 3_000;
+    // The model holds the qualified name of each class, so a longer one would only fill memory.
+    let long = "m".repeat(2_000);
+    let each = |text: &dyn Fn(usize) -> String| (0..USES).map(text).collect::<String>();
+    let source = [
+        each(&|i| format!("@n{i}.mark\n")),
+        format!("def {long}():\n"),
+        each(&|i| format!("    global g{i}\n    g{i} = 1\n")),
+        format!("class C{long}:\n"),
+        each(&|i| format!("    def f{i}(self): pass\n    class __D{i}: pass\n")),
+    ]
+    .concat();
+    let (parts, _) = parts_and_exports(&source);
+    assert!(parts.intra_module_is_open);
+    assert_eq!((parts.functions.len(), parts.symbol_fps.len()), (0, 2));
+}
+
+/// A decorator that is a long chain of attributes, which nest as deep: it is walked on the stack
+/// that `heki` analyzes a file with.
+#[test]
+fn the_parts_of_a_module_read_a_long_chain_once() {
+    let walk = || {
+        let source = format!(
+            "@{}{}\ndef f(): pass\n",
+            "m".repeat(60_000),
+            ".a".repeat(3_000)
+        );
+        parts_and_exports(&source).0.functions.len()
+    };
+    let thread = std::thread::Builder::new().stack_size(256 << 20);
+    assert_eq!(thread.spawn(walk).unwrap().join().unwrap(), 1);
+}
+
 /// A scope handing a module on through a helper that calls `n` of its functions, calls another
 /// helper calling them all twelve times, and calls `n / 8` methods calling one each: what the
 /// first lists is looked up by name, once for each function below.

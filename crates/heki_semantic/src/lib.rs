@@ -10,6 +10,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 mod executable;
+mod exports;
 mod fingerprint;
 mod guards;
 mod hazards;
@@ -17,13 +18,18 @@ mod lazy_modules;
 mod load_hints;
 pub mod mangling;
 mod module_loads;
+mod name_uses;
 mod pytest;
 mod top_level;
 mod type_checking;
 mod walk;
 
 pub use executable::{BranchPoint, BranchTarget, ExecutableCode, ExecutableStmt};
-pub use fingerprint::semantic_fingerprint;
+pub use exports::{Exports, Reexport};
+pub use fingerprint::{
+    FunctionFingerprint, InitEdge, InitUse, ModuleFingerprints, module_fingerprints,
+    semantic_fingerprint,
+};
 pub use guards::{DeadClause, Guard, GuardKind};
 use guards::{GuardBinding, is_main_guard, sorted_guards};
 pub use hazards::{FunctionHazards, Hazards, ModuleHazardFlags, ModuleHazards};
@@ -1868,11 +1874,7 @@ impl Resolver<'_> {
             let p = self.scope(pid);
             // A target of an inlined comprehension of `p` around `child` is that
             // comprehension's cell, whatever kind of scope `p` is.
-            if child
-                .enclosing_comp_regions
-                .iter()
-                .any(|r| self.comp_regions[*r].contains(name))
-            {
+            if (child.enclosing_comp_regions.iter()).any(|r| self.comp_regions[*r].contains(name)) {
                 return NameResolution::Enclosing;
             }
             match p.kind {
@@ -2032,8 +2034,7 @@ pub fn analyze_module(
     analyze_module_as(module, source, profile, None)
 }
 
-/// Where a module sits in its project: what relative imports and the module's own
-/// `__name__` / `__package__` resolve to.
+/// Where a module sits in its project: what its relative imports, `__name__` and `__package__` give.
 #[derive(Debug, Clone, Copy)]
 pub struct ModuleIdentity<'a> {
     pub name: &'a str,
@@ -2107,9 +2108,8 @@ impl RootPackage {
 }
 
 fn listed(sorted: &[String], name: &str) -> bool {
-    sorted
-        .binary_search_by(|listed| listed.as_str().cmp(name))
-        .is_ok()
+    let place = sorted.binary_search_by(|listed| listed.as_str().cmp(name));
+    place.is_ok()
 }
 
 /// Resolve the module part of `from <level dots><module> import ...` inside `current`.
