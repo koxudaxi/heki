@@ -669,6 +669,23 @@ def callers_of_one_helper(n: int) -> str:
     return "\n".join(lines)
 
 
+def callers_of_many_locks(n: int) -> str:
+    """n functions each taking a lock of the module and binding a global, one function calling them
+    all, and n callers of that one: each reaches the same n locks and globals. Their names are so
+    long that a copy of them in each caller's facts passes the heap limit."""
+    rest = "x" * 1500
+    names = [(f"_LOCK{i}{rest}", f"_STATE{i}{rest}") for i in range(n)]
+    lines = ["import threading", ""]
+    for lock, state in names:
+        lines += [f"{lock} = threading.Lock()", f"{state} = 0", ""]
+    for i, (lock, state) in enumerate(names):
+        lines += [f"def take{i}():", f"    global {state}", f"    with {lock}:", f"        {state} += 1", ""]
+    lines += ["def take_all():", *(f"    take{i}()" for i in range(n)), ""]
+    for i in range(n):
+        lines += [f"def caller{i}():", "    take_all()", ""]
+    return "\n".join(lines)
+
+
 def reports_sharing_a_chain(n: int) -> str:
     """Many `async def`s each reaching a sleep through one chain of helpers, none of which makes
     the next call on every return: each report's open premises are explained along the chain."""
@@ -1263,6 +1280,7 @@ FAMILIES = [
     ),
     Family("stores_after_reads", project=stores_after_reads, placements=("project",), size=1000),
     Family("callers_of_one_helper", project=callers_of_one_helper, placements=("project",), size=4000),
+    Family("callers_of_many_locks", project=callers_of_many_locks, placements=("project",), size=600),
     Family(
         "reports_sharing_a_chain",
         project=reports_sharing_a_chain,

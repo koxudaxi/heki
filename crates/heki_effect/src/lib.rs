@@ -127,7 +127,7 @@ pub use iterations::{
     IterationFacts, ResultIteration,
 };
 pub use lambdas::PassedFunctions;
-pub use locks::{LockAcquire, LockFacts, ObjRef, SiteLock, StateTests};
+pub use locks::{LockAcquire, LockFacts, ObjRef, Reached, SiteLock, StateTests};
 pub use one_at_a_time::ExclusiveUse;
 pub use ownership::{LocalOrigins, Origins, ResultOf, ReturnOrigins};
 pub use query::{CallerSite, Callers, CallsByCaller, ChangeChain, HandedChange, ParamChange};

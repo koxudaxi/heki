@@ -15,19 +15,19 @@ use std::sync::Arc;
 /// The final summaries of a file's functions ([`FileSummary::functions`]).
 type FinalSummaries = FxHashMap<FuncKey, Arc<EffectSummary>>;
 
-/// The final summaries of `old`'s functions with the places of the file moved as `relocation`
-/// says, and the functions whose places callers copy moved among them
+/// The final summaries of `old`'s functions with the places of the file moved as `moving` says,
+/// and the functions whose places callers copy moved among them
 /// ([`EffectSummary::same_for_callers`]); `None` when one holds an offset of the file that
-/// `relocation` does not.
+/// the relocation does not.
 fn moved_final_facts(
     old: &FileSummary,
-    relocation: &positions::Relocation,
+    moving: &mut positions::Moving<'_>,
 ) -> Option<(FinalSummaries, SmallSet<FuncKey>)> {
     let path = &old.path;
     let mut functions = FxHashMap::default();
     let mut moved = SmallSet::new();
     for (func, held) in &old.functions {
-        let summary = match positions::relocated(&**held, path, path, relocation)? {
+        let summary = match moving.relocated(&**held, path)? {
             Some(summary) => {
                 if !held.same_for_callers(&summary) {
                     moved.insert(func.clone());
@@ -354,14 +354,15 @@ impl ProjectIndex {
     ) -> Option<()> {
         let held = self.files.get(&new_file.path)?;
         (!self.param_capacities.touched_by([held, &*new_file])).then_some(())?;
-        let (functions, moved) = moved_final_facts(held, relocation)?;
-        let beside = (held.opt_in_tables.as_ref()).map(|held| held.tables_beside());
         let path = new_file.path.as_path();
+        let mut moving = positions::Moving::new(path, relocation);
+        let (functions, moved) = moved_final_facts(held, &mut moving)?;
+        let beside = (held.opt_in_tables.as_ref()).map(|held| held.tables_beside());
         let callers: Vec<FuncKey> = (self.callers_closure(&moved, &FxHashSet::default()))
             .into_iter()
             .filter(|k| self.func_files.get(k).is_none_or(|p| p.as_path() != path))
             .collect();
-        self.relocate_callers(path, relocation, &callers, &FxHashSet::default())?;
+        self.relocate_callers(&mut moving, &callers, &FxHashSet::default())?;
         new_file.functions = functions;
         if let (Some(tables), Some(beside)) = (&mut new_file.opt_in_tables, beside) {
             tables.take_beside(beside);
@@ -496,7 +497,8 @@ impl ProjectIndex {
             || !(relocated.is_empty()
                 || (edited.iter()).all(|edited| {
                     (edited.relocation.as_ref()).is_some_and(|relocation| {
-                        self.relocate_callers(&edited.path, relocation, &relocated, &region)
+                        let mut moving = positions::Moving::new(&edited.path, relocation);
+                        self.relocate_callers(&mut moving, &relocated, &region)
                             .is_some()
                     })
                 }));
@@ -577,13 +579,12 @@ impl ProjectIndex {
         }
     }
 
-    /// Move the places in `file` that the final summaries of `callers` (except those of
-    /// `fresh`, propagated from the file's new facts) hold, as `relocation` says. Nothing moves
-    /// when one holds an offset of the file that `relocation` does not.
+    /// Move the places in the edited file that the final summaries of `callers` (except those of
+    /// `fresh`, propagated from the file's new facts) hold, as `moving` says. Nothing moves
+    /// when one holds an offset of the file that the relocation does not.
     fn relocate_callers(
         &mut self,
-        file: &Path,
-        relocation: &positions::Relocation,
+        moving: &mut positions::Moving<'_>,
         callers: &[FuncKey],
         fresh: &FxHashSet<FuncKey>,
     ) -> Option<()> {
@@ -593,7 +594,7 @@ impl ProjectIndex {
         });
         let mut moved = Vec::new();
         for (k, holder, summary) in held {
-            if let Some(summary) = positions::relocated(&**summary, holder, file, relocation)? {
+            if let Some(summary) = moving.relocated(&**summary, holder)? {
                 moved.push((holder.clone(), k.clone(), Arc::new(summary)));
             }
         }

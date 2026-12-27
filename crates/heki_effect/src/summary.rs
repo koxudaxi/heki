@@ -300,6 +300,7 @@ fn extract_module(
         ..FileSummary::default()
     };
     let named_capacities = RefCell::new(capacity::NamedCapacityCollector::default());
+    let hooks = validators::Hooks::new();
     if opt_in.raises {
         let guards = (input.semantic.guards.iter())
             .filter(|g| g.kind == heki_semantic::GuardKind::MainGuard)
@@ -451,6 +452,7 @@ fn extract_module(
             &cell_aliases,
         )
         .with_named_capacities(&named_capacities)
+        .with_hooks(&hooks)
         .with_passed_values(passed_values(f.id))
         .with_forwarding(passed_lambdas.contains(&f.id))
         .run();
@@ -491,6 +493,7 @@ fn extract_module(
                 &cell_aliases,
             )
             .with_named_capacities(&named_capacities)
+            .with_hooks(&hooks)
             .with_passed_values(passed_values(body_id))
             .run();
             record_passed(body_id, facts.passed_functions);
@@ -907,8 +910,8 @@ fn absorb_class_body(
     into.party_starts.extend(body.party_starts);
     join_waits(into, body.waits.as_deref());
     let mut locks = body.locks;
-    for acq in locks.iter_mut().flat_map(|l| l.acquires.values_mut()) {
-        acq.on_every_return &= ran.returned;
+    for l in locks.iter_mut().filter(|l| !l.acquires.is_empty()) {
+        (l.acquires.own_mut().values_mut()).for_each(|(a, _)| a.on_every_return &= ran.returned);
     }
     into.absorb_lock_facts(locks);
     // A change the body makes whenever it returns is one the function makes when the body has
@@ -1862,6 +1865,7 @@ struct Extractor<'a> {
     /// Cached DDL-statement classification per IR variable.
     ddl_cache: RefCell<FxHashMap<VarId, bool>>,
     named_capacities: Option<&'a RefCell<capacity::NamedCapacityCollector>>,
+    hooks: Option<&'a validators::Hooks>,
     around: OnceCell<Vec<Vec<&'a NaturalLoop>>>,
     lock_held: OnceCell<FxHashSet<Position>>,
     thread_locks: OnceCell<guarded::LockPoints>,
@@ -2539,6 +2543,7 @@ impl<'a> Extractor<'a> {
             ints: OnceCell::new(),
             capacity_walks: RefCell::default(),
             named_capacities: None,
+            hooks: None,
             around: OnceCell::new(),
             lock_blocks: SmallMap::new(),
             ddl_cache: RefCell::new(FxHashMap::default()),
@@ -4255,14 +4260,6 @@ impl<'a> Extractor<'a> {
             }
             _ => None,
         }
-    }
-
-    /// The project class calling `callee` constructs (`Model`, `cls` in a class method).
-    fn class_called(&self, callee: VarId) -> Option<String> {
-        self.val(callee)?
-            .tied()
-            .class_object(self.cx.project)
-            .map(str::to_owned)
     }
 
     /// [`Self::fresh`]: the results of constructing a project class
@@ -9284,7 +9281,7 @@ impl<'a> Extractor<'a> {
         self.lock_blocks.entry(lock.clone()).or_default().insert(bb);
         let every = self.takes_on_every_return.contains(&(bb, index));
         let acq = locks::own_acquisition(self.key, self.path, (class, span), guards, every);
-        locks::add_acquisition(&mut self.summary.lock_facts_mut().acquires, lock, acq);
+        locks::add_acquisition(self.summary.lock_facts_mut().acquires.own_mut(), lock, acq);
     }
 
     /// The locks the function gives back where its own acquisitions do not hold them
@@ -9322,7 +9319,7 @@ impl<'a> Extractor<'a> {
         let def = |v: VarId| self.defs.get(&v).copied();
         let name = locks::rebound_name(self.cx, self.f, self.key, &self.types, &def, kind);
         if let Some(name @ (ObjRef::Global(_) | ObjRef::Cell { .. })) = name {
-            self.summary.lock_facts_mut().rebinds.insert(name);
+            (self.summary.lock_facts_mut().rebinds.own_mut()).insert(name, ((), []));
         }
     }
 
@@ -9384,9 +9381,9 @@ impl<'a> Extractor<'a> {
                 (lock, owner)
             })
             .collect();
-        let acquires = &mut self.summary.lock_facts_mut().acquires;
+        let acquires = self.summary.lock_facts_mut().acquires.own_mut();
         for (lock, tests) in found {
-            let acq = acquires
+            let (acq, _) = acquires
                 .get_mut(&lock)
                 .expect("a lock with acquiring blocks was taken");
             acq.tests = tests;
@@ -11465,9 +11462,9 @@ impl<'a> Extractor<'a> {
         if self.one_of.is_none() && !matches!(callee, Callee::Project(..)) {
             self.called_by_declaration(name, call);
         }
-        let built = (call.constructs.as_deref()).map(|class| self.calls_of_new(class, call));
+        let built = self.calls_of_building(&callee, call);
         let closed = self.call_of_close(bb, &callee, call);
-        for (callee, call) in self.noted(bb, built.into_iter().flatten().chain(closed)) {
+        for (callee, call) in self.noted(bb, built.into_iter().chain(closed)) {
             self.apart(|s| s.call(bb, &callee, &call));
         }
         let sites_before = self.sites.len();
