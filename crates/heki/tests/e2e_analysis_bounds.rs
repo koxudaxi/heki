@@ -29903,6 +29903,7 @@ fn the_loads_of_one_module_take_linear_time() {
 fn the_paths_a_module_makes_from_its_own_take_linear_time() {
     const NAMES: usize = 16_000;
     const PARTS: usize = 2_000;
+    const FOLLOWED: usize = 343;
     let source = [
         "from pathlib import Path\nHERE = there = Path(__file__).parent\n",
         &line_for_each(NAMES, "path{} = HERE / \"a\" / \"{}\"\n"),
@@ -29918,8 +29919,9 @@ fn the_paths_a_module_makes_from_its_own_take_linear_time() {
     ]
     .concat();
     let found = asked_of_one_module(&source, |module, model| model.load_hints(module).len());
-    // Of a path of more steps than are read, the part with few enough.
-    assert_eq!(found, 2 * NAMES + 2);
+    // A folder a name is bound to is listed where that is read, and those too far up to be followed
+    // where they are made. Of an expression with more steps than are read, the part with few enough.
+    assert_eq!(found, 3 * NAMES + (NAMES - 1 - FOLLOWED) + 2);
 }
 
 fn line_for_each(count: usize, line: &str) -> String {
