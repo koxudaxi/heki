@@ -396,9 +396,13 @@ pub(crate) fn eff102_103(
         if f.loops.is_empty() && !per_item_calls {
             continue;
         }
+        let want103 = want103 && !is_migration(&unit.input, f);
+        if !want102 && !want103 {
+            continue;
+        }
         let wanted = |e: &SiteEffect| match e.effect {
             ExecEffectKind::UnpooledClientAlloc => want102,
-            ExecEffectKind::DbQuery => want103 && !is_migration(&unit.input, f),
+            ExecEffectKind::DbQuery => want103,
             _ => false,
         };
         let sizes = Sizes::new(cx, &tcx, &no_types, FnShape::new(f), unit, &constants);

@@ -204,8 +204,8 @@ pub struct LocalReads {
     /// What the function stores, or loads into objects it has, is read without a query. Which
     /// object has it is not followed.
     loaded: BTreeSet<String>,
-    /// A migration ([`crate::code_kind::is_migration`]), no loop of which counts, for its callers
-    /// neither.
+    /// A migration ([`crate::code_kind::is_migration`]): what it reads in a loop of its own counts
+    /// neither for it nor for its callers.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) migration: bool,
 }
@@ -313,9 +313,11 @@ impl LocalReads {
             if attr.is_some_and(has) || has(&ANY.to_owned()) {
                 return;
             }
-            held.each = held
-                .each
-                .filter(|_| !self.migration && !has(&few(held.depth)));
+            // Else a caller's loop over batches of rows would seem to read it of each batch.
+            if self.migration && held.each.is_some() {
+                return;
+            }
+            held.each = held.each.filter(|_| !has(&few(held.depth)));
             if let Source::Param(param) = held.source {
                 if out.facts.reads.len() < MAX_READS {
                     out.facts.reads.insert(ParamRead {

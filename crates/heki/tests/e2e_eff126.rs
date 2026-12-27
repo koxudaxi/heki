@@ -1098,7 +1098,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.migrations.fill import fill, shown
-from app.models import Order
+from app.models import Customer, Order
 from app.steps import upgrade, upgraded
 
 
@@ -1106,6 +1106,16 @@ def run(session: Session):
     orders = session.scalars(select(Order)).all()
     fill(orders)
     upgrade(orders, session, [1])
+
+
+def run_in_batches(session: Session):
+    for batch in session.scalars(select(Order)).partitions(500):
+        fill(batch)
+
+
+def run_per_customer(session: Session):
+    for customer in session.scalars(select(Customer)):  # heuristic EFF126
+        fill(customer.orders)
 
 
 def run_and_loop(session: Session):
