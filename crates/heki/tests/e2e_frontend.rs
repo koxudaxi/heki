@@ -2787,7 +2787,7 @@ fn statements_python_refuses_after_parsing_leave_the_run_whole() {
          print(path.read_text())\n",
     );
     assert_eq!(common::run_python(&p.dir, "compile_all.py"), "");
-    let (code, out, err) = p.check(&["--select", "ALL"]);
+    let (code, out, err) = p.check(&["--select", "ALL", "--show-parse-errors"]);
     assert_eq!(code, 1, "{err}");
     assert!(out.contains("waits.py:4:5: EFF101 "), "{out}{err}");
     assert!(!out.contains("invalid-syntax"), "{out}");
