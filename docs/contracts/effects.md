@@ -345,6 +345,9 @@ their full dotted name, starting with the top-level module: `os.getenv` matches 
 `sys.platform` a read of `sys.platform` (also `from sys import platform`, or `import sys as s`
 and `s.platform`). A dotted suffix (`getenv`) or a leading glob (`*.getenv`) never
 names a symbol outside the project, so an entry for project functions keeps its meaning.
+An entry of `forbid-calls` or `allow-calls` that starts with a module outside the project names
+its members only (`resource.*` is no method `Planner.resource`, and `time.*` is not the class
+`datetime.time`, [as in the owner contracts](ownership.md#symbols-outside-the-project)).
 `forbid-reads = ["sys.*"]` with `allow-reads = ["sys.platform"]` reports every read of an
 attribute of `sys` but `sys.platform`, each under the name read (`b:reads:sys.maxsize`). The
 module itself (`import sys`, `sys` in `sys.maxsize`) is no attribute of it.
