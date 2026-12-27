@@ -39,6 +39,7 @@ impl<'a, At: Copy> Visitor<'a> for Below<'a, At> {
 }
 
 /// The scopes of the function bodies of a module, by the start of the `def` statement.
+#[derive(Default)]
 pub(crate) struct FunctionBodies(Vec<(u32, ScopeId)>);
 
 impl FunctionBodies {

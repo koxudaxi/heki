@@ -146,7 +146,7 @@ LSP diagnostics and code actions `heki_lsp::convert`. `heki check --watch`
 | `heki_ast::{calls, literal}` | what calls and decorators pass and name, and the values literals write, borrowed from a parsed tree |
 | `heki_ast::tokens` | what only the tokens tell: the lines of a clause's header |
 | `heki_semantic` | scopes, bindings, PEP 709 / 649 / 695 / 810, name mangling (`mangling`) |
-| `heki_semantic::{guards, load_hints, fingerprint, hazards}` | what a library caller asks of one module, computed when asked: its dead clauses, the modules and files it names, a hash of what it runs, what it may do to the process |
+| `heki_semantic::{guards, load_hints, fingerprint, hazards, type_checking}` | what a library caller asks of one module, computed when asked: its dead clauses, the modules and files it names, a hash of what it runs, what it may do to the process, the imports only annotations need |
 | `heki_semantic::module_loads` | every place of one module that may load others, computed when asked, and the reading of import statements that heki's import facts share with it |
 | `heki_ir::builder` | lowering of the syntax tree into the IR |
 | `heki_ir::facts` | size, lifetime, origin, and path facts both lanes share |
