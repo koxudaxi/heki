@@ -1,11 +1,12 @@
 //! The hash of each function of a module, and the lines that run of it.
 
 use super::parts::LONGEST_NAME;
-use super::{digest, suites};
+use super::{digest, reduced, suites};
 use crate::SemanticModel;
 use crate::executable::Overload;
-use heki_ast::raw_ast::{self as ast, Stmt, Suite};
-use heki_ast::{LineIndex, ParsedModule, Ranged};
+use heki_ast::raw_ast::visitor::{self, Visitor};
+use heki_ast::raw_ast::{self as ast, Expr, Stmt, Suite};
+use heki_ast::{LineIndex, ParsedModule, Ranged, TextRange};
 use heki_env::RuntimeProfile;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -14,28 +15,31 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct FunctionFingerprint {
-    /// Python's `__qualname__`: `f`, `Outer.Inner.m`, `outer.<locals>.inner`.
+    /// Python's `__qualname__`: `f`, `Outer.Inner.m`, `outer.<locals>.inner`. That of `__f` in a
+    /// class `C` that declares `global _C__f`, which Python calls `__f`, starts with the class here.
     pub qualname: String,
     /// The number of functions with this name above it: overloads, or definitions under `if` and
-    /// `else`.
+    /// `else`. One that a function defines through `global` counts too, though the function may
+    /// not have run: where it is added, the number of the others changes and no other hash tells.
     pub ordinal: u32,
-    /// `typing.overload` decorates it.
+    /// `typing.overload` decorates it, by a name that any import of the module gives it.
     pub is_overload: bool,
-    /// The line of its first decorator, or else [`Self::def_line`]: Python's `co_firstlineno`.
+    /// The line of its first decorator, without the `@`, or else [`Self::def_line`]: Python's
+    /// `co_firstlineno`.
     pub first_line: u32,
     /// The line of `def`, or of `async`.
     pub def_line: u32,
     pub end_line: u32,
-    /// The hash of all but the body: its decorators, `async`, name, type parameters, parameters
-    /// with defaults and annotations, and return annotation.
+    /// The hash of all but the body: its decorators, `async`, whether it is a generator, name, type
+    /// parameters, parameters with defaults and annotations, and return annotation.
     pub signature: blake3::Hash,
-    /// The hash of the body without its docstring, that of the functions in it included.
+    /// The hash of the body without its docstring, that of the functions in it included, and of
+    /// which of its own statements share a line.
     pub body: blake3::Hash,
     /// The lines on which a statement of the body starts that Python runs
     /// ([`SemanticModel::executable_code`]), sorted: those that define a function in it, and none
-    /// of the body of that function. An equal `body` does not mean equally many lines: a `pass`
-    /// is one here and nothing in the hash, and two statements can share a line. When there are
-    /// equally many, the lines of the one stand for those of the other in this order.
+    /// of the body of that function. Those of two functions with an equal [`Self::body`] stand for
+    /// each other in this order.
     pub executable_lines: Vec<u32>,
 }
 
@@ -49,69 +53,130 @@ pub(super) struct Functions {
 }
 
 impl Functions {
-    /// Of `body`, the statements of `module` that have an effect.
     pub(super) fn of(
-        mut body: Suite,
         module: &ParsedModule,
         source: &str,
         model: &SemanticModel,
         profile: RuntimeProfile,
     ) -> Self {
+        let mut body = reduced(module, source, model, true);
         let lines = LineIndex::from_source(source);
         let mut finder = Finder {
             module,
             source,
+            model,
             lines: &lines,
             overload: Overload::of(model),
             found: Vec::new(),
-            body_lines: Vec::new(),
             seen: FxHashMap::default(),
         };
         finder.take_bodies(&mut body, &mut Around::default(), &mut Vec::new());
-        let (mut found, body_lines) = (finder.found, finder.body_lines);
+        let mut found = finder.found;
         let code = model.executable_code(module, &lines, profile);
-        let mut running: Vec<u32> = code.statements.iter().map(|stmt| stmt.line).collect();
-        running.sort_unstable();
-        running.dedup();
+        let mut starts: Vec<u32> = code.statements.iter().map(|stmt| stmt.line).collect();
+        starts.sort_unstable();
+        let (top_level, of_functions) = share_lines(starts, &found);
+        for (function, own) in found.iter_mut().zip(of_functions) {
+            function.body = own.count_in(function.body);
+            function.executable_lines = own.lines;
+        }
         Self {
-            top_level_lines: share_lines(running, &mut found, &body_lines),
-            top_level: digest(&[body], source),
+            top_level: top_level.count_in(digest(&[body], source)),
+            top_level_lines: top_level.lines,
             found,
         }
     }
 }
 
-/// Gives each of `running` to the innermost of the functions `found` whose body it is in, which
-/// starts on the line of `body_lines`. The line of a `def` with its body behind it is also one of
-/// the code around. Returns the lines of no function.
-fn share_lines(
-    running: Vec<u32>,
-    found: &mut [FunctionFingerprint],
-    body_lines: &[u32],
-) -> Vec<u32> {
-    let mut top_level = Vec::new();
+/// Where the statements of a function start, or those outside of any.
+#[derive(Default)]
+struct Starts {
+    lines: Vec<u32>,
+    /// For each statement whether it starts a line, and does not share that of the statement or the
+    /// `def` before it.
+    first_on_line: Vec<u8>,
+}
+
+impl Starts {
+    /// Adds a statement on `line` to those of the code whose `def` is on `def_line`.
+    fn add(&mut self, line: u32, def_line: u32) {
+        let last = self.lines.last().copied();
+        self.first_on_line
+            .push(u8::from(line != last.unwrap_or(def_line)));
+        if last != Some(line) {
+            self.lines.push(line);
+        }
+    }
+
+    fn count_in(&self, hash: blake3::Hash) -> blake3::Hash {
+        let mut whole = blake3::Hasher::new();
+        whole.update(hash.as_bytes()).update(&self.first_on_line);
+        whole.finalize()
+    }
+}
+
+/// Gives each statement, by the line it starts on, to the innermost of the functions `found` whose
+/// body it is in, or to the code outside of them, which is returned first. The first statement on
+/// the line of a `def` is the definition, which the code around it runs.
+fn share_lines(starts: Vec<u32>, found: &[FunctionFingerprint]) -> (Starts, Vec<Starts>) {
+    let mut top_level = Starts::default();
+    let mut of_functions: Vec<Starts> = found.iter().map(|_| Starts::default()).collect();
     let mut around: Vec<usize> = Vec::new();
-    let mut starts = body_lines.iter().enumerate().peekable();
-    for line in running {
+    let mut defined = found.iter().enumerate().peekable();
+    for line in starts {
         while around.pop_if(|i| found[*i].end_line < line).is_some() {}
-        while let Some((i, _)) = starts.next_if(|(_, start)| **start <= line) {
-            if found[i].end_line >= line {
+        match around.last() {
+            Some(i) => of_functions[*i].add(line, found[*i].def_line),
+            None => top_level.add(line, 0),
+        }
+        while let Some((i, function)) = defined.next_if(|(_, f)| f.def_line <= line) {
+            if function.end_line >= line {
                 around.push(i);
             }
         }
-        let mut defined_here = true;
-        for i in around.iter().rev() {
-            found[*i].executable_lines.push(line);
-            defined_here = found[*i].def_line == line;
-            if !defined_here {
-                break;
-            }
+    }
+    (top_level, of_functions)
+}
+
+/// Whether some code holds a `yield` of its own, which makes a function with this body a generator.
+#[derive(Default)]
+struct Yields(bool);
+
+impl Visitor<'_> for Yields {
+    fn visit_stmt(&mut self, stmt: &Stmt) {
+        let Stmt::FunctionDef(def) = stmt else {
+            return visitor::walk_stmt(self, stmt);
+        };
+        for decorator in &def.decorator_list {
+            self.visit_decorator(decorator);
         }
-        if defined_here {
-            top_level.push(line);
+        self.visit_parameters(&def.parameters);
+    }
+
+    fn visit_expr(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Yield(_) | Expr::YieldFrom(_) => self.0 = true,
+            Expr::Lambda(lambda) => {
+                (lambda.parameters.iter()).for_each(|given| self.visit_parameters(given));
+            }
+            expr => visitor::walk_expr(self, expr),
         }
     }
-    top_level
+}
+
+/// The statement `yield`.
+fn bare_yield() -> Stmt {
+    let (node_index, range) = (ast::AtomicNodeIndex::NONE, TextRange::default());
+    let value = Box::new(Expr::Yield(ast::ExprYield {
+        node_index: node_index.clone(),
+        range,
+        value: None,
+    }));
+    Stmt::Expr(ast::StmtExpr {
+        node_index,
+        range,
+        value,
+    })
 }
 
 /// The code around a definition.
@@ -145,18 +210,18 @@ impl Around {
 struct Finder<'a> {
     module: &'a ParsedModule,
     source: &'a str,
+    model: &'a SemanticModel,
     lines: &'a LineIndex,
     overload: Overload<'a>,
     /// In the order of the source, a function before those in its body.
     found: Vec<FunctionFingerprint>,
-    /// The line from which on those that run are in the body of each function.
-    body_lines: Vec<u32>,
     /// How many functions of a name were found.
     seen: FxHashMap<String, u32>,
 }
 
 impl Finder<'_> {
-    /// Takes the bodies of the functions out of `suite` and adds their hashes to `hashes`.
+    /// Takes the bodies of the functions out of `suite` and adds their hashes to `hashes`. That of
+    /// a generator leaves a `yield` behind: a call of it runs nothing, whatever it held.
     fn take_bodies(
         &mut self,
         suite: &mut Suite,
@@ -165,7 +230,9 @@ impl Finder<'_> {
     ) {
         for stmt in suite.iter_mut() {
             let def_line = self.module.definition_keyword_line(stmt, self.lines);
+            let is_type_only = self.model.in_type_checking(stmt.start().to_u32());
             match stmt {
+                Stmt::FunctionDef(_) | Stmt::ClassDef(_) if is_type_only => {}
                 Stmt::Global(global) => {
                     let names = global.names.iter().map(|name| name.to_string());
                     around.globals.extend(names);
@@ -197,25 +264,21 @@ impl Finder<'_> {
         qualname: String,
         def_line: Option<u32>,
     ) -> blake3::Hash {
-        let first_line = self.lines.line(def.start().to_u32());
         let end_line = self.lines.line(def.end().to_u32().saturating_sub(1));
-        let def_line = def_line.unwrap_or(first_line);
-        // Of the lines of a header only that of the keyword is one that runs.
-        let body_line = if self.overload.holds(def) {
-            end_line + 1
-        } else {
-            let first = def.body.first();
-            let first = first.map_or(end_line, |stmt| self.lines.line(stmt.start().to_u32()));
-            first.min(def_line + 1)
-        };
+        let def_line = def_line.unwrap_or_else(|| self.lines.line(def.start().to_u32()));
+        let first_line = (def.decorator_list.first()).map_or(def_line, |first| {
+            self.lines.line(first.expression.start().to_u32())
+        });
         let mut body = std::mem::take(&mut def.body);
+        let mut yields = Yields::default();
+        yields.visit_body(&body);
+        def.body.extend(yields.0.then(bare_yield));
         let signature: Suite = std::iter::once(Stmt::FunctionDef(def.clone())).collect();
         let signature = digest(&[signature], self.source);
         let seen = self.seen.entry(qualname.clone()).or_default();
         let ordinal = std::mem::replace(seen, *seen + 1);
         let path = format!("{qualname}.<locals>.");
         let place = self.found.len();
-        self.body_lines.push(body_line);
         self.found.push(FunctionFingerprint {
             qualname,
             ordinal,
@@ -302,6 +365,18 @@ def outer():
 @overload
 def o(x: int) -> int: ...
 def o(x): return x
+class Typed:
+    if TYPE_CHECKING:
+        def m(self): ...
+        class Never:
+            def m(self): ...
+    else:
+        @(
+            a
+        )
+        def m(self): return 1
+def silent(): global g
+def told(): '''doc'''
 ";
         let found: Vec<String> = (parts(source).functions.iter())
             .map(|f| {
@@ -326,6 +401,9 @@ def o(x): return x
             "Hoisted.m 0 (34, 34, 34, [34])",
             "o 0 overload (35, 36, 36, [])",
             "o 1 (37, 37, 37, [37])",
+            "Typed.m 0 (45, 47, 47, [47])",
+            "silent 0 (48, 48, 48, [])",
+            "told 0 (49, 49, 49, [])",
         ];
         assert_eq!(found, expected);
     }
@@ -380,6 +458,11 @@ X = 4
         for (from, to, changed) in [
             ("return 1", "return 0", "module inner.body outer.body"),
             (
+                "return 1",
+                "yield 1",
+                "module inner.signature inner.body outer.body",
+            ),
+            (
                 "inner(y=1)",
                 "inner(y=2)",
                 "module inner.signature outer.body",
@@ -387,10 +470,31 @@ X = 4
             ("return inner", "return 0", "module outer.body"),
             ("x=1", "x=2", "module top_level outer.signature"),
             ("@d", "@e", "module top_level outer.signature"),
-            ("return 3", "return 0", "module"),
+            ("return 3", "return 0", "module other.body"),
+            // What a call gives without running the body, or to whom a `yield` belongs.
+            (
+                "return 3",
+                "yield 3",
+                "module top_level other.signature other.body",
+            ),
+            (
+                "return 3",
+                "return [(yield) for x in y]",
+                "module top_level other.signature other.body",
+            ),
+            ("return 3", "return lambda: (yield)", "module other.body"),
+            (
+                "return 3",
+                "return lambda x=(yield): x",
+                "module top_level other.signature other.body",
+            ),
+            // Which statements share a line, and a `pass`.
+            ("\n        return 1", " return 1", "inner.body"),
+            ("return 3", "\n    return 3", "other.body"),
+            ("return 3", "return 3; pass", "other.body"),
+            ("X = 4", "X = 4; pass", "top_level"),
             ("X = 4", "X = 5", "module top_level"),
-            ("def other(): return 3\n", "", "module top_level"),
-            ("return 3", "'''doc'''; pass; return (3) # why", ""),
+            ("return 3", "'''doc'''; return (3) # why", ""),
             ("@d", "\n\n@d", ""),
         ] {
             let edited = source.replacen(from, to, 1);
@@ -400,7 +504,7 @@ X = 4
                 ("module".to_owned(), before.module, after.module),
                 ("top_level".to_owned(), before.top_level, after.top_level),
             ];
-            for name in ["outer.<locals>.inner", "outer"] {
+            for name in ["outer.<locals>.inner", "outer", "other"] {
                 let (a, b) = (function(&before, name), function(&after, name));
                 let short = name.trim_start_matches("outer.<locals>.");
                 hashes.push((format!("{short}.signature"), a.signature, b.signature));
@@ -412,6 +516,28 @@ X = 4
                 .collect();
             assert_eq!(found.join(" "), changed, "{from:?} to {to:?}");
         }
+    }
+
+    /// Three lines run in both, but the second is the `return` of the first `if` in one of them.
+    #[test]
+    fn functions_with_one_hash_have_the_same_statement_on_each_line() {
+        let above = parts("def f(x, y):\n    if x: return 1\n    if y:\n        return 2\n");
+        let below = parts("def f(x, y):\n    if x:\n        return 1\n    if y: return 2\n");
+        let (above, below) = (function(&above, "f"), function(&below, "f"));
+        assert_eq!(above.executable_lines, below.executable_lines);
+        assert_ne!(above.body, below.body);
+    }
+
+    /// Python runs nothing of a generator that nobody iterates: only the code around it tells that a
+    /// call gives one.
+    #[test]
+    fn the_code_around_a_function_tells_what_a_call_of_it_gives() {
+        let of = |body: &str| parts(&format!("async def f(): {body}\nassert f()\n")).top_level;
+        assert_eq!(of("yield 1"), of("yield 2"));
+        assert_ne!(of("yield 1"), of("return 2"));
+        let nested = "\n    @(yield)\n    def g(): pass";
+        assert_eq!(of(nested), of("yield 1"));
+        assert_eq!(of("\n    def g(): yield"), of("return 2"));
     }
 
     /// The indentation of a string is a part of it, that of the code around it is not.

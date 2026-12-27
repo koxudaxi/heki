@@ -58,18 +58,19 @@ pub fn semantic_fingerprint(
     source: &str,
     model: &SemanticModel,
 ) -> blake3::Hash {
-    digest(&[reduced(module, source, model)], source)
+    digest(&[reduced(module, source, model, false)], source)
 }
 
-/// The statements of the module that have an effect, with strings as Python reads them.
-fn reduced(module: &ParsedModule, source: &str, model: &SemanticModel) -> Suite {
+/// The statements of the module that have an effect, with strings as Python reads them, and each
+/// `pass` when `keeps_pass`.
+fn reduced(module: &ParsedModule, source: &str, model: &SemanticModel, keeps_pass: bool) -> Suite {
     let lazy = (model.imports.iter()).filter(|import| import.is_lazy || import.lazy_open);
     let unreached = Unreached {
         model,
         lazy_names: lazy.map(|import| import.bound_name.as_str()).collect(),
     };
     let mut body: Suite = module.suite().iter().cloned().collect();
-    reduce(&mut body, true, Some(&unreached));
+    reduce(&mut body, true, Some(&unreached), keeps_pass);
     if source.contains('\r') {
         read_strings(&mut body, source);
     }
@@ -115,26 +116,28 @@ impl Unreached<'_> {
     }
 }
 
-/// Takes out of `body` the statements that have no effect: `pass`, the docstring when it is a
-/// `documented` body, and the clauses in `unreached`, which is `None` in functions and classes.
-fn reduce(body: &mut Suite, documented: bool, unreached: Option<&Unreached<'_>>) {
+/// Takes out of `body` the statements that have no effect: `pass` unless `keeps_pass`, the
+/// docstring when it is a `documented` body, and the clauses in `unreached`, which is `None` in
+/// functions and classes.
+fn reduce(body: &mut Suite, documented: bool, unreached: Option<&Unreached<'_>>, keeps_pass: bool) {
     let docstring = documented
         && (body.first().and_then(Stmt::as_expr_stmt))
             .is_some_and(|first| first.value.is_string_literal_expr());
     let statements = std::mem::take(body);
     for stmt in statements.into_iter().skip(usize::from(docstring)) {
         let mut stmt = match stmt {
-            Stmt::Pass(_) => continue,
+            Stmt::Pass(_) if !keeps_pass => continue,
             Stmt::If(branch) => {
-                reduce_if(branch, body, unreached);
+                reduce_if(branch, body, unreached, keeps_pass);
                 continue;
             }
             stmt => stmt,
         };
         match &mut stmt {
-            Stmt::FunctionDef(def) => reduce(&mut def.body, true, None),
-            Stmt::ClassDef(class) => reduce(&mut class.body, true, None),
-            stmt => (suites(stmt).into_iter()).for_each(|suite| reduce(suite, false, unreached)),
+            Stmt::FunctionDef(def) => reduce(&mut def.body, true, None, keeps_pass),
+            Stmt::ClassDef(class) => reduce(&mut class.body, true, None, keeps_pass),
+            stmt => (suites(stmt).into_iter())
+                .for_each(|suite| reduce(suite, false, unreached, keeps_pass)),
         }
         body.push(stmt);
     }
@@ -165,11 +168,16 @@ fn suites(stmt: &mut Stmt) -> Vec<&mut Suite> {
 /// Adds to `body` what has an effect of an `if` statement. An `else` that holds one `if` alone is
 /// an `elif`, as in Python's own tree, and one whose clauses above are left out always runs: its
 /// statements count as those around it.
-fn reduce_if(stmt: ast::StmtIf, body: &mut Suite, unreached: Option<&Unreached<'_>>) {
+fn reduce_if(
+    stmt: ast::StmtIf,
+    body: &mut Suite,
+    unreached: Option<&Unreached<'_>>,
+    keeps_pass: bool,
+) {
     let mut clauses = clauses(stmt);
     clauses.retain(|clause| !unreached.is_some_and(|unreached| unreached.holds(clause)));
     for clause in &mut clauses {
-        reduce(&mut clause.body, false, unreached);
+        reduce(&mut clause.body, false, unreached, keeps_pass);
     }
     let mut clauses = clauses.into_iter();
     let Some(first) = clauses.next() else {

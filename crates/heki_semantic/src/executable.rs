@@ -234,7 +234,7 @@ impl<'m> Overload<'m> {
     }
 
     /// Whether `def` is a signature whose body never runs.
-    pub(crate) fn holds(&self, def: &ast::StmtFunctionDef) -> bool {
+    fn holds(&self, def: &ast::StmtFunctionDef) -> bool {
         self.decorates(def)
             && past_docstring(&def.body).iter().all(|stmt| match stmt {
                 Stmt::Pass(_) => true,

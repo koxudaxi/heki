@@ -58,8 +58,9 @@ pub(super) const LONGEST_NAME: usize = 255;
 /// while the code behind it stays the same, though other code of the file changes.
 ///
 /// [`Self::module_init_fp`] and [`Self::symbol_fps`] hold each statement once, in the form
-/// [`crate::semantic_fingerprint`] gives it, and so do [`Self::top_level`] and
-/// [`Self::functions`]. All hashes of two sources are equal when their semantic fingerprints are.
+/// [`crate::semantic_fingerprint`] gives it, and are equal when that is. [`Self::top_level`] and
+/// [`Self::functions`] hold each statement once too, but count every `pass` and which statements
+/// share a line, so that equal hashes tell which line of one version is which of the other.
 ///
 /// [`Self::same_for`] compares two versions of a file by the names that a caller uses. A caller
 /// that reads the fields has to follow the edges as it does: a symbol whose own hash is equal can
@@ -70,17 +71,18 @@ pub(super) const LONGEST_NAME: usize = 255;
 pub struct ModuleFingerprints {
     /// The [`crate::semantic_fingerprint`].
     pub module: blake3::Hash,
-    /// The hash of the module without the bodies of its functions: also of the functions that
+    /// The hash of the module without the bodies of its functions, but with which of them are
+    /// generators, and with the statements that share a line: also of the functions that
     /// nothing uses, with their names, parameters and annotations, which other code can look at
     /// without a call. [`Self::module_init_fp`] leaves these out where the import does not need
     /// them.
     pub top_level: blake3::Hash,
-    /// The lines of [`Self::top_level`] on which Python runs a statement
-    /// ([`FunctionFingerprint::executable_lines`]).
+    /// The lines on which a statement outside of these bodies starts that Python runs. Those of
+    /// two modules with an equal [`Self::top_level`] stand for each other in this order.
     pub top_level_lines: Vec<u32>,
     /// Every function and method of the module, also those in functions, in the order of the
-    /// source, without those that `if TYPE_CHECKING:` keeps from being defined. The body of one
-    /// whose name is longer than 255 bytes counts to the code around it instead.
+    /// source. The body of one that `if TYPE_CHECKING:` keeps from being defined, or whose name is
+    /// longer than 255 bytes, counts to the code around it instead.
     pub functions: Vec<FunctionFingerprint>,
     /// What the import of the module runs, in its order: the statements of the module body and of
     /// the bodies of classes, and of a function its decorators, parameters, defaults, annotations
@@ -224,9 +226,9 @@ pub fn module_fingerprints(
     identity: ModuleIdentity<'_>,
     profile: RuntimeProfile,
 ) -> ModuleFingerprints {
-    let body = reduced(module, source, model);
+    let body = reduced(module, source, model, false);
     let whole = digest(std::slice::from_ref(&body), source);
-    let functions = Functions::of(body.clone(), module, source, model, profile);
+    let functions = Functions::of(module, source, model, profile);
     let uses = NameUses::of(&body, |_| false);
     let mut edges = Edges::of(&body, &uses.bindings, model, identity, profile);
     let sorted = |names: &FxHashSet<&str>| {
@@ -416,8 +418,9 @@ struct Edges<'m> {
     owner: Option<&'m str>,
     /// The class around the code, for the names it mangles.
     class: Option<String>,
-    /// The functions and classes in the bodies of all classes.
-    members: FxHashSet<Cow<'m, str>>,
+    /// The functions in the bodies of all classes, as the compiler spells their names, and the
+    /// classes there, as they are written.
+    members: FxHashSet<&'m str>,
     /// What the class body that is visited has bound to a `property`, in the statements right above
     /// that run one after another.
     properties: FxHashSet<String>,
@@ -467,12 +470,12 @@ impl<'m> Edges<'m> {
             .filter(|star| !star.in_type_checking);
         let last_star = stars.map(|star| star.span.start).max();
         let is_builtin = |name: &&str| last_star.is_none() && !bindings.contains_key(name);
-        let nested = model.classes.iter().filter_map(|class| {
-            let around = &model.classes[class.parent_class?.0 as usize];
-            Some(mangling::mangle(&around.name, &class.name))
-        });
+        let nested = model
+            .classes
+            .iter()
+            .filter(|class| class.parent_class.is_some());
         let methods = model.classes.iter().flat_map(|class| &class.methods);
-        let members = methods.map(|name| name.as_str().into()).chain(nested);
+        let members = methods.chain(nested.map(|class| &class.name));
         let mut edges = Self {
             names,
             itself: FxHashMap::default(),
@@ -488,7 +491,7 @@ impl<'m> Edges<'m> {
                 || profile.pep649_deferred_annotations,
             owner: None,
             class: None,
-            members: members.collect(),
+            members: members.map(String::as_str).collect(),
             properties: FxHashSet::default(),
             at_import: true,
             in_annotation: false,
@@ -658,7 +661,11 @@ impl<'m> Edges<'m> {
         if DYNAMIC_BUILTINS.contains(&name) || gives_names(name) || self.dynamic.contains(name) {
             self.note_use(ANY_NAME);
         }
-        if self.at_import && self.class.is_some() && self.members.contains(&*self.spelled(name)) {
+        let is_member = |name: &str| self.members.contains(name);
+        if self.at_import
+            && self.class.is_some()
+            && (is_member(name) || is_member(&self.spelled(name)))
+        {
             self.init.extend(self.owner);
         }
         if let Some(name) = self.symbol(name) {
@@ -1686,9 +1693,9 @@ class C(f): pass
 ";
         let hashes = |source: &str| {
             let parts = parts(source);
-            let of = |f: &FunctionFingerprint| (f.qualname.clone(), f.signature, f.body);
+            let of = |f: &FunctionFingerprint| (f.qualname.clone(), f.signature);
             let functions: Vec<_> = parts.functions.iter().map(of).collect();
-            (parts.module, parts.top_level, functions)
+            (parts.module, functions)
         };
         assert!(run_alike(&parts(source), &parts(other)));
         assert_eq!(hashes(source), hashes(other));
