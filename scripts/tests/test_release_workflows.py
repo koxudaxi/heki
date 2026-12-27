@@ -520,14 +520,18 @@ def test_ci_tells_a_push_from_a_release_only_to_write_caches() -> None:
     group = "ci-${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}"
     build = ("jobs", "coverage-build", "steps")
     sccache = "${{ github.event_name == 'push' && 'READ_WRITE' || 'READ_ONLY' }}"
+    test_build = ("steps", "Build and archive the tests", "env", "SCCACHE_GHA_RW_MODE", sccache)
     assert found == {
         ("concurrency", "group", group),
         # The class of the change: `code` for both (`test_every_run_but_a_pull_request_is_code`).
         ("jobs", "changes", "steps", "files", "env", "EVENT", "${{ github.event_name }}"),
         (*build, "Archive the tests that read the documentation", "if", "github.event_name == 'push'"),
         (*build, "actions/cache/save", "if", "github.event_name == 'push'"),
-        ("jobs", "cpython", "steps", "env", "SCCACHE_GHA_RW_MODE", sccache),
+        ("jobs", "test-build-macos", *test_build),
+        ("jobs", "test-build-windows", *test_build),
+        ("jobs", "cpython-build", "steps", "env", "SCCACHE_GHA_RW_MODE", sccache),
         ("jobs", "memory-build", "steps", "env", "SCCACHE_GHA_RW_MODE", sccache),
+        ("jobs", "memory-rss", "steps", "env", "SCCACHE_GHA_RW_MODE", sccache),
     }
 
 

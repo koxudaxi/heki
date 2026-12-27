@@ -120,7 +120,7 @@ def test_the_plan_is_a_nextest_configuration(tmp_path: Path) -> None:
 
 
 def test_a_skipped_binary_takes_no_part_in_the_split() -> None:
-    """The shards of a run that leaves `lsp_oracle` out split the other slow tests evenly."""
+    """The shards of a run that leaves binaries out split the other slow tests evenly."""
     config = tomllib.loads(shards.plan(TABLE, 1, 2, "heki::lsp_oracle"))["profile"][
         "default"
     ]
@@ -129,6 +129,17 @@ def test_a_skipped_binary_takes_no_part_in_the_split() -> None:
     assert kept and len(kept) < len(TABLE)
     filters = [o["filter"] for o in config["overrides"]]
     assert filters == [shards.selector(t) for t in shards.assign(kept, 2)[0]]
+
+    multi = tomllib.loads(
+        shards.plan(TABLE, 1, 2, "heki::lsp_oracle,heki::part1")
+    )["profile"]["default"]
+    assert multi["default-filter"].endswith(
+        ") & not binary_id(=heki::lsp_oracle)) & not binary_id(=heki::part1)"
+    )
+    kept_multi = [t for t in TABLE if t[1] not in {"heki::lsp_oracle", "heki::part1"}]
+    assert [o["filter"] for o in multi["overrides"]] == [
+        shards.selector(t) for t in shards.assign(kept_multi, 2)[0]
+    ]
 
 
 def test_an_empty_table_leaves_every_test_to_the_name_length() -> None:

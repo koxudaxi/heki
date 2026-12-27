@@ -202,24 +202,41 @@ jobs:
           # The cache key of the build jobs. rust-cache adds the platform to it but not the
           # profile, so a change of the `ci` profile needs a new name here and in docs.yml.
           shared-key: test-build-no-lto
+      # rust-cache keeps the dependencies only. sccache, on the GitHub Actions cache, keeps the
+      # library crates of the workspace that a push to main compiled, keyed by what each
+      # compilation reads, so a pull request compiles only the crates it changes and those that
+      # depend on them, the binary, and the test harnesses. A pull request reads, only a push to
+      # main writes. sccache cannot cache an incremental build (it refuses `CARGO_INCREMENTAL=1`),
+      # so the coverage build does not use it.
+      - &sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.19.0
+          disable_annotations: true
       - &install-nextest
         uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           # install-action checks the download against the checksum it pins for this version.
           tool: cargo-nextest@0.9.152
       # The dependencies are at 3 (`[profile.ci.package."*"]`) and come from the cache of main's
-      # build; only the crates of the workspace are compiled. The libraries are at the level 1 of
-      # `Cargo.toml`, at which the tests take a third of their time at 0. The test harnesses are
-      # built at 0 through the wrapper.
-      # The variable is set on this step alone because `rust-cache` puts the `CARGO_*` variables
+      # build; the libraries are at the level 1 of `Cargo.toml`, at which the tests take a third of
+      # their time at 0, and come from sccache when unchanged. The test harnesses are built at 0
+      # through the wrapper, which forwards non-test calls through sccache.
+      # The variables are set on this step alone because `rust-cache` puts the `CARGO_*` variables
       # into its key (the wrapper is exported by the sourced script for that reason).
       - name: Build and archive the tests
         shell: bash
         env:
           CARGO_NET_GIT_FETCH_WITH_CLI: ${{ runner.os == 'Windows' && 'true' || 'false' }}
+          SCCACHE_GHA_ENABLED: "true"
+          SCCACHE_GHA_RW_MODE: ${{ github.event_name == 'push' && 'READ_WRITE' || 'READ_ONLY' }}
+          ARCHIVE_FILTER: >-
+            ${{ github.event_name == 'pull_request' && runner.os == 'Windows'
+            && 'not (binary(lsp_oracle) | binary(e2e_analysis_bounds))' || '' }}
         run: |
           . scripts/ci_test_wrapper.sh
-          cargo nextest archive --workspace --locked --cargo-profile ci --archive-file tests.tar.zst
+          cargo nextest archive --workspace --locked --cargo-profile ci \
+            ${ARCHIVE_FILTER:+-E "$ARCHIVE_FILTER"} --archive-file tests.tar.zst
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests-${{ matrix.os }}
@@ -285,21 +302,24 @@ jobs:
             --workspace-remap . --config-file "$RUNNER_TEMP/shard.toml" --no-fail-fast
 
   test-windows:
-    # A pull request leaves out `lsp_oracle`, three fifths of the suite's time: it compares the
-    # language server with `heki check` on one machine, over files in a temporary directory, and no
-    # part of it depends on the platform. The coverage shards on Linux run it on pull requests too,
-    # and every push to main, release, and manual run runs all of it on every platform, in more
-    # shards. Every other test runs on Windows, `lsp_server` among them.
+    # A pull request leaves out `lsp_oracle` and `e2e_analysis_bounds`: `lsp_oracle` compares the
+    # language server with `heki check` on one machine over files in a temporary directory, and
+    # `e2e_analysis_bounds` counts platform-independent walk steps (`--walk-steps`). Neither
+    # depends on Windows. The coverage shards on Linux run both on pull requests too, and every
+    # push to main, release, and manual run runs all of them on every platform, in more shards.
+    # Every other test runs on Windows, `lsp_server` among them.
     name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [changes, test-build-windows]
     if: *full-run
     env:
-      SKIPPED_ON_PULL_REQUEST: ${{ github.event_name == 'pull_request' && 'heki::lsp_oracle' || '' }}
+      SKIPPED_ON_PULL_REQUEST: >-
+        ${{ github.event_name == 'pull_request'
+        && 'heki::lsp_oracle,heki::e2e_analysis_bounds' || '' }}
     strategy:
       fail-fast: false
       matrix:
         os: [windows-2025]
-        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[1, 2, 3]' || '[1, 2, 3, 4, 5]') }}
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[1, 2, 3]' || '[1, 2, 3, 4, 5, 6]') }}
     runs-on: ${{ matrix.os }}
     steps: *test-steps
 
@@ -321,6 +341,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
+        with:
+          components: llvm-tools-preview
+      # Restored before `maturin sdist`, whose `cargo metadata` call otherwise clones the git
+      # dependencies and downloads the crate sources on every run.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: coverage-no-debug
+          workspaces: . -> coverage/target
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           command: sdist
@@ -329,14 +358,6 @@ jobs:
         run: &unpack-sdist |
           mkdir sdist-tree
           tar -xzf dist/*.tar.gz -C sdist-tree --strip-components 1
-      - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with:
-          components: llvm-tools-preview
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: coverage-no-debug
-          # The target directory is relative to the workspace.
-          workspaces: sdist-tree -> ../coverage/target
       - &install-llvm-cov
         uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
@@ -407,8 +428,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
-        shards: [6]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shards: [8]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -544,12 +565,6 @@ jobs:
         with:
           path: docs-tests.tar.zst
           key: *docs-tests-key
-      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
-        with:
-          command: sdist
-          args: --out dist
-      - name: Unpack the source distribution
-        run: *unpack-sdist
       - if: steps.archive.outputs.cache-hit != 'true'
         uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
         with:
@@ -558,8 +573,14 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: coverage-no-debug
-          workspaces: sdist-tree -> ../coverage/target
+          workspaces: . -> coverage/target
           save-if: false
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          command: sdist
+          args: --out dist
+      - name: Unpack the source distribution
+        run: *unpack-sdist
       - *install-llvm-cov
       # One cargo run for both packages: cargo unifies the features of the packages it builds
       # together, and a separate `-p heki_rules` run rebuilds the dependencies with fewer.
@@ -599,9 +620,39 @@ jobs:
           | binary(e2e_migrating_page)
           | (package(heki_rules) & test(/^docs_links::/))'
 
+  cpython-build:
+    # One debug build of `heki` (keeping debug assertions on) for the five CPython matrix jobs.
+    name: build heki for CPython checks
+    needs: changes
+    if: *full-run
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: cpython
+      - *sccache
+      - run: cargo build --locked -p heki
+        env: &sccache-env
+          RUSTC_WORKSPACE_WRAPPER: ${{ env.SCCACHE_PATH }}
+          SCCACHE_GHA_ENABLED: "true"
+          SCCACHE_GHA_RW_MODE: ${{ github.event_name == 'push' && 'READ_WRITE' || 'READ_ONLY' }}
+      # An artifact keeps no file modes, and a tar archive does.
+      - run: tar -cf cpython-heki.tar target/debug/heki
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cpython-heki
+          path: cpython-heki.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
   cpython:
     name: CPython ${{ matrix.python }} (symtable / sentinel / counterexamples)
-    needs: changes
+    needs: [changes, cpython-build]
     if: *full-run
     strategy:
       fail-fast: false
@@ -612,29 +663,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # rust-cache keeps the dependencies only. sccache, on the GitHub Actions cache, keeps the
-      # library crates of the workspace that a push to main compiled, keyed by what each
-      # compilation reads, so a pull request compiles only the crates it changes and those that
-      # depend on them, and the binary. It wraps the workspace crates alone
-      # (`RUSTC_WORKSPACE_WRAPPER`). A pull request reads, only a push to main writes. sccache
-      # cannot cache an incremental build (it refuses `CARGO_INCREMENTAL=1`), so the coverage
-      # build does not use it.
-      - &sccache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          version: v0.19.0
-          disable_annotations: true
+          name: cpython-heki
+      - run: tar -xf cpython-heki.tar
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
           allow-prereleases: true
-      - run: cargo build -p heki
-        env: &sccache-env
-          RUSTC_WORKSPACE_WRAPPER: ${{ env.SCCACHE_PATH }}
-          SCCACHE_GHA_ENABLED: "true"
-          SCCACHE_GHA_RW_MODE: ${{ github.event_name == 'push' && 'READ_WRITE' || 'READ_ONLY' }}
       - name: heki_semantic vs CPython symtable
         run: python tests/symtable_verify/verify_symtable.py --heki target/debug/heki tests/symtable_verify/fixtures/ tests/corpus/
       - name: Import facts vs CPython
@@ -686,9 +722,9 @@ jobs:
           python tests/oracle/run_oracle.py --heki target/debug/heki --seeds 200 --jobs 4 --time-limit 300 --out "$RUNNER_TEMP/oracle" --fail-on-refutation
 
   memory-build:
-    # The two release binaries of the `memory` shards, built once: `counting/heki` counts the heap
-    # bytes it asks for, and `plain/heki` is an ordinary release build. The second build compiles
-    # only the `heki` crate again.
+    # The counting release binary of the `memory` shards, built once (`counting/heki` counts the
+    # heap bytes it asks for). The plain release binary for the RSS check builds in `memory-rss`
+    # alongside this job so the shards do not wait for a second link of `heki`.
     name: build the memory gate
     needs: changes
     if: *full-run
@@ -703,12 +739,8 @@ jobs:
           shared-key: memory
       - *sccache
       - run: |
-          cargo build --release -p heki --features count-alloc
+          cargo build --locked --release -p heki --features count-alloc
           install -D target/release/heki memory-gate/counting/heki
-        env: *sccache-env
-      - run: |
-          cargo build --release -p heki
-          install -D target/release/heki memory-gate/plain/heki
         env: *sccache-env
       # An artifact keeps no file modes, and a tar archive does.
       - run: tar -cf memory-gate.tar memory-gate
@@ -717,12 +749,13 @@ jobs:
           name: memory-gate
           path: memory-gate.tar
           if-no-files-found: error
+          compression-level: 0
           retention-days: 1
 
   memory:
     # Each shard runs a part of the generated shapes of the analysis-cost gate (`--shard`) after a
     # calibration of its own, since its limits are scaled to the runner. Shard 1 measures the peak
-    # heap too, and shard 2 the peak RSS.
+    # heap too.
     name: peak memory and analysis cost (${{ matrix.shard }}/${{ matrix.shards }})
     needs: [changes, memory-build]
     if: *full-run
@@ -755,12 +788,29 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
         run: python3 scripts/check_walk_shapes.py --heki memory-gate/counting/heki --shard "$SHARD"
-      # The peak RSS of a release build, which also holds the allocator's fragmentation, what
-      # the pool's threads keep, and mappings, under a coarse budget. Pull requests run it too:
-      # the counting build above runs the parallel work on one thread and cannot see the others.
+
+  memory-rss:
+    # The peak RSS of a release build, which also holds the allocator's fragmentation, what the
+    # pool's threads keep, and mappings, under a coarse budget. Pull requests run it too: the
+    # counting build runs the parallel work on one thread and cannot see the others.
+    name: peak RSS
+    needs: changes
+    if: *full-run
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: memory
+          save-if: false
+      - *sccache
+      - run: cargo build --locked --release -p heki
+        env: *sccache-env
       - name: Peak RSS within budget
-        if: matrix.shard == 2
-        run: python3 scripts/check_memory.py --heki memory-gate/plain/heki --measure rss
+        run: python3 scripts/check_memory.py --heki target/release/heki --measure rss
 
   release-scripts:
     # The release workflows run only on main or for a release, so their scripts are tested here,
@@ -793,7 +843,8 @@ jobs:
     needs: changes
     if: *full-run
     runs-on: ubuntu-24.04
-    # A cold release build, without a cache: pre-commit builds in its own directory.
+    # `CARGO_TARGET_DIR` points maturin's cargo build at the cached release dependencies, while
+    # pre-commit still compiles the workspace crates from its cloned store.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -802,6 +853,10 @@ jobs:
       # maturin builds with the cargo on PATH; the runner's own Rust can be older than heki's
       # `rust-version`.
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: memory
+          save-if: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.4"
@@ -812,6 +867,7 @@ jobs:
         shell: bash
         env:
           HOOK_REPOSITORY: ${{ github.workspace }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
           # The store of every run: the later runs reuse the installed hook, as a project's do.
           # (`pre-commit try-repo` installs into a new temporary store on each call.)
           PRE_COMMIT_HOME: ${{ runner.temp }}/pre-commit
@@ -926,9 +982,11 @@ jobs:
       - coverage-build
       - coverage-test
       - coverage
+      - cpython-build
       - cpython
       - memory-build
       - memory
+      - memory-rss
       - release-scripts
       - pre-commit-hook
       - workflow-lint

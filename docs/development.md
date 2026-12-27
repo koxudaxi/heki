@@ -19,7 +19,7 @@ $ cargo fmt --all -- --check crates/heki/tests/*.rs
   for each file takes twice as long to build. The macro of `crates/heki_test_files` puts every file
   there into the part its name hashes to, so a new file needs no entry anywhere. A
   file runs as a binary of its own when `crates/heki/Cargo.toml` names it as a `[[test]]`:
-  `lsp_oracle`, and the binaries the documentation job of CI builds alone. The tests of a file have
+  `lsp_oracle`, `e2e_analysis_bounds`, and the binaries the documentation job of CI builds alone. The tests of a file have
   its name in front (`e2e_mut114::...`), and `cargo test -p heki --test 'part*' e2e_mut114::` runs
   them and builds the one part again after an edit. Cargo does not notice an added file in a test
   build it already has: the part the file belongs to then fails and names the command that builds it
@@ -92,10 +92,12 @@ $ cargo nextest run --workspace --cargo-profile ci
   (`scripts/ci_test_opt0.rs`, set as `RUSTC_WORKSPACE_WRAPPER` by the build steps): the code that
   drives `heki` and compares its output gains nothing from optimization, the harness of a crate's
   unit tests compiles the whole crate a second time, and the libraries and the binary keep their
-  level.
-- A pull request leaves `lsp_oracle` out of the Windows shards: it compares the language server with
-  `heki check` on one machine, does not depend on the platform, and takes more time than all other
-  tests together. The coverage shards run it on pull requests.
+  level (forwarded through `sccache` on the non-incremental test builds).
+- A pull request leaves `lsp_oracle` and `e2e_analysis_bounds` out of the Windows build and
+  shards: `lsp_oracle` compares the language server with `heki check` on one machine, and
+  `e2e_analysis_bounds` counts platform-independent walk steps (`--walk-steps`). Neither depends
+  on Windows, and together they take most of the Windows suite's time. The coverage shards run
+  both on pull requests.
 - A pull request does not test macOS, whose few runners made it wait longer than everything else.
   Pushes to main, releases, and manual runs run everything on every platform, and a release needs a
   green run of its commit. To test a branch on macOS before the merge, start the CI workflow on it
@@ -104,7 +106,7 @@ $ cargo nextest run --workspace --cargo-profile ci
   therefore carry every file they embed or read (`include` in `pyproject.toml`).
 - Linux runs the tests instrumented for coverage, in the `ci-coverage` profile (the library
   crates at `opt-level = 1`: optimizing can only remove counters, so a line can show as uncovered
-  but none is hidden, and the suite runs about 3 times faster than at `opt-level = 0`), in 6
+  but none is hidden, and the suite runs about 3 times faster than at `opt-level = 0`), in 8
   shards. A failing test fails its shard, as on the other platforms. The processes of a test
   binary share a pool of raw profiles instead of writing one file each. Each shard merges its
   profiles, and one job reports and enforces the limit. A process writes its counters when it
@@ -114,11 +116,13 @@ $ cargo nextest run --workspace --cargo-profile ci
   it. The build job sets `CARGO_INCREMENTAL=1`: a
   non-incremental build at `opt-level = 1` inlines small functions across crates, and the report
   shows them as uncovered. The local coverage commands set `CARGO_INCREMENTAL=1` explicitly, so a cargo configuration with `build.incremental = false` does not change the report.
-- The Linux jobs that build `heki` (the CPython checks and the memory gate) compile the library
+- The non-incremental jobs that compile the workspace (the macOS and Windows test builds, the one
+  `heki` build shared by the CPython checks, and the memory gate builds) compile the library
   crates of the workspace through [sccache](https://github.com/mozilla/sccache) on the GitHub
   Actions cache: a push to main writes, a pull request reads, and so compiles only the crates it
-  changes, those that depend on them, and the binary. rust-cache keeps the dependencies. sccache
-  refuses incremental builds, so the coverage build compiles the workspace crates itself.
+  changes, those that depend on them, and the binary or test harnesses. rust-cache keeps the
+  dependencies (which the `pre-commit` hook job also reuses). sccache refuses incremental builds,
+  so the coverage build compiles the workspace crates itself.
 
 ### Running the tests from an archive
 
@@ -596,7 +600,7 @@ $ python3 scripts/check_walk_shapes.py --heki target/release/heki
 
 `scripts/check_walk_shapes.py` runs generated shapes on the release binary, and CI runs it next to
 the memory gate, in four jobs that each run a part of the shapes (`--shard 1/4` to `--shard 4/4`) with
-binaries one job builds for them.
+a binary one job builds for them.
 A shape that lives in one function is placed in a function, a method, and a module body, and grown
 to the largest size whose function the IR budget still models, so a builder change moves the size
 with it. A shape spread over a project (a wide class hierarchy, a chain of private helpers) has
