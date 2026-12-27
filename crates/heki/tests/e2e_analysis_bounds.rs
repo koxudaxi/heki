@@ -7770,6 +7770,38 @@ fn the_packages_a_contract_names_alone_are_found_in_one_pass() {
     assert_eq!(timed_linear(20_000, 200_000, warned), (1, 1));
 }
 
+/// Thousands of `call-owners` targets that start with a class of the project (`C0.run`) are each
+/// asked whether the name is one of a module outside it: the classes and the modules of the
+/// project are listed once for all of them, not once for each.
+#[test]
+fn targets_naming_methods_read_the_classes_and_modules_of_the_project_once() {
+    let found = |targets: usize| {
+        let p = Project::new("bounds_targets_of_methods");
+        let model: String = (0..5 * targets)
+            .map(|c| format!("class C{c}:\n    def run(self) -> int:\n        return 0\n\n\n"))
+            .collect();
+        let targets: Vec<String> = (0..targets).map(|c| format!("\"C{c}.run\"")).collect();
+        p.write("m.py", &model)
+            .write(
+                "use.py",
+                "from m import C0\n\n\ndef f(c: C0) -> int:\n    return c.run()\n",
+            )
+            .write(
+                "heki.toml",
+                &format!(
+                    "[[call-owners]]\nname = \"many\"\ntargets = [{}]\nforbidden-callers = [\"use\"]\n",
+                    targets.join(", ")
+                ),
+            );
+        let start = std::time::Instant::now();
+        let out = run(&p, &["check", "--output-format", "json"], &[0, 1]);
+        let took = start.elapsed();
+        let diags: Vec<Value> = serde_json::from_slice(&out).unwrap();
+        (diags.len(), took)
+    };
+    assert_eq!(timed_linear(300, 3_000, found), (1, 1));
+}
+
 /// The contracts of one table share the patterns of its allowances, and thousands of patterns are
 /// matched in several sets: neither the 159 contracts of 160 layers, nor the 40 of as many
 /// independent entries, nor nine thousand patterns of one contract are too many to match together.
@@ -13199,6 +13231,37 @@ fn an_import_crossing_one_of_many_contracts_makes_no_walk_for_each() {
     assert_eq!(crossed, (1, 1));
 }
 
+/// The constant `__dict__` keys written on objects of unknown class are found once for all the
+/// tables whose `exclude` may name them, not in every function for each table.
+#[test]
+fn tables_leaving_out_a_new_key_do_not_each_read_every_function() {
+    let found = timed_linear(500, 5_000, |n| {
+        let p = Project::new(&format!("bounds_left_out_keys_{n}"));
+        let class = |i| format!("class C{i}:\n    a: int = 0\n\n\n");
+        p.write("pkg/__init__.py", "")
+            .write("pkg/m.py", &(0..n).map(class).collect::<String>())
+            .write(
+                "pkg/mark.py",
+                "def mark(obj):\n    obj.__dict__[\"mark\"] = 1\n",
+            );
+        let function = |i| format!("def f{i}():\n    return {i}\n\n\n");
+        for k in 0..8 {
+            let functions: String = (0..n).map(function).collect();
+            p.write(&format!("pkg/use{k}.py"), &functions);
+        }
+        let contract = |i| {
+            format!(
+                "[[write-owners]]\nname = \"c{i}\"\ntargets = [{{ classes = \"pkg.m.C{i}\", attributes = \"*\", exclude = [\"pkg.m.C{i}.mark\"] }}]\nallowed-writers = []\nunresolved = \"report\"\n\n"
+            )
+        };
+        p.write("heki.toml", &(0..n).map(contract).collect::<String>());
+        let started = std::time::Instant::now();
+        let out = check(&p);
+        (out.len(), started.elapsed())
+    });
+    assert_eq!(found, (0, 0));
+}
+
 /// Each contract that protects a module judges every other module of the package: the trial keeps
 /// how many, and asks once per module which reports the configuration hides.
 #[test]
@@ -15651,33 +15714,26 @@ fn statements_in_loops_over_unknown_items_share_the_types() {
     }
 }
 
-/// Thousands of generator expressions in one function, each over items the function passes it: the
-/// types of the function are read once for all of them. The least time of three runs is compared
-/// with that of the same expressions over a parameter, which reads no types there.
+/// Thousands of generator expressions in one function, each over items the function makes: the
+/// types of the function are inferred once, and each expression reads those of one call alone.
 #[test]
 fn generator_expressions_share_the_types_of_their_function() {
-    let n = 4_000;
-    let timed = |name: &str, items: &str| {
+    let shape = |n: usize| {
         let mut source =
-            "from sqlalchemy.orm import Session\n\n\ndef run(db: Session, ids: list[str], load) -> None:\n"
+            "from sqlalchemy.orm import Session\n\n\ndef run(db: Session, load) -> None:\n"
                 .to_owned();
         for i in 0..n {
             source.push_str(&format!(
-                "    list(db.execute(\"SELECT {i}\", x) for x in {items})\n"
+                "    list(db.execute(\"SELECT {i}\", x) for x in load())\n"
             ));
         }
-        let p = Project::new(name);
+        let p = Project::new(&format!("bounds_expressions_{n}"));
         p.write("m.py", &source);
-        let ((_, stdout, stderr), took) =
-            common::timed(|| p.check(&["--select", "EFF103", "--output-format", "concise", "."]));
-        assert_eq!(stdout.lines().count(), n, "{stderr}");
-        ((), took)
+        p
     };
-    let ((), over_ids) = common::least_time(|| timed("bounds_expressions_over_ids", "ids"));
-    let limit = over_ids * 3 / 2 + std::time::Duration::from_secs(1);
-    let ((), over_unknown) =
-        common::least_time_below(limit, || timed("bounds_expressions_over_unknown", "load()"));
-    assert!(over_unknown < limit, "{over_ids:?} {over_unknown:?}");
+    let found = check_linear(4_000, shape);
+    let queries = found.iter().filter(|d| d["rule_code"] == "EFF103");
+    assert_eq!(queries.count(), 4_000);
 }
 
 /// A module's return facts are decided in a bounded number of passes, each from the facts of
