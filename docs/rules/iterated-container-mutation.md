@@ -37,6 +37,8 @@ helper's change counts as the same change made in the method):
 
 - inserting, removing, or moving items: `append`, `add`, `update`, `setdefault`, `pop`,
   `popleft`, `discard`, `clear`, `del self.items[k]`, `rotate`, `move_to_end`, `|=`, ....
+- calling a function of the standard library that does so to its argument
+  (`operator.delitem(self.items, k)`).
 - storing an item (`self.items[k] = v`), which counts for a mapping (the key may be new) but not
   for a deque, whose iterators allow it.
 - reading a missing key of a `defaultdict` (`self.groups[k].append(v)`).

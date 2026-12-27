@@ -2,8 +2,8 @@
 //! it reads or writes, that the contracts name (`FileSummary::external_accesses`): the calls of
 //! external functions, the reads and writes of external module and class attributes an effect
 //! boundary or an owner contract names, the reads and writes of module namespace names an owner
-//! contract names with a module part (`pkg.api:LIMIT`), the modules reached by value an import
-//! contract counts (`module-reads`), and the imports a boundary probes. Only
+//! contract names with a module part (`pkg.api:LIMIT`), the modules reached by value and the names
+//! read of them that an import contract counts (`module-reads`), and the imports a boundary probes. Only
 //! the names some contract names are kept
 //! ([`crate::Contracts::external_call`], [`crate::Contracts::external_read`],
 //! [`crate::Contracts::import_probes`]), so a project without such a contract keeps none.
@@ -48,8 +48,10 @@ pub enum AccessKind {
     NamespaceWrite(Option<WriteKind>),
     /// Reaches the module [`ExternalAccess::name`] by value, without an import of it: an
     /// attribute (`pkg._impl`), `getattr(pkg, "_impl")`, `sys.modules["pkg._impl"]`, or a call
-    /// giving the module that imports nothing by name, when it runs as an import there would.
-    /// Kept for an `import-boundaries` contract with `module-reads = "report"`.
+    /// giving the module that imports nothing by name, when it runs as an import there would. Or
+    /// reads a name of a project module (`module:name`) through the module object (`m._f()`), as
+    /// `from module import name` takes it. Kept for an `import-boundaries` contract with
+    /// `module-reads = "report"`, a name only when an entry may forbid it.
     ModuleRead(Timing),
 }
 

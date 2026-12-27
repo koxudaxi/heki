@@ -479,6 +479,82 @@ fn each_form_of_a_mocker_call_has_a_target() {
     assert_eq!(lines, [10, 24]);
 }
 
+const ANY_FORMS: &str = r#"import typing
+from typing import Any
+
+import pytest
+
+
+@pytest.fixture
+def prepared(mocker: Any):
+    mocker.patch("pkg.db.Db.save")
+
+
+def test_any(mocker: Any, monkeypatch: "typing.Any"):
+    mocker.patch("pkg.db.Db.save")
+    monkeypatch.setattr("pkg.db.Db.save", None)
+
+
+def test_object(monkeypatch: object, class_mocker: Any):
+    monkeypatch.setattr("pkg.db.Db.save", None)
+    class_mocker.patch("pkg.db.Db.save")
+
+
+def test_other(monkeypatch: dict, db: Any, mocker: Any = None):
+    monkeypatch.setattr("pkg.db.Db.save", None)
+    db.save()
+    mocker.patch("pkg.db.Db.save")
+
+
+@pytest.mark.parametrize("monkeypatch", [1])
+def test_given(monkeypatch: Any):
+    monkeypatch.setattr("pkg.db.Db.save", None)
+
+
+def helper(monkeypatch: Any):
+    monkeypatch.setattr("pkg.db.Db.save", None)
+"#;
+
+/// pytest reads no annotation: a parameter annotated `Any` or `object` gets the fixture of pytest
+/// or of a declared plugin, until a module of the project gives the name to a fixture of its own,
+/// wherever it is. A default, a value of a parametrize mark, and a function that is no test leave
+/// the parameter as annotated, and so does an annotation naming a class.
+#[test]
+fn an_annotation_that_says_nothing_leaves_the_librarys_fixture() {
+    let p = project(
+        "pytest_fixtures_any",
+        "[project]\nname = \"t\"\n\n[dependency-groups]\ndev = [\"pytest-mock>=3\"]\n",
+    );
+    p.write("tests/test_forms.py", ANY_FORMS);
+    let file = "tests/test_forms.py";
+    let (patch, setattr) = (
+        "pytest_mock.MockerFixture.patch",
+        "pytest.MonkeyPatch.setattr",
+    );
+    assert_eq!(
+        reports(&p),
+        [
+            calls(file, 9, "prepared", patch),
+            calls(file, 13, "test_any", patch),
+            calls(file, 14, "test_any", setattr),
+            calls(file, 18, "test_object", setattr),
+            calls(file, 19, "test_object", patch),
+        ]
+    );
+    p.write(
+        "other/conftest.py",
+        "import pytest\n\n\n@pytest.fixture\ndef mocker():\n    return None\n",
+    );
+    assert_eq!(
+        reports(&p),
+        [
+            calls(file, 14, "test_any", setattr),
+            calls(file, 18, "test_object", setattr),
+            calls(file, 19, "test_object", patch),
+        ]
+    );
+}
+
 #[test]
 fn another_fixture_of_the_name_joins_a_fixture_parameter() {
     let p = plugin_project("pytest_fixtures_join", "[project]\nname = \"t\"\n");

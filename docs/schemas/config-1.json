@@ -4460,7 +4460,7 @@
           },
           "module-reads": {
             "default": "ignore",
-            "description": "`\"report\"`: a module an importer reaches by value without importing it\n(`pkg._impl.helper()`, `sys.modules[\"pkg._impl\"]`) counts as an import of it;\n`\"ignore\"` (default) does not.",
+            "description": "`\"report\"`: a module an importer reaches by value without importing it\n(`pkg._impl.helper()`, `sys.modules[\"pkg._impl\"]`) counts as an import of it, and a name\nit reads of a module (`m._f()`) as an import of the name; `\"ignore\"` (default) does not.",
             "enum": [
               "ignore",
               "report"
@@ -4639,7 +4639,7 @@
         },
         "module-reads": {
           "default": "ignore",
-          "description": "`\"report\"`: a module an importer reaches by value without importing it\n(`pkg._impl.helper()`, `sys.modules[\"pkg._impl\"]`) counts as an import of it;\n`\"ignore\"` (default) does not.",
+          "description": "`\"report\"`: a module an importer reaches by value without importing it\n(`pkg._impl.helper()`, `sys.modules[\"pkg._impl\"]`) counts as an import of it, and a name\nit reads of a module (`m._f()`) as an import of the name; `\"ignore\"` (default) does not.",
           "enum": [
             "ignore",
             "report"
