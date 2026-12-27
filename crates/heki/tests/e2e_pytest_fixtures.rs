@@ -558,6 +558,18 @@ fn an_annotation_that_says_nothing_leaves_the_librarys_fixture() {
 const NOT_COLLECTED: &str = r#"from typing import Any
 
 
+class TestAlone:
+    __test__ = False
+
+    def test_alone(self, monkeypatch):
+        monkeypatch.setattr("pkg.db.Db.save", None)
+
+
+class TestBelow(TestAlone):
+    def test_below(self, monkeypatch: Any):
+        monkeypatch.setattr("pkg.db.Db.save", None)
+
+
 class TestHelper:
     __test__ = False
 
@@ -565,11 +577,6 @@ class TestHelper:
         monkeypatch.setattr("pkg.db.Db.save", None)
 
     def test_plain(self, monkeypatch):
-        monkeypatch.setattr("pkg.db.Db.save", None)
-
-
-class TestBelow(TestHelper):
-    def test_below(self, monkeypatch: Any):
         monkeypatch.setattr("pkg.db.Db.save", None)
 
 
@@ -587,17 +594,46 @@ def test_off(monkeypatch: Any):
 test_off.__test__ = False
 "#;
 
-/// A `__test__` set false, on the function, its class, a base of the class, or the module, says
-/// that pytest does not collect the test: what its callers pass is not known.
+/// A `__test__` set false, on the function, its class, or a base of the class, says that pytest
+/// does not collect the test: what its callers pass is not known. The tests of a base are
+/// collected on a subclass that sets `__test__` back, in any file, or to a value heki cannot
+/// read, and those of a module in the test files that import them.
 #[test]
 fn a_test_left_out_of_the_collection_gets_no_fixture() {
     let p = project("pytest_fixtures_left_out", "[project]\nname = \"t\"\n");
-    let module_off = "__test__ = False\n\n\ndef test_off(monkeypatch):\n    monkeypatch.setattr(\"pkg.db.Db.save\", None)\n";
+    let base = |name: &str, flag: &str| {
+        format!(
+            "class {name}:\n    __test__ = False\n\n    def test_{flag}(self, monkeypatch):\n        monkeypatch.setattr(\"pkg.db.Db.save\", None)\n"
+        )
+    };
+    let module_off = "__test__ = False\n\n\ndef test_shared(monkeypatch):\n    monkeypatch.setattr(\"pkg.db.Db.save\", None)\n";
     p.write("tests/test_helper.py", NOT_COLLECTED)
-        .write("tests/test_module.py", module_off);
+        .write("tests/test_module.py", module_off)
+        .write("tests/test_far.py", &base("TestFar", "far"))
+        .write("tests/test_perhaps.py", &base("TestPerhaps", "perhaps"));
     let setattr = "pytest.MonkeyPatch.setattr";
-    let again = calls("tests/test_helper.py", 23, "TestAgain.test_again", setattr);
-    assert_eq!(reports(&p), [again]);
+    let mut found = vec![
+        calls("tests/test_helper.py", 20, "TestHelper.test_any", setattr),
+        calls("tests/test_helper.py", 23, "TestHelper.test_plain", setattr),
+        calls("tests/test_helper.py", 30, "TestAgain.test_again", setattr),
+        calls("tests/test_module.py", 5, "test_shared", setattr),
+    ];
+    assert_eq!(reports(&p), found);
+    p.write(
+        "tests/test_here.py",
+        "import sys\n\nfrom tests.test_far import TestFar\nfrom tests.test_perhaps import TestPerhaps\n\n\nclass TestHere(TestFar):\n    __test__ = True\n\n\nclass TestNow(TestPerhaps):\n    __test__ = sys.platform != \"win32\"\n",
+    );
+    found.insert(
+        0,
+        calls("tests/test_far.py", 5, "TestFar.test_far", setattr),
+    );
+    found.push(calls(
+        "tests/test_perhaps.py",
+        5,
+        "TestPerhaps.test_perhaps",
+        setattr,
+    ));
+    assert_eq!(reports(&p), found);
 }
 
 /// An annotation heki cannot resolve is no `Any`, and a name the module binds to something else

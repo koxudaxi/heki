@@ -7852,36 +7852,39 @@ fn the_packages_a_contract_names_alone_are_found_in_one_pass() {
     assert_eq!(timed_linear(20_000, 200_000, warned), (1, 1));
 }
 
-/// Thousands of `call-owners` targets that start with a class of the project (`C0.run`) are each
-/// asked whether the name is one of a module outside it: the classes of the project are listed
-/// once for all of them, not once for each.
+/// Each target of a `call-owners` contract (`C0.run`, `requests.get`) is asked whether its first
+/// name is a module outside the project: the classes and the modules of the project, and the
+/// modules its files import, are listed once for all targets, not once for each.
 #[test]
-fn targets_naming_methods_list_the_classes_of_the_project_once() {
-    let found = |targets: usize| {
-        let p = Project::new("bounds_targets_of_methods");
-        let others: String = (1..5 * targets)
-            .map(|c| format!("\n\nclass C{c}:\n    pass\n"))
-            .collect();
-        let called = "class C0:\n    def run(self) -> int:\n        return 0\n";
-        let listed = vec!["\"C0.run\""; targets].join(", ");
-        p.write("m.py", &format!("{called}{others}"))
-            .write(
-                "use.py",
-                "from m import C0\n\n\ndef f(c: C0) -> int:\n    return c.run()\n",
-            )
-            .write(
-                "heki.toml",
-                &format!(
-                    "[[call-owners]]\nname = \"many\"\ntargets = [{listed}]\nforbidden-callers = [\"use\"]\n"
-                ),
-            );
-        let start = std::time::Instant::now();
-        let out = run(&p, &["check", "--output-format", "json"], &[0, 1]);
-        let took = start.elapsed();
-        let diags: Vec<Value> = serde_json::from_slice(&out).unwrap();
-        (diags.len(), took)
+fn targets_list_the_classes_and_modules_of_the_project_once() {
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_targets_of_members_{n}"));
+        let listed = vec!["\"C0.run\", \"requests.get\""; n].join(", ");
+        p.write(
+            "heki.toml",
+            &format!(
+                "[[call-owners]]\nname = \"many\"\ntargets = [{listed}]\nforbidden-callers = [\"use\"]\n"
+            ),
+        )
+        .write(
+            "use.py",
+            "import requests\nfrom m0 import C0\n\n\ndef f(c: C0) -> int:\n    requests.get(\"\")\n    return c.run()\n",
+        )
+        .write(
+            "m0.py",
+            "class C0:\n    def run(self) -> int:\n        return 0\n",
+        );
+        for i in 1..n {
+            p.write(&format!("m{i}.py"), &format!("class C{i}:\n    pass\n"));
+        }
+        p
     };
-    assert_eq!(timed_linear(300, 3_000, found), (1, 1));
+    let found = check_linear(400, shape);
+    let targets: Vec<&Value> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT204")
+        .map(|d| &d["target"])
+        .collect();
+    assert_eq!(targets, ["requests.get", "C0.run"]);
 }
 
 /// The contracts of one table share the patterns of its allowances, and thousands of patterns are

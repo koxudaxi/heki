@@ -466,6 +466,10 @@ fn the_lists_of_the_contract_judge_a_name_read() {
             vec![1],
         ),
         (
+            "forbid-imports = [\"pkg.plain\", \"pkg.*._*\"]\n",
+            vec![1],
+        ),
+        (
             "forbid-imports = [\"pkg.*._*\"]\nallow-imports = [\"pkg.plain._secret\"]\nunused-allowances = \"error\"\n",
             vec![],
         ),
