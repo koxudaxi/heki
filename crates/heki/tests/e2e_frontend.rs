@@ -2697,3 +2697,98 @@ fn assumptions_text_is_colored_as_heki_check_colors() {
     let (_, json, _) = p.heki(&["assumptions", "--json", "--color", "always"]);
     assert!(!json.contains('\x1b'), "{json}");
 }
+
+/// `body` with the line `HERE` replaced by the lines of `statement`, at its indentation.
+fn put(body: &str, statement: &str) -> String {
+    (body.lines())
+        .flat_map(|line| match line.strip_suffix("HERE") {
+            Some(indent) => (statement.lines())
+                .map(|part| format!("{indent}{part}\n"))
+                .collect(),
+            None => vec![format!("{line}\n")],
+        })
+        .collect()
+}
+
+/// Python refuses some statements only once it has parsed the file, so heki reads them: such a
+/// file takes no report of another file away, wherever the statement stands.
+#[test]
+fn statements_python_refuses_after_parsing_leave_the_run_whole() {
+    let scopes = [
+        "def load(path, a=0):\n    HERE\n",
+        "async def load(path, a=0):\n    HERE\n",
+        "def outer(path, a=0):\n    def load():\n        HERE\n    return load\n",
+        "class Loader:\n    HERE\n",
+        "class Loader:\n    def load(self, path, a=0):\n        HERE\n",
+        "def outer(path, a=0):\n    class Loader:\n        HERE\n    return Loader\n",
+    ];
+    let places = [
+        "HERE\n",
+        "if a:\n    HERE\nelse:\n    HERE\n",
+        "with open(path) as file:\n    HERE\n",
+        "try:\n    HERE\nexcept ImportError:\n    HERE\nelse:\n    HERE\nfinally:\n    HERE\n",
+        "for part in path:\n    HERE\nelse:\n    HERE\n",
+        "while a:\n    HERE\n",
+        "match path:\n    case [a, *_]:\n        HERE\n",
+    ];
+    let stars = [
+        "from shapes import *",
+        "from .shapes import *",
+        "lazy from shapes import *",
+        "from shapes import *\nfrom os.path import *\njoin(path)",
+    ];
+    let others = [
+        "return 1\nnonlocal nowhere",
+        "[(yield part) for part in path]",
+        "def g(b, b): return b",
+        "nonlocal nowhere\nnowhere = 1",
+        "print(late)\nglobal late\nlate = 1",
+        "__debug__ = 1",
+        "def g(): break",
+        "class K: return 1",
+        "*path, *a = path",
+        "[path := 1 for path in a]",
+        "try:\n    pass\nexcept:\n    pass\nexcept ValueError:\n    pass",
+        "match a:\n    case [b, b]: pass",
+    ];
+    let at_module_level = [
+        "return 1",
+        "yield 1",
+        "await a",
+        "nonlocal a",
+        "break",
+        "continue",
+    ];
+    let p = Project::new("fe_refused_statements");
+    p.write("shapes.py", "def area(side):\n    return side * side\n")
+        .write(
+            "waits.py",
+            "import time\n\nasync def wait():\n    time.sleep(1)\n",
+        );
+    let mut sources: Vec<String> = Vec::new();
+    for place in places {
+        for scope in scopes {
+            let statements = stars.iter().chain(&others);
+            sources.extend(statements.map(|s| put(scope, &put(place, s))));
+        }
+        if !place.contains("for ") && !place.contains("while ") {
+            sources.extend(
+                (at_module_level.iter()).map(|s| put("path = a = []\nHERE\n", &put(place, s))),
+            );
+        }
+    }
+    for (i, source) in sources.iter().enumerate() {
+        p.write(&format!("refused_{i}.py"), source);
+    }
+    p.write(
+        "compile_all.py",
+        "import pathlib\n\nfor path in pathlib.Path('.').glob('refused_*.py'):\n    try:\n        \
+         compile(path.read_text(), path, 'exec')\n    except SyntaxError:\n        continue\n    \
+         print(path.read_text())\n",
+    );
+    assert_eq!(common::run_python(&p.dir, "compile_all.py"), "");
+    let (code, out, err) = p.check(&["--select", "ALL"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(out.contains("waits.py:4:5: EFF101 "), "{out}{err}");
+    assert!(!out.contains("invalid-syntax"), "{out}");
+}
