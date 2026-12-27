@@ -1304,11 +1304,61 @@ print(run([\"a\", \"z\"]))
 
 /// What `--fix` leaves of `source` with `other` beside it, and what both print.
 fn rewritten(source: &str, other: &str) -> (String, String, String) {
+    rewritten_by(&["--select", SIZE_DEPENDENT_RULES], source, other)
+}
+
+fn rewritten_by(options: &[&str], source: &str, other: &str) -> (String, String, String) {
     let p = Project::new("sound_names_listed");
     p.write("cases.py", source).write("other.py", other);
     let before = run_python(&p.dir, "cases.py");
-    p.check(&["--select", SIZE_DEPENDENT_RULES, "--fix"]);
+    p.check(&[options, &["--fix"]].concat());
     (p.read("cases.py"), before, run_python(&p.dir, "cases.py"))
+}
+
+/// `list` is another class once `REPLACES` has run: its `+` prints, its `append` does not.
+const LIST_REPLACED: &str = "\
+import sys
+
+
+class Loud(list):
+    def __add__(self, other):
+        print(\"add\", other)
+        return Loud(super().__add__(other))
+
+
+REPLACES
+
+
+def grow(n):
+    out = list()
+    for i in range(n):
+        out = out + [i]
+    return out
+
+
+print(grow(2))
+";
+
+#[test]
+fn a_default_rewrite_trusts_no_list_the_module_may_replace() {
+    for replaces in [
+        "globals()[\"list\"] = Loud",
+        "from other import namespace as globals\nglobals()[\"list\"] = Loud",
+        "namespace = globals\nnamespace()[\"list\"] = Loud",
+        "setattr(sys.modules[__name__], \"list\", Loud)",
+        "this = sys.modules[__name__]\nthis.list = Loud",
+        "vars(sys.modules[__name__])[\"list\"] = Loud",
+    ] {
+        let source = LIST_REPLACED.replace("REPLACES", replaces);
+        let (fixed, before, after) = rewritten_by(&[], &source, "namespace = globals\n");
+        assert_eq!(fixed, source);
+        assert_eq!(before, after);
+    }
+    // An object put in the place of the module leaves its globals as they are.
+    let put = "old = sys.modules.get(\"old\")\nsys.modules[__name__] = sys";
+    let (fixed, before, after) = rewritten_by(&[], &LIST_REPLACED.replace("REPLACES", put), "");
+    assert!(fixed.contains("out.append(i)"), "{fixed}");
+    assert_eq!(before, after);
 }
 
 /// That heki cannot establish the builtin behind `dir` (another file touches `builtins`, the module
@@ -1330,6 +1380,11 @@ fn a_rewrite_binds_no_name_where_the_names_may_be_listed() {
         (new_import("", "dir()"), touches_builtins),
         (new_import(MAY_REBIND, "dir()"), ""),
         (new_import("lister = dir\n\n\n", "lister()"), ""),
+        (new_import("lister = globals\n\n\n", "list(lister())"), ""),
+        (
+            new_import("import sys\n\n\n", "dir(sys.modules[__name__])"),
+            "",
+        ),
         (
             new_import(import_lister, "[dir() for dir in (lister,)][0]"),
             "lister = dir\n",
@@ -1992,7 +2047,7 @@ const MEMBERSHIP: &str = "def member(n):\n    allowed = [1, 2, 3, 4, 5, 6, 7, 8,
 const SET_REBOUND: V = V::Blocked("SideEffectFree(set): `set` is rebound in this module");
 
 const SET_MAY_BE_REBOUND: V = V::Blocked(
-    "SideEffectFree(set): a star import, `exec`, or `globals()` may rebind `set` in this module",
+    "SideEffectFree(set): a star import, `exec`, `globals()`, or `sys.modules[__name__]` may rebind `set` in this module",
 );
 
 const SET_MAY_BE_PATCHED: V = V::Blocked(
@@ -2015,6 +2070,8 @@ fn dynamic_module_namespaces_distrust_builtins_and_imports() {
         "import collections\n\nexec(\"collections = None\")\n",
         "from collections import deque\nfrom helpers import *\n",
         "import collections\n\n\ndef rebind():\n    globals()[\"collections\"] = None\n",
+        "import collections\n\nnamespace = globals\nnamespace()[\"collections\"] = None\n",
+        "import collections\nimport sys\n\nsys.modules[__name__].collections = None\n",
     ]
     .into_iter()
     .enumerate()
