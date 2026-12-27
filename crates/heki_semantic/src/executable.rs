@@ -218,8 +218,9 @@ impl SemanticModel {
     /// TYPE_CHECKING:` keeps from running is among [`ExecutableCode::excluded_lines`], under the
     /// premises of [`Self::dead_clauses`]. `else:` and `finally:` are no statements.
     ///
-    /// Listed though Python has no code for it: the body of a `case` whose guard is always false. A
-    /// name that some import of the module binds to `typing.overload` counts as that everywhere.
+    /// Listed though Python has no code for it: what a constant guard keeps from running, the body
+    /// of `case x if False:` and the cases after `case x if True:`. A name that some import of the
+    /// module binds to `typing.overload` counts as that everywhere.
     pub fn executable_code(
         &self,
         module: &ParsedModule,
