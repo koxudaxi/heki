@@ -513,7 +513,7 @@ typed with it included (see [How contracts report](#how-contracts-report)).
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | its first target | The contract's name in reports ([Naming a contract](index.md#naming-a-contract)). |
-| `targets` | `[]` | `Class.attr` attributes. A container entry (`Class.attr["key"]`) and the items of a class (`Class[*]`) are write targets only, and a configuration error here. An entry can also name the names of a module's namespace (`pkg.api.LIMIT`, [below](#names-of-a-modules-namespace)) and attributes of modules outside the project ([below](#symbols-outside-the-project)). [Attribute tables](advanced.md#attribute-tables) are taken as for `write-owners`, without `key`. |
+| `targets` | `[]` | `Class.attr` attributes, or `Class.attr["key"]` for the reads of one entry of the mapping an attribute holds ([below](#reads-of-one-entry)). The items of a class (`Class[*]`) are a write target only, and a configuration error here. An entry can also name the names of a module's namespace (`pkg.api.LIMIT`, [below](#names-of-a-modules-namespace)) and attributes of modules outside the project ([below](#symbols-outside-the-project)). [Attribute tables](advanced.md#attribute-tables) are taken as for `write-owners`. |
 | `allowed-readers` | `[]` | Functions allowed to read the targets. With `guarded-by`, the functions that may read without the lock: an empty list then allows every read that holds it. |
 | `guarded-by` | none | The thread lock every read of the targets holds, named as in `write-owners`. A read holding it is allowed, and `allowed-readers` names the functions that may read without it. See [Reads under a lock](#reads-under-a-lock). |
 | `forbidden-readers` | `[]` | When set, only reads by these functions are reported. |
@@ -565,6 +565,37 @@ by a name computed at run time (`getattr(obj, name)`) is outside it, with these:
 These are not seen by default:
 
 - a name loaded only to be called (`api.run()`). That is a call, which `call-owners` judges.
+- for an entry target, the key a caller hands to a helper that looks it up
+  (`def look(order, key): return order.meta[key]`): the read in the helper may read any key,
+  whatever constants its callers pass.
+
+### Reads of one entry
+
+```toml
+[[tool.heki.read-owners]]
+name = "discount"
+targets = ['shop.model.Order.meta["discount"]']
+allowed-readers = ["shop.pricing.*"]
+```
+
+`Class.attr["key"]` names the reads of one constant key of the mapping the attribute holds:
+
+```python
+order.meta["discount"]          # reported
+order.meta.get("discount", 0)   # reported
+"discount" in order.meta        # reported
+order.meta["currency"]          # another key: not reported
+order.meta["discount"] = 5      # a write: not reported
+if order.meta: ...              # whether there is any entry: not reported
+order.meta[name]                # reported: it may read any key
+dict(order.meta)                # reported: it may read any key
+```
+
+A read that may read any key says so in its message. Each load of the attribute is judged by
+itself, by what the function does with the value it gives ([`MUT203`](../rules/read-owner-violation.md)
+lists the uses). In an [attribute table](advanced.md#attribute-tables), `key` names the entry of
+every member the table selects, and an `exclude` entry with a key leaves out the reads of that
+key alone.
 
 ## `call-owners`
 

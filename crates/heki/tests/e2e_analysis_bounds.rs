@@ -2725,6 +2725,65 @@ fn a_long_chain_of_in_place_operators_gives_the_display_back() {
     assert_eq!(reported, vec!["extend"], "{found:#?}");
 }
 
+/// A project with a contract on the entry `k` of `Order.meta`, and `body` in a function of an
+/// `order`.
+fn entry_reader(name: &str, body: &[String]) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT203\"]\n\n\
+         [[tool.heki.read-owners]]\nname = \"entry\"\ntargets = ['Order.meta[\"k\"]']\n\
+         allowed-readers = [\"m.Order.*\"]\n",
+    )
+    .write(
+        "m.py",
+        &format!(
+            "class Order:\n    def __init__(self) -> None:\n        self.meta: dict[str, int] = {{}}\n\n\n\
+             def use(order: Order, flags: list[bool]) -> None:\n{}\n",
+            body.join("\n")
+        ),
+    );
+    p
+}
+
+/// A name holding what a long line of loads of one attribute gives, each on one branch: every
+/// use of the name is a use of each load, so the walks from all of them share the budget of the
+/// function. The loads walked before it is spent read the other key alone, the ones after it may
+/// read any.
+#[test]
+fn the_uses_of_many_loads_into_one_name_stay_within_one_budget() {
+    let found = check_past_budgets(1_200, &["summary::entry_reads"], |loads| {
+        let mut body = vec!["    meta = order.meta".to_owned()];
+        for i in 0..loads {
+            body.push(format!("    if flags[{i}]:"));
+            body.push("        meta = order.meta".to_owned());
+        }
+        body.push("    print(meta[\"other\"])".to_owned());
+        entry_reader(&format!("bounds_entry_loads_{loads}"), &body)
+    });
+    let messages: Vec<&str> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT203")
+        .map(|d| d["message"].as_str().unwrap())
+        .collect();
+    assert!(!messages.is_empty());
+    let any = |m: &&str| m.contains("which may read any key");
+    assert!(messages.iter().all(any), "{messages:#?}");
+}
+
+/// A value looked up many times takes one step per lookup.
+#[test]
+fn the_lookups_of_one_load_are_read_in_linear_time() {
+    let found = check_linear(4_000, |lookups| {
+        let mut body = vec!["    meta = order.meta".to_owned()];
+        body.extend((0..lookups).map(|i| format!("    print(meta[\"key{i}\"])")));
+        entry_reader(&format!("bounds_entry_lookups_{lookups}"), &body)
+    });
+    assert!(
+        found.iter().all(|d| d["rule_code"] != "MUT203"),
+        "{found:#?}"
+    );
+}
+
 /// A helper handed a `write-owners` target's container of entries of unknown class, with a long
 /// chain of values each an attribute or an item of the one before (`e{i + 1} = e{i}.child if
 /// flags[i] else e{i}[0]`), each with an attribute written (`MUT201` at the call): every

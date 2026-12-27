@@ -1272,16 +1272,12 @@ pub enum RuleConfigError {
         contract: String,
         lock: String,
     },
-    /// A container entry (`Class.attr["key"]`) or items (`Class[*]`) among read targets.
-    #[error(
-        "invalid {section} target `{target}`: a container entry (`Class.attr[\"key\"]`) or the items of a class (`Class[*]`) is a write target only; reads are of `Class.attr`"
-    )]
+    /// A container entry (`Class.attr["key"]`) or items (`Class[*]`) that no read target may be.
+    #[error("invalid {section} target `{target}`: {}", .refused.problem())]
     ItemTarget {
         section: &'static str,
         target: String,
-        /// The target names the items of a class (`Class[*]`, `Class["key"]`), not an entry of
-        /// an attribute's container.
-        items: bool,
+        refused: mut_rules::RefusedEntry,
     },
     #[error("unknown `forbid` token `{token}` in {} (expected {expected})", eff_rules::forbid_table(.boundary))]
     UnknownForbid {
@@ -1453,12 +1449,8 @@ impl Explain for RuleConfigError {
                 problem.help("name the lock as the attribute holding it, `\"pkg.cache.Cache._lock\"`, or as a module's name, `\"pkg.state._LOCK\"`"),
                 in_table(section, contract, Some("guarded-by"), Some(lock)),
             ),
-            Self::ItemTarget { section, target, items } => (
-                problem.exclude_only().help(if *items {
-                    "a read target is `Class.attr`: name an attribute of the class, or make the entry a `write-owners` target"
-                } else {
-                    "a read target is `Class.attr`: drop the `[\"key\"]`, or make the entry a `write-owners` target"
-                }),
+            Self::ItemTarget { section, target, refused } => (
+                problem.exclude_only().help(refused.help()),
                 Setting::of_target(section, target),
             ),
             Self::UnknownForbid { boundary: name, token, values, .. } => (

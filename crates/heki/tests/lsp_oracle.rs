@@ -17671,6 +17671,99 @@ fn steps_guarded_by_reads() -> Vec<Step> {
     ]
 }
 
+// A mapping an attribute holds, of a class of its own, the constant another module names a key
+// with, and reads of an entry: by a function, and by a private helper a function of another
+// module calls.
+const ENTRY_BOX: &str = "class Box(dict[str, int]):\n    pass\n";
+const ENTRY_KEYS: &str = "NAME = \"other\"\n";
+const ENTRY_MODEL: &str = "from pkg.en_box import Box\n\n\nclass Held:\n    def __init__(self) -> None:\n        self.meta: Box = Box()\n";
+const ENTRY_USE: &str = "from pkg.en_keys import NAME\nfrom pkg.en_model import Held\n\n\ndef use(held: Held):\n    return held.meta.get(NAME)\n";
+const ENTRY_LIB: &str =
+    "from pkg.en_model import Held\n\n\ndef _look(held: Held):\n    return held.meta[\"other\"]\n";
+const ENTRY_RUN: &str = "from pkg.en_lib import _look\nfrom pkg.en_model import Held\n\n\ndef run(held: Held):\n    return _look(held)\n";
+
+/// Which reads are of the entry a `read-owners` target names comes from the key the reader looks
+/// up, from the constant of another module naming it, from the class of the mapping, whose own
+/// `get` may read any entry, and for a private helper from the helper, told at its caller.
+fn steps_read_entries() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"entry\"\ntargets = ['pkg.en_model.Held.meta[\"k\"]']\nallowed-readers = [\"pkg.en_model\"]\n"
+    );
+    const USE: &[(&str, &str)] = &[("pkg/en_use.py", "MUT203")];
+    const RUN: &[(&str, &str)] = &[("pkg/en_run.py", "MUT203")];
+    vec![
+        Step::new(
+            "every read looks another key up",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/en_box.py", ENTRY_BOX.to_owned()),
+                Action::Create("pkg/en_keys.py", ENTRY_KEYS.to_owned()),
+                Action::Create("pkg/en_model.py", ENTRY_MODEL.to_owned()),
+                Action::Create("pkg/en_use.py", ENTRY_USE.to_owned()),
+                Action::Create("pkg/en_lib.py", ENTRY_LIB.to_owned()),
+                Action::Create("pkg/en_run.py", ENTRY_RUN.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/en_use.py", "MUT203"), ("pkg/en_run.py", "MUT203")]),
+        Step::new(
+            "the constant of the other module names the entry",
+            vec![save("pkg/en_keys.py", "NAME = \"k\"\n")],
+        )
+        .present(USE)
+        .absent(RUN),
+        Step::new(
+            "it names another key again",
+            vec![save("pkg/en_keys.py", ENTRY_KEYS)],
+        )
+        .absent(USE),
+        Step::new(
+            "the reader looks the entry up itself",
+            vec![save("pkg/en_use.py", &ENTRY_USE.replace("get(NAME)", "get(\"k\")"))],
+        )
+        .present(USE),
+        Step::new(
+            "it looks up what the constant names again",
+            vec![save("pkg/en_use.py", ENTRY_USE)],
+        )
+        .absent(USE),
+        Step::new(
+            "the class of the mapping gets a `get` of its own",
+            vec![save(
+                "pkg/en_box.py",
+                "class Box(dict[str, int]):\n    def get(self, key, default=None):\n        return self[\"k\"]\n",
+            )],
+        )
+        .present(USE),
+        Step::new(
+            "it takes the builtin's again",
+            vec![save("pkg/en_box.py", ENTRY_BOX)],
+        )
+        .absent(USE),
+        Step::new(
+            "the private helper looks the entry up",
+            vec![save("pkg/en_lib.py", &ENTRY_LIB.replace("other", "k"))],
+        )
+        .present(RUN),
+        Step::new(
+            "the private helper looks another key up again",
+            vec![save("pkg/en_lib.py", ENTRY_LIB)],
+        )
+        .absent(RUN),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/en_run.py"),
+                Action::Delete("pkg/en_lib.py"),
+                Action::Delete("pkg/en_use.py"),
+                Action::Delete("pkg/en_model.py"),
+                Action::Delete("pkg/en_keys.py"),
+                Action::Delete("pkg/en_box.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 // A protocol in one module, the class implementing it in a second, and a function reading and
 // calling through the protocol in a third.
 const IMPL_HOST: &str = "from typing import Protocol\n\n\nclass Shelf(Protocol):\n    label: str\n\n    def drop(self) -> None: ...\n\n\nclass DiskShelf:\n    def __init__(self) -> None:\n        self.label = \"\"\n\n    def drop(self) -> None:\n        pass\n";
@@ -23563,6 +23656,7 @@ sessions!(editing, Session::start, {
     handed_guards: steps_handed_guards,
     guarded_by: steps_guarded_by,
     guarded_by_reads: steps_guarded_by_reads,
+    read_entries: steps_read_entries,
     production_implementers: steps_production_implementers,
     setter_stores: steps_setter_stores,
     changed_objects: steps_changed_objects,

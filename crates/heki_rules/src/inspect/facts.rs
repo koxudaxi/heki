@@ -13,6 +13,7 @@ use heki_effect::{
     TypedFieldWrite, TypedFieldWriteSite, Unresolved, UnresolvedWriteSite, WriteKind,
     func_qualname, initializes_own_self,
 };
+use heki_ir::small::SmallSet;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -87,6 +88,9 @@ pub struct AttrRead {
     /// The object is typed with a project protocol declaring the attribute, and `class` is
     /// one of the classes implementing it.
     pub through_protocol: bool,
+    /// The constant keys the scope looks up in the value (`order.meta.get("a")`), empty when it
+    /// reads no entry of it, and `null` when it may read any.
+    pub keys: Option<SmallSet<String>>,
     pub at: At,
 }
 
@@ -230,6 +234,7 @@ impl<'s> Scope<'s> {
                 kind: r.kind.as_str(),
                 class_object: r.class_object,
                 through_protocol: r.through_protocol,
+                keys: r.entries.keys().cloned(),
                 at: (self.at)(r.span),
             })
             .collect();

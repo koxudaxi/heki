@@ -277,14 +277,15 @@ forbidden-readers = [{ modules = ["@concerns"] }]
   [judged by itself](governance.md#entries-that-match-nothing), so a misspelt name is reported
   alone.
 - `key`: the key of the entry the attribute holds, as `Class.attr["key"]` names it
-  (`write-owners` and the write lists of an effect boundary only).
+  (`write-owners`, `read-owners`, and the write lists of an effect boundary).
 - `exclude`: targets or attribute tables whose members the table leaves out. An entry with a key
-  (`Class.attr["key"]`) leaves out the writes of that entry only: the attribute's other entries
-  and a store of the attribute itself stay targets. The same holds at every level: an attribute
-  table in `exclude` leaves out what it selects, so what its own `exclude` names, an entry with a
-  key too, stays a target of the outer table. An entry with a key, or the items of a class
-  (`Class[*]`), anywhere in the `exclude` of a `read-owners` table or of a table in a read list
-  of an effect boundary is a configuration error, as it is as a read target. A read through a protocol is left out only
+  (`Class.attr["key"]`) leaves out the accesses of that entry only: the attribute's other entries,
+  a store of the attribute itself, and a read that may read any key stay targets. The same holds
+  at every level: an attribute table in `exclude` leaves out what it selects, so what its own
+  `exclude` names, an entry with a key too, stays a target of the outer table. The items of a
+  class (`Class[*]`) anywhere in the `exclude` of a `read-owners` table are a configuration error,
+  as they are as a read target, and so is either form in a table in a read list of an effect
+  boundary. A read through a protocol is left out only
   when the exclusions remove the member of every class implementing the protocol.
 
 A table needs both `classes` and `attributes`. `@name` stands for a group's entries inside the
@@ -298,7 +299,8 @@ name it takes from every selected class having it is not matched there, nor is a
 name of `attributes`. A class whose member `exclude` takes counts as a class outside the table
 for `unresolved = "unique"` ([Names other classes have](ownership.md#names-other-classes-have))
 and for a caller passing one of its instances. An `exclude` entry with a key leaves the
-attribute matched, as such an access may write any entry. A report and a baseline name the table by its inline form.
+attribute matched, as such a write may be of any entry. A read there that looks up only that key
+is left out. A report and a baseline name the table by its inline form.
 An unknown key, a key an attribute table does not take, a table without `classes` or
 `attributes`, and a bad value are configuration errors at the line of the table.
 [`unmatched-contract-entries`](governance.md#entries-that-match-nothing) names a table that

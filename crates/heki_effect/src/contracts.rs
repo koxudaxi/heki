@@ -129,6 +129,11 @@ pub trait Contracts: Debug + Send + Sync {
     /// (`guarded::GuardFacts::accesses`).
     fn guarded_read(&self, name: &str) -> bool;
 
+    /// Whether a read contract names an entry of an attribute named `attr`
+    /// (`Class.attr["key"]`, or an `exclude` entry with a key): the summaries then keep the
+    /// entries each read of it may read ([`crate::EntriesRead`]).
+    fn keyed_read(&self, attr: &str) -> bool;
+
     /// Whether `guarded-by` of a `write-owners` or `read-owners` contract names the attribute
     /// `attr` of class `classes[0]` or of one of its bases (`classes` as for
     /// [`Self::target_of`]): a value read from it is a lock where heki does not know its type

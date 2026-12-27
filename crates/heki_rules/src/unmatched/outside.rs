@@ -6,7 +6,7 @@ use super::{
     JUDGED_BY_FIRST_NAME, MIN_NEAREST_COMPARISONS, Missing, NearestBudget, PROJECT_MODULES_ONLY,
     ProjectNames, Shape, judge, last_part,
 };
-use crate::mut_rules::{FunctionMatcher, named_part};
+use crate::mut_rules::{FunctionMatcher, named_part, split_item};
 use crate::outside_names::first_name;
 use crate::{CheckContext, RuleConfigError, has_glob_syntax};
 use heki_kb::EffectiveEcosystemKb;
@@ -63,6 +63,8 @@ impl ProjectNames<'_> {
     ) -> Result<bool, RuleConfigError> {
         let used = match context {
             "call-owners.targets" | "invalidation.invalidators" => &self.outside_calls,
+            // The reads of an entry are judged for attributes of project classes only.
+            "read-owners.targets" if split_item(entry).is_some() => return Ok(false),
             "read-owners.targets" => &self.outside_reads,
             "write-owners.targets" => &self.outside_writes,
             _ if JUDGED_BY_FIRST_NAME.contains(&context) => {

@@ -24,9 +24,8 @@ use heki_effect::{
     Delivery, ELEMENTS_PATH, EffectSummary, EntryStep, ExternalAccess, Facts, FlowSteps, FuncKey,
     Hold, Holds, ITEMS_ATTR, NameEnds, ObjectTarget, ProjectDecls, ProjectIndex,
     PropagatedFieldWrite, ResultCache, ReturnStep, SelfAttrWrite, Shared, SharedHop, SiteRole,
-    TypeCtx, TypedFieldReadSite, TypedFieldWriteSite, Unresolved, UnresolvedWriteSite, Val,
-    WriteHook, WriteKind, at_block_starts, attr_writes, initializes_own_self, is_initializer,
-    self_attr_writes,
+    TypeCtx, TypedFieldWriteSite, Unresolved, UnresolvedWriteSite, Val, WriteHook, WriteKind,
+    at_block_starts, attr_writes, initializes_own_self, is_initializer, self_attr_writes,
 };
 use heki_env::modes::{
     self, ATTRIBUTION, FRESH_OBJECTS, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER, UNRESOLVED,
@@ -894,7 +893,7 @@ pub(crate) use unset_restores::mut121;
 
 /// A `Class.attr` contract target (`write-owners`, `read-owners`, `effect-boundaries`), or
 /// an entry of the container an attribute holds (`Class.attr["key"]`), or the items of the
-/// instances of a class holding items (`Class[*]`, `Class["key"]`), write targets only, or a
+/// instances of a class holding items (`Class[*]`, `Class["key"]`; write targets only), or a
 /// name of a module's namespace (`pkg.api:LIMIT`, `pkg.api:*`; `write-owners` and
 /// `read-owners`).
 #[derive(Clone, PartialEq)]
@@ -1120,41 +1119,6 @@ impl ContractTarget {
                     }
             }
         }
-    }
-
-    /// Whether `read` reads the target: its class and attribute, or, through a value typed with
-    /// a project protocol declaring the attribute (an instance of it, or a class object typed
-    /// `type[P]`; not the protocol class itself), the attribute of the classes implementing the
-    /// protocol when all of them are of the target's class family ([`implemented_within`]) and
-    /// the exclusions leave the attribute of one of them. `asker` is the code that reads.
-    pub(crate) fn matches_read(
-        &self,
-        decls: &ProjectDecls,
-        asker: Asker,
-        read: &TypedFieldReadSite,
-    ) -> bool {
-        self.matches_read_through(decls, asker, read, &std::cell::OnceCell::new())
-    }
-
-    /// [`Self::matches_read`], keeping in `through` the answer of the protocol test, which is
-    /// the same for every target the read is tried against.
-    pub(crate) fn matches_read_through(
-        &self,
-        decls: &ProjectDecls,
-        asker: Asker,
-        read: &TypedFieldReadSite,
-        through: &std::cell::OnceCell<bool>,
-    ) -> bool {
-        let (class, attr) = (read.class_qualname.as_str(), read.attr.as_str());
-        // The protocol test first: it is a lookup, and the attribute pattern a glob.
-        self.matches(class, attr)
-            || *through.get_or_init(|| {
-                (!read.class_object || read.implementer_class)
-                    && decls.protocol_declares(class, attr)
-            }) && self.matches_attr(attr)
-                && implemented_within(decls, asker, class, &self.classes)
-                && (decls.protocol_implementers(class, asker))
-                    .is_some_and(|found| found.iter().any(|c| !self.excludes(c, attr, None)))
     }
 
     /// Whether a member the target names may hold a function: any of a glob or a namespace, else
@@ -2268,28 +2232,6 @@ pub(crate) fn parse_targets(
     Ok(out)
 }
 
-/// [`parse_targets`] for reads: an entry or items target is `ItemTarget { section }` (a read
-/// site is an attribute read).
-pub(crate) fn parse_read_targets(
-    cx: &CheckContext<'_>,
-    all: &ContractClasses,
-    targets: &[AttributeEntry],
-    section: &'static str,
-    context: &'static str,
-) -> Result<Vec<ContractTarget>, RuleConfigError> {
-    let out = parse_targets(cx, all, targets, section, context)?;
-    // An entry or items target in the `exclude` of a table, at any depth, is one too: a read
-    // has no key it could leave out.
-    if let Some(t) = out.iter().find_map(ContractTarget::first_keyed) {
-        return Err(RuleConfigError::ItemTarget {
-            section,
-            target: t.text.clone(),
-            items: t.names_items(),
-        });
-    }
-    Ok(out)
-}
-
 pub(crate) fn patterns(
     texts: &[String],
     context: &'static str,
@@ -2560,12 +2502,6 @@ const TABLE_TEXT: &str = "<selector-table>";
 /// selector table names members of project classes only ([`TABLE_TEXT`]).
 fn external_name(target: &AttributeEntry) -> &str {
     target.pattern().map_or(TABLE_TEXT, named_part)
-}
-
-/// The name outside the project a read target or read entry of a boundary names, as written. A
-/// selector table names members of project classes only ([`TABLE_TEXT`]).
-pub(crate) fn read_name(target: &AttributeEntry) -> &str {
-    target.pattern().unwrap_or(TABLE_TEXT)
 }
 
 /// `name` of the entry of `entries` each of `targets` comes from, one for each target
@@ -4976,7 +4912,8 @@ pub(crate) fn named_part(target: &str) -> &str {
 }
 
 mod read_targets;
-use read_targets::ReadTargets;
+use read_targets::{ReadTargets, read_member};
+pub(crate) use read_targets::{RefusedEntry, parse_read_targets, read_name};
 
 mod write_owners;
 pub(crate) use write_owners::{
@@ -7761,7 +7698,7 @@ pub(crate) fn mut203<'c>(
                     continue;
                 }
                 let named = read_member(t, read);
-                let member = format!("{}.{}", read.class_qualname, read.attr);
+                let member = member_text(&read.class_qualname, &read.attr, t.key());
                 let walk = || {
                     delegated_reports(
                         cx,
@@ -7780,7 +7717,7 @@ pub(crate) fn mut203<'c>(
                     let made = ReadMade {
                         reader: key,
                         span: read.span,
-                        kind: read.kind.describe(),
+                        kind: read.describe(t.key().is_some()),
                         target: (contract, k, &t.text),
                         named: &named,
                         reach: Accessed::of_class(&member, &read.class_qualname),
@@ -7826,7 +7763,7 @@ pub(crate) fn mut203<'c>(
                             let read = ReadMade {
                                 reader: key,
                                 span: a.span,
-                                kind: a.kind.describe(),
+                                kind: a.kind.describe().into(),
                                 target: (contract, k, &t.text),
                                 named: &named,
                                 reach: Accessed::alone(&member),
@@ -7893,8 +7830,8 @@ pub(crate) fn mut203<'c>(
 struct ReadMade<'s> {
     reader: &'s FuncKey,
     span: Span,
-    /// How it reads, in words (`ReadKind::describe`, `AccessKind::describe`).
-    kind: &'static str,
+    /// How it reads, in words ([`heki_effect::TypedFieldReadSite::describe`], `AccessKind::describe`).
+    kind: Cow<'static, str>,
     /// The contract, the target's place among its targets, and its text.
     target: (usize, usize, &'s str),
     /// The name the report gives the target ([`matched_name`]).
@@ -7950,11 +7887,6 @@ fn add_read_report<'c>(
         chain,
         &r.entering,
     );
-}
-
-/// The name a report of the read `read` of the target `t` gives the target ([`matched_name`]).
-fn read_member(t: &ContractTarget, read: &TypedFieldReadSite) -> String {
-    matched_name(&t.text, || format!("{}.{}", read.class_qualname, read.attr))
 }
 
 /// One state of the walk from an access up the reverse call graph.
