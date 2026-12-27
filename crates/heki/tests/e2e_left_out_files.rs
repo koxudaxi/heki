@@ -700,9 +700,9 @@ fn a_module_left_out_is_a_file_an_import_finds() {
     }
 }
 
-/// heki does not know the names of a module left out. A walk reports a forbidden one by its own
-/// name, and a name that a step takes only where the contract forbids that name alone. The
-/// importer's own import says which names it takes.
+/// heki does not know the names of a module left out. A walk reports a forbidden one once, and a
+/// name that a step takes only where the contract forbids that name alone. The report of the
+/// importer's own import shows the first name it takes.
 #[test]
 fn a_walk_reports_no_name_taken_of_a_forbidden_module_left_out() {
     let p = Project::new("left_out_names");
@@ -724,7 +724,12 @@ fn a_walk_reports_no_name_taken_of_a_forbidden_module_left_out() {
         (
             "pkg.sub.*",
             "import via\nfrom pkg.sub import x, y\n",
-            vec![own("pkg.sub.x"), own("pkg.sub.y")],
+            vec![own("pkg.sub.x")],
+        ),
+        (
+            "pkg.sub.*",
+            "import pkg.sub.deep\nfrom pkg.sub import x, y\n",
+            vec![own("pkg.sub"), own("pkg.sub.deep"), own("pkg.sub.x")],
         ),
     ] {
         p.write("app.py", app).write(

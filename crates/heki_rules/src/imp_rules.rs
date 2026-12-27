@@ -54,7 +54,7 @@ use missing::told_before;
 use patterns::{
     Group, ImportPattern, Imported, Importer, Imports, entered_package, module_part, taken_name,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use shared_walk::SharedWalk;
 pub use shared_walk::UnjudgedImporters;
 pub(crate) use shared_walk::{judged, unjudged_importers};
@@ -1525,10 +1525,10 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             self.emit(c, m, site, &chain[1..], verdict, cut);
         }
         // The sites whose module a walk cannot take: judged where the chain to them ends. The
-        // importer's own sites are judged also for how they name the modules they import. A site
-        // that only may take a module left out does not repeat one that the walk reaches.
+        // importer's own sites are judged also for how they name the modules they import. The
+        // sites past them do not repeat a module left out that the walk reaches.
         let left_out = (reached.iter()).filter(|k| matches!(k, ModuleRef::LeftOut(_)));
-        let mut told = left_out.map(|&k| graph.name(k).to_owned()).collect();
+        let mut told = FxHashSet::default();
         for &module in reached {
             let ModuleRef::Project(r) = module else {
                 continue;
@@ -1569,6 +1569,9 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 let mut chain = chain_of(&hops);
                 chain.push(Related::Site(r, (site, target), what));
                 self.emit(c, m, first_site(&hops), &chain[1..], verdict, None);
+            }
+            if r == m {
+                told.extend(left_out.clone().map(|&k| graph.name(k).to_owned()));
             }
         }
     }

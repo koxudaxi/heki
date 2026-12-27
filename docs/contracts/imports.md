@@ -91,14 +91,15 @@ module body of the importer that runs it.
   locations. A step through a parent package counts: loading `pkg.models.base` runs
   `pkg/models/__init__.py` first, also when no analyzed file defines `pkg.models.base`. When the run
   leaves out `pkg/models/__init__.py` and analyzes `pkg`, `pkg.models` is judged as such a step too,
-  and what it imports is not known. Where a contract forbids a module left out, a walk does not
-  report the names taken of it, since heki does not know them. The packages holding the importer
-  load before it and are never reached. The importers of one contract share their walks, and the
-  chains of their reports share a budget proportional to the import graph, spent in the order of the
-  modules. A long chain of imports whose every module is an importer can use it up, as each report
-  holds the rest of the chain. Past it, the importers left get no report, and `heki check` gives a
-  warning at the contract with the number of importers judged, the number left, and the first of
-  those left. The language server logs the warning when it loads the project.
+  and what it imports is not known. Where a contract forbids a module left out, a walk reports it
+  once per importer and does not report the names taken of it, since heki does not know them. The
+  packages holding the importer load before it and are never reached. The importers of one contract
+  share their walks, and the chains of their reports share a budget proportional to the import
+  graph, spent in the order of the modules. A long chain of imports whose every module is an
+  importer can use it up, as each report holds the rest of the chain. Past it, the importers left
+  get no report, and `heki check` gives a warning at the contract with the number of importers
+  judged, the number left, and the first of those left. The language server logs the warning when it
+  loads the project.
 - Definitions are not import targets: who may use a class or a function is a
   [`call-owners`](ownership.md#call-owners) or [`read-owners`](ownership.md#read-owners) contract.
 

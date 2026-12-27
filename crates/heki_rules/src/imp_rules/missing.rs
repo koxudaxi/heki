@@ -23,14 +23,9 @@ impl Run<'_, '_, '_> {
 
     /// Whether contract `c` judges an import of `target` past the importer at its site. A module is
     /// judged where the walk reaches it, unless the contract forbids names: only the site says
-    /// which name it takes. heki does not know the names of a module that the run leaves out: one
-    /// that is forbidden as a whole stands for them.
+    /// which name it takes. For a module that the run leaves out, [`told_before`] decides.
     pub(super) fn judges_past(&self, c: usize, target: &Target) -> bool {
-        match target {
-            Target::Module(module @ ModuleRef::LeftOut(_)) => !self.disallows(c, *module, None),
-            Target::Module(_) => self.contracts.contracts[c].forbidden.names(),
-            _ => true,
-        }
+        !has_known_names(target) || self.contracts.contracts[c].forbidden.names()
     }
 }
 
@@ -44,10 +39,15 @@ impl ImportContracts<'_> {
     }
 }
 
-/// Whether the missing module that the `verdict` on a site is about is among those `told` for one
-/// importer: a walk reaches no module that heki finds no file of, so the nearest site that imports
-/// one stands for it. A step past the importer (`by` is `None`) names the name it takes of a module
-/// that is not forbidden as a whole, as the importer's own sites do.
+/// Whether `target` is a module that is not left out of the run or missing.
+fn has_known_names(target: &Target) -> bool {
+    matches!(target, Target::Module(module) if !matches!(module, ModuleRef::LeftOut(_)))
+}
+
+/// Whether the module without an analyzed file that the `verdict` on a site is about is among those
+/// `told` for one importer: heki does not know its names, so one report stands for them, at the
+/// nearest site that imports it. A step past the importer (`by` is `None`) names the name it takes
+/// of a module that is not forbidden as a whole, as the importer's own sites do.
 pub(super) fn told_before(
     contracts: &ImportContracts<'_>,
     (c, by): (usize, Option<Importer<'_>>),
@@ -58,9 +58,10 @@ pub(super) fn told_before(
     if let Verdict::Breaks(broken) = verdict
         && let [(name, _)] = &mut broken[..]
     {
-        let known = matches!(target, Target::Module(_));
         let module = Imported::named(name, true).by(by);
-        if !known && (contracts.violates(c, module, &contracts.matched(name))).is_some() {
+        if !has_known_names(target)
+            && (contracts.violates(c, module, &contracts.matched(name))).is_some()
+        {
             return !told.insert(name.clone());
         }
         if let (None, Some(taken)) = (by, taken_name(site, name)) {
