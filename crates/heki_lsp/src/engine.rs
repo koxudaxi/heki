@@ -829,11 +829,8 @@ impl Workspace {
             checks.extend(file.check.map(|check| (path, check)));
             summaries.push(file.summary);
         }
-        // The declarations in the order the load's are made in: the owner of a module name
-        // several files share last.
-        summaries.sort_by(|a, b| {
-            heki_effect::module_precedence(&a.path).cmp(&heki_effect::module_precedence(&b.path))
-        });
+        // The declarations in the order the load's are made in.
+        heki_effect::owners_last(&mut summaries, |file| &file.path);
         let modules: Vec<_> = summaries.iter().map(|f| f.decls.clone()).collect();
         let (mut decls, index) = rayon::join(
             || DeclPasses::of_passes_derived(modules, &pass1, derived),
@@ -1563,9 +1560,7 @@ mod tests {
         let pass1: FxHashMap<String, std::sync::Arc<heki_effect::resolver::ModuleDecls>> =
             (kept.kept.as_ref().unwrap().pass1.iter().cloned()).collect();
         let mut summaries: Vec<&FileSummary> = kept.index.files().values().collect();
-        summaries.sort_by(|a, b| {
-            heki_effect::module_precedence(&a.path).cmp(&heki_effect::module_precedence(&b.path))
-        });
+        heki_effect::owners_last(&mut summaries, |file| &file.path);
         let passes = DeclPasses::of_passes(summaries.iter().map(|f| f.decls.clone()), &pass1);
         assert!(passes.pass1_differing() == ws.decls.pass1_differing());
         // So do the indexes both passes derive from their modules.

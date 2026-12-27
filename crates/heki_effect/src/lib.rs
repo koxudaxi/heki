@@ -61,6 +61,7 @@ pub mod iterations;
 pub mod lambdas;
 pub mod library_types;
 pub mod locks;
+mod module_names;
 pub mod one_at_a_time;
 mod only_read;
 mod shared_state;
@@ -128,6 +129,7 @@ pub use iterations::{
 };
 pub use lambdas::PassedFunctions;
 pub use locks::{LockAcquire, LockFacts, ObjRef, Reached, SiteLock, StateTests};
+pub use module_names::{ModuleNames, owners_last};
 pub use one_at_a_time::ExclusiveUse;
 pub use ownership::{LocalOrigins, Origins, ResultOf, ReturnOrigins};
 pub use query::{CallerSite, Callers, CallsByCaller, ChangeChain, HandedChange, ParamChange};
@@ -4703,15 +4705,6 @@ pub fn is_stub(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "pyi")
 }
 
-/// Which of the files sharing a module name defines it, the greatest winning: an
-/// implementation before its `.pyi` stub, a package (`pkg/__init__.py`) before a module file of
-/// the same name (`pkg.py`, which Python never imports next to it), then the greater path. Full
-/// and incremental analysis both pick the owner this way, whatever order they meet the files in.
-pub fn module_precedence(path: &Path) -> (bool, bool, &Path) {
-    let package = path.file_stem().is_some_and(|s| s == "__init__");
-    (!is_stub(path), package, path)
-}
-
 /// Summarize every module of a project and propagate effects to a fixpoint.
 pub fn analyze_project(modules: &[ModuleInput<'_>], kb: &EffectiveEcosystemKb) -> ProjectIndex {
     analyze_project_with(modules, kb, None)
@@ -5067,8 +5060,8 @@ impl ProjectIndex {
         opt_in: OptInFacts,
     ) -> Self {
         let links = heki_ir::walk::phase("build_for");
-        // The owners of shared module names last (`add_file_links` keeps them either way).
-        files.sort_by(|a, b| module_precedence(&a.path).cmp(&module_precedence(&b.path)));
+        // `add_file_links` keeps the owners either way.
+        owners_last(&mut files, |file| &file.path);
         let mut index = Self {
             contracts,
             typed_writes,
@@ -5098,7 +5091,7 @@ impl ProjectIndex {
         typed_writes: TypedWrites,
         opt_in: OptInFacts,
     ) -> Self {
-        files.sort_by(|a, b| module_precedence(&a.path).cmp(&module_precedence(&b.path)));
+        owners_last(&mut files, |file| &file.path);
         let mut index = Self {
             contracts,
             typed_writes,
@@ -5354,28 +5347,24 @@ impl ProjectIndex {
     }
 
     /// Declarations of every indexed module (for re-summarizing an edited module), preferring
-    /// the owner ([`module_precedence`]) among the files sharing a module name.
+    /// the owner ([`ModuleNames`]) among the files sharing a module name.
     pub fn project_decls(&self) -> ProjectDecls {
         ProjectDecls::new(self.preferred_decls())
     }
 
-    /// Every module's declarations in [`module_precedence`] order (a later file sharing a
-    /// module name replaces the earlier ones), from which [`DeclPasses::new`] and
-    /// [`ProjectDecls::new`] build the project's.
+    /// The declarations of every file, [`owners_last`]: [`DeclPasses::new`] and
+    /// [`ProjectDecls::new`], which build the project's from them, keep the last of a name.
     pub fn preferred_decls(&self) -> Vec<Arc<ModuleDecls>> {
         let mut files: Vec<&FileSummary> = self.files.values().collect();
-        files.sort_by(|a, b| module_precedence(&a.path).cmp(&module_precedence(&b.path)));
+        owners_last(&mut files, |file| &file.path);
         files.into_iter().map(|f| Arc::clone(&f.decls)).collect()
     }
 
-    /// Declarations currently indexed for `module_name`: those of its owner
-    /// ([`module_precedence`]).
+    /// Declarations currently indexed for `module_name`: those of its owner ([`ModuleNames`]).
     pub fn module_decls(&self, module_name: &str) -> Option<Arc<ModuleDecls>> {
-        self.files
-            .values()
-            .filter(|f| f.module_name == module_name)
-            .max_by(|a, b| module_precedence(&a.path).cmp(&module_precedence(&b.path)))
-            .map(|f| Arc::clone(&f.decls))
+        let named = (self.files.values()).filter(|f| f.module_name == module_name);
+        let owner = ModuleNames::of_summaries(named).owner(module_name).copied();
+        owner.map(|f| Arc::clone(&f.decls))
     }
 
     /// Re-summarize one edited module against the index's declarations and update it.

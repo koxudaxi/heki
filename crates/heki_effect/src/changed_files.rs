@@ -2,9 +2,7 @@
 //! file summarized against them.
 
 use crate::resolver::{Completed, DeclPasses, EarlierPass, Placed};
-use crate::{
-    DeclKeys, FileSummary, ModuleInput, ProjectIndex, UnreadModule, module_precedence, summary,
-};
+use crate::{DeclKeys, FileSummary, ModuleInput, ModuleNames, ProjectIndex, UnreadModule, summary};
 use heki_kb::{EffectiveEcosystemKb, EffectiveSoundnessKb};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
@@ -242,43 +240,26 @@ impl ProjectIndex {
     }
 
     /// The modules the changed `files` were and are, by name, each with the file that defines it
-    /// now ([`module_precedence`]); `None` when no file does any more.
+    /// now ([`ModuleNames`]); `None` when no file does any more.
     fn owners<'a, M: ModuleText>(
         &'a self,
         files: &'a [(&'a Path, FileNow<'a, M>)],
     ) -> BTreeMap<&'a str, Option<Owner<'a>>> {
-        let path_of = |owner: &Owner<'a>| -> &'a Path {
-            match owner {
-                Owner::Changed(at) => files[*at].0,
-                Owner::Held(file) => &file.path,
-            }
-        };
         let mut owners: BTreeMap<&str, Option<Owner<'_>>> = BTreeMap::new();
         for (path, now) in files {
             let was = self.files.get(*path).map(|held| held.module_name.as_str());
             owners.extend(was.into_iter().chain(now.module()).map(|name| (name, None)));
         }
-        let mut offer = |name: &str, file: Owner<'a>| {
-            if let Some(owner) = owners.get_mut(name)
-                && (owner.as_ref()).is_none_or(|owner| {
-                    module_precedence(path_of(owner)) < module_precedence(path_of(&file))
-                })
-            {
-                *owner = Some(file);
-            }
-        };
-        for (at, (_, now)) in files.iter().enumerate() {
-            if let Some(name) = now.module() {
-                offer(name, Owner::Changed(at));
-            }
-        }
-        let mut changed: Vec<&Path> = files.iter().map(|(path, _)| *path).collect();
-        changed.sort_unstable();
-        for file in self.files.values() {
-            if changed.binary_search(&file.path.as_path()).is_err() {
-                offer(&file.module_name, Owner::Held(file));
-            }
-        }
+        let mut paths: Vec<&Path> = files.iter().map(|(path, _)| *path).collect();
+        paths.sort_unstable();
+        let changed = (files.iter().enumerate())
+            .filter_map(|(at, (path, now))| Some((now.module()?, *path, Owner::Changed(at))));
+        let held = (self.files.values())
+            .filter(|file| owners.contains_key(file.module_name.as_str()))
+            .filter(|file| paths.binary_search(&file.path.as_path()).is_err())
+            .map(|file| (&*file.module_name, file.path.as_path(), Owner::Held(file)));
+        let defining = ModuleNames::of(changed.chain(held)).into_owners();
+        owners.extend(defining.map(|(name, owner)| (name, Some(owner))));
         owners
     }
 }
