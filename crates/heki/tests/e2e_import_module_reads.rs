@@ -2,7 +2,8 @@
 //! reaches by value without importing it (a submodule read through its package, a constant
 //! `getattr`, a constant key of `sys.modules`, a module object handed on, a name of another module
 //! holding it) counts as an import of that module under `IMP201`, with the module as the target, so
-//! an import and a read of one module in one function share one baseline entry.
+//! an import and a read of one module in one function share one baseline entry. A name read of a
+//! module through its object (`m._f()`) counts as the import `from m import _f`.
 
 mod common;
 
@@ -308,4 +309,229 @@ fn the_key_takes_ignore_or_report() {
     let (code, out, err) = p.check(&[]);
     assert_eq!(code, 2, "{out}\n{err}");
     assert!(err.contains("module-reads"), "{err}");
+}
+
+/// A project of `pkg.plain`, with private names, and `pkg.again`, which gives it and one of its
+/// names another name; the test module holds `source`, and `contract` is what the contract sets
+/// besides counting reads.
+fn names_project(name: &str, contract: &str, source: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "heki.toml",
+        &format!("[[import-boundaries]]\nname = \"no-private\"\nimporters = [\"tests.*\"]\nmodule-reads = \"report\"\n{contract}"),
+    )
+    .write("pkg/__init__.py", "from . import plain\n\n_own = 1\n")
+    .write(
+        "pkg/plain.py",
+        "public = 1\n_secret = 1\n_box = []\n\n\ndef _helper():\n    return 1\n\n\nclass _Hidden:\n    pass\n",
+    )
+    .write(
+        "pkg/again.py",
+        "from pkg import plain as other\nfrom pkg.plain import _secret\n",
+    )
+    .write("tests/__init__.py", "")
+    .write("tests/test_a.py", source);
+    p
+}
+
+const PRIVATE_NAMES: &str = "forbid-imports = [\"pkg._[!_]*\", \"pkg.*._[!_]*\"]\n";
+
+const NAME_FORMS: &str = r#"import sys
+
+import pkg
+import pkg.plain as p
+from pkg import again, plain
+
+
+def attribute():
+    return plain._secret
+
+
+def call():
+    plain._helper()
+
+
+def through_package():
+    pkg.plain._helper()
+
+
+def renamed():
+    p._Hidden()
+
+
+def held_elsewhere():
+    again.other._secret
+
+
+def reexported():
+    again._secret
+
+
+def by_getattr():
+    getattr(plain, "_helper")()
+
+
+def by_namespace():
+    vars(plain)["_secret"]
+
+
+def by_key():
+    sys.modules["pkg.plain"]._secret
+
+
+def of_package():
+    pkg._own
+
+
+def changed_in_place():
+    plain._box.append(1)
+
+
+def public():
+    plain.public
+    plain.__name__
+
+
+def written():
+    plain._secret = 2
+    setattr(plain, "_secret", 3)
+    del plain._secret
+
+
+def annotated(x: plain._Hidden):
+    pass
+"#;
+
+/// Each form reads a private name of a module as `from module import name` takes it, once,
+/// whatever name the module has there. A public name, a dunder name, and a write are none.
+#[test]
+fn a_name_read_of_a_module_counts_as_its_import() {
+    let p = names_project("imp_name_reads_forms", PRIVATE_NAMES, NAME_FORMS);
+    assert_eq!(
+        reports(&p),
+        [
+            "tests/test_a.py:9 IMP201 attribute pkg.plain._secret",
+            "tests/test_a.py:13 IMP201 call pkg.plain._helper",
+            "tests/test_a.py:17 IMP201 through_package pkg.plain._helper",
+            "tests/test_a.py:21 IMP201 renamed pkg.plain._Hidden",
+            "tests/test_a.py:25 IMP201 held_elsewhere pkg.plain._secret",
+            "tests/test_a.py:29 IMP201 reexported pkg.again._secret",
+            "tests/test_a.py:33 IMP201 by_getattr pkg.plain._helper",
+            "tests/test_a.py:37 IMP201 by_namespace pkg.plain._secret",
+            "tests/test_a.py:41 IMP201 by_key pkg.plain._secret",
+            "tests/test_a.py:45 IMP201 of_package pkg._own",
+            "tests/test_a.py:49 IMP201 changed_in_place pkg.plain._box",
+            "tests/test_a.py:63 IMP201 <module> pkg.plain._Hidden",
+        ]
+    );
+    let (_, out, _) = p.check(&["--output-format", "concise"]);
+    assert!(
+        out.contains(
+            "`attribute` reads `pkg.plain._secret` by value, a forbidden import of `no-private`"
+        ),
+        "{out}"
+    );
+}
+
+/// The lines of the reports on a test module reading `plain._secret` in line 5 after importing
+/// `plain` in line 1, for each contract.
+#[test]
+fn the_lists_of_the_contract_judge_a_name_read() {
+    let source = "from pkg import plain\n\n\ndef f():\n    return plain._secret\n";
+    for (i, (contract, lines)) in [
+        ("forbid-imports = [\"pkg.plain._secret\"]\n", vec![5]),
+        ("forbid-imports = [\"pkg.plain.public\"]\n", vec![]),
+        // The module is the name's, so the entry forbids its import.
+        ("forbid-imports = [\"pkg.plain.*\"]\n", vec![1]),
+        ("forbid-imports = [\"pkg.plain\"]\n", vec![1]),
+        (
+            "forbid-imports = [\"pkg.*._*\"]\nallow-imports = [\"pkg.plain._secret\"]\nunused-allowances = \"error\"\n",
+            vec![],
+        ),
+        (
+            "forbid-imports = [\"pkg.*._*\"]\nallow-imports = [\"pkg.plain\"]\nunused-allowances = \"error\"\n",
+            vec![],
+        ),
+        (
+            "forbid-imports = [\"pkg.*._*\"]\nexclude = [{ importer = \"tests.test_a\", imported = \"pkg.plain._secret\" }]\nunused-allowances = \"error\"\n",
+            vec![],
+        ),
+        (
+            "forbid-imports = [\"pkg.*._*\"]\nexclude = [\"tests.test_a\"]\nunused-allowances = \"error\"\n",
+            vec![],
+        ),
+        // A module that is allowed is allowed with its names.
+        ("allow-imports = [\"pkg.plain\"]\n", vec![]),
+        ("allow-imports = [\"pkg.plain._secret\"]\n", vec![1]),
+        ("forbid-imports = [\"<private>\"]\n", vec![]),
+        (
+            "forbid-imports = [\"pkg.*._*\"]\nreach = \"import-time\"\n",
+            vec![],
+        ),
+        (
+            "forbid-imports = [\"pkg.*._*\"]\nreach = \"all\"\n",
+            vec![5],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let p = names_project(&format!("imp_name_reads_lists_{i}"), contract, source);
+        let (_, out, err) = p.check(&["--output-format", "json"]);
+        let all: Vec<Value> = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+        let found: Vec<u64> = all.iter().map(|d| d["line"].as_u64().unwrap()).collect();
+        assert_eq!(found, lines, "{contract}: {out}{err}");
+        assert!(!err.contains("allowed no"), "{contract}: {err}");
+    }
+}
+
+/// Without `module-reads = "report"` no name read is an import, and under `if TYPE_CHECKING:` it
+/// is one only with `type-checking = "report"`.
+#[test]
+fn a_name_read_keeps_the_timing_an_import_there_has() {
+    let source = "from typing import TYPE_CHECKING\n\nfrom pkg import plain\n\nif TYPE_CHECKING:\n    Hidden = plain._Hidden\n";
+    let p = names_project("imp_name_reads_timing", PRIVATE_NAMES, source);
+    assert_eq!(reports(&p), Vec::<String>::new());
+    let counting = format!("{PRIVATE_NAMES}type-checking = \"report\"\n");
+    let p = names_project("imp_name_reads_type_checking", &counting, source);
+    let (_, out, _) = p.check(&["--output-format", "concise"]);
+    assert!(
+        out.contains("tests/test_a.py:6:14: IMP201 [error, heuristic] `<module>` reads `pkg.plain._Hidden` by value under `TYPE_CHECKING`, a forbidden import of `no-private`"),
+        "{out}"
+    );
+    let p = names_project("imp_name_reads_off", PRIVATE_NAMES, NAME_FORMS);
+    let contract = p.read("heki.toml").replace("report", "ignore");
+    p.write("heki.toml", &contract);
+    assert_eq!(reports(&p), Vec::<String>::new());
+}
+
+/// An import and a read of one name in one function share one baseline entry, which counts both.
+#[test]
+fn an_import_and_a_read_of_a_name_share_one_baseline_entry() {
+    let source = "from pkg import plain\n\n\ndef f():\n    from pkg.plain import _secret\n\n    return _secret, plain._secret\n";
+    let p = names_project("imp_name_reads_baseline", PRIVATE_NAMES, source);
+    assert_eq!(
+        reports(&p),
+        [
+            "tests/test_a.py:5 IMP201 f pkg.plain._secret",
+            "tests/test_a.py:7 IMP201 f pkg.plain._secret",
+        ]
+    );
+    let ratchet = |args: &[&str]| {
+        let mut all = vec!["--baseline", "b.toml"];
+        all.extend_from_slice(args);
+        p.check(&all).0
+    };
+    assert_eq!(ratchet(&["--update-baseline"]), 0);
+    let recorded = p.read("b.toml");
+    assert!(
+        recorded.contains("target = \"pkg.plain._secret\", count = 2"),
+        "{recorded}"
+    );
+    assert_eq!(ratchet(&[]), 0);
+    p.write(
+        "tests/test_a.py",
+        &source.replace("plain._secret\n", "plain._secret, plain._secret\n"),
+    );
+    assert_eq!(ratchet(&[]), 1);
 }
