@@ -30245,7 +30245,6 @@ fn the_parts_of_a_module_read_a_long_chain_once() {
     assert_eq!(thread.spawn(walk).unwrap().join().unwrap(), 1);
 }
 
-
 /// A scope handing a module on through a helper that calls `n` of its functions, calls another
 /// helper calling them all twelve times, and calls `n / 8` methods calling one each: what the
 /// first lists is looked up by name, once for each function below.
