@@ -26763,8 +26763,8 @@ fn dependencies_lock(required: &str) -> String {
 /// the dependencies, or `module-distributions` naming another one, takes the report away, and
 /// dependencies the build backend computes take every report away. So does a `uv.lock` in which
 /// a dependency installs the distribution, whether it appears, changes or goes. A report also rests
-/// on the imports that run before its own, on the modules the build ships, and on what any module of
-/// the package loads dynamically.
+/// on the imports that run before its own, on the modules the build ships, on the checks another
+/// module makes for the extra, and on what any module of the package loads dynamically.
 /// `IMP104` follows the module an import names, which a deleted file no longer is, and keeps
 /// its report when the package switches every import to a lazy one, which leaves its premise
 /// "No dynamic loading" open. That premise reads every module of the package: a switch in a
@@ -26911,9 +26911,75 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
         .present(&[("pkg/cache.py", "IMP302")])
         .leaves_open("pkg/cache.py", &["Unchanged imports: changed-imports"]),
         Step::new(
+            "it may refuse to load without the extra",
+            vec![save(
+                "pkg/clock.py",
+                "import sys\ntry:\n    import redis\nexcept ImportError:\n    sys.exit(\"pip install pkg[redis]\")\n",
+            )],
+        )
+        .present(&[("pkg/cache.py", "IMP302")])
+        .leaves_open("pkg/cache.py", &["Not refused before: earlier-refusal"]),
+        Step::new(
+            "it surely does",
+            vec![save(
+                "pkg/clock.py",
+                "try:\n    import redis\nexcept ImportError:\n    raise SystemExit(\"pip install pkg[redis]\")\n",
+            )],
+        )
+        .absent(&[("pkg/cache.py", "IMP302")]),
+        Step::new(
+            "it only reads a setting",
+            vec![save(
+                "pkg/clock.py",
+                "import os\nif \"PKG_REDIS\" not in os.environ:\n    print(\"pip install pkg[redis]\")\n",
+            )],
+        )
+        .leaves_open("pkg/cache.py", &[]),
+        Step::new(
+            "it raises after the read",
+            vec![save(
+                "pkg/clock.py",
+                "import os\nif \"PKG_REDIS\" not in os.environ:\n    raise ImportError(\"pip install pkg[redis]\")\n",
+            )],
+        )
+        .leaves_open("pkg/cache.py", &["Not refused before: earlier-refusal"]),
+        Step::new(
+            "a function of it reads the setting",
+            vec![save(
+                "pkg/clock.py",
+                "import os\n\n\ndef asked():\n    return os.getenv(\"PKG_REDIS\")\n",
+            )],
+        )
+        .leaves_open("pkg/cache.py", &[]),
+        Step::new(
+            "the function looks for the extra",
+            vec![save(
+                "pkg/clock.py",
+                "import importlib.util\n\n\ndef asked():\n    return importlib.util.find_spec(\"redis\")\n",
+            )],
+        )
+        .leaves_open("pkg/cache.py", &["Not refused before: earlier-refusal"]),
+        Step::new(
+            "the function raises, and no clause stores why",
+            vec![save(
+                "pkg/clock.py",
+                "import os\n\n\ndef asked():\n    if \"PKG_REDIS\" not in os.environ:\n        raise RuntimeError\n",
+            )],
+        )
+        .leaves_open("pkg/cache.py", &[]),
+        Step::new(
+            "a clause stores it",
+            vec![save(
+                "pkg/clock.py",
+                "try:\n    import redis\nexcept ImportError:\n    redis = None\n\n\ndef asked():\n    if redis is None:\n        raise RuntimeError\n",
+            )],
+        )
+        .leaves_open("pkg/cache.py", &["Not refused before: earlier-refusal"]),
+        Step::new(
             "it no longer does",
             vec![save("pkg/clock.py", "import pytest\n")],
         )
+        .present(&[("pkg/cache.py", "IMP302")])
         .leaves_open("pkg/cache.py", &[]),
         Step::new(
             "a setting of the build may leave modules out",

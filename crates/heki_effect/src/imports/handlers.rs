@@ -3,9 +3,10 @@
 //! of which one whose body may end without raising takes it, and the handlers its exception
 //! reaches when no clause takes it or a clause raises again.
 
+use super::{ImportSite, may_run_code};
 use crate::handlers::with_exit;
 use heki_ir::walk::{Budget, FnShape, Visit, reach};
-use heki_ir::{BlockId, CaughtTypes, InstKind, Terminator};
+use heki_ir::{BlockId, CaughtTypes, InstKind, IrFunction, ModuleIr, Terminator};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
@@ -47,7 +48,7 @@ impl ImportFailure {
 enum Raised {
     Failure(ImportFailure),
     /// A plain `ImportError` no handler did anything with but raise it again: any other that may
-    /// match it counts as taking it.
+    /// match it counts as taking it, but one that only [`goes_on`].
     Untouched,
     Other,
 }
@@ -85,9 +86,8 @@ pub(crate) struct Around {
 /// What the handlers of one function take of the failures of its imports, each handler walked
 /// once.
 pub(crate) struct ImportHandlers<'s, 'f> {
+    ir: &'s ModuleIr,
     shape: &'s FnShape<'f>,
-    /// The builtins the module may rebind.
-    shadowed: &'s BTreeSet<String>,
     /// [`Self::around`] by the handler block an import raises into.
     by_handler: RefCell<FxHashMap<BlockId, Around>>,
     /// Built for the functions whose imports a handler may take only.
@@ -95,10 +95,10 @@ pub(crate) struct ImportHandlers<'s, 'f> {
 }
 
 impl<'s, 'f> ImportHandlers<'s, 'f> {
-    pub(crate) fn new(shape: &'s FnShape<'f>, shadowed: &'s BTreeSet<String>) -> Self {
+    pub(crate) fn new(shape: &'s FnShape<'f>, ir: &'s ModuleIr) -> Self {
         Self {
+            ir,
             shape,
-            shadowed,
             by_handler: RefCell::default(),
             body_ends: OnceCell::new(),
         }
@@ -143,6 +143,7 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
     /// search goes on at the `try` around it. A `with` exit is not followed. One step per clause
     /// test; an open answer reports nothing.
     fn raises_again(&self, handler: BlockId) -> bool {
+        let shadowed = &self.ir.constants.shadowed;
         let missing = Raised::Failure(ImportFailure::MissingModule);
         reach(
             &Budget::unmetered("import_handlers"),
@@ -158,13 +159,13 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
                 // The end of the clauses, or a `finally` body: what it raises again goes on
                 // to the handler around it ([`Self::passed_on`]).
                 None => Visit::Expand,
-                Some((then_bb, _, exc_types)) => match matches(exc_types, missing, self.shadowed) {
+                Some((then_bb, _, exc_types)) => match matches(exc_types, missing, shadowed) {
                     Match::Never => Visit::Expand,
                     Match::May => Visit::Stop(false),
                     Match::Always => {
                         let ends = (self.body_ends).get_or_init(|| BodyEnds::of(self.shape));
                         Visit::Stop(
-                            names_import_failure(exc_types, self.shadowed)
+                            names_import_failure(exc_types, shadowed)
                                 && !ends.completes[then_bb.0 as usize],
                         )
                     }
@@ -226,7 +227,7 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
         }
         let mut to = Vec::new();
         let (body, matched) = if let Some((then_bb, else_bb, exc_types)) = self.clause(b) {
-            let matched = matches(exc_types, raised, self.shadowed);
+            let matched = matches(exc_types, raised, &self.ir.constants.shadowed);
             if matched != Match::Always {
                 to.push((else_bb, raised));
             }
@@ -240,11 +241,10 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
             let block = self.shape.f.block(body);
             // A test that is more than names may raise another exception before the body runs.
             let raises_only = matches!(block.terminator, Terminator::Raise(None))
-                && (block.insts.iter()).all(|i| {
-                    matches!(&i.kind, InstKind::CatchException { exc_types, .. }
-                        if exc_types.iter().flat_map(|t| &t.classes).all(Option::is_some))
-                });
-            if ends.completes[body.0 as usize] || raised == Raised::Untouched && !raises_only {
+                && (block.insts.iter()).all(|i| tests_names(&i.kind) == Some(true));
+            let untouched = raised == Raised::Untouched;
+            let goes_on = untouched && body != b && goes_on(self.ir, self.shape, body);
+            if !goes_on && (ends.completes[body.0 as usize] || untouched && !raises_only) {
                 return Reached::Taken;
             }
             to.extend((ends.raises[body.0 as usize].iter()).map(|r| {
@@ -256,6 +256,79 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
         }
         Reached::PassedOn(to)
     }
+}
+
+/// Whether the classes of an `except` clause are names alone, whose test runs no other code; `None`
+/// for any other instruction.
+fn tests_names(kind: &InstKind) -> Option<bool> {
+    let InstKind::CatchException { exc_types, .. } = kind else {
+        return None;
+    };
+    let mut classes = exc_types.iter().flat_map(|t| &t.classes);
+    Some(classes.all(Option::is_some))
+}
+
+/// Whether the clause `body` tests names alone and is one block of imports and stores of names
+/// that returns or leads to the code after it.
+fn goes_on(ir: &ModuleIr, shape: &FnShape<'_>, body: BlockId) -> bool {
+    let block = shape.f.block(body);
+    (block.insts.iter()).all(|i| tests_names(&i.kind).unwrap_or(!may_run_code(ir, &i.kind)))
+        && match block.terminator {
+            Terminator::Jump(to) => shape.dominators().common(to, body) != body,
+            ref end => matches!(end, Terminator::Return(_)),
+        }
+}
+
+/// The functions that tell whether a module is there: their caller may refuse to go on without it.
+pub(crate) const LOOKS: [&str; 9] = [
+    "importlib.find_loader",
+    "importlib.metadata.distribution",
+    "importlib.metadata.version",
+    "importlib.util.find_spec",
+    "importlib_metadata.distribution",
+    "importlib_metadata.version",
+    "pkg_resources.get_distribution",
+    "pkg_resources.require",
+    "pkgutil.find_loader",
+];
+
+/// The calls of a function importing a module by name, and where those of one of [`LOOKS`] start.
+#[derive(Default)]
+pub(crate) struct ByNameCalls {
+    pub(crate) sites: Vec<ImportSite>,
+    pub(crate) looks: Vec<u32>,
+}
+
+/// Whether the module has an `except` clause that names an import error: what the clause stores may
+/// be why a function refuses later.
+pub(super) fn has_clause(ir: &ModuleIr) -> bool {
+    let mut blocks = ir.functions.iter().flat_map(|f| &f.blocks);
+    blocks.any(|b| b.insts.iter().any(|i| is_clause(ir, &i.kind)))
+}
+
+fn is_clause(ir: &ModuleIr, kind: &InstKind) -> bool {
+    matches!(kind, InstKind::CatchException { exc_types, .. }
+        if names_import_failure(exc_types.as_ref(), &ir.constants.shadowed))
+}
+
+/// Where `f` first may refuse what the project lacks, whatever asked for it: at a clause that
+/// names an import error, unless it [`goes_on`], and at a `raise`, an `assert`, or a call that ends
+/// the process: in a body a load runs, and in any function when the module `has_clause`.
+pub(super) fn first_refusal(ir: &ModuleIr, f: &IrFunction, has_clause: bool) -> Option<u32> {
+    let shape = OnceCell::new();
+    let may_end = has_clause || f.id == ir.module_fn || f.is_class_body;
+    let refuses = |b: BlockId, kind: &InstKind| match kind {
+        InstKind::Call { callee: name, .. } | InstKind::MethodCall { method: name, .. } => {
+            may_end && ["exit", "quit", "_exit"].contains(&name.as_str())
+        }
+        _ => is_clause(ir, kind) && !goes_on(ir, shape.get_or_init(|| FnShape::new(f)), b),
+    };
+    let at = f.blocks.iter().flat_map(|b| {
+        let raises = may_end && matches!(b.terminator, Terminator::Raise(_));
+        let ends = b.insts.iter().filter(|i| refuses(b.id, &i.kind));
+        (ends.map(|i| i.span)).chain(b.term_span.filter(|_| raises))
+    });
+    at.map(|span| span.start).min()
 }
 
 /// A `raise` that leaves the bodies of the blocks dominating it ([`BodyEnds`]) from one of them

@@ -38,6 +38,19 @@ pub const UNHANDLED_FAILURE: Premise = Premise {
     decided_in: &["heki_effect::imports::ImportSite::fails_unannounced"],
 };
 
+pub const NOT_REFUSED_BEFORE: Premise = Premise {
+    name: "Not refused before",
+    states: "nothing the load may run before the reported import may refuse what the project lacks: an import, in a module body, a class body or a function, below a handler that may take its failure and do more than let the code after it run on, a lazy one, or one heki cannot tell the module of; a clause that names an import error and does such more, whatever its `try` runs; a call that looks for a module or a distribution (`importlib.util.find_spec`, `importlib.find_loader`, `pkgutil.find_loader`, `version` and `distribution` of `importlib.metadata` or `importlib_metadata`, `get_distribution` and `require` of `pkg_resources`); and a `raise`, an `assert`, or a call that ends the process, in a module or class body, or in any function of a module with a clause that names an import error",
+    decided_in: &["heki_effect::imports::ImportGraph::first_refusals"],
+};
+
+pub const MAY_REFUSE_BEFORE: OpenCause = OpenCause {
+    id: "earlier-refusal",
+    premise: &NOT_REFUSED_BEFORE,
+    states: "the load may run such code first, where the project may end it with a message of its own: the reported import then never runs",
+    closer: Closer::Code,
+};
+
 pub const EXTRA_DISTRIBUTION: Premise = Premise {
     name: "Distribution",
     states: "the project declares at least one of the distributions that may provide the imported module, and each of them in an extra: those `[tool.heki.imports] module-distributions` lists for it or a package holding it, else the catalog's and those named like it or a package holding it",

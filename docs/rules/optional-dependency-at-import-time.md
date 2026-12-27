@@ -66,6 +66,27 @@ Its premises:
   raises (`raise`, `raise ImportError("pip install acme[redis]") from e`, another error), the
   project means the failure, and there is no report. When that first clause names a type heki
   cannot resolve, it does not certainly match, and the report stays.
+- **Not refused before**: nothing the load may run before the reported import may refuse what the
+  project lacks, whichever module it asks for. The modules leading to the reported import count up
+  to the import that goes on to it, and every other module they may load by then counts whole, with
+  the packages above it, its functions and its class bodies. The project may refuse at an import
+  below an `except` clause that may take its failure, a `finally` body or a `with` block, and at any
+  `except` clause that names `ImportError` or `ModuleNotFoundError`, whatever its `try` runs, unless
+  the clause only imports, stores names or returns one, and so lets the code after it run on
+  (`except ImportError: typer = None`). It may refuse at any lazy import, any star import, any
+  import under `TYPE_CHECKING` bound to another name, and any import whose module heki cannot tell
+  (`importlib.import_module(name)`). It may refuse after any call that looks for a module or a
+  distribution, whatever the code does with the answer: `importlib.util.find_spec`,
+  `importlib.find_loader`, `pkgutil.find_loader`, `version` and `distribution` of
+  `importlib.metadata` or `importlib_metadata`, and `get_distribution` and `require` of
+  `pkg_resources`. It may also refuse at any `raise` or `assert`, and at a call that ends the
+  process (`sys.exit`), whatever the condition around it: in the body of a module or a class, and in
+  every function of a module that has an `except` clause naming `ImportError` or
+  `ModuleNotFoundError`, since the function may ask what the clause stored. It may end the load
+  there with a message of its own, and the reported import then never runs. An import that surely
+  ends the load before gives no report: it always runs, its handler names `ImportError` or
+  `ModuleNotFoundError` and always raises, no handler takes what it raises, only extras that declare
+  the reported distribution too declare its own, and no installed distribution may provide it.
 - **Distribution**: the distributions that may provide the imported module are, when
   `[tool.heki.imports] module-distributions` names the module or a package holding it, the ones it
   lists. Otherwise the ones the catalog lists for it (`PyYAML` provides `yaml`, `pytest` provides
@@ -109,12 +130,13 @@ Its premises:
   `sys.set_lazy_imports` and `sys.set_lazy_imports_filter` (Python 3.15, PEP 810) make an import
   wait for the first use of its name. A load by a name heki cannot read
   (`importlib.import_module(name)`, `importlib.util.find_spec(name)`) installs nothing and leaves
-  the claim as it is, unlike that of [`IMP102`](circular-import-failure.md), which depends on the
+  this premise as it is, unlike that of [`IMP102`](circular-import-failure.md), which depends on the
   order of the loads.
 
-Every premise but **Base module**, **Load chain**, **Not installed otherwise** and **Unchanged
-imports** is established for every report, or there is no report, and a distribution
-installed with the package that provides the module leaves no report. These leave a premise open:
+Every premise but **Base module**, **Load chain**, **Not refused before**, **Not installed
+otherwise** and **Unchanged imports** is established for every report, or there is no report, and a
+distribution installed with the package that provides the module leaves no report. These leave a
+premise open:
 
 - `command-module` (**Base module**): only the module of a script entry point, or a package holding
   it that is not the project's own import package, runs the import. The command may be one of the
@@ -126,6 +148,9 @@ installed with the package that provides the module leaves no report. These leav
   a `setup.cfg` that configures setuptools, or a setting that may add files to the wheel, rename
   them or take them out ([`IMP104`](development-code-import.md) says which). A chain through package
   code only is preferred where there is one.
+- `earlier-refusal` (**Not refused before**): the load may run such code first. heki does not ask
+  whether an installation without the reported distribution lacks what it asks for too, nor whether
+  the function holding it runs.
 - `no-lock` (**Not installed otherwise**): the project has dependencies and no `uv.lock` heki can
   use, so heki knows only the part of what they install that the catalog lists, and another
   distribution one of them installs may provide the module.
@@ -217,6 +242,8 @@ No automatic fix.
   catalog lists it. heki reads no other lock file (`pdm.lock`, `poetry.lock`, `pylock.toml`), no
   installed environment, and no `uv.lock` of a workspace the project is a member of. An
   installation that does not follow the lock may resolve other distributions.
+- An import after a check of its extra that ends the process otherwise than by `raise`
+  (`sys.exit("install acme[cli]")`) still gets a report. It is heuristic (`earlier-refusal`).
 - Imports inside functions, lazy imports, and imports on a branch of the module body are not
   judged, and neither are the modules of a distribution named neither like them nor by the
   catalog or `module-distributions`.

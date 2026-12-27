@@ -21,13 +21,13 @@ mod modules;
 mod targets;
 
 pub use change::ImportChange;
-pub use circular::CircularFailure;
+pub use circular::{CircularFailure, Place};
 pub use cuts::{ChainStep, path_cuts};
 pub use distributions::{DeclaredOnly, Distributions, Unsettled};
 pub use established::Unproved;
 use established::namespace_submodule;
 pub use handlers::ImportFailure;
-pub(crate) use handlers::{Around, ImportHandlers};
+pub(crate) use handlers::{Around, ByNameCalls, ImportHandlers, LOOKS};
 pub use imported::{ImportedModule, ImportedModules, ImportedName, MAX_IMPORTED, STATEMENT};
 use loading::{AnnotationLoads, LoadReads, read_by_annotations};
 pub use modules::ProjectModules;
@@ -198,9 +198,9 @@ pub struct ImportSite {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub raised_again: bool,
     /// A handler around the statement or call may do more with a plain `ImportError` of the
-    /// import than raise it again: a clause that may match it and holds more than a bare
-    /// `raise`, a `finally` body, or a `with` block. What the module raises then, a handler of a
-    /// module importing it may take.
+    /// import than raise it again or let the code after it run on: a clause that may match it, a
+    /// `finally` body, or a `with` block. What the module raises then, a handler of a module
+    /// importing it may take.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub answered: bool,
     /// Under a test heki takes for `TYPE_CHECKING`, in a module that imports the flag under another
@@ -313,6 +313,10 @@ pub struct ModuleImports {
     /// does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_before: Option<u32>,
+    /// As [`Self::code_before`], of code anywhere in the module that may refuse what the project
+    /// lacks ([`handlers::first_refusal`], [`handlers::LOOKS`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refuses_before: Option<u32>,
     /// What the module reads of the namespaces of the modules its statements import, by dotted
     /// name (`m.Name`; `m.*` for every public name; `m.**` for any name, private ones included;
     /// [`ANY_NAME`] for any name of any module), each with the earliest time it does
@@ -362,6 +366,7 @@ impl ModuleImports {
             && self.bound_before == other.bound_before
             && self.any_bound_before == other.any_bound_before
             && self.code_before == other.code_before
+            && self.refuses_before == other.refuses_before
             && self.names_read == other.names_read
             && self.change == other.change
             && self.modules_placed == other.modules_placed
@@ -419,7 +424,7 @@ fn class_bodies<'m>(ir: &'m ModuleIr, f: &'m IrFunction) -> Vec<ClassBody<'m>> {
     let next = |(id, outer): (u32, Handled), out: &mut Vec<(u32, Handled)>| {
         let g = ir.function(FunctionId(id));
         let shape = FnShape::new(g);
-        let handlers = ImportHandlers::new(&shape, &ir.constants.shadowed);
+        let handlers = ImportHandlers::new(&shape, ir);
         for bb in &g.blocks {
             for inst in &bb.insts {
                 if let InstKind::MakeClosure {
@@ -526,8 +531,7 @@ impl<'m> Placements<'m> {
             ends.get_or_init(|| LastBindings::of(&shape))
                 .always_runs(&shape, bb)
         };
-        let shadowed = &ir.constants.shadowed;
-        let own = ImportHandlers::new(&shape, shadowed);
+        let own = ImportHandlers::new(&shape, ir);
         let bodies = class_bodies(ir, f);
         (self.handled_classes).extend(
             (bodies.iter())
@@ -541,7 +545,7 @@ impl<'m> Placements<'m> {
             let class_handlers;
             let handlers = match &class_shape {
                 Some(class_shape) => {
-                    class_handlers = ImportHandlers::new(class_shape, shadowed);
+                    class_handlers = ImportHandlers::new(class_shape, ir);
                     &class_handlers
                 }
                 None => &own,
@@ -887,7 +891,7 @@ fn handles(f: &IrFunction, from: BlockId, to: BlockId) -> bool {
 pub(crate) fn module_imports(
     input: &ModuleInput<'_>,
     cx: &crate::resolver::TypeCtx<'_>,
-    mut by_name: Vec<ImportSite>,
+    mut by_name: Vec<ByNameCalls>,
     calls: &[CallSite],
     (change, modules_placed): (ImportChange, SmallSet<Named>),
 ) -> Option<ModuleImports> {
@@ -935,20 +939,23 @@ pub(crate) fn module_imports(
             .collect();
         reads().names_read(input.ir, cx.project, &statements)
     };
-    for site in &mut by_name {
+    for site in by_name.iter_mut().flat_map(|calls| &mut calls.sites) {
         for (class, handled) in &placements.handled_classes {
             if class.start <= site.span.start && site.span.end <= class.end {
                 site.handled = site.handled.max(*handled);
             }
         }
     }
+    let looks = by_name.iter().flat_map(|calls| &calls.looks).min().copied();
+    let by_name = by_name.into_iter().flat_map(|calls| calls.sites);
     let sites = placed.into_iter().map(|(_, site)| site).chain(by_name);
     let sites = modules::stored(sites.collect(), input.semantic);
-    let order = BodyOrder::of(input.ir, &sites);
+    let order = BodyOrder::of(input.ir, &sites, looks);
     Some(ModuleImports {
         bound_before: order.bound_before,
         any_bound_before: order.any_bound_before,
         code_before: order.code_before,
+        refuses_before: order.refuses_before,
         sites,
         names_read,
         change,
@@ -960,15 +967,16 @@ pub(crate) fn module_imports(
 
 /// When the module body binds its names and runs code, by the first site each happens before
 /// ([`ModuleImports::bound_before`], [`ModuleImports::any_bound_before`],
-/// [`ModuleImports::code_before`]).
+/// [`ModuleImports::code_before`], [`ModuleImports::refuses_before`]).
 struct BodyOrder {
     bound_before: SmallMap<String, u32>,
     any_bound_before: Option<u32>,
     code_before: Option<u32>,
+    refuses_before: Option<u32>,
 }
 
 impl BodyOrder {
-    fn of(ir: &ModuleIr, sites: &[ImportSite]) -> Self {
+    fn of(ir: &ModuleIr, sites: &[ImportSite], looks: Option<u32>) -> Self {
         // The first site starting after `offset`: what happens at `offset` happens before it.
         let first_after = |offset: u32| sites.partition_point(|s| s.span.start <= offset) as u32;
         let body = ir.function(ir.module_fn);
@@ -1010,10 +1018,13 @@ impl BodyOrder {
                     .flatten(),
             )
         });
+        let clause = handlers::has_clause(ir);
+        let refusals = (ir.functions.iter()).filter_map(|f| handlers::first_refusal(ir, f, clause));
         Self {
             bound_before,
             any_bound_before,
             code_before: code.min().map(first_after),
+            refuses_before: (refusals.chain(looks).min()).map(first_after),
         }
     }
 }
@@ -1896,58 +1907,47 @@ impl<'i> ImportGraph<'i> {
 
     /// The project modules that loading any of the project modules `starts` loads while it
     /// loads, through imports a missing module below them fails along with their module
-    /// unannounced ([`ImportSite::fails_unannounced`]) of the modules `enters` takes: breadth
+    /// unannounced ([`ImportSite::fails_unannounced`]), and the hops `takes` takes: breadth
     /// first, so that each module is reached by a shortest chain of [`Self::hops`] from the
     /// start nearest to it. One walk from all the starts, linear in the modules and sites and
     /// unmetered: each module is visited once.
-    pub fn loaded_from(
-        &self,
-        starts: impl IntoIterator<Item = u32>,
-        enters: impl Fn(u32) -> bool,
-    ) -> LoadedFrom {
-        let starts: Vec<u32> = starts.into_iter().collect();
-        let is_start: FxHashSet<u32> = starts.iter().copied().collect();
-        let mut into: FxHashMap<u32, ImportHop> = FxHashMap::default();
-        let mut order: Vec<u32> = Vec::new();
+    pub fn loaded_from(&self, starts: &[u32], takes: impl Fn(&ImportHop) -> bool) -> LoadedFrom {
+        let mut into = FxHashMap::from_iter(starts.iter().map(|&start| (start, None)));
         reach_breadth_first::<_, ()>(
             &Budget::unmetered("import_dependencies"),
-            starts,
+            starts.iter().copied(),
             |m, next| {
-                let hops = self.loading_hops(m, &enters).into_iter();
-                for hop in hops.filter(|hop| !is_start.contains(&hop.to)) {
+                for hop in self.loading_hops(m, &takes) {
                     if let Entry::Vacant(entry) = into.entry(hop.to) {
-                        entry.insert(hop);
+                        entry.insert(Some(hop));
                         next.push(hop.to);
                     }
                 }
             },
-            |m| {
-                order.push(m);
-                Visit::Expand
-            },
+            |_| Visit::Expand,
         )
         .open_means(None);
-        LoadedFrom { order, into }
+        LoadedFrom { into }
     }
 
-    /// The hops [`Self::loaded_from`] takes from the project module `m`: of its imports a missing
-    /// module below them fails along with `m` unannounced, into the modules `enters` takes.
-    fn loading_hops(&self, m: u32, enters: &impl Fn(u32) -> bool) -> Vec<ImportHop> {
+    /// The hops [`Self::loaded_from`] takes from the project module `m`: those `takes` takes of
+    /// its imports a missing module below them fails along with `m` unannounced.
+    fn loading_hops(&self, m: u32, takes: &impl Fn(&ImportHop) -> bool) -> Vec<ImportHop> {
         let sites = self.sites(m).into_iter().flatten().enumerate();
         (sites.filter(|(_, (site, _))| site.fails_unannounced()))
             .flat_map(|(j, _)| self.hops(m, j))
-            .filter(|hop| enters(hop.to))
+            .filter(takes)
             .collect()
     }
 
     /// The hops of `chain`, a chain [`Self::loaded_from`] finds from one of `starts` (with the
-    /// same `enters`), whose site carries every chain from `starts` to the module it ends at
+    /// same `takes`), whose site carries every chain from `starts` to the module it ends at
     /// ([`cuts::path_cuts`]), by index into `chain`.
     pub fn loaded_from_cuts(
         &self,
         budget: &Budget,
         starts: impl IntoIterator<Item = u32>,
-        enters: impl Fn(u32) -> bool,
+        takes: impl Fn(&ImportHop) -> bool,
         chain: &[ImportHop],
     ) -> Answer<Vec<usize>> {
         let steps: Vec<cuts::ChainStep<u32>> = chain
@@ -1955,7 +1955,7 @@ impl<'i> ImportGraph<'i> {
             .map(|hop| (hop.from, hop.site, hop.to))
             .collect();
         cuts::path_cuts(budget, starts, &steps, |m, out| {
-            out.extend((self.loading_hops(m, &enters).into_iter()).map(|hop| (hop.site, hop.to)));
+            out.extend((self.loading_hops(m, &takes).into_iter()).map(|hop| (hop.site, hop.to)));
         })
     }
 
@@ -2008,24 +2008,18 @@ impl ImportTime {
 
 /// What loading some project modules loads while they load ([`ImportGraph::loaded_from`]).
 pub struct LoadedFrom {
-    /// The starts, then the modules reached, in the order of their distance from the starts.
-    pub order: Vec<u32>,
-    /// The hop into each module reached that is no start.
-    into: FxHashMap<u32, ImportHop>,
+    /// The hop into each module reached, none for a start.
+    into: FxHashMap<u32, Option<ImportHop>>,
 }
 
 impl LoadedFrom {
-    /// The hops from the start nearest to the module `m` reached into it, in order: none for a
-    /// start.
-    pub fn chain(&self, m: u32) -> Vec<ImportHop> {
-        let mut hops = Vec::new();
-        let mut at = m;
-        while let Some(&hop) = self.into.get(&at) {
-            hops.push(hop);
-            at = hop.from;
-        }
+    /// The hops from the start nearest to the module `m` into it, in order, if it is reached:
+    /// none for a start.
+    pub fn chain(&self, m: u32) -> Option<Vec<ImportHop>> {
+        let back = std::iter::successors(*self.into.get(&m)?, |hop| self.into[&hop.from]);
+        let mut hops = Vec::from_iter(back);
         hops.reverse();
-        hops
+        Some(hops)
     }
 }
 
