@@ -286,7 +286,9 @@ No automatic fix.
     qualified name and any dotted suffix (`DataType.replace_reference`, `pkg.util.reset_cache`,
     `FinalFacts`, `Parser._*`). A `Class.method` target covers the method's overrides in
     subclasses. A class target covers constructing the class and its subclasses. A target
-    naming no class (`reset`) covers every project function and method of that name. A target read
+    naming no class (`reset`) covers every project function and method of that name. A target that
+    starts with a module outside the project (`resource.*`) names the members of that module only,
+    unless a top-level module or a class of the project has the name. A target read
     as a module and a name (`pkg.Kind`, `pkg.*`) also names the names the module imports, read or
     called through the
     module object (`pkg.Kind.A`), judged at the access. A target can also name

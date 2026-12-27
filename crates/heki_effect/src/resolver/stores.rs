@@ -10,10 +10,13 @@
 //! What another module stores into them through a receiver whose type the inference knows is
 //! joined where the type is read ([`ModuleDecls::stores_elsewhere`], [`Elsewhere`]).
 
+mod attribute_reads;
 mod construction;
 mod receivers;
 mod unnamed;
 
+pub(super) use attribute_reads::AttrJoins;
+pub use attribute_reads::AttributeRead;
 use unnamed::UnnamedReach;
 pub use unnamed::UnnamedStores;
 
@@ -304,6 +307,8 @@ enum Stored {
     Nothing,
     /// Every value is of this type.
     Of(Ty),
+    /// Every value is what this read gives, whose type the module's declarations do not tell.
+    Reads(Box<AttributeRead>),
     /// A value of unknown type, or values no tracked type covers.
     Open,
 }
@@ -316,6 +321,7 @@ impl Stored {
             (Stored::Open, _) | (_, Some(None)) => Stored::Open,
             (Stored::Nothing, Some(Some(t))) => Stored::Of(t.clone()),
             (Stored::Of(a), Some(Some(t))) => a.join(t).map_or(Stored::Open, Stored::Of),
+            (Stored::Reads(_), Some(Some(_))) => Stored::Open,
         };
     }
 
@@ -332,7 +338,7 @@ impl Stored {
         match self {
             Stored::Nothing => None,
             Stored::Of(t) => Some(Some(t)),
-            Stored::Open => Some(None),
+            Stored::Reads(_) | Stored::Open => Some(None),
         }
     }
 }
@@ -343,7 +349,8 @@ impl Join for Stored {
         match other {
             Stored::Nothing => {}
             Stored::Of(t) => self.add(Some(Some(t))),
-            Stored::Open => self.add(Some(None)),
+            Stored::Reads(_) if *self == Stored::Nothing || self == other => *self = other.clone(),
+            Stored::Reads(_) | Stored::Open => self.add(Some(None)),
         }
         *self != before
     }
@@ -508,13 +515,17 @@ impl Joins {
     }
 
     fn store(&mut self, target: StoreTarget, establishing: bool, value: Option<Option<&Ty>>) {
+        let mut stored = Stored::Nothing;
+        stored.add(value);
+        self.bind(target, establishing, &stored);
+    }
+
+    fn bind(&mut self, target: StoreTarget, establishing: bool, stored: &Stored) {
         if establishing {
-            self.establishing
-                .entry(target.clone())
-                .or_default()
-                .add(value);
+            let at_start = self.establishing.entry(target.clone());
+            at_start.or_default().join(stored);
         }
-        self.every.entry(target).or_default().add(value);
+        self.every.entry(target).or_default().join(stored);
     }
 
     /// Join `added` into what changes in place add to `target` ([`Self::added`]); returns
@@ -588,7 +599,12 @@ impl Joins {
                         (_, Stored::Nothing) => continue,
                         (Some(t), _) => AttrStore::Established(t),
                         (None, Stored::Of(t)) => AttrStore::Of(t.clone()),
-                        (None, Stored::Open) => AttrStore::Open,
+                        (None, Stored::Reads(read))
+                            if self.establishing.get(target) == Some(joined) =>
+                        {
+                            AttrStore::Reads(read.clone())
+                        }
+                        (None, Stored::Reads(_) | Stored::Open) => AttrStore::Open,
                     };
                     out.attrs
                         .entry(class.clone())
@@ -2442,7 +2458,7 @@ impl Deciding<'_> {
                 continue;
             }
             match joins.every.get(&target) {
-                Some(Stored::Open) => return None,
+                Some(Stored::Reads(_) | Stored::Open) => return None,
                 Some(stored) => {
                     out.join(stored);
                 }
@@ -2514,7 +2530,7 @@ impl Deciding<'_> {
                 self.pending.borrow_mut().insert(target);
                 Some(Read::Pending)
             }
-            Some(Stored::Open) => None,
+            Some(Stored::Reads(_) | Stored::Open) => None,
             Some(Stored::Of(_)) => {
                 let t = joins.established(&target)?;
                 Some(Read::Of((self.read_as)(name, t)))
@@ -2563,7 +2579,7 @@ impl Deciding<'_> {
                     self.pending.borrow_mut().insert(target);
                     Some(Read::Pending)
                 }
-                Some(Stored::Open) => None,
+                Some(Stored::Reads(_) | Stored::Open) => None,
                 Some(Stored::Of(_)) if joins.any.contains(qualname) => None,
                 Some(Stored::Of(_)) => self.join_family(&joins, &family, attr).map(Read::Of),
             };
@@ -6640,6 +6656,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 self.untyped_value(out.foreign, obj, attr, Some(&value));
             }
         }
+        let read = matches!(value.ty, Some(None)).then(|| self.attribute_read(value.var));
         let StoredValue {
             ty: value,
             may_be_none,
@@ -6663,7 +6680,12 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     if !own_self || may_be_none {
                         out.own.unowned.insert(target.clone());
                     }
-                    out.own.store(target, establishing, value);
+                    match read.clone().flatten() {
+                        Some(read) => {
+                            (out.own).bind(target, establishing, &Stored::Reads(Box::new(read)));
+                        }
+                        None => out.own.store(target, establishing, value),
+                    }
                 }
                 Holder::Module(m) if m == module => {
                     if !self.decls.binds_at_end(attr) && !self.in_module_hook() {
@@ -10529,7 +10551,7 @@ impl ProjectDecls {
                 return !followed(read);
             }
             match self.member_read(owner, read, (false, false), Asker::Tests) {
-                Some(MemberRead::Declared(_)) => false,
+                Some(MemberRead::Declared(_) | MemberRead::Container(_)) => false,
                 Some(MemberRead::Stored) => {
                     let family = self.instance_family(owner);
                     let stores = |c: &&String| {
@@ -10542,7 +10564,7 @@ impl ProjectDecls {
                         || (self.bound_past_instances(&family, read)
                             && !self.held_once_built(owner, read))
                 }
-                None => true,
+                Some(MemberRead::Through) | None => true,
             }
         };
         (self.elsewhere.through_loads.get(attr)).is_some_and(|reads| reads.iter().any(open))
@@ -10641,88 +10663,6 @@ impl ProjectDecls {
             && std::iter::once(class.clone())
                 .chain(self.subclasses_of(&class, Asker::Tests))
                 .all(|c| built_with(&c))
-    }
-
-    /// The join of what the code of the project stores in `attr` of the instances of the
-    /// classes of `family` (canonical, [`Self::instance_family`]): each class's stores (an
-    /// annotated attribute's declared type; a bare container annotation's class, `list`, is
-    /// joined only where `__init__` does not establish the attribute), and what other modules
-    /// store into its instances, as far as the code `asker` names sees a store of them; `None`
-    /// for none or an unknown one, and when a class's instances get attributes heki cannot name.
-    pub(super) fn join_family(&self, family: &[String], attr: &str, asker: Asker) -> Option<Ty> {
-        let mut out = Stored::Nothing;
-        let mut restoring = false;
-        let mut in_place = false;
-        let mut changed: Option<Added> = None;
-        // A store read its value out of a global another module hands on.
-        let mut opened = false;
-        // The stores say what the items are, no annotation.
-        let mut inferred = false;
-        for (class, decl) in family
-            .iter()
-            .filter_map(|class| Some((class, self.class(class)?)))
-        {
-            if self.stores_any_attr_for(class, decl, asker) {
-                return None;
-            }
-            restoring |= decl.restores_state;
-            let declared = decl.attr_types.get(attr);
-            if let Some(t) = declared.filter(|t| !t.is_bare_container()) {
-                out.add(Some(Some(t)));
-                continue;
-            }
-            inferred = true;
-            in_place |= decl.in_place_attrs.iter().any(|a| &**a == attr);
-            let store = self.attr_store(class, decl, attr);
-            opened |= store.is_some()
-                && self.split_module(class).is_some_and(|(m, qualname)| {
-                    let target = || StoreTarget::Attr(qualname.to_owned(), attr.to_owned());
-                    self.reads_handed_on(m, target)
-                });
-            match store {
-                Some(AttrStore::Established(t) | AttrStore::Of(t)) => out.add(Some(Some(t))),
-                Some(AttrStore::Open) => return None,
-                None => {}
-            }
-            // The class's instances start with a value its stores do not give unless its
-            // `__init__` establishes the attribute (a dataclass's generated `__init__` binds
-            // one): any value of the annotation's class.
-            if let Some(bare) = declared
-                && !matches!(store, Some(AttrStore::Established(_)))
-            {
-                out.add(Some(Some(bare)));
-            }
-            if let Some(stored) = self.attr_elsewhere(class, attr, asker) {
-                in_place |= stored.in_place;
-                if let Some(added) = &stored.changed {
-                    join_added(&mut changed, added);
-                }
-                if let Some(t) = &stored.ty {
-                    out.add(Some(t.as_ref()));
-                }
-            }
-        }
-        let of_self = |key: &crate::FuncKey| {
-            self.function_decl(key)
-                .is_some_and(|d| d.state_keys.of_self())
-        };
-        if restoring && !self.restores_hold(family, of_self) {
-            return None;
-        }
-        let t = out.type_of().map(|t| match &changed {
-            Some(added) => t.with_added(added),
-            None => t,
-        });
-        let t = t.map(|t| t.opened_as(opened.then_some(Opening::Candidate)));
-        // Another module changes the container, through a receiver heki does not type, or hands
-        // it on.
-        let handed_on = |part: &str| {
-            let of =
-                |class: &str| self.handed_on_elsewhere(&format!("{class}.{attr}{part}"), asker);
-            inferred && (of("") || family.iter().any(|class| of(class)))
-        };
-        let t = t.map(|t| t.read_from_place(None, handed_on));
-        t.filter(|t| !in_place || keeps_in_place(t))
     }
 
     /// Whether what `__setstate__` restores in an instance of the classes of `family` is what
