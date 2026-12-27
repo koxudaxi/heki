@@ -98,8 +98,7 @@ fn setup_step(
     let called_by_init = holders.iter().any(|class| {
         std::iter::once((*class).clone())
             .chain(decls.ancestors_of(class))
-            .flat_map(|c| decls.methods_of(&c))
-            .filter(|key| key.qualname.ends_with(".__init__"))
+            .flat_map(|c| decls.methods_held_as(&c, "__init__"))
             .any(|init| {
                 let stores_through = index
                     .summary(&init)

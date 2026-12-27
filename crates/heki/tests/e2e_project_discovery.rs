@@ -487,6 +487,72 @@ fn a_typing_stub_importing_builtins_patches_nothing() {
     assert!(!concise().contains("OPT101"));
 }
 
+/// The rewrite of a list built by the name `list`, and whether `--diff` shows it and `--fix`
+/// writes it.
+struct ListRewrite {
+    p: Project,
+}
+
+const BUILT_BY_NAME: &str = "def build(items):\n    xs = list()\n    for item in items:\n        xs = xs + [item]\n    return xs\n";
+
+impl ListRewrite {
+    fn new(name: &str) -> Self {
+        let p = Project::new(name);
+        p.write("a.py", BUILT_BY_NAME);
+        Self { p }
+    }
+
+    fn is_applied(&self) -> bool {
+        let run = |mode: &str| self.p.check(&["--extend-select", "OPT101", mode]);
+        let (_, diff, _) = run("--diff");
+        assert_eq!(self.p.read("a.py"), BUILT_BY_NAME);
+        let (_, _, stderr) = run("--fix");
+        let applied = self.p.read("a.py") != BUILT_BY_NAME;
+        assert_eq!(
+            diff.contains("+        xs.append(item)\n"),
+            applied,
+            "{diff}{stderr}"
+        );
+        self.p.write("a.py", BUILT_BY_NAME);
+        applied
+    }
+}
+
+/// Python runs a file in an encoding heki does not read, so the file may rebind `list`. It
+/// refuses bytes that are no text in their encoding, and never runs a stub.
+#[test]
+fn a_file_in_an_encoding_heki_does_not_read_may_patch_builtins() {
+    let rewrite = ListRewrite::new("disc_unread_encoding_builtins");
+    assert!(rewrite.is_applied());
+    let legacy: &[u8] = b"# coding: cp1252\nimport builtins\n\nbuiltins.list = tuple\n";
+    let no_text: &[u8] = b"import builtins\n\nbuiltins.list = tuple\nx = '\xff'\n";
+    for (name, bytes, applied) in [
+        ("m.py", legacy, false),
+        ("m.pyi", legacy, true),
+        ("m.py", no_text, true),
+    ] {
+        let path = rewrite.p.dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(rewrite.is_applied(), applied, "{name}");
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_heki_may_not_open_may_patch_builtins() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let rewrite = ListRewrite::new("disc_locked_builtins");
+    rewrite
+        .p
+        .write("m.py", "import builtins\n\nbuiltins.list = tuple\n");
+    let locked = rewrite.p.dir.join("m.py");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let applied = rewrite.is_applied();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!applied);
+}
+
 #[test]
 fn a_file_that_does_not_parse_is_reported_and_the_others_are_checked() {
     // A Python 2 file cannot run, so nothing it would do is assumed: the other files are checked
