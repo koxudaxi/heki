@@ -105,7 +105,7 @@ mod validators;
 use computed_names::{Adds, ComputedName};
 use keywords::KwArg;
 use later_runs::Kept;
-use library_calls::{LibraryCall, MadeBy, passed_on};
+use library_calls::{ChangeBy, LibraryCall, MadeBy, passed_on};
 use object_steps::{ObjectAt, PutsIn};
 use shared_state::{Reached, Root};
 use validators::Construction;
@@ -8504,7 +8504,8 @@ impl<'a> Extractor<'a> {
                 ..
             } if self.dict_of.contains_key(lhs) => {
                 let method = BinOpKind::BitOr.in_place_method();
-                self.container_method(*lhs, method, (std::slice::from_ref(rhs), &[]), true, span);
+                let args = (std::slice::from_ref(rhs), [].as_slice());
+                self.container_method(*lhs, method, args, true, ChangeBy::Syntax, span);
             }
             InstKind::BinOp {
                 dst,
@@ -8512,10 +8513,10 @@ impl<'a> Extractor<'a> {
                 lhs,
                 in_place: true,
                 ..
-            } if self.has_in_place_operator(*lhs, *op) => {
+            } if self.cx.operator_changes(self.val(*lhs), *op) => {
                 let (method, key) = (op.in_place_method(), (None, EntryKey::Written));
                 if self.changes_in_place(*dst, *lhs, *op) {
-                    self.container_mut(*lhs, method, false, None, key, span);
+                    self.container_mut(*lhs, method, ChangeBy::Syntax, None, key, span);
                 } else {
                     // `self.imports |= other` stores the instance back to the attribute, whose
                     // store is the attribute's write, after changing its items.
@@ -8532,8 +8533,8 @@ impl<'a> Extractor<'a> {
                 in_place: true,
                 ..
             } if self.outside_holder(*lhs).is_some() => {
-                let key = (None, EntryKey::Written);
-                self.container_mut(*lhs, op.in_place_method(), false, None, key, span);
+                let (method, key) = (op.in_place_method(), (None, EntryKey::Written));
+                self.container_mut(*lhs, method, ChangeBy::Syntax, None, key, span);
             }
             // A value stored in a module global or a closure variable outlives the call.
             InstKind::StoreGlobal { name, value } => {
@@ -8576,7 +8577,8 @@ impl<'a> Extractor<'a> {
                 value,
                 ..
             } => {
-                self.subscript_write(*obj, key_const.as_deref(), *index, false, span);
+                let (key, by) = (key_const.as_deref(), ChangeBy::Syntax);
+                self.subscript_write(*obj, key, *index, false, by, span);
                 // A store under a key the container holds changes no iterator's step.
                 if !self.key_present(bb, index_in_block, *obj, *index) {
                     self.container_change(*obj, ContainerChange::StoresItems, span);
@@ -8588,7 +8590,8 @@ impl<'a> Extractor<'a> {
                 index,
                 key_const,
             } => {
-                self.subscript_write(*obj, key_const.as_deref(), *index, true, span);
+                let (key, by) = (key_const.as_deref(), ChangeBy::Syntax);
+                self.subscript_write(*obj, key, *index, true, by, span);
                 self.container_change(*obj, ContainerChange::Resizes, span);
             }
             InstKind::MethodCall {
@@ -8622,7 +8625,8 @@ impl<'a> Extractor<'a> {
                     && container_mutator(method)
                 {
                     let listed = star_from.is_none();
-                    self.container_method(obj, method, (obj_args, kwargs), listed, span);
+                    let args = (obj_args, kwargs.as_slice());
+                    self.container_method(obj, method, args, listed, ChangeBy::Name, span);
                     for a in obj_args {
                         if matches!(method.as_str(), "append" | "insert" | "add" | "setdefault") {
                             self.note_escape(*a);
@@ -10584,7 +10588,7 @@ impl<'a> Extractor<'a> {
             matches!(u, InstKind::SubscriptStore { value, .. } if *value == dst)
                 || matches!(u, InstKind::AttrStore { obj, attr, value } if *value == dst && !self.refuses_store(*obj, attr))
         });
-        !stored && self.has_in_place_operator(lhs, op)
+        !stored && self.cx.operator_changes(self.val(lhs), op)
     }
 
     /// Whether `value` is what `lhs op= ...` gives where `lhs` may hold a container the operator
@@ -10603,19 +10607,7 @@ impl<'a> Extractor<'a> {
         };
         let changes = |c: &String| self.cx.project.operator_changes_in_place(c, *op);
         matches!(self.val(*lhs), Some(Val::Union(cs)) if cs.iter().any(changes))
-            && !self.has_in_place_operator(*lhs, *op)
-    }
-
-    /// Whether `lhs op= ...` changes the built-in container `lhs` holds in place, whatever the
-    /// result is stored to: each class `lhs` may be does (`list[int] | deque[int]`), but `None`,
-    /// on which the operator raises.
-    fn has_in_place_operator(&self, lhs: VarId, op: BinOpKind) -> bool {
-        let changes = |c: &String| self.cx.project.operator_changes_in_place(c, op);
-        match self.val(lhs).map(Val::closed) {
-            Some(Val::Inst(class, _)) => changes(class),
-            Some(Val::Union(cs)) => (cs.iter().filter(|c| *c != "builtins.NoneType")).all(changes),
-            _ => false,
-        }
+            && !self.cx.operator_changes(self.val(*lhs), *op)
     }
 
     /// Whether the checked container of `self` that `obj` holds has the key `key` at instruction
@@ -10976,18 +10968,19 @@ impl<'a> Extractor<'a> {
     }
 
     /// In-place mutation of the container held in `var` (mutator method or subscript write) by
-    /// `method` (`append`, `__setitem__`, `__iadd__`, ...), looked up `by_name` (a method call)
-    /// or called implicitly (an item store, an augmented assignment): `const_key` is a literal
-    /// key (`self.<attr>` keys), `item_key` the key of the changed entry ([`Self::entry_key`]).
+    /// `method` (`append`, `__setitem__`, `__iadd__`, ...), called as `by` says: `const_key` is a
+    /// literal key (`self.<attr>` keys), `item_key` the key of the changed entry
+    /// ([`Self::entry_key`]).
     fn container_mut(
         &mut self,
         var: VarId,
         method: &str,
-        by_name: bool,
+        by: ChangeBy,
         const_key: Option<&str>,
         item_key: (Option<String>, EntryKey),
         span: Span,
     ) {
+        let by_name = by != ChangeBy::Syntax;
         self.change_object(var, span);
         // `os.environ.update(d)`, `sys.modules[name] = m`: the entries of a container outside
         // the project, of the changed entry's key when the change names one.
@@ -11004,7 +10997,7 @@ impl<'a> Extractor<'a> {
         }
         match self.param_alias.get(&var).cloned() {
             Some((i, None)) => {
-                if self.builtin_change(var, method, by_name) {
+                if by != ChangeBy::Indirect && self.builtin_change(var, method, by_name) {
                     self.summary
                         .param_inplace_sites
                         .entry(i)
@@ -11163,6 +11156,7 @@ impl<'a> Extractor<'a> {
         key_const: Option<&str>,
         index: VarId,
         is_delete: bool,
+        by: ChangeBy,
         span: Span,
     ) {
         if let Some(owner) = self.dict_of.get(&obj).cloned() {
@@ -11194,17 +11188,18 @@ impl<'a> Extractor<'a> {
                 span,
             );
         }
-        self.container_mut(obj, method, false, key_const, item_key, span);
+        self.container_mut(obj, method, by, key_const, item_key, span);
     }
 
     /// A call of the container method `method` on `recv` with the positional and keyword
-    /// arguments `args` (`listed`: and no `*` argument).
+    /// arguments `args` (`listed`: and no `*` argument), or what does as such a call (`by`).
     fn container_method(
         &mut self,
         recv: VarId,
         method: &str,
         (args, kwargs): (&[VarId], &[(Option<String>, VarId)]),
         listed: bool,
+        by: ChangeBy,
         span: Span,
     ) {
         if let Some(owner) = self.dict_of.get(&recv).cloned() {
@@ -11255,7 +11250,7 @@ impl<'a> Extractor<'a> {
             _ => (None, EntryKey::Written),
         };
         let const_key = cache_flow::setdefault_key(self.shape, method, args, listed);
-        self.container_mut(recv, method, true, const_key, item_key, span);
+        self.container_mut(recv, method, by, const_key, item_key, span);
     }
 
     /// Whether code in block `bb` at `span` is cleanup code: in an `except` handler (the block
@@ -15003,7 +14998,7 @@ impl<'a> Extractor<'a> {
                         self.unresolved(Unresolved::Items(None), Some(obj), kind, span);
                     }
                     let key = (None, EntryKey::Written);
-                    self.container_mut(obj, "update", true, None, key, span);
+                    self.container_mut(obj, "update", ChangeBy::Name, None, key, span);
                 }
             },
             PatchWrite::Items { holder, name, .. } => {

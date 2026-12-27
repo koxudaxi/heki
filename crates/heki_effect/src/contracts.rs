@@ -183,6 +183,12 @@ pub trait Contracts: Debug + Send + Sync {
     /// kept (`FileSummary::external_accesses`).
     fn external_call(&self, symbol: &str) -> bool;
 
+    /// Whether a boundary's `allow-calls` names `symbol`, a function outside the project: its
+    /// calls that change an argument are kept beside those of [`Self::external_call`].
+    fn allowed_call(&self, _symbol: &str) -> bool {
+        false
+    }
+
     /// Whether some contract names reads of module attributes outside the project: without
     /// one, no read is looked at.
     fn reads_external(&self) -> bool;

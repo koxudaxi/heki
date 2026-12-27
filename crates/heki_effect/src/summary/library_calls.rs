@@ -4,6 +4,7 @@
 use super::later_runs::Kept;
 use super::object_steps::ObjectAt;
 use super::{BLOCKING_EFFECTS, Call, Extractor, Passed, container_mutator};
+use crate::contracts::Contracts;
 use crate::environment::{self, AccessKind, ExternalAccess};
 use crate::patches::{self, ItemContainer};
 use crate::resolver::{BoundArg, Callee, Val};
@@ -12,6 +13,19 @@ use heki_ast::Span;
 use heki_ir::small::SmallSet;
 use heki_ir::{BlockId, VarId};
 use heki_kb::{EcosystemEntry, EnvironmentAccess, ExecEffectKind, OffloadsTo, ProcessStateWrite};
+
+/// How the code changes a container in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChangeBy {
+    /// A call of the container's method by its name.
+    Name,
+    /// An item store or deletion or an in-place operator, whose method the interpreter looks up
+    /// on the class.
+    Syntax,
+    /// Another function (`random.shuffle(xs)`). Which one an expression calls, and how it changes
+    /// an instance of a subclass, is not established: the change proves nothing.
+    Indirect,
+}
 
 /// Which code makes a call the catalog describes ([`Extractor::external_call`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,9 +104,10 @@ impl Extractor<'_> {
     pub(super) fn library_call(&mut self, symbol: &str, passed: Passed<'_>, made: LibraryCall) {
         let (bb, span) = made.at;
         let name = self.cx.kb.library_name(symbol);
-        if self.contracts.is_some_and(|c| c.external_call(&name))
-            || self.keeps_environment(symbol, false)
-        {
+        let named = |c: &dyn Contracts| {
+            c.external_call(&name) || self.cx.kb.patch(symbol).is_some() && c.allowed_call(&name)
+        };
+        if self.contracts.is_some_and(named) || self.keeps_environment(symbol, false) {
             let entry = self.cx.catalog(symbol);
             let imports = entry.and_then(|e| e.environment_access())
                 == Some(EnvironmentAccess::Import)
@@ -109,6 +124,10 @@ impl Extractor<'_> {
         }
         if made.by != MadeBy::Api || self.opt_in.callbacks {
             self.external_call(symbol.to_owned(), passed, made);
+        }
+        // What an API kept for later runs is read by the boundaries alone.
+        if made.by == MadeBy::Api && !self.beside && made.worker != Some(OffloadsTo::Process) {
+            self.argument_change(symbol, &passed, span);
         }
     }
 
@@ -140,13 +159,29 @@ impl Extractor<'_> {
         for write in writes {
             self.patch_write(write, patch.deletes, span);
         }
-        let placed = patches::placed(args, passed.star_from);
-        if let Some((container, key)) = patches::patch_item(patch, placed, &kwargs) {
+        self.argument_change(symbol, passed, span);
+    }
+
+    /// The change in place at `span` that a call of the catalog's `[[patches]]` row of `symbol`
+    /// makes of an argument: of its items (`operator.setitem(d, k, v)`), or as a container
+    /// method changes it (`random.shuffle(xs)`).
+    fn argument_change(&mut self, symbol: &str, passed: &Passed<'_>, span: Span) {
+        let Some(patch) = self.cx.kb.patch(symbol) else {
+            return;
+        };
+        let by = ChangeBy::Indirect;
+        let val = |v| self.val(v);
+        let (args, unpacked) = (self.cx).placed(symbol, passed.args, passed.star_from, &val);
+        let kwargs: Vec<(Option<&str>, VarId)> = (passed.kwargs.iter())
+            .map(|(k, v)| (k.as_deref(), *v))
+            .collect();
+        let changed = (self.cx).changed_argument(patch, args, &kwargs, &val);
+        if let Some((container, key)) = patches::patch_item(patch, args, &kwargs, unpacked) {
             let key_const = self.resolved_str(key);
             match container {
                 ItemContainer::Arg(container) => {
                     let deletes = patch.deletes;
-                    self.subscript_write(container, key_const.as_deref(), key, deletes, span);
+                    self.subscript_write(container, key_const.as_deref(), key, deletes, by, span);
                     let (bb, index) = self.pos;
                     if deletes {
                         self.container_change(container, ContainerChange::Resizes, span);
@@ -159,23 +194,17 @@ impl Extractor<'_> {
                 }
             }
         }
-        if let Some((changed, method)) = patches::changed_argument(patch, placed, &kwargs) {
-            self.changed_as_by(changed, method, span);
-        }
-    }
-
-    /// The change in place at `span` of the container `changed` that the container method
-    /// `method` would make. An in-place operator (`operator.iadd(xs, ys)`) changes only an
-    /// object whose class has it, as `xs += ys` does.
-    fn changed_as_by(&mut self, changed: VarId, method: &str, span: Span) {
-        if patches::in_place_operator(method)
-            .is_some_and(|op| !self.has_in_place_operator(changed, op))
-        {
-            return;
-        }
-        self.container_method(changed, method, (&[], &[]), false, span);
-        if let Some(change) = iterations::method_change(method) {
-            self.container_change(changed, change, span);
+        if let Some((changed, method)) = changed {
+            // The items an operator adds: `operator.ior(d, {"k": v})` stores `k`.
+            let operand = match patches::in_place_operator(method) {
+                Some(_) => args.get(1..).unwrap_or_default(),
+                None => &[],
+            };
+            let listed = !operand.is_empty();
+            self.container_method(changed, method, (operand, &[]), listed, by, span);
+            if let Some(change) = iterations::method_change(method) {
+                self.container_change(changed, change, span);
+            }
         }
     }
 

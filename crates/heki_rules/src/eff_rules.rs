@@ -2685,14 +2685,8 @@ fn changes_through_helper(
     entries: &EntryWrites,
     past: Option<(&Boundary, &RefCell<Vec<FuncKey>>)>,
 ) -> bool {
-    let count_attr = |func: &FuncKey, param, attr: &str| {
-        entries.is_empty()
-            || entries.get(&(
-                func.clone(),
-                param,
-                w.class_qualname.clone(),
-                attr.to_owned(),
-            )) != Some(&true)
+    let counts = |func: &FuncKey, param, change: crate::mut_rules::ParamChange<'_>| {
+        b.counts_change(cx, (func, param, change), &w.class_qualname, entries)
     };
     // A generator iterated by a project function has two lead hops at the same site.
     // A write propagated from another call may also have two hops. Its delivery differs.
@@ -2707,7 +2701,7 @@ fn changes_through_helper(
                             Some(via) => chain.len() == 2 && *via == hop.caller,
                             None => chain.len() == 1,
                         })
-                    && helper_changes_field(cx, &sites.calls, bc, w, count_attr, |site, callee| {
+                    && helper_changes_field(cx, &sites.calls, bc, w, counts, |site, callee| {
                         b.counts_past(cx, site, callee, past)
                     })
             })
@@ -4959,6 +4953,9 @@ impl<'a> Reach<'a> {
         }
         let buckets = self.write_buckets(cx, b, i, (w, answered), &b.allowances.allow_writes);
         let (nodes, edges) = (&self.nodes, &self.edges);
+        if !buckets.is_empty() && b.allows_change(cx, &nodes[i].0, w.place.span) {
+            return;
+        }
         for (bucket, entry) in buckets {
             if let Some(len) = length
                 && let Some(found) = self.writes.get_mut(&bucket)
@@ -6082,7 +6079,9 @@ impl<'a> Reach<'a> {
             Unresolved::Items(_) => (None, Some(heki_effect::ITEMS_ATTR.to_owned())),
         };
         let entries = named.iter().copied();
-        if b.allows_unresolved(AllowList::Writes, entries, holder, attr.as_deref()) {
+        if b.allows_unresolved(AllowList::Writes, entries, holder, attr.as_deref())
+            || b.allows_change(cx, func, w.span)
+        {
             return;
         }
         let (nodes, edges) = (&self.nodes, &self.edges);

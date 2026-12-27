@@ -7976,6 +7976,7 @@ object = 0
 symbol = "gzip.GzipFile.readinto1"
 writes = "items"
 method = "__setitem__"
+parameters = ["b"]
 object = 0
 
 [[patches]]
@@ -8001,12 +8002,14 @@ object = 0
 symbol = "compression.zstd.ZstdFile.readinto"
 writes = "items"
 method = "__setitem__"
+parameters = ["b"]
 object = 0
 
 [[patches]]
 symbol = "compression.zstd.ZstdFile.readinto1"
 writes = "items"
 method = "__setitem__"
+parameters = ["b"]
 object = 0
 
 [[patches]]
@@ -8075,34 +8078,6 @@ writes = "items"
 method = "__setitem__"
 parameters = ["buffer", "nbytes", "flags"]
 object = 0
-
-[[patches]]
-symbol = "asyncio.AbstractEventLoop.sock_recv_into"
-writes = "items"
-method = "__setitem__"
-parameters = ["sock", "buf"]
-object = 1
-
-[[patches]]
-symbol = "asyncio.AbstractEventLoop.sock_recvfrom_into"
-writes = "items"
-method = "__setitem__"
-parameters = ["sock", "buf"]
-object = 1
-
-[[patches]]
-symbol = "asyncio.BaseEventLoop.sock_recv_into"
-writes = "items"
-method = "__setitem__"
-parameters = ["sock", "buf"]
-object = 1
-
-[[patches]]
-symbol = "asyncio.BaseEventLoop.sock_recvfrom_into"
-writes = "items"
-method = "__setitem__"
-parameters = ["sock", "buf"]
-object = 1
 
 [[patches]]
 symbol = "multiprocessing.connection.Connection.recv_bytes_into"

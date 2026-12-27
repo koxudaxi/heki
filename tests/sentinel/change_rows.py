@@ -4,10 +4,7 @@ argument in place (`random.shuffle(x)`, `heapq.heappush(heap, item)`), used by
 the row's `object` and keeps the object, and the container method the row names (`method`) is one
 the class of that argument has. A row without arguments here fails, so none is taken on trust."""
 
-import array
-import asyncio
 import bz2
-import collections
 import gzip
 import http.client
 import io
@@ -135,16 +132,6 @@ def spooled():
     return file
 
 
-def on_loop(method, sock, into):
-    """Run a coroutine method of an event loop on `sock` and the buffer `into`."""
-
-    async def run():
-        sock.setblocking(False)
-        await getattr(asyncio.get_running_loop(), method)(sock, into)
-
-    asyncio.run(run())
-
-
 def terminal_attributes():
     """The list `termios.tcgetattr` gives, every flag set and every control character zero."""
     flags = 0xFFFF
@@ -218,15 +205,6 @@ CALLS = {
     "wsgiref.util.shift_path_info": lambda: (None, [{"PATH_INFO": "/a/b", "SCRIPT_NAME": ""}]),
 }
 
-# The coroutine methods, by the arguments they take.
-ON_LOOP = {
-    "sock_recv_into": connected,
-    "sock_recvfrom_into": datagrams,
-}
-
-CONTAINERS = (list, dict, set, bytearray, collections.deque, array.array)
-
-
 def change_row_failures(row):
     """The failures of the row `row`."""
     symbol = row["symbol"]
@@ -234,18 +212,16 @@ def change_row_failures(row):
         return []
     at, method = row["object"], row.get("method", "")
     owner, _, name = symbol.rpartition(".")
-    if name in ON_LOOP:
-        into = buffer()
-        on_loop(name, ON_LOOP[name](), into)
-        return [] if into != buffer() else [f"{symbol}: the buffer is as before the call"]
     if symbol not in CALLS:
         return [f"{symbol}: no arguments in tests/sentinel/change_rows.py"]
     receiver, args = CALLS[symbol]()
+    # What has no `copy` (a socket, a file) is no container.
     before = args[at].copy()
     getattr(resolve_path(owner) if receiver is None else receiver, name)(*args)
     failures = []
     if args[at] == before:
         failures.append(f"{symbol}: the argument {at} is as before the call")
-    if method and not any(hasattr(kind, method) for kind in CONTAINERS):
-        failures.append(f"{symbol}: no container has a method `{method}`")
+    if method and not hasattr(args[at], method):
+        kind = type(args[at]).__name__
+        failures.append(f"{symbol}: a {kind} has no method `{method}`")
     return failures
