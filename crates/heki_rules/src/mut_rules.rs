@@ -3,6 +3,7 @@
 
 use crate::allowance_uses::{AllowanceUses, OwnerMarks};
 use crate::contract_view::sites::Noting;
+use crate::outside_names::{EXTERNAL, OutsideOnly, is_public_underscore_name};
 use crate::premises::{self, OpenCause, Told};
 use crate::selector::{FunctionSelector, attribute_target, selected_by_entry, selected_functions};
 use crate::{
@@ -23,9 +24,8 @@ use heki_effect::{
     Delivery, ELEMENTS_PATH, EffectSummary, EntryStep, ExternalAccess, Facts, FlowSteps, FuncKey,
     Hold, Holds, ITEMS_ATTR, NameEnds, ObjectTarget, ProjectDecls, ProjectIndex,
     PropagatedFieldWrite, ResultCache, ReturnStep, SelfAttrWrite, Shared, SharedHop, SiteRole,
-    TypeCtx, TypedFieldReadSite, TypedFieldWriteSite, Unresolved, UnresolvedWriteSite, Val,
-    WriteHook, WriteKind, at_block_starts, attr_writes, container_call_receiver,
-    initializes_own_self, is_initializer, self_attr_writes,
+    TypeCtx, TypedFieldWriteSite, Unresolved, UnresolvedWriteSite, Val, WriteHook, WriteKind,
+    at_block_starts, attr_writes, initializes_own_self, is_initializer, self_attr_writes,
 };
 use heki_env::modes::{
     self, ATTRIBUTION, FRESH_OBJECTS, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER, UNRESOLVED,
@@ -877,7 +877,7 @@ mod unset_restores;
 
 use allowed_examples::{AllowedExamples, contract_help, placed_functions};
 pub use allowed_examples::{EXAMPLE_RULES, ExampleOwners, example_digest, example_digests};
-use call_views::{CallViews, Made};
+use call_views::{CallViews, FirstCallers, Made};
 pub(crate) use class_methods::IndexedMethods;
 use class_methods::{Checked, ClassMethods, Method};
 use guarded_by::{HeldLocks, LockSpec};
@@ -893,7 +893,7 @@ pub(crate) use unset_restores::mut121;
 
 /// A `Class.attr` contract target (`write-owners`, `read-owners`, `effect-boundaries`), or
 /// an entry of the container an attribute holds (`Class.attr["key"]`), or the items of the
-/// instances of a class holding items (`Class[*]`, `Class["key"]`), write targets only, or a
+/// instances of a class holding items (`Class[*]`, `Class["key"]`; write targets only), or a
 /// name of a module's namespace (`pkg.api:LIMIT`, `pkg.api:*`; `write-owners` and
 /// `read-owners`).
 #[derive(Clone, PartialEq)]
@@ -1119,41 +1119,6 @@ impl ContractTarget {
                     }
             }
         }
-    }
-
-    /// Whether `read` reads the target: its class and attribute, or, through a value typed with
-    /// a project protocol declaring the attribute (an instance of it, or a class object typed
-    /// `type[P]`; not the protocol class itself), the attribute of the classes implementing the
-    /// protocol when all of them are of the target's class family ([`implemented_within`]) and
-    /// the exclusions leave the attribute of one of them. `asker` is the code that reads.
-    pub(crate) fn matches_read(
-        &self,
-        decls: &ProjectDecls,
-        asker: Asker,
-        read: &TypedFieldReadSite,
-    ) -> bool {
-        self.matches_read_through(decls, asker, read, &std::cell::OnceCell::new())
-    }
-
-    /// [`Self::matches_read`], keeping in `through` the answer of the protocol test, which is
-    /// the same for every target the read is tried against.
-    pub(crate) fn matches_read_through(
-        &self,
-        decls: &ProjectDecls,
-        asker: Asker,
-        read: &TypedFieldReadSite,
-        through: &std::cell::OnceCell<bool>,
-    ) -> bool {
-        let (class, attr) = (read.class_qualname.as_str(), read.attr.as_str());
-        // The protocol test first: it is a lookup, and the attribute pattern a glob.
-        self.matches(class, attr)
-            || *through.get_or_init(|| {
-                (!read.class_object || read.implementer_class)
-                    && decls.protocol_declares(class, attr)
-            }) && self.matches_attr(attr)
-                && implemented_within(decls, asker, class, &self.classes)
-                && (decls.protocol_implementers(class, asker))
-                    .is_some_and(|found| found.iter().any(|c| !self.excludes(c, attr, None)))
     }
 
     /// Whether a member the target names may hold a function: any of a glob or a namespace, else
@@ -1986,10 +1951,7 @@ pub(crate) fn project_classes(cx: &CheckContext<'_>) -> Arc<ContractClasses> {
         all.sort_by(|a, b| a.fqn.cmp(&b.fqn));
         Arc::new(ContractClasses::new(all))
     };
-    match cx.shared {
-        Some(shared) => Arc::clone(shared.classes.get_or_init(build)),
-        None => build(),
-    }
+    Arc::clone(cx.name_tables().classes.get_or_init(build))
 }
 
 /// The project classes of a check, sorted by fqn, with the classes each class pattern of the
@@ -2270,28 +2232,6 @@ pub(crate) fn parse_targets(
     Ok(out)
 }
 
-/// [`parse_targets`] for reads: an entry or items target is `ItemTarget { section }` (a read
-/// site is an attribute read).
-pub(crate) fn parse_read_targets(
-    cx: &CheckContext<'_>,
-    all: &ContractClasses,
-    targets: &[AttributeEntry],
-    section: &'static str,
-    context: &'static str,
-) -> Result<Vec<ContractTarget>, RuleConfigError> {
-    let out = parse_targets(cx, all, targets, section, context)?;
-    // An entry or items target in the `exclude` of a table, at any depth, is one too: a read
-    // has no key it could leave out.
-    if let Some(t) = out.iter().find_map(ContractTarget::first_keyed) {
-        return Err(RuleConfigError::ItemTarget {
-            section,
-            target: t.text.clone(),
-            items: t.names_items(),
-        });
-    }
-    Ok(out)
-}
-
 pub(crate) fn patterns(
     texts: &[String],
     context: &'static str,
@@ -2515,9 +2455,8 @@ pub(crate) struct FunctionMatcher {
     member: Option<(Option<DottedPattern>, DottedPattern)>,
     /// The class family of a `call-owners` target `Class.method` ([`Self::new`]).
     method: Vec<MethodFamily>,
-    /// `<external>.<name>`: the last name of the symbols outside the project the text names,
-    /// whatever module or class holds them ([`Self::names_external`]).
-    outside: Option<DottedPattern>,
+    /// What the text names outside the project when it names nothing in it.
+    outside: Option<OutsideOnly>,
     /// The text under the other names of the class outside the project it names
     /// ([`Self::outside_names`]): they name symbols outside the project only.
     other_names: Vec<FunctionMatcher>,
@@ -2565,12 +2504,6 @@ fn external_name(target: &AttributeEntry) -> &str {
     target.pattern().map_or(TABLE_TEXT, named_part)
 }
 
-/// The name outside the project a read target or read entry of a boundary names, as written. A
-/// selector table names members of project classes only ([`TABLE_TEXT`]).
-pub(crate) fn read_name(target: &AttributeEntry) -> &str {
-    target.pattern().unwrap_or(TABLE_TEXT)
-}
-
 /// `name` of the entry of `entries` each of `targets` comes from, one for each target
 /// [`parse_targets`] gives for them, each holding the entry's text.
 fn expanded_names<'e>(
@@ -2595,21 +2528,6 @@ pub(crate) enum Overrides<'a, 'c> {
     ByBases,
 }
 
-/// The holder standing for every module and class outside the project (`<external>._*`).
-pub(crate) const EXTERNAL: &str = "<external>";
-
-/// Whether `name` is public API although it starts with an underscore: a dunder (`__len__`) or
-/// sunder (`_missing_`) name, or a member of the `collections.namedtuple` API (`_replace`). A
-/// glob under [`EXTERNAL`] leaves these out of the private members it names.
-fn is_public_underscore_name(name: &str) -> bool {
-    // The names ruff's `flake8-self` (`SLF001`) does not report: dunder and sunder names, and
-    // the default of its `ignore-names` setting, whose `_name_` and `_value_` are sunder names.
-    const NAMEDTUPLE_API: [&str; 5] =
-        ["_asdict", "_field_defaults", "_fields", "_make", "_replace"];
-    let inner = name.strip_prefix('_').and_then(|n| n.strip_suffix('_'));
-    inner.is_some_and(|n| !n.is_empty()) || NAMEDTUPLE_API.contains(&name)
-}
-
 /// A `call-owners` target as the summaries read it, before the project's functions are listed:
 /// the methods of a selector table are known with the project only, so any name may be one.
 pub(crate) fn summary_call_target(entry: &CallOwnerTarget) -> &str {
@@ -2624,7 +2542,9 @@ impl FunctionMatcher {
         context: &'static str,
     ) -> Result<Self, RuleConfigError> {
         let mut out = Self::outside_names(cx.kb, text, context)?;
-        if let Some((holder, last)) = split_last_dot(text) {
+        if cx.names_module_outside(text) {
+            out.outside = Some(OutsideOnly::Module);
+        } else if let Some((holder, last)) = split_last_dot(text) {
             let holder = DottedPattern::new(holder, context)?;
             let owners = class_set(cx, &holder, all_classes, Subclasses::Covered);
             if !owners.is_empty() {
@@ -2670,7 +2590,14 @@ impl FunctionMatcher {
         nested: bool,
     ) -> Result<Self, RuleConfigError> {
         let FunctionEntry::Table(table) = entry else {
-            return Self::place(entry.text(), context);
+            let mut place = Self::place(entry.text(), context)?;
+            if let Overrides::Project(cx) = overrides
+                && context == "effect-boundaries.allow-calls"
+                && cx.names_module_outside(entry.text())
+            {
+                place.outside = Some(OutsideOnly::Module);
+            }
+            return Ok(place);
         };
         let selector = || {
             let selector = FunctionSelector::new(table, context)?;
@@ -2719,7 +2646,7 @@ impl FunctionMatcher {
                 whole,
                 member: None,
                 method: Vec::new(),
-                outside: Some(DottedPattern::new(last, context)?),
+                outside: Some(OutsideOnly::AnyHolder(DottedPattern::new(last, context)?)),
                 other_names: Vec::new(),
                 table: None,
             });
@@ -2790,7 +2717,7 @@ impl FunctionMatcher {
     /// ([`crate::NamePart::literal_last`]). `None` when the text ends in a glob, or when a class
     /// family or a selector table adds functions of other names.
     pub(crate) fn enclosing_last(&self) -> Option<&str> {
-        if self.outside.is_some() || !self.method.is_empty() || self.table.is_some() {
+        if self.names_any_holder() || !self.method.is_empty() || self.table.is_some() {
             return None;
         }
         self.whole.name().literal_last()
@@ -2836,7 +2763,7 @@ impl FunctionMatcher {
     /// whose last name `<name>` matches; a glob there leaves out the names that are public API
     /// although they start with an underscore ([`is_public_underscore_name`]).
     pub(crate) fn names_external(&self, symbol: &str) -> bool {
-        if let Some(last) = &self.outside {
+        if let Some(OutsideOnly::AnyHolder(last)) = &self.outside {
             return symbol.rsplit_once('.').is_some_and(|(_, name)| {
                 last.matches_whole(name)
                     && (last.name().glob().is_none() || !is_public_underscore_name(name))
@@ -2866,7 +2793,7 @@ impl FunctionMatcher {
     /// name). A class member is named either way it is spelled ([`crate::def_spellings`]); an
     /// external symbol has one spelling.
     fn names_parts(&self, module: Option<&str>, qualname: &str) -> bool {
-        if self.outside.is_some() {
+        if self.names_any_holder() || module.is_some() && self.outside.is_some() {
             return false;
         }
         let Some((holder, member)) = &self.member else {
@@ -2976,9 +2903,17 @@ impl FunctionMatcher {
     /// ([`DottedPattern::names_within`]), or `key` is a method of the class family of a call
     /// target, or a function its selector table lists.
     pub(crate) fn encloses(&self, key: &FuncKey) -> bool {
-        self.whole.names_within(&key.fqn(), &key.qualname)
-            || self.in_method_family(key)
-            || self.lists(key)
+        self.holds_def(&key.fqn(), &key.qualname) || self.in_method_family(key) || self.lists(key)
+    }
+
+    /// [`DottedPattern::names_within`] of the text. One of names outside the project only holds
+    /// no definition of the project (`fqn` and `qualname` differ), and is read from the first
+    /// name of a symbol: `time.*` holds no `datetime.time`.
+    fn holds_def(&self, fqn: &str, qualname: &str) -> bool {
+        if self.outside.is_none() {
+            return self.whole.names_within(fqn, qualname);
+        }
+        fqn == qualname && crate::with_prefixes(fqn).any(|held| self.whole.matches_whole(held))
     }
 
     /// Whether the entry names the definition `fqn`, read as `qualname` in its module (`fqn` again
@@ -2988,7 +2923,7 @@ impl FunctionMatcher {
     /// class is recorded.
     pub(crate) fn encloses_def(&self, decls: &ProjectDecls, fqn: &str, qualname: &str) -> bool {
         // The key is built only for a table: the rules ask this at every construction.
-        self.whole.names_within(fqn, qualname)
+        self.holds_def(fqn, qualname)
             || self.table.is_some()
                 && (decls.class_qualname(fqn))
                     .and_then(|qualname| Some((module_of(fqn, qualname)?, qualname)))
@@ -3012,8 +2947,8 @@ impl FunctionMatcher {
     }
 
     /// Whether the text is `<external>.<name>`, which names symbols outside the project only.
-    pub(crate) fn names_outside_only(&self) -> bool {
-        self.outside.is_some()
+    pub(crate) fn names_any_holder(&self) -> bool {
+        matches!(self.outside, Some(OutsideOnly::AnyHolder(_)))
     }
 }
 
@@ -3496,7 +3431,7 @@ impl Delegations {
         let mut known = known.borrow_mut();
         let callers_running = |func: &FuncKey| {
             index.summary(func).map_or_else(Vec::new, |s| {
-                let mut callers = callers_of(index, sites, func, s.body_facts());
+                let mut callers = callers_of(index, sites, func, (s.body_facts(), false));
                 callers.retain(|c| handover.hands_over(c));
                 callers
             })
@@ -3590,23 +3525,6 @@ impl Handover {
     }
 }
 
-/// Which callers of the function [`outside_allowed`] starts from it follows: all,
-/// or only those keeping the accesses with the function (`!Handover::hands_over`).
-#[derive(Debug, Clone, Copy)]
-enum FirstCallers {
-    All,
-    KeptBy(Handover),
-}
-
-impl FirstCallers {
-    fn follows(self, c: &Caller<'_>) -> bool {
-        match self {
-            Self::All => true,
-            Self::KeptBy(handover) => !handover.hands_over(c),
-        }
-    }
-}
-
 /// One project call site that runs the facts `facts` of a function: the caller, the site and
 /// the binding of the function there, and which of the caller's facts receive them (its body,
 /// or what iterating the object it returns runs).
@@ -3620,13 +3538,13 @@ struct Caller<'a> {
     via: Option<&'a FuncKey>,
 }
 
-/// The call sites running `facts` of `callee` ([`heki_effect::ProjectIndex::delivery`]), by
-/// caller and in source order. A generator caller's body is its iteration (`Facts::Result`).
+/// The call sites running `facts` of `callee` (`ProjectIndex::delivery`), also `later` ones
+/// (`run_at`), by caller and in source order. A generator caller's body is its `Facts::Result`.
 fn callers_of<'a>(
     index: &'a ProjectIndex,
     sites: &SitesByCaller<'a>,
     callee: &FuncKey,
-    facts: Facts,
+    (facts, later): (Facts, bool),
 ) -> Vec<Caller<'a>> {
     let summary = index.summary(callee);
     let mut callers: Vec<&FuncKey> = index.callers(callee).into_iter().flatten().collect();
@@ -3642,10 +3560,11 @@ fn callers_of<'a>(
                 .iter()
                 .filter(|bc| bc.callee == *callee)
             {
-                let Some(d) = summary
-                    .and_then(|s| index.delivery(site, s))
-                    .filter(|d| d.from == facts)
-                else {
+                let run = |s| match later {
+                    true => index.run_at(site, s),
+                    false => index.delivery(site, s),
+                };
+                let Some(d) = summary.and_then(run).filter(|d| d.from == facts) else {
                     continue;
                 };
                 let into = match d.into {
@@ -3913,15 +3832,14 @@ fn walk_callers(
     // The paths starting outside, once one does, and the callers of `func` they go through.
     let mut outside: Option<Entering> = None;
     let mut entering = FxHashSet::default();
-    let mut first = Some(first);
     let mut i = 0;
     // Without `names`, the walk stops after the state where a path starts outside.
     while i < states.len() && (names || outside.is_none()) {
         let (callee, facts, obj) = (states[i].func.clone(), states[i].facts, states[i].obj);
-        let mut callers = callers_of(cx.index, sites, &callee, facts);
-        if let Some(first) = first.take() {
-            callers.retain(|c| first.follows(c));
-        }
+        let first = if i == 0 { first } else { FirstCallers::All };
+        let later = matches!(first, FirstCallers::Reads);
+        let mut callers = callers_of(cx.index, sites, &callee, (facts, later));
+        callers.retain(|c| first.follows(c));
         if callers.is_empty() {
             // A function without project callers, outside every allowed context.
             let found = outside.get_or_insert_default();
@@ -3995,24 +3913,16 @@ fn walk_callers(
 /// to. `delivers` says what of a callee runs at a call
 /// (`None`: nothing that counts, such as a callee the contract allows). The helper's summary
 /// also holds what its callees change, so a change made only inside allowed callees is no write
-/// of the helper's caller. `count_attr` leaves out changes already judged by the
-/// entry the helper writes.
+/// of the helper's caller. `counts` says which changes a function makes itself count.
 pub(crate) fn helper_changes_field<'s>(
     cx: &CheckContext<'_>,
     sites: &SitesByCaller<'s>,
     bc: &BoundCallee,
     w: &TypedFieldWriteSite,
-    count_attr: impl Fn(&FuncKey, usize, &str) -> bool,
+    counts: impl Fn(&FuncKey, usize, ParamChange<'_>) -> bool,
     delivers: impl Fn(&'s CallSite, &FuncKey) -> Option<Delivery<'s>>,
 ) -> bool {
-    helper_changes_field_view(
-        cx,
-        sites,
-        bc,
-        &WriteSiteView::of_own(w),
-        count_attr,
-        delivers,
-    )
+    helper_changes_field_view(cx, sites, bc, &WriteSiteView::of_own(w), counts, delivers)
 }
 
 fn helper_changes_field_view<'s>(
@@ -4020,7 +3930,7 @@ fn helper_changes_field_view<'s>(
     sites: &SitesByCaller<'s>,
     bc: &BoundCallee,
     w: &WriteSiteView<'_>,
-    count_attr: impl Fn(&FuncKey, usize, &str) -> bool,
+    counts: impl Fn(&FuncKey, usize, ParamChange<'_>) -> bool,
     delivers: impl Fn(&'s CallSite, &FuncKey) -> Option<Delivery<'s>>,
 ) -> bool {
     bc.params.iter().enumerate().any(|(k, o)| {
@@ -4044,7 +3954,7 @@ fn helper_changes_field_view<'s>(
             (&bc.callee, k),
             want,
             w.class_qualname,
-            &count_attr,
+            &counts,
             &delivers,
         )
     })
@@ -4097,7 +4007,7 @@ pub(crate) fn indirect_write_outside_view(
 /// or below it, a change of its attribute (rebinding it, or changing its value in place), or of
 /// any of its attributes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum ParamChange<'a> {
+pub(crate) enum ParamChange<'a> {
     Itself,
     Entries,
     Any,
@@ -4115,7 +4025,7 @@ fn changes_param<'s>(
     (func, k): (&FuncKey, usize),
     want: ParamChange<'_>,
     target: &str,
-    count_attr: &impl Fn(&FuncKey, usize, &str) -> bool,
+    counts: &impl Fn(&FuncKey, usize, ParamChange<'_>) -> bool,
     delivers: &impl Fn(&'s CallSite, &FuncKey) -> Option<Delivery<'s>>,
 ) -> bool {
     let mut stack = vec![(func.clone(), k, want)];
@@ -4136,15 +4046,13 @@ fn changes_param<'s>(
             ParamChange::Any => {
                 k < 64 && local.is_some_and(|s| s.mutates_params & (1u64 << k) != 0)
             }
-            ParamChange::Attr(attr) => {
-                paths.is_some_and(|p| p.contains(attr)) && count_attr(&func, k, attr)
-            }
+            ParamChange::Attr(attr) => paths.is_some_and(|p| p.contains(attr)),
             ParamChange::Attrs => paths.is_some_and(|p| {
                 p.iter()
                     .any(|path| !path.is_empty() && path != ELEMENTS_PATH)
             }),
         };
-        if changed_here {
+        if changed_here && counts(&func, k, want) {
             return true;
         }
         for (_, site) in sites.get(&func).into_iter().flatten() {
@@ -5004,7 +4912,8 @@ pub(crate) fn named_part(target: &str) -> &str {
 }
 
 mod read_targets;
-use read_targets::ReadTargets;
+use read_targets::{ReadTargets, read_member};
+pub(crate) use read_targets::{RefusedEntry, parse_read_targets, read_name};
 
 mod write_owners;
 pub(crate) use write_owners::{
@@ -5016,7 +4925,7 @@ pub(crate) use write_owners::{
 // ==================================================================================== MUT205
 
 mod unresolved;
-pub(crate) use unresolved::UnresolvedMode;
+pub(crate) use unresolved::{UnresolvedMode, dict_key};
 
 // ==================================================================================== MUT202
 
@@ -5942,15 +5851,15 @@ impl<'a> Mut202Fn<'a> {
         })
     }
 
-    /// The receiver `inst` changes in place as a builtin container: a call of one of a
-    /// container's changing methods with arguments it takes ([`container_call_receiver`]:
-    /// `rows.append(x)`), unless the project methods it resolves to are every implementation it
-    /// can run. A class that defines a method of that name runs its own
+    /// The value a call `inst` changes in place as a builtin container ([`TypeCtx::changed_by`]:
+    /// `rows.append(x)`, `random.shuffle(rows)`), unless the project methods it resolves to are
+    /// every implementation it can run. A class that defines a method of that name runs its own
     /// (`resolver.reverse(name)`), and what that method changes is in its summary. A value that
     /// may be a builtin `list` as well as an instance of a project subclass of it may run the
     /// builtin's method.
-    fn container_method_receiver(&self, inst: &Inst) -> Option<VarId> {
-        let recv = container_call_receiver(&inst.kind)?;
+    fn container_method_receiver(&self, bb: BlockId, inst: &Inst) -> Option<VarId> {
+        let val = |v| self.narrowed.val_at(bb, v, self.types.get(&v));
+        let recv = self.tcx.changed_by(&inst.kind, &val)?;
         let shape = self.shape();
         let runs_only_project = site_call(&|v| shape.inst(v), self.sites, inst, false).is_some()
             && (self.tcx)
@@ -6866,7 +6775,7 @@ impl<'a> Mut202Fn<'a> {
                 in_place: true,
                 ..
             } if changed_by_operator(self.cx.decls, self.types.get(lhs)) => Some(*lhs),
-            _ => self.container_method_receiver(inst),
+            _ => self.container_method_receiver(at, inst),
         };
         if let Some((v, r)) = changed.and_then(|v| Some((v, self.guarded(v, at)?))) {
             let object = |s: Shared| s.object;
@@ -7789,7 +7698,7 @@ pub(crate) fn mut203<'c>(
                     continue;
                 }
                 let named = read_member(t, read);
-                let member = format!("{}.{}", read.class_qualname, read.attr);
+                let member = member_text(&read.class_qualname, &read.attr, t.key());
                 let walk = || {
                     delegated_reports(
                         cx,
@@ -7808,7 +7717,7 @@ pub(crate) fn mut203<'c>(
                     let made = ReadMade {
                         reader: key,
                         span: read.span,
-                        kind: read.kind.describe(),
+                        kind: read.describe(t.key().is_some()),
                         target: (contract, k, &t.text),
                         named: &named,
                         reach: Accessed::of_class(&member, &read.class_qualname),
@@ -7854,7 +7763,7 @@ pub(crate) fn mut203<'c>(
                             let read = ReadMade {
                                 reader: key,
                                 span: a.span,
-                                kind: a.kind.describe(),
+                                kind: a.kind.describe().into(),
                                 target: (contract, k, &t.text),
                                 named: &named,
                                 reach: Accessed::alone(&member),
@@ -7921,8 +7830,8 @@ pub(crate) fn mut203<'c>(
 struct ReadMade<'s> {
     reader: &'s FuncKey,
     span: Span,
-    /// How it reads, in words (`ReadKind::describe`, `AccessKind::describe`).
-    kind: &'static str,
+    /// How it reads, in words ([`heki_effect::TypedFieldReadSite::describe`], `AccessKind::describe`).
+    kind: Cow<'static, str>,
     /// The contract, the target's place among its targets, and its text.
     target: (usize, usize, &'s str),
     /// The name the report gives the target ([`matched_name`]).
@@ -7978,11 +7887,6 @@ fn add_read_report<'c>(
         chain,
         &r.entering,
     );
-}
-
-/// The name a report of the read `read` of the target `t` gives the target ([`matched_name`]).
-fn read_member(t: &ContractTarget, read: &TypedFieldReadSite) -> String {
-    matched_name(&t.text, || format!("{}.{}", read.class_qualname, read.attr))
 }
 
 /// One state of the walk from an access up the reverse call graph.
@@ -8110,7 +8014,7 @@ pub(crate) fn delegated_reports<'k>(
             states[i].in_scope,
         );
         let (handing_over, keeping): (Vec<Caller<'_>>, Vec<Caller<'_>>) =
-            callers_of(cx.index, sites, &callee, facts)
+            callers_of(cx.index, sites, &callee, (facts, false))
                 .into_iter()
                 .partition(|c| Handover::ByImplementation.hands_over(c));
 

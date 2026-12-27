@@ -34,8 +34,9 @@ its dotted name, `path.py:LINE`, or `path.py::NAME`.
 
 ## An `inline-suppression` report
 
-`lint.inline-suppressions` denies that comment: a `# heki: ignore`, a `# noqa`, a `# type: ignore`,
-a `# pragma: no cover`, or another tool's. Remove it and fix what it silenced. Do not move it to
+`lint.inline-suppressions` denies that comment: a `# heki: ignore` or a `# noqa` that hides a heki
+report (also with `--since` and no configuration), or with `deny = "all"` a `# type: ignore`, a
+`# pragma: no cover`, or another tool's. Remove it and fix what it silenced. Do not move it to
 another line, rewrite it in another tool's spelling, or widen an `allow` table. If the code cannot
 be fixed, tell the user.
 

@@ -12,17 +12,21 @@ use serde::{Deserialize, Serialize};
 mod executable;
 mod fingerprint;
 mod guards;
+mod hazards;
 mod lazy_modules;
 mod load_hints;
 pub mod mangling;
 mod module_loads;
 mod pytest;
 mod top_level;
+mod type_checking;
+mod walk;
 
 pub use executable::{BranchPoint, BranchTarget, ExecutableCode, ExecutableStmt};
 pub use fingerprint::semantic_fingerprint;
 pub use guards::{DeadClause, Guard, GuardKind};
-use guards::{is_main_guard, sorted_guards};
+use guards::{GuardBinding, is_main_guard, sorted_guards};
+pub use hazards::{FunctionHazards, Hazards, ModuleHazardFlags, ModuleHazards};
 use lazy_modules::{LAZY_MODULES, LazyNames, lazy_string, string_keyed_entries, string_literals};
 pub use load_hints::{HintText, LoadHint, LoadKind};
 pub use module_loads::{ImportStatement, LoadTarget, ModuleLoad, absolute_module_name};
@@ -31,6 +35,7 @@ pub use pytest::{
 };
 pub use top_level::TopLevel;
 use top_level::unconditional_bindings;
+pub use type_checking::TypeCheckingBinding;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ScopeId(pub u32);
@@ -77,6 +82,10 @@ pub struct Binding {
     pub is_parameter: bool,
     /// True when bound by Python 3.15 PEP 810 `lazy import` / `lazy from ... import ...`.
     pub is_lazy_import: bool,
+    /// Bound by comprehensions alone that PEP 709 inlines into the scope: a local of it for CPython's
+    /// `symtable`, which code outside them does not see.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_comprehension: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -289,7 +298,7 @@ impl SemanticModel {
                 sees_class &= s.kind == ScopeKind::TypeParameters;
                 seen
             })
-            .find(|s| s.bindings.iter().any(|b| b.name == name))
+            .find(|s| (s.bindings.binary_search_by(|b| b.name.as_str().cmp(name))).is_ok())
     }
 }
 
@@ -398,6 +407,7 @@ impl ScopeBuilder {
                 span,
                 is_parameter,
                 is_lazy_import,
+                in_comprehension: false,
             });
         }
     }
@@ -468,19 +478,11 @@ impl ScopeBuilder {
                 span: *cspan,
                 is_parameter: false,
                 is_lazy_import: false,
+                in_comprehension: true,
             });
         }
         (effective_bindings, effective_comp_locals)
     }
-}
-
-/// What a module-scope binding makes a name, for `TYPE_CHECKING` guards.
-enum GuardBinding {
-    /// `typing.TYPE_CHECKING` itself, or `False`.
-    TypeChecking,
-    /// Any other imported name (a module whose `TYPE_CHECKING` attribute a guard may read).
-    Import,
-    Other,
 }
 
 struct Analyzer<'a> {
@@ -1398,12 +1400,7 @@ impl<'a> Analyzer<'a> {
     }
 
     fn visit_param_defaults(&mut self, params: &ast::Parameters) {
-        for p in params
-            .posonlyargs
-            .iter()
-            .chain(params.args.iter())
-            .chain(params.kwonlyargs.iter())
-        {
+        for p in params.iter_non_variadic_params() {
             if let Some(def) = &p.default {
                 self.visit_expr(def);
             }
@@ -1411,34 +1408,10 @@ impl<'a> Analyzer<'a> {
     }
 
     fn bind_parameters(&mut self, params: &ast::Parameters) {
-        for p in params
-            .posonlyargs
-            .iter()
-            .chain(params.args.iter())
-            .chain(params.kwonlyargs.iter())
-        {
-            self.cur_scope_mut().add_binding(
-                p.parameter.name.as_str(),
-                Span::from(p.parameter.name.range),
-                true,
-                false,
-            );
-        }
-        if let Some(v) = &params.vararg {
-            self.cur_scope_mut().add_binding(
-                v.name.as_str(),
-                Span::from(v.name.range),
-                true,
-                false,
-            );
-        }
-        if let Some(k) = &params.kwarg {
-            self.cur_scope_mut().add_binding(
-                k.name.as_str(),
-                Span::from(k.name.range),
-                true,
-                false,
-            );
+        for p in params.iter() {
+            let name = p.name();
+            self.cur_scope_mut()
+                .add_binding(name.as_str(), Span::from(name.range), true, false);
         }
     }
 

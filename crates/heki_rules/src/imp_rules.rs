@@ -13,6 +13,7 @@ mod graphs;
 pub(crate) mod layers;
 mod lazy_listing;
 mod missing;
+mod module_reads;
 mod patterns;
 mod shared_walk;
 mod sites;
@@ -29,23 +30,23 @@ pub(crate) use graphs::{
     GRAPH_RULES, ImportTables, placed_anywhere, prepare_import_targets, project_graph,
 };
 pub(crate) use lazy_listing::imp105_imp106;
+pub(crate) use module_reads::forbidden_names;
 pub(crate) use patterns::{entry_package_part, own_module, private_owner};
 
 use crate::allowance_uses::{AllowanceUses, EntryMarks, Judging};
 use crate::contract_view::sites::SiteNotes;
 use crate::mut_rules::{contract_places, reports_unresolved};
 use crate::patterns::PartIndex;
-use crate::premises::MODULE_READ;
 use crate::{CheckContext, NamePart, RuleConfigError, RuleSelection};
 pub(crate) use allowances::mark_left_walks;
 use allowances::{NamedSteps, mark_exempt_importers, mark_walks, without_allowances};
 use heki_diagnostics::{ContractEntry, Diagnostic, Reached, RelatedLocation};
+use heki_effect::ProjectDecls;
 use heki_effect::code_kind::CodeKind;
 use heki_effect::imports::{
     ChainStep, ImportForm, ImportGraph, ImportSite, ModuleRef, Named, ReadTime, Target, Timing,
     path_cuts,
 };
-use heki_effect::{AccessKind, ExternalAccess, ProjectDecls};
 use heki_env::modes::{self, MODULE_READS, REACH, TYPE_CHECKING};
 use heki_env::{HekiConfig, ImportExclusion};
 use heki_ir::walk::{Answer, Budget, ReadLog, Visit, reach_breadth_first};
@@ -1156,23 +1157,6 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             .collect()
     }
 
-    /// The modules that module `m` reaches by value, each with the function reading it and when,
-    /// that contract `c` counts, in source order.
-    fn counted_reads(&self, c: usize, m: u32) -> Vec<(&'r str, &'r ExternalAccess, Timing)> {
-        let contract = &self.contracts.contracts[c];
-        let importer = self.graph.name(ModuleRef::Project(m));
-        let mut reads: Vec<(&str, &ExternalAccess, Timing)> = (self.graph.accesses(m))
-            .filter(|(key, _)| key.module == importer)
-            .filter_map(|(key, a)| match a.kind {
-                AccessKind::ModuleRead(timing) => Some((key.qualname.as_str(), a, timing)),
-                _ => None,
-            })
-            .filter(|&(_, _, timing)| contract.counts(Answer::Known(timing)))
-            .collect();
-        reads.sort_by_key(|&(qualname, a, _)| (a.span.start, qualname, &a.name));
-        reads
-    }
-
     /// The indexed module `m` as the importer of its own imports, using its indexed test-module
     /// status so single-file and cached rechecks classify unchecked modules identically.
     fn importer(&self, m: u32) -> Importer<'r> {
@@ -1188,57 +1172,6 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         for (_, site, target) in self.counted(c, m) {
             let verdict = self.verdict(c, m, site, target, true, false);
             self.emit(c, m, (site, target), &[], verdict, None);
-        }
-    }
-
-    /// Contract `c` on the modules that module `m` reaches by value (`module-reads`,
-    /// `heki_effect::AccessKind::ModuleRead`): each read is judged as an import of its module
-    /// that names no module by its spelling, so a module of `relative-imports` is allowed. A
-    /// read loads nothing, so a `reach` contract judges it in its importer alone, counted by the
-    /// timing an import there would have (`type-checking`, `reach = "import-time"`). Its report's
-    /// target is the module, as an import's is: an import and a read of one module in one
-    /// function share one baseline entry.
-    fn module_reads(&mut self, c: usize, m: u32) {
-        let (contracts, graph) = (self.contracts, self.graph);
-        let contract = &contracts.contracts[c];
-        let importer = graph.name(ModuleRef::Project(m));
-        for (qualname, read, timing) in self.counted_reads(c, m) {
-            self.note_verdict((c, m), read.span, &Verdict::Fine);
-            let name = read.name.as_str();
-            let left_out = || contracts.judges_missing(c, name) && self.cx.decls.is_left_out(name);
-            let project = graph.module(name).is_some() || left_out();
-            let module = Imported::named(name, project).by(Some(self.importer(m)));
-            let Some(breach) = contracts.judge(c, importer, module, false, true) else {
-                continue;
-            };
-            let broken = [(read.name.clone(), breach)];
-            let how = read.kind.describe();
-            let how = match timing {
-                Timing::TypeChecking => format!(" {how} under `TYPE_CHECKING`"),
-                _ => format!(" {how}"),
-            };
-            let message = format!(
-                "`{qualname}` reads {}",
-                contract.breaks_text(&broken, importer, &how)
-            );
-            let entries = contract.entry(breach).into_iter().collect();
-            let help = contract.help(&broken, importer);
-            if let Some(d) = self.cx.emit_in(
-                self.out,
-                "IMP201",
-                graph.path(m),
-                read.span,
-                qualname,
-                read.name.clone(),
-                message,
-                help,
-                &[],
-            ) {
-                d.contracts = contract_places([contract.place()]);
-                d.contract_entries = entries;
-                d.reached = reached_modules([read.name.clone()]);
-                leave_open(self.cx, d, &[&MODULE_READ]);
-            }
         }
     }
 

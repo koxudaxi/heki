@@ -7,18 +7,21 @@ use crate::mut_rules::FunctionMatcher;
 use crate::project::{
     FunctionLines, INLINE_SUPPRESSION, ParsedFile, SuppressionReport, is_suppression_report,
 };
-use crate::selection::SelectionError;
+use crate::selection::{RuleSelection, SelectionError};
 use crate::selector::FunctionSelector;
 use heki_ast::{LineIndex, Span};
 use heki_diagnostics::{
-    Diagnostic, DirectiveForm, InlineIgnores, Reach, Suppression, SuppressionForm, tool_code_keys,
+    BaselineKey, Diagnostic, DirectiveForm, InlineIgnores, Reach, Suppression, SuppressionForm,
+    tool_code_keys,
 };
 use heki_effect::{FuncKey, ProjectDecls};
 use heki_env::problem::suppression_settings;
 use heki_env::{FunctionEntry, FunctionTable, LintConfig, SuppressionTool, ToolGroup, ToolSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 /// The key an error of a `scopes` entry names.
@@ -26,6 +29,82 @@ const SCOPES: &str = "`scopes` of `lint.inline-suppressions.allow`";
 
 /// The qualname of a module body: where a file-level directive is judged.
 const MODULE: &str = "<module>";
+
+/// What one suppression suppressed.
+#[derive(Clone, Default)]
+pub(crate) struct Suppressed {
+    /// The rules it suppressed reports of.
+    pub(crate) rules: FxHashSet<String>,
+    /// Whether the run would show one of those reports.
+    hides_shown: bool,
+}
+
+impl Suppressed {
+    pub(crate) fn add(&mut self, d: &Diagnostic, selection: &RuleSelection) {
+        self.rules.insert(d.rule_code.clone());
+        self.hides_shown |= selection.shows(d);
+    }
+}
+
+/// The bare `# noqa` comments that are reported only for what they hide
+/// ([`InlinePolicy::directives`]), for counts under another selection than the one of the run
+/// that found them: by file and the start of the comment.
+#[derive(Default)]
+pub(crate) struct BareNoqas(FxHashMap<PathBuf, FxHashMap<u32, BareNoqa>>);
+
+#[derive(Default)]
+pub(crate) struct BareNoqa {
+    /// Whether the current selection shows a report it hides, and so reports the comment.
+    pub(crate) reported_now: bool,
+    /// The rules it hides reports of.
+    pub(crate) hides: FxHashSet<String>,
+}
+
+impl BareNoqas {
+    /// The comments of `files` that hide `hidden`, under the selection `current`.
+    pub(crate) fn of<'d>(
+        files: &[ParsedFile],
+        hidden: impl IntoIterator<Item = &'d Diagnostic>,
+        current: &RuleSelection,
+    ) -> Self {
+        let mut out = Self::default();
+        if !current.inline_policy().bare_noqa_follows_the_hidden() {
+            return out;
+        }
+        let mut of_file: FxHashMap<&Path, Vec<&Diagnostic>> = FxHashMap::default();
+        for d in hidden {
+            of_file.entry(&d.path).or_default().push(d);
+        }
+        for file in files {
+            let Some(hidden) = of_file.get(file.path.as_path()) else {
+                continue;
+            };
+            let ign = InlineIgnores::from_comments(&file.source, &file.comments, |word| {
+                find_rule(word).is_some()
+            });
+            for d in hidden {
+                for i in ign.suppressing(d.line, &d.rule_code, &d.rule_slug) {
+                    let s = &ign.suppressions()[i];
+                    if s.is_bare_noqa() {
+                        let comments = out.0.entry(file.path.clone()).or_default();
+                        let comment = comments.entry(s.span.start).or_default();
+                        comment.reported_now |= current.shows(d);
+                        comment.hides.insert(d.rule_code.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The comment `d` is on, when `d` is a report on one of these.
+    pub(crate) fn of_report(&self, d: &Diagnostic) -> Option<&BareNoqa> {
+        if d.rule_code != INLINE_SUPPRESSION {
+            return None;
+        }
+        self.0.get(&d.path)?.get(&d.span.start)
+    }
+}
 
 /// What `lint.inline-suppressions` denies, compiled: the tools whose comments are reported, and
 /// the allow tables.
@@ -172,16 +251,31 @@ impl InlinePolicy {
         !self.denied.is_empty()
     }
 
+    /// Whether a bare `# noqa` is reported only where it hides a report the run shows: the policy
+    /// denies the comments heki obeys, and leaves the linters' part of it alone.
+    fn bare_noqa_follows_the_hidden(&self) -> bool {
+        self.denied.contains(SuppressionTool::Heki) && !self.denied.contains(SuppressionTool::Noqa)
+    }
+
+    /// Whether the baseline entry `key` is of a bare `# noqa` reported only for what it hides.
+    pub(crate) fn follows_the_hidden(&self, key: &BaselineKey) -> bool {
+        self.bare_noqa_follows_the_hidden()
+            && key.rule_code == INLINE_SUPPRESSION
+            && key.target == "# noqa"
+    }
+
     /// The `inline-suppression` reports on the comments of `file` (whose suppressions as heki
-    /// reads them are `ign`, and whose lines are `lines`): one per directive that makes a claim
-    /// the policy denies where it is, at its `#`, in the scope it is judged in.
+    /// reads them are `ign`, with what each `suppressed`, and whose lines are `lines`): one per
+    /// directive that makes a claim the policy denies where it is, at its `#`, in the scope it is
+    /// judged in.
     pub(crate) fn reports(
         &self,
         file: &ParsedFile,
         ign: &InlineIgnores,
+        suppressed: &[Suppressed],
         lines: &LineIndex,
     ) -> Vec<(SuppressionReport, Span, String)> {
-        let directives = self.directives(file, ign);
+        let directives = self.directives(file, ign, suppressed);
         if directives.is_empty() {
             return Vec::new();
         }
@@ -221,9 +315,20 @@ impl InlinePolicy {
 
     /// The directives of `file` that make a claim for a tool the policy denies, with their
     /// claims: heki's reading of `# heki: ignore` and `# noqa`, and, when the policy denies
-    /// another tool, the other tools' comments.
-    fn directives<'a>(&self, file: &ParsedFile, ign: &'a InlineIgnores) -> Vec<Judged<'a>> {
-        let mut out: Vec<Judged<'a>> = ign.suppressions().iter().map(heki_read).collect();
+    /// another tool, the other tools' comments. A bare `# noqa` is mostly written for a linter:
+    /// where the policy leaves the linters' part of it alone, it is heki's only when it hides a
+    /// report the run would show.
+    fn directives<'a>(
+        &self,
+        file: &ParsedFile,
+        ign: &'a InlineIgnores,
+        suppressed: &[Suppressed],
+    ) -> Vec<Judged<'a>> {
+        let only_hiding = self.bare_noqa_follows_the_hidden();
+        let mut out: Vec<Judged<'a>> = (ign.suppressions().iter().zip(suppressed))
+            .filter(|(s, by)| !only_hiding || !s.is_bare_noqa() || by.hides_shown)
+            .map(|(s, _)| heki_read(s))
+            .collect();
         if self.denied.iter().any(|t| t != SuppressionTool::Heki) {
             let tools =
                 heki_diagnostics::tool_directives(&file.source, &file.comments, &file.blocks);

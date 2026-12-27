@@ -17,8 +17,7 @@ use heki_kb::{EnvironmentReads, EnvironmentRows};
 use heki_rules::allowance_uses::{Unchecked, UnusedAllowance};
 use heki_rules::project::check_reads::{CheckReads, KeptReads};
 use heki_rules::project::{
-    CatalogInputs, FileError, FileErrorKind, Indexed, ProjectEnv, ProjectFile, ProjectOptions,
-    ProjectSources,
+    CatalogInputs, FileError, Indexed, ProjectEnv, ProjectFile, ProjectOptions, ProjectSources,
 };
 use heki_rules::selection::{RuleSelection, Selectors};
 use heki_rules::unmatched::UnmatchedEntry;
@@ -47,7 +46,7 @@ use packed::{decode_frame as decode, encode_frame as encode};
 /// them: raised whenever the header or a stored type changes. [`FORMATS`] lists every version
 /// with the layout of the types it stores, and a test fails until a changed layout comes with a
 /// new version.
-const FORMAT_VERSION: u32 = 35;
+const FORMAT_VERSION: u32 = 39;
 
 /// Every format version with the fingerprint of the serialized layout of the types it stores, one
 /// `<version> <fingerprint>` line each, the current one last.
@@ -810,6 +809,7 @@ fn entries_of<'a>(indexed: &'a Indexed, key: &Key) -> Option<Vec<KeptFile<'a>>> 
         })
         .collect();
     let readers = readers_of(&indexed.index);
+    let patching: FxHashSet<&Path> = indexed.project.patching_builtins().collect();
     let owners = heki_rules::ExampleOwners::new(&indexed.project.env.cfg, &indexed.selection);
     let examples = (owners.as_ref())
         .map(|owners| heki_rules::example_digests(owners, &indexed.index))
@@ -825,7 +825,7 @@ fn entries_of<'a>(indexed: &'a Indexed, key: &Key) -> Option<Vec<KeptFile<'a>>> 
                 // A kept run records what its summaries read, as the engine's load does.
                 summary_reads: Reads::Recorded,
                 pass1: (pass1.get(summary.module_name.as_str())).map(|d| Cow::Borrowed(*d)),
-                patches_builtins: file.is_some_and(|f| f.patches_builtins()),
+                patches_builtins: patching.contains(path.as_path()),
                 shown_places: digested[path.as_path()].0,
                 example_digest: examples.get(path.as_path()).copied().unwrap_or(0),
                 functions: file.map_or(0, |f| f.analysis.ir.functions.len()),
@@ -1115,12 +1115,8 @@ impl Cache {
         (result, keeps): (T, Keeps<'_>),
         format: OutputFormat,
     ) {
-        let syntax_errors = (errors.iter())
-            .filter(|e| e.kind == FileErrorKind::Syntax)
-            .cloned()
-            .collect();
         let pack = Pack {
-            syntax_errors,
+            syntax_errors: stored_syntax_errors::of(errors),
             result,
             library,
         };

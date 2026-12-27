@@ -27,6 +27,7 @@ pub mod inline_policy;
 pub mod inspect;
 mod mut_rules;
 mod opt_rules;
+mod outside_names;
 mod patterns;
 pub mod precision;
 pub mod premises;
@@ -93,11 +94,9 @@ use heki_effect::positions::Relocation;
 use heki_effect::{
     Asker, CallHop, ContractClass, DeclKeys, EffectSummary, FuncKey, ProjectDecls, ProjectIndex,
 };
-use heki_env::flags;
 use heki_env::glob::AnyGlob;
-use heki_env::{Docs, Explain, HekiConfig, Problem, RuntimeProfile, Setting};
-use heki_ir::walk::ReadLog;
-use heki_ir::{IrFunction, ModuleConstants};
+use heki_env::{Docs, Explain, HekiConfig, Problem, RuntimeProfile, Setting, flags};
+use heki_ir::{IrFunction, ModuleConstants, walk::ReadLog};
 use heki_kb::{EffectiveEcosystemKb, EffectiveSoundnessKb};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1273,16 +1272,12 @@ pub enum RuleConfigError {
         contract: String,
         lock: String,
     },
-    /// A container entry (`Class.attr["key"]`) or items (`Class[*]`) among read targets.
-    #[error(
-        "invalid {section} target `{target}`: a container entry (`Class.attr[\"key\"]`) or the items of a class (`Class[*]`) is a write target only; reads are of `Class.attr`"
-    )]
+    /// A container entry (`Class.attr["key"]`) or items (`Class[*]`) that no read target may be.
+    #[error("invalid {section} target `{target}`: {}", .refused.problem())]
     ItemTarget {
         section: &'static str,
         target: String,
-        /// The target names the items of a class (`Class[*]`, `Class["key"]`), not an entry of
-        /// an attribute's container.
-        items: bool,
+        refused: mut_rules::RefusedEntry,
     },
     #[error("unknown `forbid` token `{token}` in {} (expected {expected})", eff_rules::forbid_table(.boundary))]
     UnknownForbid {
@@ -1454,12 +1449,8 @@ impl Explain for RuleConfigError {
                 problem.help("name the lock as the attribute holding it, `\"pkg.cache.Cache._lock\"`, or as a module's name, `\"pkg.state._LOCK\"`"),
                 in_table(section, contract, Some("guarded-by"), Some(lock)),
             ),
-            Self::ItemTarget { section, target, items } => (
-                problem.exclude_only().help(if *items {
-                    "a read target is `Class.attr`: name an attribute of the class, or make the entry a `write-owners` target"
-                } else {
-                    "a read target is `Class.attr`: drop the `[\"key\"]`, or make the entry a `write-owners` target"
-                }),
+            Self::ItemTarget { section, target, refused } => (
+                problem.exclude_only().help(refused.help()),
                 Setting::of_target(section, target),
             ),
             Self::UnknownForbid { boundary: name, token, values, .. } => (
@@ -1646,7 +1637,7 @@ pub(crate) struct CheckContext<'a> {
     shared: Option<&'a ProjectShared>,
     /// [`CheckExtras::tables`].
     tables: Option<&'a SharedTables<'a>>,
-    pub(crate) table_selections: selector::TableSelections,
+    pub(crate) own: shared_tables::OwnTables,
     /// [`CheckExtras::covered`].
     covered: Option<&'a (dyn Fn(&str) -> bool + Sync)>,
 }
@@ -1713,8 +1704,7 @@ pub struct ProjectShared {
     /// Whether the contracts name an entry the project reads two ways: one answer for every
     /// check of this state, judged with it.
     ambiguity: unmatched::Ambiguity,
-    /// The project classes every contract's class patterns are matched against.
-    pub(crate) classes: OnceLock<Arc<mut_rules::ContractClasses>>,
+    names: shared_tables::NameTables,
     pub(crate) owner_rules: OnceLock<mut_rules::OwnerRules>,
     pub(crate) boundaries: OnceLock<eff_rules::ParsedBoundaries>,
     pub(crate) imports: Arc<imp_rules::ImportTables>,
@@ -2076,7 +2066,7 @@ fn check_context<'a>(
         allowance_uses: extras.allowance_uses,
         shared: Some(shared),
         tables: extras.tables,
-        table_selections: Default::default(),
+        own: Default::default(),
         covered: extras.covered,
     }
 }
@@ -2388,7 +2378,7 @@ impl<'a> CheckContext<'a> {
             allowance_uses: None,
             shared: None,
             tables: None,
-            table_selections: Default::default(),
+            own: Default::default(),
             covered: None,
         }
     }
