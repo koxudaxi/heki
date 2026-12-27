@@ -1617,6 +1617,53 @@ fn json_holds_the_trial_without_all() {
     assert!(!phases(&["recommend"]).contains(tried));
 }
 
+/// A rule that is turned on reports the bare `# noqa` comments that hide its reports, too: the
+/// counts hold them, once where one comment hides reports of two rules.
+#[test]
+fn the_counts_of_a_rule_hold_the_comments_it_brings() {
+    let p = Project::new("recommend_rules_bring_comments");
+    p.write("heki.toml", "[lint]\ninline-suppressions = \"report\"\n");
+    p.write(
+        "app.py",
+        "import time\n\n\nasync def f(delay):\n    time.sleep(delay)\n    time.sleep(delay)  # noqa\n\n\nasync def g(n: int) -> list[object]:\n    out: list[object] = []\n    for i in range(n):\n        out.insert(0, open(\"data.txt\"))  # noqa\n    return out\n",
+    );
+    assert!(checked(&p, &[]).is_empty());
+    let (code, report, err) = recommend_json(&p, &["--all"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(report["reports_now"]["shown"], 0, "{report:#}");
+    for (code, exact, heuristic) in [("EFF101", 1, 1), ("EFF105", 1, 0), ("OPT121", 1, 0)] {
+        let advice = rule(&report, code);
+        let shown = checked(&p, &["--extend-select", code]);
+        let is_exact = |d: &&Value| d["certainty"] == "exact";
+        assert_eq!(shown.iter().filter(is_exact).count(), exact, "{shown:#?}");
+        assert_eq!(shown.len(), exact + heuristic, "{shown:#?}");
+        assert_eq!(advice["reports"], exact + heuristic, "{advice:#}");
+        assert_eq!(advice["exact"], exact, "{advice:#}");
+        assert_eq!(advice["heuristic"], heuristic, "{advice:#}");
+    }
+    let command = command_shown(&p, &["--all"]);
+    let args: Vec<&str> = command.iter().skip(1).map(String::as_str).collect();
+    let shown = checked(&p, &args);
+    assert_eq!(shown.len(), 3, "{shown:#?}");
+    let (_, text, _) = p.heki(&["recommend", "--all"]);
+    assert!(
+        text.contains("  see the 3 report(s): heki check "),
+        "{text}"
+    );
+
+    // A baseline that allows the comment both rules bring.
+    p.write(
+        "b.toml",
+        "version = 2\n\n[[entries]]\npath = \"app.py\"\nqualname = \"g\"\nrule_code = \"inline-suppression\"\ntarget = \"# noqa\"\ncount = 1\n",
+    );
+    let (code, text, err) = p.heki(&["recommend", "--all", "--baseline", "b.toml"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        text.contains("  see the 3 report(s), 2 regression(s) among them: heki check "),
+        "{text}"
+    );
+}
+
 #[test]
 fn a_rules_reports_do_not_depend_on_the_other_rules_selected() {
     let p = shop_with_opt_in("recommend_independence");

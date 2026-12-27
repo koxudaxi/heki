@@ -623,6 +623,60 @@ fn a_baseline_entry_of_a_bare_noqa_that_hides_nothing_matches_no_report() {
     }
 }
 
+/// An entry for a bare `# noqa` does not say which rule's report the comment hides: a run whose
+/// command line leaves out rules of the configuration keeps it, and one with them all decides it.
+#[test]
+fn a_run_with_fewer_rules_keeps_the_baseline_entry_of_a_bare_noqa() {
+    let hiding = "import time\n\n\nasync def handler(delay):\n    time.sleep(1)  # noqa\n    time.sleep(delay)  # noqa\n";
+    let old = "version = 2\n\n[[entries]]\npath = \"a.py\"\nqualname = \"handler\"\nrule_code = \"inline-suppression\"\ntarget = \"# noqa\"\ncount = 2\n";
+    let config = "[tool.heki.lint]\ninline-suppressions = \"report\"\nheuristic = true\n";
+    let p = project("noqa_entry_narrowed", config, hiding);
+    let check = ["check", "--baseline", "b.toml"];
+    let update = [&check[..], &["--update-baseline"]].concat();
+    assert_eq!(p.heki(&update).0, 0);
+    let recorded = p.read("b.toml");
+    assert!(recorded.contains("count = 2"), "{recorded}");
+    let narrowings: [&[&str]; 4] = [
+        &["--select", "OPT101"],
+        &["--ignore", "EFF101"],
+        &["--ignore", "OPT101", "--select", "EFF"],
+        &["--no-heuristic"],
+    ];
+    for narrowing in narrowings {
+        p.write("b.toml", &recorded);
+        let (code, _, stderr) = p.heki(&[&update[..], narrowing].concat());
+        assert_eq!(code, 0, "{narrowing:?}: {stderr}");
+        assert_eq!(p.read("b.toml"), recorded, "{narrowing:?}");
+        assert_eq!(p.heki(&check).0, 0, "{narrowing:?}");
+
+        p.write("b.toml", old);
+        let upgrade = ["baseline", "upgrade", "--baseline", "b.toml"];
+        let (code, _, stderr) = p.heki(&[&upgrade[..], narrowing].concat());
+        assert_eq!(code, 2, "{narrowing:?}: {stderr}");
+        assert!(
+            stderr.contains("has 1 entry(ies) of rules this run leaves out: a.py::handler inline-suppression `# noqa`"),
+            "{narrowing:?}: {stderr}"
+        );
+        assert_eq!(p.read("b.toml"), old, "{narrowing:?}");
+    }
+    // The rules of the configuration, and more: the run decides the entry.
+    p.write("a.py", &hiding.replace("sleep(1)", "sleep"));
+    for widening in [
+        &[][..],
+        &["--extend-select", "OPT121"],
+        &["--select", "ALL"],
+    ] {
+        p.write("b.toml", &recorded);
+        let (code, _, stderr) = p.heki(&[&update[..], widening].concat());
+        assert_eq!(code, 0, "{widening:?}: {stderr}");
+        let updated = p.read("b.toml");
+        assert!(
+            updated.contains("# noqa") && !updated.contains("count = 2"),
+            "{widening:?}: {updated}"
+        );
+    }
+}
+
 #[test]
 fn inline_suppressions_are_read_as_the_suppressions_read_them_and_still_suppress() {
     let source = "\

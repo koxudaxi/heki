@@ -1961,7 +1961,7 @@ impl RulesRun<'_> {
     /// Whether the check ran the rule of the baseline entry `key` on every one of `files`, the
     /// files of the entry ([`Project::entry_files`]).
     pub fn runs_entry_rule(&self, key: &BaselineKey, files: &[&str]) -> bool {
-        files.iter().all(|f| self.reports(&key.rule_code, f))
+        self.selection.judges(key) && files.iter().all(|f| self.reports(&key.rule_code, f))
     }
 
     /// Whether the check judged the baseline entry `key`: its files were checked (`checked`
@@ -2035,7 +2035,7 @@ pub fn retain_unsuppressed<'f>(
 
 /// [`retain_unsuppressed`], pushing each report it drops onto `hidden` with the suppression
 /// that dropped it.
-fn retain_unsuppressed_recording<'f>(
+pub(crate) fn retain_unsuppressed_recording<'f>(
     diags: &mut Vec<Diagnostic>,
     files: impl IntoIterator<Item = &'f ParsedFile>,
     run: &RulesRun<'_>,

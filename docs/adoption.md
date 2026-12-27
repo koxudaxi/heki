@@ -398,7 +398,10 @@ shown, and a baseline records every report of what a run covers.
 
 A run that leaves a rule off (not selected, `per-file-ignores`) updates only the entries of the rules it ran:
 `heki check --select OPT101 --update-baseline` keeps the `EFF101` entries as they are, and updates
-those of the declared contracts, which `--select` does not turn off. Of an entry
+those of the declared contracts, which `--select` does not turn off. It also keeps the entries of
+bare `# noqa` comments that count only where they hide a report
+([`inline-suppressions`](configuration.md#denying-inline-suppressions)): such an entry does not name
+the rule, so only a run with every rule of the configuration updates it. Of an entry
 of the other code of a family, it keeps what the reports of the run did not take.
 [`--fix` and `--diff`](fixes.md#fix-commands) rewrite only what a check shows: a report the
 baseline holds is not fixed.
@@ -430,7 +433,8 @@ entry, are an error, because the upgrade would stamp the new release on entries 
 So is a rule selection that leaves out the rule of an entry: `--select`, `--ignore` or
 `--no-heuristic` that runs fewer rules than the configuration does is an error that names the
 entries, because the upgrade would remove them as matching no report. A `--select` that keeps
-every rule the entries name, or `--extend-select`, upgrades. An entry of a rule the
+every rule the entries name, or `--extend-select`, upgrades. An entry of a bare `# noqa` that counts
+only where it hides a report names no rule and needs them all. An entry of a rule the
 configuration itself turns off (`select`, `per-file-ignores`, `lint.heuristic`), and one of a
 rule heki no longer has, are removed as before.
 For the same reason, an entry that holds reports of a file that does not parse or decode is an error: an entry
