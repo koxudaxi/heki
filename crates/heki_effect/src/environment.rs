@@ -9,7 +9,6 @@
 //! [`crate::Contracts::import_probes`]), so a project without such a contract keeps none.
 
 use crate::imports::Timing;
-use crate::resolver::resolve_relative_module;
 use crate::{ReadKind, WriteKind};
 use heki_ast::Span;
 use heki_ir::walk::FnShape;
@@ -126,36 +125,6 @@ impl ExternalAccess {
     }
 }
 
-/// The absolute name of the module that `name`, passed to a function the catalog tags
-/// `environment = "import"` with `package`, names, or with `head`, the text that name starts
-/// with (`pkg.parser.` of `f"pkg.parser.{name}"`). A name starting with a dot is anchored at
-/// `package`, one package up for each further dot, as `importlib` resolves it
-/// (`importlib.import_module("..base", "pkg.parser")` imports `pkg.base`). `None` when a
-/// relative name has no package or climbs past its top-level package, where `importlib`
-/// raises, and for a head of dots only: more dots may follow, climbing further.
-pub(crate) fn absolute_module_name(
-    name: &str,
-    package: Option<&str>,
-    head: bool,
-) -> Option<String> {
-    let rest = name.trim_start_matches('.');
-    let level = name.len() - rest.len();
-    if level == 0 {
-        return Some(name.to_owned());
-    }
-    if head && rest.is_empty() {
-        return None;
-    }
-    let package = package.filter(|p| !p.is_empty())?;
-    resolve_relative_module(
-        package,
-        true,
-        u32::try_from(level).ok()?,
-        Some(rest).filter(|r| !r.is_empty()),
-        false,
-    )
-}
-
 /// The `Import` instructions of `f` that probe their module (`AccessKind::ImportProbe`): their
 /// spans, and the `from` module and the name each imports. A lazy import runs where its name is
 /// first used, not inside the `try`.
@@ -248,32 +217,26 @@ fn names_import_error(class: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{absolute_module_name, names_import_error};
+    use super::names_import_error;
+    use heki_semantic::{LoadTarget, ModuleIdentity, analyze_module};
 
+    /// `heki_semantic` reads a module without the catalog, and knows its importers all the same.
     #[test]
-    fn module_names_passed_to_importlib() {
-        for (name, package, head, absolute) in [
-            ("pkg.config", None, false, Some("pkg.config")),
-            ("pkg.config", Some("other"), false, Some("pkg.config")),
-            ("pkg.parser.", None, true, Some("pkg.parser.")),
-            ("", None, true, Some("")),
-            (".config", Some("pkg"), false, Some("pkg.config")),
-            (".", Some("pkg.parser"), false, Some("pkg.parser")),
-            ("..base", Some("pkg.parser"), false, Some("pkg.base")),
-            ("..", Some("pkg.parser"), false, Some("pkg")),
-            ("...base", Some("pkg.parser"), false, None),
-            (".config", None, false, None),
-            (".config", Some(""), false, None),
-            (".parser.", Some("pkg"), true, Some("pkg.parser.")),
-            (".p", Some("pkg"), true, Some("pkg.p")),
-            (".", Some("pkg.parser"), true, None),
-            ("..", Some("pkg.parser"), true, None),
-        ] {
-            assert_eq!(
-                absolute_module_name(name, package, head).as_deref(),
-                absolute,
-                "{name:?} {package:?} {head}"
-            );
+    fn every_function_that_loads_a_module_by_name_is_one_of_its_loads() {
+        let kb = heki_kb::EffectiveEcosystemKb::load_builtin(&[]).unwrap();
+        for entry in kb.entries.values().filter(|e| e.loads_module.is_some()) {
+            let (module, name) = entry.symbol.rsplit_once('.').unwrap();
+            let source = format!("from {module} import {name} as load\nload(\"a.b\")\n");
+            let parsed = heki_ast::parse_module(&source).unwrap();
+            let model = analyze_module(&parsed, &source, heki_env::PythonVersion::PY315.into());
+            let identity = ModuleIdentity {
+                name: "app",
+                is_package: false,
+                root_is_package: false,
+            };
+            let loads = model.module_loads(&parsed, identity);
+            let loaded = LoadTarget::Module("a.b".to_owned());
+            assert!(loads.iter().any(|load| load.target == loaded), "{source}");
         }
     }
 

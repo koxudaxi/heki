@@ -60,7 +60,7 @@ use crate::{
     UnresolvedAccessSite, UnresolvedWriteSite, WriteKind,
 };
 use crate::{ClassObjectOf, ClassOwner, ConstArg, PassedFunctions, attempts};
-use heki_ast::{Place, Span};
+use heki_ast::{Place, Span, is_dotted_name};
 use heki_ir::small::{SmallMap, SmallSet};
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, KeySet, Or, Use};
 use heki_ir::{
@@ -2349,16 +2349,6 @@ fn decorated_as(module: &ModuleDecls, f: &IrFunction, names: &[&str]) -> bool {
     f.decorators
         .iter()
         .any(|d| module.decorator_is(d, names, every))
-}
-
-/// Whether `text` is a dotted name (`get`, `handler`, `self.on_done`).
-fn is_dotted_name(text: &str) -> bool {
-    text.split('.').all(|part| {
-        part.chars()
-            .next()
-            .is_some_and(|c| c == '_' || c.is_alphabetic())
-            && part.chars().all(|c| c == '_' || c.is_alphanumeric())
-    })
 }
 
 impl Extractor<'_> {

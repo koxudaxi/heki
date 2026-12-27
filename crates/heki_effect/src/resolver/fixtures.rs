@@ -11,6 +11,7 @@ use super::{
 use crate::types::Ty;
 use crate::{FuncKey, ModuleInput};
 use heki_ast::Span;
+use heki_env::pytest_plugins::{PLUGINS_GLOBAL as PLUGINS, plugin_names};
 use heki_ir::small::{SmallMap, SmallSet};
 use heki_ir::walk::{self, Budget, FnShape, Visit};
 use heki_ir::{
@@ -38,9 +39,6 @@ const ITERATORS: &[&str] = &[
 
 /// The hook that may parametrize any parameter of the tests it sees.
 const GENERATE_TESTS: &str = "pytest_generate_tests";
-
-/// The module attribute pytest reads the plugins to load from.
-const PLUGINS: &str = "pytest_plugins";
 
 /// The module or class attribute pytest reads the marks of its tests from.
 const PYTESTMARK: &str = "pytestmark";
@@ -930,7 +928,7 @@ fn plugins_of(
             Some(InstKind::Const {
                 literal: ConstLiteral::Str(s),
                 ..
-            }) => Some((s.split(',').filter(|s| !s.is_empty()).map(str::to_owned)).collect()),
+            }) => Some(plugin_names(s).map(str::to_owned).collect()),
             Some(InstKind::AllocBuiltin {
                 kind: kind @ (BuiltinKind::List | BuiltinKind::Tuple),
                 elems,
