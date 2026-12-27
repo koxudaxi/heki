@@ -2374,9 +2374,9 @@ fn keep_attrs_constructions_hold(
 /// Resolves the construction conditions of a function's local facts (`construction`) against
 /// the final summaries of its callees. A callee of the SCC being computed has no final
 /// `returns_new` yet, so a condition on one fails: the fixpoint stays monotone.
-struct Resolver<'i> {
-    index: &'i ProjectIndex,
-    in_scc: &'i dyn Fn(&FuncKey) -> bool,
+pub(crate) struct Resolver<'i> {
+    pub(crate) index: &'i ProjectIndex,
+    pub(crate) in_scc: &'i dyn Fn(&FuncKey) -> bool,
 }
 
 impl Resolver<'_> {
@@ -2597,7 +2597,7 @@ impl Resolver<'_> {
     /// that parameter under those tests, which each call decides
     /// ([`Self::through_param`]): a call passing `register=False` hands over an object nothing
     /// kept.
-    fn resolved(&self, construction: &NewArg) -> Option<NewArg> {
+    pub(crate) fn resolved(&self, construction: &NewArg) -> Option<NewArg> {
         Some(match construction {
             NewArg::New { kind, cond } if !cond.is_empty() => self.made(*kind, cond),
             NewArg::Param { param, cond } if !cond.is_empty() => {

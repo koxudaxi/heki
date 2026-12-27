@@ -41,8 +41,24 @@ pub struct BlindCall {
     pub receiver_params: u64,
     /// A method called on one parameter without explicit arguments. When an effect boundary
     /// supplies its class, a write through the receiver still depends on any earlier escapes.
+    /// Or the object of a [`Blind::Access`] ([`crate::ProjectIndex::accessed`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) member_receiver: Option<Box<crate::NewArg>>,
+}
+
+impl crate::ProjectIndex {
+    /// What the object whose attribute `access` reads or writes ([`Blind::Access`]) is for its
+    /// construction, as propagation decides it for a write the function makes itself.
+    pub fn accessed(&self, access: &BlindCall) -> crate::NewArg {
+        let resolver = crate::callgraph::Resolver {
+            index: self,
+            in_scc: &|_| false,
+        };
+        let object = access.member_receiver.as_deref();
+        object.map_or(crate::NewArg::Old, |o| {
+            resolver.resolved(o).unwrap_or_else(|| o.clone())
+        })
+    }
 }
 
 fn is_zero(mask: &u64) -> bool {

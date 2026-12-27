@@ -30321,6 +30321,39 @@ fn the_members_two_helpers_call_are_compared_once() {
     assert_eq!(timed_linear(800, 8_000, timed), (true, true));
 }
 
+/// A scope handing a module to each of `n` helpers, each handing it on to the next: what the first
+/// of a chain lists is compared with every one below it, within the budget of the calls. Past it
+/// the boundary says it cannot judge what the helpers call of the module.
+#[test]
+fn a_module_handed_down_many_chains_is_open_past_the_budget() {
+    let judged = |n: usize| {
+        let helpers: String = (0..n)
+            .map(|i| format!("def h{i}(core):\n    core.f()\n    h{}(core)\n\n\n", i + 1))
+            .collect();
+        let uses: String = (0..n).map(|i| format!("    h{i}(module)\n")).collect();
+        let p = Project::new(&format!("bounds_chains_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
+             [[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"m.scope\"]\n\
+             forbid = [\"pure\"]\nunresolved = \"report\"\n",
+        )
+        .write("core.py", "def f() -> None:\n    pass\n")
+        .write(
+            "m.py",
+            &format!(
+                "import core as module\n\n\n{helpers}def h{n}(core):\n    core.f()\n\n\ndef scope():\n{uses}"
+            ),
+        );
+        let (_, stdout, _) = p.check(&["--output-format", "json"]);
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let messages = diags.iter().map(|d| d["message"].as_str().unwrap());
+        messages.filter(|m| m.contains("cannot resolve")).count() == 0
+    };
+    assert!(judged(50));
+    assert!(!judged(1_000));
+}
+
 /// A module of `n` decorated functions, a list of `n` rows, a chain of `n` calls, and a call that
 /// passes `3 * n` parameters by name and may pass as many more by a mapping. What a library caller
 /// reads of the tree (every call, the arguments and branches of the decorators, the values of the

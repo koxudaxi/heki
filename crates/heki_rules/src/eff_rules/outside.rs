@@ -5,8 +5,8 @@
 use super::lattice::Fact;
 use super::param_changes::{ParamChange, param_changes};
 use super::{
-    Boundary, Found, Listed, ListedWhat, Reach, Unjudged, chain_to, count_fact, note_listed,
-    write_hits,
+    Boundary, Found, Handed, Listed, ListedWhat, Reach, Unjudged, chain_to, count_fact,
+    note_listed, write_hits,
 };
 use crate::allowance_uses::{EntryMarks, marks_made};
 use crate::mut_rules::{ContractTarget, SiteId};
@@ -14,8 +14,9 @@ use crate::{CheckContext, SharedSites};
 
 use heki_ast::Span;
 use heki_effect::{
-    AccessKind, Asker, Blind, BoundCallee, CallHop, CallSite, CallTarget, EffectSummary,
+    AccessKind, Asker, Blind, BlindCall, BoundCallee, CallHop, CallSite, CallTarget, EffectSummary,
     ExternalAccess, Facts, FuncKey, NewArg, SharedState, TypedFieldReadSite, TypedFieldWriteSite,
+    WriteKind,
 };
 use heki_kb::{EcosystemEntry, EnvironmentWrite, ProcessStateWrite};
 use std::collections::{BTreeMap, BTreeSet};
@@ -142,14 +143,16 @@ fn allows(
 impl Boundary {
     /// Whether the accessors of the property `property`, whose facts share one summary, only
     /// read and store attributes of their object, the stores in the setter or the deleter: the
-    /// assignment is the change of the object, and a read makes none.
+    /// assignment is the change of the object, and a read makes none. `new` as
+    /// [`Reach::accesses_new`] gives it.
     pub(super) fn keeps_to_its_object(
         &self,
         cx: &CheckContext<'_>,
         sites: &SharedSites<'_>,
-        property: &FuncKey,
+        (property, new): (&FuncKey, [bool; 2]),
     ) -> bool {
-        if let Some(known) = self.keep_to_object.borrow().get(property) {
+        let asked = (property.clone(), new);
+        if let Some(known) = self.keep_to_object.borrow().get(&asked) {
             return *known;
         }
         let quiet = |(_, site): &(_, &CallSite)| {
@@ -157,10 +160,11 @@ impl Boundary {
                 if effects.iter().all(|e| self.forbidden.effect(*e).is_none()))
         };
         let marked = marks_made();
-        let keeps = sites.followed(property).iter().all(quiet) && self.only_stores(cx, property);
+        let keeps =
+            sites.followed(property).iter().all(quiet) && self.only_stores(cx, property, new);
         // An allowance deciding it is used by every function that reads the property.
         if marks_made() == marked {
-            (self.keep_to_object.borrow_mut()).insert(property.clone(), keeps);
+            (self.keep_to_object.borrow_mut()).insert(asked, keeps);
         }
         keeps
     }
@@ -168,7 +172,7 @@ impl Boundary {
     /// [`Self::keeps_to_its_object`] of a property whose accessors make no call the boundary
     /// follows, by the facts its own tokens and lists read: a summary also holds those another
     /// boundary asks for.
-    fn only_stores(&self, cx: &CheckContext<'_>, property: &FuncKey) -> bool {
+    fn only_stores(&self, cx: &CheckContext<'_>, property: &FuncKey, new: [bool; 2]) -> bool {
         let of_object = |state: &SharedState| matches!(state, SharedState::Param { param: 0, .. });
         let keeps_state = |s: &EffectSummary| {
             let stores: BTreeSet<Span> = (s.typed_field_write_sites.own.iter())
@@ -188,7 +192,7 @@ impl Boundary {
                 && cx.index.blind_spots_of(property).is_empty()
                 && !(cx.external_accesses(property)).any(|(_, a)| self.forbids_access(cx, a))
                 && (!self.forbidden.changes_handed() || keeps_state(s))
-                && !self.may_use_forbidden(cx, property, s)
+                && !self.may_use_forbidden(cx, (property, new), s)
         })
     }
 
@@ -196,19 +200,25 @@ impl Boundary {
     /// read an attribute the boundary forbids by name and does not allow. The writes of a setter
     /// or a deleter are those of the function assigning or deleting the property
     /// ([`Reach::typed_writes`]). A write or a read heki ties to no class does not count: no site of
-    /// one says which of the accessors it is in.
+    /// one says which of the accessors it is in. A write of an attribute of the object itself
+    /// constructs it where it is `new`.
     fn may_use_forbidden(
         &self,
         cx: &CheckContext<'_>,
-        property: &FuncKey,
+        (property, new): (&FuncKey, [bool; 2]),
         s: &EffectSummary,
     ) -> bool {
         let asker = cx.decls.asker_of(property);
-        let fresh = |object: &NewArg| self.allow_fresh && object.is_new();
+        let fresh = |w: &TypedFieldWriteSite| match &w.construction {
+            NewArg::Param { param: 0, cond } => {
+                cond.is_empty() && new[usize::from(!w.kind.rebinds())]
+            }
+            object => self.allow_fresh && object.is_new(),
+        };
         let (allowed, marks) = (&self.allowances, &self.marks);
         let writes = |w: &TypedFieldWriteSite| {
             w.accessor.is_none()
-                && !fresh(&w.construction)
+                && !fresh(w)
                 && !(write_hits(cx, property, &self.forbid_writes, w).1).is_empty()
                 && !allows(&allowed.allow_writes, &marks.writes, |t| t.matches_write(w))
                 && !self.allows_change(cx, property, w.place.span)
@@ -443,6 +453,23 @@ impl<'a> Reach<'a> {
             let callee = Some(access.name.clone());
             self.note_state(cx, (i, func), change, callee, |r| chain_to(&r.nodes, i));
         }
+    }
+
+    /// Whether the object `access` of node `i` reads or writes an attribute of is new, on every
+    /// followed call, for a write rebinding one of its attributes and for a change in place of
+    /// what one holds: such a write is part of constructing it.
+    pub(super) fn accesses_new(
+        &self,
+        cx: &CheckContext<'_>,
+        b: &Boundary,
+        (i, access): (usize, &BlindCall),
+    ) -> [bool; 2] {
+        let object = cx.index.accessed(access);
+        [WriteKind::DirectAttr, WriteKind::ContainerMut].map(|kind| {
+            b.allow_fresh
+                && (object.clone().of_write(kind).is_new()
+                    || matches!(self.handed(i, &object, kind), Some(Handed::NoWitness)))
+        })
     }
 
     /// The access of `attr` at `span` in node `i`'s own body, which runs one of the functions
