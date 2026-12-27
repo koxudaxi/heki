@@ -400,6 +400,17 @@ def written():
 
 def annotated(x: plain._Hidden):
     pass
+
+
+def by_builtins():
+    import builtins
+
+    builtins.getattr(plain, "_secret")
+
+
+def by_get():
+    vars(plain).get("_box")
+    vars(plain).pop("_box")
 "#;
 
 /// Each form reads a private name of a module as `from module import name` takes it, once,
@@ -422,6 +433,8 @@ fn a_name_read_of_a_module_counts_as_its_import() {
             "tests/test_a.py:45 IMP201 of_package pkg._own",
             "tests/test_a.py:49 IMP201 changed_in_place pkg.plain._box",
             "tests/test_a.py:63 IMP201 <module> pkg.plain._Hidden",
+            "tests/test_a.py:70 IMP201 by_builtins pkg.plain._secret",
+            "tests/test_a.py:74 IMP201 by_get pkg.plain._box",
         ]
     );
     let (_, out, _) = p.check(&["--output-format", "concise"]);
@@ -444,6 +457,14 @@ fn the_lists_of_the_contract_judge_a_name_read() {
         // The module is the name's, so the entry forbids its import.
         ("forbid-imports = [\"pkg.plain.*\"]\n", vec![1]),
         ("forbid-imports = [\"pkg.plain\"]\n", vec![1]),
+        (
+            "forbid-imports = [\"pkg.plain._secret\", \"pkg.plain.*\"]\n",
+            vec![1],
+        ),
+        (
+            "forbid-imports = [\"pkg.plain.*\", \"pkg.plain._secret\"]\n",
+            vec![1],
+        ),
         (
             "forbid-imports = [\"pkg.*._*\"]\nallow-imports = [\"pkg.plain._secret\"]\nunused-allowances = \"error\"\n",
             vec![],
@@ -482,6 +503,54 @@ fn the_lists_of_the_contract_judge_a_name_read() {
         let found: Vec<u64> = all.iter().map(|d| d["line"].as_u64().unwrap()).collect();
         assert_eq!(found, lines, "{contract}: {out}{err}");
         assert!(!err.contains("allowed no"), "{contract}: {err}");
+    }
+}
+
+/// A name read of a module that is forbidden as a whole gives no report of its own, so an
+/// allowance of the name allows nothing.
+#[test]
+fn an_allowance_of_a_name_of_a_forbidden_module_is_unused() {
+    let source = "from pkg import plain\n\n\ndef f():\n    return plain._secret\n";
+    let forbidden = "forbid-imports = [\"pkg.plain.*\"]\nunused-allowances = \"error\"\n";
+    for (i, allowed) in [
+        "allow-imports = [\"pkg.plain\", \"pkg.plain._secret\"]\n",
+        "allow-imports = [\"pkg.plain\"]\nexclude = [{ importer = \"tests.test_a\", imported = \"pkg.plain._secret\" }]\n",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let contract = format!("{forbidden}{allowed}");
+        let p = names_project(&format!("imp_name_reads_unused_{i}"), &contract, source);
+        let (_, out, err) = p.check(&["--output-format", "concise"]);
+        let unused: Vec<&str> = err.lines().filter(|l| l.contains("allowed no")).collect();
+        assert!(
+            matches!(unused[..], [entry] if entry.contains("pkg.plain._secret")),
+            "{allowed}: {out}{err}"
+        );
+    }
+}
+
+/// `heki inspect --contracts` counts the names read that the contract is about: those another
+/// contract forbids are none of its checked places.
+#[test]
+fn a_contract_counts_the_name_reads_it_judges() {
+    let source = "from pkg import plain\n\n\ndef f():\n    return plain._secret, plain.public\n";
+    let other = "[[import-boundaries]]\nname = \"other\"\nimporters = [\"pkg.*\"]\nmodule-reads = \"report\"\n";
+    for (i, (forbidden, checked)) in [("pkg.other", 1), ("pkg.*._[!_]*", 2)]
+        .into_iter()
+        .enumerate()
+    {
+        let contract = format!("forbid-imports = [\"{forbidden}\"]\n\n{other}{PRIVATE_NAMES}");
+        let p = names_project(&format!("imp_name_reads_counts_{i}"), &contract, source);
+        let (_, out, err) = p.heki(&["inspect", "--contracts", "--output-format", "json"]);
+        let view: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}{err}"));
+        let contracts = view["contracts"].as_array().unwrap();
+        let judged = (contracts.iter()).find(|c| c["name"] == "no-private");
+        assert_eq!(
+            judged.unwrap()["checked_sites"],
+            checked,
+            "{forbidden}: {out}"
+        );
     }
 }
 
