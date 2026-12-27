@@ -9458,7 +9458,7 @@ impl ProjectDecls {
         if self.under_unread(symbol) {
             return None;
         }
-        kb.lookup(symbol)
+        kb.lookup(&self.listed_name(kb, symbol))
     }
 
     /// The instance the library module variable `fqn` holds for a read or a call of its member
@@ -22793,14 +22793,9 @@ impl<'a> TypeCtx<'a> {
             return false;
         }
         match recv {
-            Recv::Inst(class, excluded) => (self.project).instance_targets_complete(
-                (class, LookupOn::Instance),
-                method,
-                excluded,
-                callee,
-                self.kb,
-                self.asker(),
-            ),
+            Recv::Inst(class, excluded) => {
+                self.instance_complete((class, excluded), method, callee)
+            }
             Recv::Exact(class) => {
                 self.project
                     .exact_targets_complete(class, method, callee, self.kb, self.asker())
@@ -22899,6 +22894,9 @@ impl<'a> TypeCtx<'a> {
     /// class, and the one through the library class object with the instance passed first
     /// (`httpx.Client.get(self, url)`), which runs the same method on the same instance.
     fn runs_replaced(&self, class: &str, symbol: &str) -> bool {
+        // The catalog and the subclasses are kept by the listed name.
+        let symbol = &*self.project.listed_name(self.kb, symbol);
+        let class = self.project.listed(self.kb, (class, ""));
         let names = !self.kb.replaceable_names(symbol).is_empty();
         let effect_through = self.kb.effect_through(symbol).is_some();
         (names || effect_through)
@@ -23636,14 +23634,16 @@ impl<'a> TypeCtx<'a> {
                 match (self.called_member(recv, method), recv) {
                     (Some(value), _) => self.resolve_call(value.as_ref()),
                     (None, Recv::Exact(_)) => self.project.class_targets(class, method, self.kb),
-                    (None, Recv::Inst(_, excluded)) => self.project.method_targets(
-                        class,
-                        method,
-                        false,
-                        excluded,
-                        self.kb,
-                        self.asker(),
-                    ),
+                    (None, Recv::Inst(_, excluded)) => {
+                        let listed = self.project.listed(self.kb, (class, method));
+                        let (project, kb, asker) = (self.project, self.kb, self.asker());
+                        // Contracts read the name the code writes.
+                        let written = || Callee::External(member_fqn(class, method));
+                        match project.method_targets(listed, method, false, excluded, kb, asker) {
+                            Callee::External(_) if listed != class => written(),
+                            targets => targets,
+                        }
+                    }
                     // `super()`
                     (None, _) => self.project.method_targets(
                         class,

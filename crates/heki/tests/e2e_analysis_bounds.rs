@@ -14528,6 +14528,107 @@ fn what_a_long_chain_loads_from_the_package_is_walked_once() {
     );
 }
 
+/// The project `d` with the `extras` and `scripts` given as TOML, and `IMP302` selected.
+fn project_of_extras(name: &str, extras: &str, scripts: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!("[project]\nname = \"d\"\ndependencies = []\n\n[project.optional-dependencies]\n{extras}\n[project.scripts]\n{scripts}\n[tool.heki.lint]\nselect = [\"IMP302\"]\n"),
+    );
+    p
+}
+
+/// The package `d` whose load runs into a chain of `n` modules, each importing a distribution of
+/// an extra behind a handler that raises again. The last imports those of `extras` other extras.
+fn chain_of_checks(n: usize, extras: usize) -> Project {
+    let listed: String = (0..extras)
+        .map(|i| format!("e{i} = [\"x{i}\"]\nf{i} = [\"y{i}\"]\n"))
+        .collect();
+    let p = project_of_extras("bounds_chain_of_checks", &listed, "");
+    p.write("d/__init__.py", "import d.m0\n");
+    for i in 0..n {
+        let after: String = if i + 1 < n {
+            format!("import d.m{}\n", i + 1)
+        } else {
+            (0..extras).map(|i| format!("import y{i}\n")).collect()
+        };
+        let checked = i % extras;
+        p.write(
+            &format!("d/m{i}.py"),
+            &format!("try:\n    import x{checked}\nexcept ImportError:\n    raise\n{after}"),
+        );
+    }
+    p
+}
+
+/// The checks a load may meet, and those that surely end it in an installation without an extra,
+/// are looked for once in each module.
+#[test]
+fn the_checks_of_a_long_chain_are_looked_for_once() {
+    let diags = check_linear(4_096, |n| chain_of_checks(n, 4));
+    assert_eq!(diags.len(), 4, "{:#?}", diags.first());
+}
+
+/// The installations without one of many extras share one budget: past it, no check surely ends a
+/// load, and any may.
+#[test]
+fn the_loads_without_one_of_many_extras_share_a_budget() {
+    let diags = check_past_budgets(1_024, &["import_refusals"], |n| chain_of_checks(n, n));
+    assert_eq!(diags.len(), 1_024, "{:#?}", diags.first());
+}
+
+/// `n` modules of one distribution that `n` extras declare, each imported below a handler with the
+/// statement `clause`, before an import of another distribution of the same extras.
+fn modules_of_many_extras(n: usize, clause: &str) -> Project {
+    let extras: String = (0..n).map(|i| format!("e{i} = [\"x\", \"y\"]\n")).collect();
+    let checks: String = (0..n)
+        .map(|i| format!("try:\n    import x.a{i}\nexcept ImportError:\n    {clause}\n"))
+        .collect();
+    let p = project_of_extras("bounds_modules_of_many_extras", &extras, "");
+    p.write("d/__init__.py", &(checks + "import y\n"));
+    p
+}
+
+/// Comparing the extras of each module checked with those of the import after them spends the
+/// budget.
+#[test]
+fn checks_of_a_distribution_of_many_extras_share_a_budget() {
+    let shape = |n| modules_of_many_extras(n, "raise");
+    let diags = check_past_budgets(4_096, &["import_refusals"], shape);
+    assert_eq!(diags.len(), 1, "{:#?}", diags.first());
+}
+
+/// The extras declaring a distribution are kept once, not with each module it provides.
+#[cfg(unix)]
+#[test]
+fn the_extras_of_a_distribution_are_kept_once() {
+    let shapes = ["raise", "pass"].map(|clause| modules_of_many_extras(4_096, clause));
+    let [checked, passed] = shapes.each_ref().map(|p| peak_memory(p, "IMP302"));
+    assert!(2 * checked < 3 * passed, "{checked} against {passed}");
+}
+
+/// `n` commands whose package holds `n` functions with an import: what the package may refuse is
+/// looked for once, not once per command.
+#[test]
+fn the_functions_of_a_package_of_many_commands_are_read_once() {
+    let diags = check_linear(1_024, |n| {
+        let scripts: String = (0..n)
+            .map(|i| format!("s{i} = \"d.cli.m{i}:main\"\n"))
+            .collect();
+        let p = project_of_extras("bounds_commands", "e = [\"x\"]\n", &scripts);
+        let functions: String = (0..n)
+            .map(|i| format!("def f{i}():\n    import json\n"))
+            .collect();
+        p.write("d/__init__.py", "")
+            .write("d/cli/__init__.py", &functions);
+        for i in 0..n {
+            p.write(&format!("d/cli/m{i}.py"), "import x\n");
+        }
+        p
+    });
+    assert_eq!(diags.len(), 1_024, "{:#?}", diags.first());
+}
+
 /// [`import_chain`] with an `import-boundaries` contract walking what `importers` import, which
 /// forbids the module at the end of the chain.
 fn import_chain_with_contract(modules: usize, importers: &str) -> Project {
