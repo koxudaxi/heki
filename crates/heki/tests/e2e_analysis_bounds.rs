@@ -47,7 +47,7 @@
 //! objects of its class, the `str` enums whose special methods as many string additions may run,
 //! what thousands of functions below a `pure` boundary do outside their calls, the verdicts
 //! `heki inspect` gives thousands of functions above one chain, the size of the cache for a long
-//! chain of helpers, the classes that may implement thousands of protocols, the uses a decorator
+//! chain of helpers and for many callers that reach the same locks, the classes that may implement thousands of protocols, the uses a decorator
 //! makes of the coroutine functions it is handed, and the contract entries the trial of a source
 //! root matches against thousands of files. No command computes the dead clauses, the load hints and
 //! the fingerprint of a module, so their shape calls the crate.
@@ -8890,6 +8890,34 @@ fn state_tests_before_many_acquisitions_and_calls_take_one_pass() {
     );
 }
 
+/// A method taking a thousand locks of its object and giving a thousand others back, called
+/// hundreds of times on `self` and on an object the caller has no name for: a call maps the locks
+/// given back once, not for each lock taken. No walk counts that, so the time is compared with
+/// that of the same method giving one lock back a thousand times.
+#[test]
+fn the_locks_a_method_gives_back_are_mapped_once_per_call() {
+    let (n, calls) = (1_000, 300);
+    let timed = |name: &str, others: usize| {
+        let mut body = vec!["    def take(self):".to_owned()];
+        body.extend((0..n).map(|i| format!("        with self._l{i}:\n            pass")));
+        body.extend((0..n).map(|i| format!("        _G{}.release()", i % others)));
+        body.push("    def own(self):".to_owned());
+        body.extend((0..calls).map(|_| "        self.take()".to_owned()));
+        body.push("def unnamed():\n    c = C()".to_owned());
+        body.extend((0..calls).map(|_| "    c.take()".to_owned()));
+        body.extend((0..n).map(|i| format!("_G{i} = threading.Lock()")));
+        let p = locked_class(name, n, body);
+        let ((code, stdout, stderr), took) =
+            common::timed(|| p.check(&["--no-cache", "--select", "EFF109", "."]));
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        ((), took)
+    };
+    let ((), one) = common::least_time(|| timed("bounds_one_lock_given_back", 1));
+    let limit = one * 2 + std::time::Duration::from_secs(1);
+    let ((), many) = common::least_time_below(limit, || timed("bounds_many_locks_given_back", n));
+    assert!(many < limit, "{one:?} {many:?}");
+}
+
 /// Thousands of locks held at once over thousands of blocks: a block's state is a bit per
 /// acquisition of the function.
 #[test]
@@ -10406,6 +10434,154 @@ fn the_cache_of_a_long_chain_of_helpers_holds_each_call_once() {
         large > 2 * small && large as f64 <= MAX_STEP_GROWTH * small as f64,
         "{small} bytes, then {large}"
     );
+}
+
+/// `n` functions that each take a lock of the module and bind a global, one function calling them
+/// all, `n` callers of that one, and one that holds a lock while it calls the last of them.
+fn callers_of_many_locks(n: usize) -> String {
+    let mut lines = vec!["import threading".to_owned()];
+    for i in 0..n {
+        lines.push(format!("_LOCK_{i} = threading.Lock()\n_STATE_{i} = 0"));
+    }
+    for i in 0..n {
+        lines.push(format!(
+            "def take_{i}():\n    global _STATE_{i}\n    with _LOCK_{i}:\n        _STATE_{i} += 1"
+        ));
+    }
+    lines.push("def take_all():".to_owned());
+    lines.extend((0..n).map(|i| format!("    take_{i}()")));
+    lines.extend((0..n).map(|i| format!("def caller_{i}():\n    take_all()")));
+    let last = n - 1;
+    lines.push(format!(
+        "def held():\n    with _LOCK_{last}:\n        caller_{last}()\n"
+    ));
+    lines.join("\n")
+}
+
+/// One function calling a helper a thousand times below a test, each call bringing the same
+/// thousand locks behind that test: it holds one acquisition of each lock at a time, not one for
+/// each call.
+#[cfg(unix)]
+#[test]
+fn calls_bringing_the_same_locks_are_joined_as_they_come() {
+    let mut lines = vec!["import threading".to_owned()];
+    let count = 1..=1_000;
+    for i in count.clone() {
+        lines.push(format!("_L{i} = threading.Lock()\ndef take{i}():"));
+        lines.push(format!("    with _L{i}:\n        pass"));
+    }
+    lines.push("def take_all():".to_owned());
+    lines.extend(count.clone().map(|i| format!("    take{i}()")));
+    lines.push("def outer(flag):\n    if flag:".to_owned());
+    lines.extend(count.map(|_| "        take_all()".to_owned()));
+    let p = module_project("bounds_repeated_lock_calls", "", &lines.join("\n"));
+    let [other, locks] = ["EFF101", "EFF109"].map(|code| peak_memory(&p, code));
+    assert!(2 * locks < 3 * other, "{locks} against {other}");
+}
+
+/// Thousands of functions each taking one of two locks, then calling the one before: every chain
+/// to a lock has two calls at most, and no function holds the calls behind them.
+#[cfg(unix)]
+#[test]
+fn functions_taking_two_locks_in_turn_hold_short_chains() {
+    let mut lines = vec!["import threading".to_owned()];
+    lines.extend((0..2).map(|i| format!("_L{i} = threading.Lock()")));
+    for i in 0..8_500 {
+        let lock = i % 2;
+        lines.push(format!("def f{i}():\n    with _L{lock}:\n        pass"));
+        if i > 0 {
+            lines.push(format!("    f{}()", i - 1));
+        }
+    }
+    let p = module_project("bounds_two_locks_in_turn", "", &lines.join("\n"));
+    let [other, locks] = ["EFF101", "EFF109"].map(|code| peak_memory(&p, code));
+    assert!(2 * locks < 3 * other, "{locks} against {other}");
+}
+
+/// Each caller of [`callers_of_many_locks`] reaches the same locks and globals. The cache holds
+/// them once, so its size grows no faster than the module: after a first run, and after an edit
+/// that moves every place in the module. The runs after an edit read the entries back and report
+/// what the first run reported.
+#[test]
+fn the_cache_of_many_callers_holds_the_locks_they_reach_once() {
+    let [small, large] = [40, 40 * SCALE].map(|n| {
+        let name = format!("bounds_cache_of_lock_callers_{n}");
+        let source = callers_of_many_locks(n);
+        let p = module_project(&name, "", &source);
+        p.write("other.py", "");
+        let cache = p.dir.join("cache");
+        let args = [
+            "check",
+            "--select",
+            "EFF109",
+            "--output-format",
+            "json",
+            ".",
+        ];
+        let ((_, cold, err), _) = p.heki_incrementally(&cache, &args);
+        assert_eq!(cold.matches("\"EFF109\"").count(), 1, "{cold}{err}");
+        let first = size_of_folder(&cache);
+        let warm = |file: &str, source: &str| {
+            p.write(file, source);
+            let ((_, after, _), way) = p.heki_incrementally(&cache, &args);
+            assert!(way.starts_with("warm"), "{way}");
+            after
+        };
+        assert_eq!(warm("other.py", "# a comment\n"), cold);
+        let moved = warm("m.py", &format!("# a comment\n{source}"));
+        assert_ne!(moved, cold);
+        let after_move = size_of_folder(&cache);
+        assert_eq!(warm("other.py", "# another\n"), moved);
+        [first, after_move]
+    });
+    for (small, large) in small.into_iter().zip(large) {
+        let growth = large as f64 / small as f64;
+        assert!(
+            (2.0..=SCALE as f64).contains(&growth),
+            "{small} bytes, then {large}"
+        );
+    }
+}
+
+/// A chain of calls longer than the nesting a cache entry may have, whose first functions each
+/// bind a name more than the one before: what each holds beside its callee's facts is less than
+/// the callee does. The entries read back, and the lock at the end is still found.
+#[test]
+fn the_cache_of_a_deep_chain_of_calls_reads_back() {
+    const DEPTH: usize = 1_100;
+    let mut lines = vec!["import threading\n_LOCK = threading.Lock()".to_owned()];
+    for i in 1..=DEPTH {
+        lines.push(format!("def f{i}():"));
+        if i <= DEPTH / 2 {
+            let names: Vec<String> = (0..i).map(|j| format!("v{i}_{j}")).collect();
+            lines.push(format!("    global {}", names.join(", ")));
+            lines.push(format!("    {} = 0", names.join(" = ")));
+        }
+        lines.push(match i {
+            DEPTH => "    with _LOCK:\n        pass".to_owned(),
+            _ => format!("    f{}()", i + 1),
+        });
+    }
+    let p = module_project("bounds_cache_of_a_deep_chain", "", &lines.join("\n"));
+    p.write("other.py", "").write(
+        "held.py",
+        "from m import _LOCK, f1\ndef held():\n    with _LOCK:\n        f1()\n",
+    );
+    let cache = p.dir.join("cache");
+    let args = [
+        "check",
+        "--select",
+        "EFF109",
+        "--output-format",
+        "concise",
+        ".",
+    ];
+    let ((_, cold, err), _) = p.heki_incrementally(&cache, &args);
+    assert_eq!(cold.matches("EFF109").count(), 1, "{cold}{err}");
+    p.write("other.py", "# a comment\n");
+    let ((_, after, _), way) = p.heki_incrementally(&cache, &args);
+    assert!(way.starts_with("warm"), "{way}");
+    assert_eq!(after, cold);
 }
 
 /// The bytes of the files below `folder`.

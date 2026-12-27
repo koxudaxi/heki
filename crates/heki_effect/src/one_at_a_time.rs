@@ -94,7 +94,7 @@ pub(crate) fn through_call(
     if site.locks.exclusive() || site.runner.on_worker() {
         return None;
     }
-    let mapped = obj.through(bc)?;
+    let mapped = obj.through(bc)?.into_owned();
     Some((
         mapped,
         ExclusiveUse {

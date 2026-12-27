@@ -5,8 +5,9 @@
 //! `skip_serializing_if` leaves out takes its position all the same, so the next one keeps its
 //! own, and a reader fills it with its default as it would a name left out. An enum variant is
 //! its position: alone for a unit variant, else the key of a one-entry map holding its value.
-//! Everything else is written as `rmp_serde` writes it, but for the hops of call chains
-//! ([`numbered_hops`]): a body holds each in full once, and its number after that.
+//! Everything else is written as `rmp_serde` writes it, but for the hops of call chains and the
+//! facts functions share ([`numbered_hops`]): a body holds each in full once, and its number
+//! after that.
 
 use heki_effect::{numbered_hops, whole_hops};
 use rmp::encode;
