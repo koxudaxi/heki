@@ -11,6 +11,7 @@ use crate::edits::{
     slice, squash, starts_statement, strip_token, trim_element,
 };
 use crate::interpreter::{Analysis, BuiltinScope, FnCtx, UseSite};
+use crate::listed_names::ListedNames;
 use crate::liveness::Liveness;
 use crate::obligations::{Checker, ObligationKind, ProofObligation, SafetyVerdict};
 use crate::{ElemKinds, FrameState, KindMask, ObligationStatus, ProfitabilityTier, SafetyTier};
@@ -192,6 +193,7 @@ struct ModuleCtx<'a> {
     local_names: Vec<(Span, FxHashSet<&'a str>)>,
     /// How to spell `collections.deque` (`None`: no safe way to import it).
     deque: Option<DequeRef>,
+    listed: ListedNames,
     ir: &'a ModuleIr,
 }
 
@@ -275,11 +277,8 @@ impl<'a> ModuleCtx<'a> {
         }
         // `dir()` in the module body lists the module's names (`__all__ = [n for n in dir()
         // ...]`): a new import would be among them.
-        let lists_names = module_fn.blocks.iter().flat_map(|b| &b.insts).any(|i| {
-            matches!(&i.kind, InstKind::Call { callee, callee_var: Some(_), args, kwargs, .. }
-                if callee == "dir" && args.is_empty() && kwargs.is_empty() && builtins.resolves("dir"))
-        });
-        if deque.is_none() && !lists_names {
+        let listed = ListedNames::of(ir);
+        if deque.is_none() && !listed.may_be_listed(ir.module_fn) {
             let alias = unused_name(DEQUE_ALIAS, &used_names, &FxHashSet::default());
             deque = Some(DequeRef {
                 import: Some(crate::imports::deque_import(source, module_fn, &alias)),
@@ -319,6 +318,7 @@ impl<'a> ModuleCtx<'a> {
             used_names,
             local_names,
             deque,
+            listed,
             ir,
         }
     }
@@ -454,7 +454,6 @@ pub fn analyze_module(
             ck: &ck,
             ix: &ix,
             hoisted_names: RefCell::new(FxHashSet::default()),
-            lists_locals: OnceCell::new(),
             set_order: RefCell::default(),
             bindings: BindingOrigins::default(),
         };
@@ -936,8 +935,6 @@ struct Rules<'a, 'c> {
     /// Names the function's proven hoists bind: two fixes applied in one pass must not bind
     /// the same name.
     hoisted_names: RefCell<FxHashSet<String>>,
-    /// Whether the function lists its own local names ([`Rules::hoisted_name_listed`]).
-    lists_locals: OnceCell<bool>,
     set_order: RefCell<SetOrderFacts>,
     bindings: BindingOrigins<'a>,
 }
@@ -2235,45 +2232,26 @@ impl<'a, 'c> Rules<'a, 'c> {
 
     // ------------------------------------------------------------------- hoisting helpers
 
-    /// `SideEffectFree(set)` is blocked when the `set(...)` a hoisting edit writes would not be
-    /// the builtin: rebound in the module, or a local name of this function or an enclosing one
-    /// (`def f(items, set=...)`).
+    /// `SideEffectFree(set)` is blocked when the `set(...)` a hoisting edit writes may not be the
+    /// builtin: the global name is in doubt, or it is a local name of this function or an
+    /// enclosing one (`def f(items, set=...)`).
     fn set_not_builtin(&self) -> Option<ProofObligation> {
-        let why = if !self.m.builtins.resolves("set") {
-            "`set` is rebound in this module"
-        } else if self.m.binds_locally(self.f(), "set") {
-            "`set` is a local name of this function or an enclosing one"
-        } else {
-            return None;
+        let local = || {
+            (self.m.binds_locally(self.f(), "set"))
+                .then(|| "`set` is a local name of this function or an enclosing one".to_owned())
         };
+        let why = self.m.builtins.doubt("set").or_else(local)?;
         Some(self.ck.ob(K::SideEffectFree, "set", blocked(why)))
     }
 
-    /// `SideEffectFree(name)` is blocked when the function lists its own local names: `dir()`
-    /// without arguments, or the builtin `dir` held by another name, would show the name a
-    /// hoisting edit binds.
+    /// `SideEffectFree(name)` is blocked when the function may list its own local names, which
+    /// would show the name a hoisting edit binds.
     fn hoisted_name_listed(&self) -> Option<ProofObligation> {
-        let cx = self.cx();
-        let f = self.f();
-        // `dir(obj)` lists the attributes of `obj`, not the frame's names.
-        let lists_an_object = |site: &UseSite, dir: VarId| {
-            matches!(site, UseSite::Inst(b, i) if matches!(&inst_at(f, (*b, *i)).kind,
-                InstKind::Call { callee_var: Some(c), args, kwargs, .. }
-                    if *c == dir && !(args.is_empty() && kwargs.is_empty())))
-        };
-        let lists_locals = *self.lists_locals.get_or_init(|| {
-            f.blocks.iter().flat_map(|b| &b.insts).any(|inst| {
-                matches!(&inst.kind, InstKind::LoadGlobal { dst, name, .. }
-                    if name == "dir"
-                        && self.m.builtins.resolves(name)
-                        && cx.uses(*dst).iter().any(|site| !lists_an_object(site, *dst)))
-            })
-        });
-        lists_locals.then(|| {
+        self.m.listed.may_be_listed(self.f().id).then(|| {
             self.ck.ob(
                 K::SideEffectFree,
                 "name",
-                blocked("`dir()` lists the function's local names, among them the one the hoisted value would bind"),
+                blocked("`dir()` may list the function's local names, among them the one the hoisted value would bind"),
             )
         })
     }
