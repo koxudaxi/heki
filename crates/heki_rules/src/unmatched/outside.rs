@@ -7,10 +7,8 @@ use super::{
     ProjectNames, Shape, judge, last_part,
 };
 use crate::mut_rules::{FunctionMatcher, named_part};
+use crate::outside_names::first_name;
 use crate::{CheckContext, RuleConfigError, has_glob_syntax};
-use heki_effect::ProjectIndex;
-use heki_effect::imports::Named;
-use heki_ir::walk::Answer;
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::FxHashSet;
 
@@ -46,37 +44,6 @@ pub(super) fn misspelled<'a>(
     }))
 }
 
-/// The first names of the modules that the files of `index` import in any scope, besides the
-/// `project` ones. The imports of a stub never run, and are declarations alone.
-pub(super) fn imported<'a>(
-    index: &'a ProjectIndex,
-    project: &FxHashSet<&str>,
-) -> FxHashSet<&'a str> {
-    let sites = (index.files().values().filter_map(|f| f.imports())).flat_map(|i| &i.sites);
-    let modules = sites.filter_map(|site| match &site.modules {
-        Answer::Known(named) => Some(named.iter()),
-        Answer::Open => None,
-    });
-    let declared = (index
-        .files()
-        .values()
-        .flat_map(|f| f.decls.imports.values()))
-    .filter_map(|name| name.split('.').next());
-    (modules.flatten())
-        .filter_map(|named| match named {
-            Named::Module(module) => module.split('.').next(),
-            Named::Under(head) => head.split_once('.').map(|(first, _)| first),
-        })
-        .chain(declared)
-        .filter(|first| !project.contains(first))
-        .collect()
-}
-
-/// The part of `entry` before its first dot or colon.
-fn first_name(entry: &str) -> &str {
-    entry.split(['.', ':']).next().unwrap_or(entry)
-}
-
 impl ProjectNames<'_> {
     /// Whether `entry` of the `call-owners` or `read-owners` targets or of the `invalidators`
     /// (`context`) names code outside the project: a symbol outside the project the analyzed files call or read, or any
@@ -100,7 +67,7 @@ impl ProjectNames<'_> {
             "write-owners.targets" => &self.outside_writes,
             _ if JUDGED_BY_FIRST_NAME.contains(&context) => {
                 let first = first_name(entry);
-                return Ok(!self.project_modules.contains(first)
+                return Ok(!self.top_level.in_project(first)
                     && !(self.starts_like_project_code(context, entry, first)));
             }
             _ if PROJECT_MODULES_ONLY.contains(&context) => {
@@ -111,7 +78,7 @@ impl ProjectNames<'_> {
         // A write target naming entries names them under the name holding them.
         let name = named_part(entry);
         let first = name.split('.').next().unwrap_or(name);
-        if name.contains(':') || self.project_modules.contains(first) {
+        if name.contains(':') || self.top_level.in_project(first) {
             return Ok(false);
         }
         // An invalidator names code outside the project by its full name, as MUT208 matches the
@@ -122,10 +89,10 @@ impl ProjectNames<'_> {
         } else {
             FunctionMatcher::outside_names(kb, name, context)?
         };
-        let external = matcher.names_outside_only() && !full_names;
+        let external = matcher.names_any_holder() && !full_names;
         let used_module = |text: &str| {
             let first = text.split('.').next().unwrap_or(text);
-            heki_env::is_stdlib_module(first) || self.imported_outside.contains(first)
+            self.top_level.may_be_outside(self.index, first)
         };
         Ok(external
             || used.iter().any(|s| matcher.names_external(s))
@@ -135,9 +102,7 @@ impl ProjectNames<'_> {
     /// Whether an entry starting with `first` may well name code outside the project: a glob, a
     /// module of the standard library, or one the analyzed files import from outside it.
     fn is_known_outside(&self, first: &str) -> bool {
-        has_glob_syntax(first)
-            || heki_env::is_stdlib_module(first)
-            || self.imported_outside.contains(first)
+        has_glob_syntax(first) || self.top_level.may_be_outside(self.index, first)
     }
 
     /// Whether a short entry of a key naming functions, methods, or attributes starts with a name
