@@ -21981,6 +21981,59 @@ fn steps_modules_outside() -> Vec<Step> {
     ]
 }
 
+/// `so_mail.*` of `producers` and `invalidators`, which the summaries match, names a method `so_mail`
+/// until a file imports the module, by name too, and again once a class or a module of the project
+/// has that name.
+fn steps_modules_outside_of_summaries() -> Vec<Step> {
+    const OF_PROJECT: &[(u64, &str)] = &[(13, "MUT202")];
+    const OF_MODULE: &[(u64, &str)] = &[(17, "MUT208")];
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.readonly-returns]]\nname = \"so-mail\"\nproducers = [\"so_mail.*\"]\n\n[[tool.heki.invalidation]]\nname = \"so-price\"\ntargets = [\"SoPrice.price\"]\ninvalidators = [\"so_mail.*\"]\n"
+    );
+    let using = "class SoPlan:\n    def so_mail(self) -> dict[str, int]:\n        return {\"a\": 1}\n\n\nclass SoPrice:\n    def __init__(self) -> None:\n        self.price = 0\n\n\ndef f(plan: SoPlan) -> None:\n    got = plan.so_mail()\n    got[\"b\"] = 2\n\n\ndef g(price: SoPrice, plan: SoPlan) -> None:\n    price.price += 1\n    plan.so_mail()\n";
+    let web = |text: &str| vec![Action::Save("pkg/so_web.py", text.to_owned())];
+    vec![
+        Step::new(
+            "the entries start with a name no file imports",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/so_web.py", String::new()),
+                Action::Create("pkg/so_user.py", using.to_owned()),
+            ],
+        )
+        .reported("pkg/so_user.py", OF_PROJECT),
+        Step::new("another file imports the module", web("import so_mail\n"))
+            .reported("pkg/so_user.py", OF_MODULE),
+        Step::new("the import goes", web("")).reported("pkg/so_user.py", OF_PROJECT),
+        Step::new(
+            "a function imports it by name",
+            web("def get():\n    return __import__(\"so_mail\")\n"),
+        )
+        .reported("pkg/so_user.py", OF_MODULE),
+        Step::new(
+            "a class has that name too",
+            web("import so_mail\n\n\nclass so_mail:\n    pass\n"),
+        )
+        .reported("pkg/so_user.py", OF_PROJECT),
+        Step::new("the class goes", web("import so_mail\n")).reported("pkg/so_user.py", OF_MODULE),
+        Step::new(
+            "a module of the project has that name",
+            vec![Action::Create("so_mail.py", String::new())],
+        )
+        .reported("pkg/so_user.py", OF_PROJECT),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("so_mail.py"),
+                Action::Delete("pkg/so_web.py"),
+                Action::Delete("pkg/so_user.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/so_user.py", "MUT202")]),
+    ]
+}
+
 /// `entry-packages`: a module imports a submodule of an entry package that no file defines yet,
 /// which is no import. The report appears when another file defines the submodule, with the
 /// importer untouched, and goes when it is deleted.
@@ -23977,6 +24030,7 @@ sessions!(editing, Session::start, {
     import_boundaries: steps_import_boundaries,
     module_reads: steps_module_reads,
     modules_outside: steps_modules_outside,
+    modules_outside_of_summaries: steps_modules_outside_of_summaries,
     entry_packages: steps_entry_packages,
     layers: steps_layers,
     left_out_import: steps_left_out_import,

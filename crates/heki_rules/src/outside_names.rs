@@ -2,11 +2,14 @@
 //! defines at its top level and those its files import from outside it, once per state of the
 //! index, for the matchers of the entries and for the warnings about entries naming nothing.
 
-use crate::{CheckContext, DottedPattern, has_glob_syntax};
-use heki_effect::ProjectIndex;
+use crate::project::ProjectEnv;
+use crate::{CheckContext, DottedPattern, ProjectShared, RuleSelection, has_glob_syntax};
 use heki_effect::imports::Named;
+use heki_effect::{ModuleInput, ProjectDecls, ProjectIndex, is_stub};
+use heki_env::{FunctionEntry, HekiConfig};
 use heki_ir::walk::Answer;
 use rustc_hash::FxHashSet;
+use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 
 /// The holder standing for every module and class outside the project (`<external>._*`).
@@ -126,4 +129,67 @@ impl CheckContext<'_> {
                 .is_none()
             && modules.is_outside(self.index, first)
     }
+}
+
+/// The dotted entries of the keys the summaries match: the producers of `readonly-returns` and the
+/// invalidators of `invalidation`.
+fn summarized_entries(config: &HekiConfig) -> impl Iterator<Item = &str> {
+    let producers = config.readonly_returns.iter().flat_map(|r| &r.producers);
+    let invalidators = config.invalidation.iter().flat_map(|r| &r.invalidators);
+    (producers.map(String::as_str))
+        .chain(invalidators.filter_map(FunctionEntry::pattern))
+        .filter(|entry| entry[first_name(entry).len()..].starts_with('.'))
+}
+
+/// The modules outside the project that entries of the keys the summaries match start with
+/// ([`heki_env::ConfigSources::modules_outside`]), as `index` tells of its files. They follow from
+/// the declarations and the imports, which no contract changes, so an index made with other ones
+/// tells the same. `shared`: the state of `index` whose tables are read, when it has one.
+pub fn modules_outside(
+    env: &ProjectEnv,
+    index: &ProjectIndex,
+    decls: &ProjectDecls,
+    selection: &RuleSelection,
+    shared: Option<&ProjectShared>,
+) -> BTreeSet<String> {
+    let (kb, soundness) = (&env.kb, &env.soundness_kb);
+    let mut cx = CheckContext::of_declarations(&env.cfg, kb, soundness, index, decls, selection);
+    cx.shared = shared;
+    (summarized_entries(&env.cfg))
+        .filter(|entry| cx.names_module_outside(entry))
+        .map(|entry| first_name(entry).to_owned())
+        .collect()
+}
+
+/// Whether `entry`, of a key the summaries match, starts with a module outside the project, as
+/// settled before them. A module part (`pkg.shop:json.load`) names one of the project.
+pub(crate) fn settled_outside(config: &HekiConfig, entry: &DottedPattern) -> bool {
+    let outside = &config.sources.modules_outside;
+    entry.module().is_none()
+        && (entry.name().text().split_once('.')).is_some_and(|(first, _)| outside.contains(first))
+}
+
+/// What [`modules_outside`] is likely to find in an index of `modules`, of a project with the
+/// modules `names`: told by the import statements alone, it spares most runs summaries made twice.
+pub(crate) fn foreseen_outside(
+    config: &HekiConfig,
+    names: &[&str],
+    modules: &[ModuleInput<'_>],
+) -> BTreeSet<String> {
+    let mut firsts: BTreeSet<&str> = summarized_entries(config).map(first_name).collect();
+    if firsts.is_empty() {
+        return BTreeSet::new();
+    }
+    let project = first_names(names.iter().copied());
+    let run = modules.iter().filter(|module| !is_stub(&module.path));
+    let statements = run.flat_map(|module| module.semantic.import_statements());
+    let imported = first_names(statements.filter_map(|statement| match statement.module() {
+        (0, module) => module,
+        _ => None,
+    }));
+    firsts.retain(|first| {
+        !project.contains(*first)
+            && (heki_env::is_stdlib_module(first) || imported.contains(*first))
+    });
+    firsts.into_iter().map(str::to_owned).collect()
 }

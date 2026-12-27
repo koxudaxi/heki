@@ -40,6 +40,7 @@ mod file_reports;
 mod left_out;
 pub(crate) mod modules;
 mod names;
+mod outside;
 mod places;
 mod settings;
 pub use facts::{Facts, IndexFacts};
@@ -1635,6 +1636,8 @@ impl Project {
         let own = std::mem::replace(&mut self.env.cfg, cfg);
         let modules = modules_of(&self.files, &self.unread);
         self.env.write_names_out(&modules, false)?;
+        let outside = own.sources.modules_outside.clone();
+        self.env.cfg.sources.modules_outside = outside;
         Ok(own)
     }
 
@@ -1745,23 +1748,17 @@ impl Indexed {
     /// [`Self::build`] against `declarations`, made by [`Project::declarations`] of the
     /// project's files under its catalog.
     pub fn build_declared(
-        project: Project,
+        mut project: Project,
         selection: RuleSelection,
         snapshot: Option<SummarySnapshot>,
         facts: Facts,
         declarations: &ProjectDeclarations,
     ) -> Result<Self, RuleConfigError> {
-        let env = &project.env;
-        let facts = IndexFacts::of(facts, &env.cfg, &env.kb, &selection, snapshot.as_ref())?;
-        let index = project.index_declared(facts, declarations);
-        // Declarations made under another catalog are not those of the index
-        // ([`Project::index_declared`]).
-        let decls = if declarations.made_under(&env.kb) {
-            Arc::clone(declarations.decls())
-        } else {
-            Arc::new(index.project_decls())
+        let made = |env: &ProjectEnv| {
+            IndexFacts::of(facts, &env.cfg, &env.kb, &selection, snapshot.as_ref())
         };
-        let allowance_uses = AllowanceUses::of(&env.cfg, &selection);
+        let (index, decls) = project.index_settled(made, declarations, &selection)?;
+        let allowance_uses = AllowanceUses::of(&project.env.cfg, &selection);
         Ok(Self {
             project,
             selection,

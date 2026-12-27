@@ -3,7 +3,7 @@
 
 use crate::allowance_uses::{AllowanceUses, OwnerMarks};
 use crate::contract_view::sites::Noting;
-use crate::outside_names::{EXTERNAL, OutsideOnly, is_public_underscore_name};
+use crate::outside_names::{EXTERNAL, OutsideOnly, is_public_underscore_name, settled_outside};
 use crate::premises::{self, OpenCause, Told};
 use crate::selector::{FunctionSelector, attribute_target, selected_by_entry, selected_functions};
 use crate::{
@@ -30,7 +30,7 @@ use heki_effect::{
 use heki_env::modes::{
     self, ATTRIBUTION, FRESH_OBJECTS, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER, UNRESOLVED,
 };
-use heki_env::{AttributeEntry, CallOwnerTarget, ClassEntry, FunctionEntry};
+use heki_env::{AttributeEntry, CallOwnerTarget, ClassEntry, FunctionEntry, HekiConfig};
 use heki_ir::walk::{
     self, Answer, Budget, Def, FnShape, Join, Sparse, Use, Visit, fixpoint, reach,
 };
@@ -2233,16 +2233,6 @@ pub(crate) fn parse_targets(
     Ok(out)
 }
 
-pub(crate) fn patterns(
-    texts: &[String],
-    context: &'static str,
-) -> Result<Vec<DottedPattern>, RuleConfigError> {
-    texts
-        .iter()
-        .map(|p| DottedPattern::new(p, context))
-        .collect()
-}
-
 /// Whether the selector table of an entry, judged by the declarations, selects the project
 /// function `key` ([`FunctionMatcher::overrides_in`]).
 pub(crate) fn overrides_in(
@@ -2629,6 +2619,15 @@ impl FunctionMatcher {
         })
     }
 
+    /// This matcher of an entry the summaries match, naming members of a module outside the project
+    /// alone when the entry starts with one ([`settled_outside`]).
+    pub(crate) fn summarized(mut self, config: &HekiConfig) -> Self {
+        if settled_outside(config, &self.whole) {
+            self.outside = Some(OutsideOnly::Module);
+        }
+        self
+    }
+
     /// The matcher of `text` without the methods of a class family: what names a symbol
     /// outside the project ([`Self::names_external`]).
     pub(crate) fn named(text: &str, context: &'static str) -> Result<Self, RuleConfigError> {
@@ -2800,6 +2799,7 @@ impl FunctionMatcher {
         let Some((holder, member)) = &self.member else {
             return match module {
                 Some(module) => self.whole.matches_key(module, qualname),
+                None if self.outside.is_some() => self.whole.matches_whole(qualname),
                 None => self.whole.matches_def(qualname, qualname),
             };
         };

@@ -141,6 +141,10 @@ pub struct ConfigSources {
     /// ([`crate::segments::with_names`]): the places above are those of the written tables,
     /// which the lookups below answer with.
     pub(crate) instances: Instances,
+    /// The modules outside the project that entries of `producers` and `invalidators` start with
+    /// (`json` of `json.*`), as the files of the project tell and no configuration file: the
+    /// summaries match these keys, and are made before a rule can ask the index for them.
+    pub modules_outside: BTreeSet<String>,
 }
 
 /// The defaults tables of every file in file order, as the `[[kind]]` tables of one text
@@ -1198,6 +1202,7 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
         places: BTreeMap::new(),
         contracts: BTreeMap::new(),
         lambda_tables: Vec::new(),
+        modules_outside: BTreeSet::new(),
         defaults: None,
         instances: Instances::default(),
     };

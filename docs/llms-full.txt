@@ -6264,7 +6264,8 @@ forbidden-readers = ["pkg.parser.*"]
   the standard library or one an analyzed `.py` file imports) names the members of that module
   only. A method `Planner.resource` is none, nor is a function `resource` or what is nested in it:
   name them as `Planner.resource` or `resource`. When the project has a class or a top-level
-  module of the name, the target names its code too.
+  module of the name, the target names its code too. The `producers` of `readonly-returns` and the
+  `invalidators` of `invalidation` are read the same way: `json.*` is no method `Response.json`.
 - A library class an import gives more than one name is one class under each of them: the name
   its package exports and that of the module defining it. `json.decoder.JSONDecoder.decode` also
   names the calls through `json.JSONDecoder`, `openpyxl.Workbook.s*` those on a parameter annotated
@@ -6534,7 +6535,7 @@ deep = true
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | its first producer | The contract's name in reports ([Naming a contract](https://heki.koxudaxi.dev/contracts/#naming-a-contract)). |
-| `producers` | `[]` | Functions, methods, external symbols, or attributes (`Class.attr`) whose result every caller shares. |
+| `producers` | `[]` | Functions, methods, external symbols, or attributes (`Class.attr`) whose result every caller shares. One that starts with a module outside the project (`json.*`) names [the members of that module only](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project). |
 | `deep` | `false` | Protect the values below the result too: its attributes, items, and elements. |
 | `message` | none | The help of every report of the contract, before the advice to change a copy. |
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract). |
@@ -6574,7 +6575,7 @@ message = "tell the store which models changed"
 | --- | ------- | ------- |
 | `name` | its first target | The contract's name in reports ([Naming a contract](https://heki.koxudaxi.dev/contracts/#naming-a-contract)). |
 | `targets` | `[]` | `Class.attr` attributes whose writes must be announced. |
-| `invalidators` | `[]` | Functions or methods whose call announces the change, also outside the project by full name (`importlib.invalidate_caches`). |
+| `invalidators` | `[]` | Functions or methods whose call announces the change, also outside the project by full name (`importlib.invalidate_caches`). One that starts with a module outside the project names [the members of that module only](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project). |
 | `allowed-writers` | `[]` | Functions that may write the targets without the announcement: the owner's operations, which announce or batch the change themselves, and construction methods. |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract). |

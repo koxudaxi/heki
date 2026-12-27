@@ -1,8 +1,8 @@
 //! The producers of read-only values `MUT202` and `MUT114` follow.
 
-use super::Mut202Fn;
+use super::{FunctionMatcher, Mut202Fn};
 use crate::contract_view::sites::Noting;
-use crate::{CheckContext, DottedPattern, RuleConfigError, SitesBySpan, last_name};
+use crate::{CheckContext, RuleConfigError, SitesBySpan, last_name};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::{CallSite, ContractSharing, EffectSummary, FuncKey, ProjectIndex, func_qualname};
@@ -15,7 +15,7 @@ use std::sync::Arc;
 #[derive(Debug)]
 pub(crate) struct ReadOnlyProducers {
     /// Each producer pattern with its contract's place and `deep`.
-    rules: Vec<(DottedPattern, u32, bool)>,
+    rules: Vec<(FunctionMatcher, u32, bool)>,
 }
 
 impl ReadOnlyProducers {
@@ -24,8 +24,8 @@ impl ReadOnlyProducers {
         for (place, r) in config.readonly_returns.iter().enumerate() {
             let place = u32::try_from(place).unwrap_or(u32::MAX);
             for p in &r.producers {
-                let pattern = DottedPattern::new(p, "readonly-returns.producers")?;
-                rules.push((pattern, place, r.deep));
+                let matcher = FunctionMatcher::place(p, "readonly-returns.producers")?;
+                rules.push((matcher.summarized(config), place, r.deep));
             }
         }
         Ok(Self { rules })
@@ -36,14 +36,14 @@ impl ReadOnlyProducers {
     /// each contract whose producers name it, when one does.
     pub(crate) fn protecting(&self, fqn: &str, qualname: &str) -> Option<ContractSharing> {
         let naming = (self.rules.iter())
-            .filter(|(p, ..)| p.matches_def(fqn, qualname))
+            .filter(|(p, ..)| p.names_def(fqn, qualname))
             .map(|&(_, place, deep)| (place, deep));
         Some(ContractSharing::produced(naming)).filter(|c| !c.is_empty())
     }
 
     /// Whether a producer names the function, attribute, or symbol, as for [`Self::protecting`].
     pub(crate) fn names(&self, fqn: &str, qualname: &str) -> bool {
-        (self.rules.iter()).any(|(p, ..)| p.matches_def(fqn, qualname))
+        (self.rules.iter()).any(|(p, ..)| p.names_def(fqn, qualname))
     }
 
     pub(crate) fn is_empty(&self) -> bool {

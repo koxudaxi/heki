@@ -16,7 +16,7 @@ use crate::inspect::ContractRole;
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, FunctionMatcher, FunctionMatchers,
     MemberPattern, Overrides, ReadOnlyProducers, References, UnresolvedMode, call_owner_targets,
-    entry_matchers, named_part, namespace_form, overrides_in, parse_targets, patterns, places,
+    entry_matchers, named_part, namespace_form, overrides_in, parse_targets, places,
     project_classes, read_owner_targets, split_item, summary_call_target,
 };
 use crate::outside_names::EXTERNAL;
@@ -470,14 +470,13 @@ impl ConfigContracts {
                 ));
             }
             let overrides = Overrides::ByBases;
+            let key = "invalidation.invalidators";
+            let invalidators = entry_matchers(&rule.invalidators, key, overrides, false)?;
             invalidations.push(InvalidationNames {
                 targets,
-                invalidators: entry_matchers(
-                    &rule.invalidators,
-                    "invalidation.invalidators",
-                    overrides,
-                    false,
-                )?,
+                invalidators: (invalidators.into_iter())
+                    .map(|matcher| matcher.summarized(config))
+                    .collect(),
                 allowed_writers: places(
                     &rule.allowed_writers,
                     "invalidation.allowed-writers",
@@ -1310,9 +1309,7 @@ pub struct ContractRoles<'c> {
     call_owners: Vec<(Vec<FunctionMatcher>, Allowance)>,
     /// Each `effect-boundaries` contract's scopes and allowed callees.
     effect_boundaries: Vec<(BoundaryScopes, Vec<FunctionMatcher>)>,
-    /// Each `readonly-returns` contract's producers.
-    readonly_returns: Vec<Vec<DottedPattern>>,
-    /// The `invalidation` contracts' names.
+    /// The producers of the `readonly-returns` contracts and the names of the `invalidation` ones.
     contracts: ConfigContracts,
 }
 
@@ -1375,11 +1372,6 @@ impl<'c> ContractRoles<'c> {
                 ))
             })
             .collect::<Result<_, RuleConfigError>>()?;
-        let readonly_returns = config
-            .readonly_returns
-            .iter()
-            .map(|rule| patterns(&rule.producers, "readonly-returns.producers"))
-            .collect::<Result<_, _>>()?;
         Ok(Self {
             config,
             kb: cx.kb,
@@ -1388,7 +1380,6 @@ impl<'c> ContractRoles<'c> {
             read_owners,
             call_owners,
             effect_boundaries,
-            readonly_returns,
             contracts: ConfigContracts::new(config, cx.kb)?,
         })
     }
@@ -1485,10 +1476,10 @@ impl<'c> ContractRoles<'c> {
             add("effect-boundaries", place, &rule.name, roles);
         }
         let fqn = key.fqn();
-        for (place, (rule, producers)) in
-            (config.readonly_returns.iter().zip(&self.readonly_returns)).enumerate()
-        {
-            let roles = if producers.iter().any(|p| p.matches(&fqn)) {
+        let sharing = self.contracts.producers.protecting(&fqn, &key.qualname);
+        let producing = sharing.map_or_else(Vec::new, |sharing| sharing.places(|_| true));
+        for (place, rule) in config.readonly_returns.iter().enumerate() {
+            let roles = if producing.iter().any(|&of| of as usize == place) {
                 vec!["read-only-producer"]
             } else {
                 Vec::new()
