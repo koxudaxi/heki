@@ -9753,6 +9753,97 @@ fn steps_attribute_tables() -> Vec<Step> {
     ]
 }
 
+/// A wildcard over the attributes of a class family follows the project: a property that becomes a
+/// `cached_property` is a write by its getter (`EffectSummary::cached_property`), allowed while only
+/// an allowed function of another module reads it, and gone with the class from the family. A
+/// constant `__dict__` key no class has, written on an object of unknown class, is reported until
+/// every caller hands the function an object of another class.
+fn steps_wildcard_state() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"wc-state\"\ntargets = [{{ classes = {{ subclasses-of = [\"pkg.wc_base.WcBase\"] }}, attributes = \"*\" }}]\nallowed-writers = [\"pkg.wc_use.load\"]\nunresolved = \"report\"\n"
+    );
+    let model = |base: &str, decorator: &str| {
+        format!(
+            "from functools import cached_property\n\nfrom pkg.wc_base import WcBase\n\n\nclass WcModel{base}:\n    @{decorator}\n    def total(self) -> int:\n        return 1\n"
+        )
+    };
+    let using = "from pkg.wc_model import WcModel\n\n\ndef load(model: WcModel) -> int:\n    return model.total\n\n\ndef mark(obj):\n    obj.__dict__[\"wc_added\"] = 1\n";
+    let other = |body: &str| {
+        format!(
+            "from pkg.wc_model import WcModel\nfrom pkg.wc_use import mark\n\n\nclass WcFree:\n    pass\n\n\ndef peek(model: WcModel) -> object:\n    {body}\n"
+        )
+    };
+    let (kept, moved) = (
+        model("(WcBase)", "cached_property"),
+        format!("# moved\n\n{}", model("(WcBase)", "cached_property")),
+    );
+    let raising = kept.replace("return 1", "raise NotImplementedError");
+    vec![
+        Step::new(
+            "a wildcard over a family, a property, and an untyped `__dict__` store",
+            vec![
+                Action::Configure(contract),
+                Action::Create(
+                    "pkg/wc_base.py",
+                    "class WcBase:\n    def __init__(self) -> None:\n        self.kind = 1\n"
+                        .to_owned(),
+                ),
+                Action::Create("pkg/wc_model.py", model("(WcBase)", "property")),
+                Action::Create("pkg/wc_use.py", using.to_owned()),
+                Action::Create("pkg/wc_other.py", other("return model.total")),
+            ],
+        )
+        .present(&[("pkg/wc_use.py", "MUT205")])
+        .absent(&[("pkg/wc_model.py", "MUT201")]),
+        Step::new(
+            "the property keeps its value",
+            vec![save("pkg/wc_model.py", &kept)],
+        )
+        .present(&[("pkg/wc_model.py", "MUT201")]),
+        Step::new(
+            "its getter gives no value",
+            vec![save("pkg/wc_model.py", &raising)],
+        )
+        .absent(&[("pkg/wc_model.py", "MUT201")]),
+        Step::new(
+            "its definition moves",
+            vec![save("pkg/wc_model.py", &moved)],
+        )
+        .present(&[("pkg/wc_model.py", "MUT201")]),
+        Step::new(
+            "only the allowed function reads it",
+            vec![save("pkg/wc_other.py", &other("return None"))],
+        )
+        .absent(&[("pkg/wc_model.py", "MUT201")]),
+        Step::new(
+            "the other function reads it again",
+            vec![save("pkg/wc_other.py", &other("return model.total"))],
+        )
+        .present(&[("pkg/wc_model.py", "MUT201")]),
+        Step::new(
+            "the class leaves the family",
+            vec![save("pkg/wc_model.py", &model("", "cached_property"))],
+        )
+        .present(&[("pkg/wc_use.py", "MUT205")])
+        .absent(&[("pkg/wc_model.py", "MUT201")]),
+        Step::new(
+            "the one caller hands the store an object of another class",
+            vec![save("pkg/wc_other.py", &other("return mark(WcFree())"))],
+        )
+        .absent(&[("pkg/wc_use.py", "MUT205")]),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/wc_other.py"),
+                Action::Delete("pkg/wc_use.py"),
+                Action::Delete("pkg/wc_model.py"),
+                Action::Delete("pkg/wc_base.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 /// A helper over a dispatch keeps every implementation's wait (`MustExec::alternatives`, compared
 /// by Early Cutoff): the report through it names and relates each, and follows an edit of the
 /// wait that is not on the helper's shortest chain.
@@ -23378,6 +23469,7 @@ sessions!(editing, Session::start, {
     attribute_handed_on: steps_attribute_handed_on,
     refused_stores: steps_refused_stores,
     attribute_tables: steps_attribute_tables,
+    wildcard_state: steps_wildcard_state,
     contracts: steps_contracts,
     allowed_examples: steps_allowed_examples,
     contract_metadata: steps_contract_metadata,
