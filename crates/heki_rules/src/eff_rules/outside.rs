@@ -211,6 +211,7 @@ impl Boundary {
                 && !fresh(&w.construction)
                 && !(write_hits(cx, property, &self.forbid_writes, w).1).is_empty()
                 && !allows(&allowed.allow_writes, &marks.writes, |t| t.matches_write(w))
+                && !self.allows_change(cx, property, w.place.span)
         };
         let reads = |r: &TypedFieldReadSite| {
             let names = |t: &ContractTarget| t.matches_read(cx.decls, asker, r);
