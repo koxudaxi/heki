@@ -26554,6 +26554,56 @@ fn lsp_diagnostics_equal_a_full_check_through_application_module_names() {
     }
 }
 
+/// `IMP102` claims no failure through a module name that files of two source roots have: the
+/// second file opens the premise of reports in files that do not change, whether heki takes it for
+/// the module or not, and they are exact again when it goes.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_through_a_module_of_two_source_roots() {
+    const SHARED: &[&str] = &["Plain run: shared-module-name"];
+    const APP: &str = "from work import go\n\nX = 1\n";
+    const OF_A: &[(&str, &str)] = &[("a/app.py", "IMP102"), ("b/work.py", "IMP102")];
+    const OF_B: &[(&str, &str)] = &[("b/app.py", "IMP102"), ("b/work.py", "IMP102")];
+    let files = vec![
+        ("a/app.py", APP.to_owned()),
+        (
+            "b/work.py",
+            "from app import X\n\n\ndef go() -> None:\n    print(X)\n".to_owned(),
+        ),
+    ];
+    let step = |name, actions, reports, open| {
+        let step = Step::new(name, actions).present(reports);
+        step.leaves_open("b/work.py", open)
+    };
+    let steps = [
+        step("each module has one file", Vec::new(), OF_A, &[]),
+        step(
+            "a file heki does not take for the module appears",
+            vec![Action::Create(
+                "a/work.py",
+                "def go() -> None: ...\n".to_owned(),
+            )],
+            OF_A,
+            SHARED,
+        ),
+        step("it goes", vec![Action::Delete("a/work.py")], OF_A, &[]),
+        step(
+            "a file heki takes for the module appears",
+            vec![Action::Create("b/app.py", APP.to_owned())],
+            OF_B,
+            SHARED,
+        ),
+        step("it goes", vec![Action::Delete("b/app.py")], OF_A, &[]),
+    ];
+    for (selection, lint) in FAILURES_LINT {
+        let name = format!("lsp_oracle_two_source_roots_{selection}");
+        let config = format!("[tool.heki]\nsrc = [\"a\", \"b\"]\n{lint}");
+        run_steps(
+            Session::start_with(&name, &config, files.clone(), false),
+            &steps,
+        );
+    }
+}
+
 /// A failing circular import is exact while every module its run executes does nothing at its
 /// imports but plain steps, and the module the name comes from is no package: the report turns
 /// heuristic and exact again with an edit of a module that is not the report's.
