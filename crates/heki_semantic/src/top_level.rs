@@ -103,23 +103,14 @@ fn nested<'s>(suites: impl IntoIterator<Item = &'s [Stmt]>, out: &mut Vec<Span>)
 /// The names a module-body statement always binds when it runs (not those of its nested
 /// suites, which may not run).
 pub(crate) fn unconditional_bindings<'s>(stmt: &'s Stmt, out: &mut Vec<&'s str>) {
-    fn targets<'s>(e: &'s Expr, out: &mut Vec<&'s str>) {
-        match e {
-            Expr::Name(n) => out.push(n.id.as_str()),
-            Expr::Tuple(t) => t.elts.iter().for_each(|e| targets(e, out)),
-            Expr::List(l) => l.elts.iter().for_each(|e| targets(e, out)),
-            Expr::Starred(st) => targets(&st.value, out),
-            _ => {}
-        }
-    }
     match stmt {
         Stmt::FunctionDef(f) => out.push(f.name.as_str()),
         Stmt::ClassDef(c) => out.push(c.name.as_str()),
-        Stmt::Assign(a) => a.targets.iter().for_each(|t| targets(t, out)),
-        Stmt::AnnAssign(a) if a.value.is_some() => targets(&a.target, out),
-        Stmt::AugAssign(a) => targets(&a.target, out),
-        Stmt::TypeAlias(t) => targets(&t.name, out),
-        Stmt::Delete(d) => d.targets.iter().for_each(|t| targets(t, out)),
+        Stmt::Assign(a) => a.targets.iter().for_each(|t| target_names(t, out)),
+        Stmt::AnnAssign(a) if a.value.is_some() => target_names(&a.target, out),
+        Stmt::AugAssign(a) => target_names(&a.target, out),
+        Stmt::TypeAlias(t) => target_names(&t.name, out),
+        Stmt::Delete(d) => d.targets.iter().for_each(|t| target_names(t, out)),
         Stmt::Import(i) => out.extend(i.names.iter().map(|a| {
             a.asname
                 .as_ref()
@@ -130,6 +121,17 @@ pub(crate) fn unconditional_bindings<'s>(stmt: &'s Stmt, out: &mut Vec<&'s str>)
                 .iter()
                 .map(|a| a.asname.as_ref().unwrap_or(&a.name).as_str()),
         ),
+        _ => {}
+    }
+}
+
+/// The names an assignment to `target` binds.
+pub(crate) fn target_names<'s>(target: &'s Expr, out: &mut Vec<&'s str>) {
+    match target {
+        Expr::Name(n) => out.push(n.id.as_str()),
+        Expr::Tuple(t) => t.elts.iter().for_each(|e| target_names(e, out)),
+        Expr::List(l) => l.elts.iter().for_each(|e| target_names(e, out)),
+        Expr::Starred(st) => target_names(&st.value, out),
         _ => {}
     }
 }
