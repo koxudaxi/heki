@@ -7,14 +7,17 @@
 use super::commands::{check_command, option_arg};
 use super::{Analyzed, BaselineSplit, printed};
 use crate::experimental::experimental_rule;
+use crate::inline_policy::BareNoqas;
 use crate::precision::{self, PublishedMeasurement};
 use crate::project::{ParsedFile, baseline_key};
 use crate::selection::RuleSelection;
 use crate::{Activation, CORE_RULES, Certainty, Consequence, RuleMeta};
 use heki_diagnostics::{Diagnostic, RatchetBaseline, Stylesheet};
+use rustc_hash::FxHashSet;
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::fmt::Write as _;
+use std::path::PathBuf;
 
 /// How `heki recommend` treats a rule the current selection does not run in full.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,6 +166,10 @@ pub struct RuleAdvice {
     /// Why the rule is in the block or not.
     pub reason: String,
     pub caveats: Vec<String>,
+    /// The bare `# noqa` comments among the reports counted, each with whether the baseline
+    /// allows it: another rule may count the same one.
+    #[serde(skip)]
+    comments: Vec<((PathBuf, u32), bool)>,
 }
 
 impl RuleAdvice {
@@ -192,6 +199,8 @@ pub(super) struct Inputs<'a> {
     pub files: &'a [ParsedFile],
     /// The discovery run's reports, after inline suppressions.
     pub discovery: &'a [Diagnostic],
+    /// The bare `# noqa` comments among the reports, with what they hide.
+    pub comments: &'a BareNoqas,
     pub snapshot_state: SnapshotState<'a>,
 }
 
@@ -234,10 +243,12 @@ pub(super) fn recount(rules: &mut [RuleAdvice], inputs: &Inputs<'_>) {
             advice.exact = verified.exact;
             advice.heuristic = verified.heuristic;
             advice.baseline = verified.baseline;
+            advice.comments = verified.comments;
         } else {
             // The rule runs already, and with the block it withholds nothing to name it for.
             (advice.reports, advice.exact, advice.heuristic) = (Some(0), 0, 0);
-            advice.baseline = (inputs.baseline).map(|b| split(b, inputs.files, &[], &[]));
+            advice.baseline = (inputs.baseline).map(|b| split(b, inputs.files, &[], &[]).0);
+            advice.comments = Vec::new();
             (advice.in_block, advice.reason) = (false, NO_REPORTS.to_owned());
         }
     }
@@ -252,7 +263,6 @@ fn advice(inputs: &Inputs<'_>, rule: &'static RuleMeta) -> Option<RuleAdvice> {
     if policy == RulePolicy::Contract || (enabled_now && shows_all) {
         return None;
     }
-    let of_rule = |d: &&Diagnostic| d.rule_code == rule.code;
     let mut advice = RuleAdvice {
         code: rule.code.to_owned(),
         slug: rule.slug.to_owned(),
@@ -269,13 +279,22 @@ fn advice(inputs: &Inputs<'_>, rule: &'static RuleMeta) -> Option<RuleAdvice> {
         in_block: false,
         reason: String::new(),
         caveats: Vec::new(),
+        comments: Vec::new(),
     };
-    // What naming the rule adds: all its reports, or the heuristic ones it withholds now.
-    let (shown, added): (Vec<&Diagnostic>, Vec<&Diagnostic>) = inputs
-        .discovery
-        .iter()
-        .filter(of_rule)
-        .partition(|d| enabled_now && d.certainty == Certainty::Exact);
+    // What naming the rule adds: all its reports, or the heuristic ones it withholds now, and
+    // those on the bare `# noqa` comments that hide one of them and are not reported now.
+    let (mut shown, mut added) = (Vec::new(), Vec::new());
+    for d in inputs.discovery {
+        let now = if d.rule_code == rule.code {
+            enabled_now && d.certainty == Certainty::Exact
+        } else {
+            match inputs.comments.of_report(d) {
+                Some(c) if c.reported_now || c.hides.contains(rule.code) => c.reported_now,
+                _ => continue,
+            }
+        };
+        if now { &mut shown } else { &mut added }.push(d);
+    }
     if enabled_now && added.is_empty() {
         return None;
     }
@@ -290,9 +309,18 @@ fn advice(inputs: &Inputs<'_>, rule: &'static RuleMeta) -> Option<RuleAdvice> {
         .count();
     advice.heuristic = added_printed.len() - advice.exact;
     advice.reports = Some(added_printed.len());
-    advice.baseline = inputs
-        .baseline
-        .map(|baseline| split(baseline, inputs.files, &shown, &added));
+    let (split, allowed) = match inputs.baseline {
+        Some(baseline) => {
+            let (split, allowed) = split(baseline, inputs.files, &shown, &added);
+            (Some(split), allowed)
+        }
+        None => (None, vec![false; added.len()]),
+    };
+    advice.baseline = split;
+    advice.comments = (added.iter().zip(allowed))
+        .filter(|(d, _)| d.rule_code != rule.code)
+        .map(|(d, allowed)| ((d.path.clone(), d.span.start), allowed))
+        .collect();
     (advice.in_block, advice.reason) = decide(current, rule, policy, &advice);
     if advice.in_block && advice.measurement.is_none() {
         advice.caveats.push("not measured".to_owned());
@@ -346,24 +374,26 @@ fn snapshot_reason(current: &RuleSelection, code: &str, state: SnapshotState<'_>
 
 /// The allowed reports and the regressions among `added`, the rule's reports naming it adds to
 /// `shown`, its reports shown now: a baseline counts a rule's reports of one function and
-/// target together.
+/// target together. Then, whether it allows each of `added`.
 fn split(
     baseline: &RatchetBaseline,
     files: &[ParsedFile],
     shown: &[&Diagnostic],
     added: &[&Diagnostic],
-) -> BaselineSplit {
+) -> (BaselineSplit, Vec<bool>) {
     let all: Vec<Diagnostic> = shown.iter().chain(added).map(|d| (*d).clone()).collect();
     let flags = baseline.regressed(&all, &baseline_key(files));
+    let is_allowed = flags.iter().skip(shown.len()).map(|r| !r).collect();
     let (regressions, allowed): (Vec<_>, Vec<_>) = all
         .into_iter()
         .zip(flags)
         .skip(shown.len())
         .partition(|(_, regressed)| *regressed);
-    BaselineSplit {
+    let split = BaselineSplit {
         allowed: printed(allowed.into_iter().map(|(d, _)| d)).len(),
         regressions: printed(regressions.into_iter().map(|(d, _)| d)).len(),
-    }
+    };
+    (split, is_allowed)
 }
 
 /// Whether the block enables the rule, and why.
@@ -415,7 +445,7 @@ struct ShownByCheck {
 /// The command naming in `extend-select` every rule with reports here, in the order the section
 /// lists them, but those the configuration ignores and those it does not suggest; `None` when
 /// there is none. A rule's reports do not depend on the other rules selected, so its count holds
-/// among the others.
+/// among the others, and a bare `# noqa` that hides reports of several is one report.
 fn shown_by_check(rules: &[RuleAdvice], analyzed: &Analyzed) -> Option<ShownByCheck> {
     let mut named: Vec<&RuleAdvice> = rules.iter().filter(|r| r.can_be_shown()).collect();
     named.sort_by_key(|r| r.experimental);
@@ -423,13 +453,20 @@ fn shown_by_check(rules: &[RuleAdvice], analyzed: &Analyzed) -> Option<ShownByCh
         return None;
     }
     let codes: Vec<&str> = named.iter().map(|r| r.code.as_str()).collect();
+    let mut seen = FxHashSet::default();
+    let again: Vec<bool> = (named.iter().flat_map(|r| &r.comments))
+        .filter(|(comment, _)| !seen.insert(comment))
+        .map(|(_, allowed)| *allowed)
+        .collect();
+    let reports: usize = named.iter().map(|r| r.reports.unwrap_or_default()).sum();
+    let regressions: usize = (named.iter())
+        .filter_map(|r| r.baseline.as_ref())
+        .map(|b| b.regressions)
+        .sum();
     Some(ShownByCheck {
         command: check_command(analyzed, &codes),
-        reports: named.iter().map(|r| r.reports.unwrap_or_default()).sum(),
-        regressions: (named.iter())
-            .filter_map(|r| r.baseline.as_ref())
-            .map(|b| b.regressions)
-            .sum(),
+        reports: reports - again.len(),
+        regressions: regressions.saturating_sub(again.iter().filter(|allowed| !**allowed).count()),
     })
 }
 
@@ -645,6 +682,7 @@ mod tests {
             in_block: false,
             reason: String::new(),
             caveats: Vec::new(),
+            comments: Vec::new(),
         };
         let rows = [
             row("MUT101", Certainty::Exact, false),

@@ -3,8 +3,8 @@
 //! parallel parse → semantic model → IR, inline-suppression filtering, and the index the
 //! commands that report from `heki check`'s analysis build.
 
-use crate::allowance_uses::AllowanceUses;
-use crate::allowance_uses::par;
+use crate::allowance_uses::{AllowanceUses, par};
+use crate::inline_policy::Suppressed;
 use crate::{ModuleUnit, RuleConfigError, RuleSelection, SummarySnapshot, find_rule};
 use globset::{GlobSet, GlobSetBuilder};
 use heki_ast::{LineIndex, Span};
@@ -1961,7 +1961,7 @@ impl RulesRun<'_> {
     /// Whether the check ran the rule of the baseline entry `key` on every one of `files`, the
     /// files of the entry ([`Project::entry_files`]).
     pub fn runs_entry_rule(&self, key: &BaselineKey, files: &[&str]) -> bool {
-        files.iter().all(|f| self.reports(&key.rule_code, f))
+        self.selection.judges(key) && files.iter().all(|f| self.reports(&key.rule_code, f))
     }
 
     /// Whether the check judged the baseline entry `key`: its files were checked (`checked`
@@ -2035,20 +2035,20 @@ pub fn retain_unsuppressed<'f>(
 
 /// [`retain_unsuppressed`], pushing each report it drops onto `hidden` with the suppression
 /// that dropped it.
-fn retain_unsuppressed_recording<'f>(
+pub(crate) fn retain_unsuppressed_recording<'f>(
     diags: &mut Vec<Diagnostic>,
     files: impl IntoIterator<Item = &'f ParsedFile>,
     run: &RulesRun<'_>,
     mut hidden: Option<&mut Vec<Hidden>>,
 ) {
-    // For each file, its suppressions and the rules each one suppressed reports of.
-    let mut ignores: FxHashMap<&Path, (&ParsedFile, InlineIgnores, Vec<FxHashSet<String>>)> = files
+    // For each file, its suppressions and what each one suppressed.
+    let mut ignores: FxHashMap<&Path, (&ParsedFile, InlineIgnores, Vec<Suppressed>)> = files
         .into_iter()
         .map(|p| {
             let ignores = InlineIgnores::from_comments(&p.source, &p.comments, |word| {
                 find_rule(word).is_some()
             });
-            let suppressed = vec![FxHashSet::default(); ignores.suppressions().len()];
+            let suppressed = vec![Suppressed::default(); ignores.suppressions().len()];
             (p.path.as_path(), (p, ignores, suppressed))
         })
         .collect();
@@ -2062,7 +2062,7 @@ fn retain_unsuppressed_recording<'f>(
         for (_, ign, suppressed) in ignoring.into_iter() {
             for i in ign.suppressing(d.line, &d.rule_code, &d.rule_slug) {
                 if judged {
-                    suppressed[i].insert(d.rule_code.clone());
+                    suppressed[i].add(d, run.selection);
                 }
                 if kept && let Some(hidden) = hidden.as_deref_mut() {
                     hidden.push(Hidden {
@@ -2086,13 +2086,13 @@ fn retain_unsuppressed_recording<'f>(
             report.at(&file.path, &lines, s.span, qualname)
         };
         if run.inline_reported() {
-            for (report, span, qualname) in run.selection.inline_policy().reports(file, ign, &lines)
-            {
+            let policy = run.selection.inline_policy();
+            for (report, span, qualname) in policy.reports(file, ign, suppressed, &lines) {
                 diags.push(report.at(&file.path, &lines, span, &qualname));
             }
         }
         for (s, suppressed) in ign.suppressions().iter().zip(suppressed) {
-            if let Some(report) = suppression_report(file, s, suppressed, run) {
+            if let Some(report) = suppression_report(file, s, &suppressed.rules, run) {
                 diags.push(at(report, s));
             }
         }

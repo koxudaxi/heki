@@ -277,14 +277,14 @@ fn a_change_that_only_deletes_files_fails_on_what_it_breaks() {
     assert_eq!(stderr, "No changed Python files since HEAD.\n");
 }
 
-/// A new blocking call and a comment that hides an error of a type checker.
+/// A new blocking call and a comment that silences heki.
 const WAITS: &str = "\
 import time
 
 
 async def handler():
     time.sleep(1)
-    return int(\"1\")  # type: ignore
+    return int(\"1\")  # heki: ignore
 ";
 
 const BLOCKED: &[&str] = &[

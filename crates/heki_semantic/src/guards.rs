@@ -156,6 +156,15 @@ pub(crate) fn sorted_guards(mut guards: Vec<Guard>) -> Vec<Guard> {
     guards
 }
 
+/// What a module-scope binding makes a name, for `TYPE_CHECKING` guards.
+pub(crate) enum GuardBinding {
+    /// `typing.TYPE_CHECKING` itself, or `False`.
+    TypeChecking,
+    /// Any other imported name (a module whose `TYPE_CHECKING` attribute a guard may read).
+    Import,
+    Other,
+}
+
 /// `__name__ == "__main__"`, either way round: true only when the module runs as a script.
 pub(crate) fn is_main_guard(test: &Expr) -> bool {
     let Expr::Compare(compare) = test else {

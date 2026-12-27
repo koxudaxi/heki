@@ -847,8 +847,8 @@ def test_other(run): ...
 - `mocker` is typed where the project declares the `pytest-mock` distribution (or annotates the
   parameter `pytest_mock.MockerFixture`). Without either, `mocker.patch.object(obj, "name")`
   has no known receiver and writes nothing. A parameter annotated `Any` or `object`
-  (`mocker: Any`, `monkeypatch: Any`) is typed as an unannotated one, unless a module of the
-  project defines or imports a fixture of the name.
+  (`mocker: Any`, `monkeypatch: Any`) is typed as an unannotated one, where pytest's lookup gives
+  it this fixture and none of the project.
 - A patcher of `unittest.mock` used in a `with` writes where the `with` runs. One used as a
   decorator writes in the function it decorates. `mocker.patch*` writes where it is called.
 - A patch heki cannot tie to a target (an object of unknown class, a computed name, a string

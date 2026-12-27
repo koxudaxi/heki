@@ -1045,6 +1045,7 @@ use loop_help::{QueryHelpState, Repeats, client_help};
 
 mod accessor_writes;
 mod bare_searches;
+mod bound_callables;
 mod escaping_input;
 pub(crate) mod fanout_exclusive;
 mod folding;
@@ -4225,12 +4226,11 @@ impl<'a> Reach<'a> {
         // The calls it cannot judge, once every followed call into each node is known: a call of
         // a parameter runs what they bind there.
         if b.forbidden.unresolved {
-            let bound = reach.bound_callables(cx, |arg| arg.handed || arg.is_none());
-            // Calling a member of `None` raises before any function runs.
-            let modules = reach.bound_callables(cx, |arg| arg.members_handed || arg.is_none());
+            let bound = reach.bound_callables(cx);
             for (i, _) in bodies.iter().enumerate().filter(|(_, body)| **body) {
                 let (func, before) = (reach.nodes[i].0.clone(), facts_made());
-                reach.collect_unjudged(cx, b, (i, &func), sites, (bound[i], modules[i]));
+                let known = (bound.functions[i], bound.modules[i]);
+                reach.collect_unjudged(cx, b, (i, &func), sites, known);
                 log.judged(i, before);
             }
         }
@@ -5700,73 +5700,6 @@ impl<'a> Reach<'a> {
                 },
             );
         }
-    }
-
-    /// By node: the parameters of its function that every followed call into it binds to
-    /// values whose calls are `known` (`ArgOrigin::handed`: functions all known, whose sites
-    /// the reach follows; `ArgOrigin::members_handed`: a module whose functions the callee calls
-    /// are; `None`, calling which runs nothing), or to a parameter of the caller bound so itself
-    /// (a cell of one, for a nested function). The complement of what reaches the node unbound:
-    /// every parameter of the scope function (its callers are outside the reach), and what a call
-    /// binds to anything else, handed on down the calls passing the caller's parameter; one visit
-    /// per node and parameter.
-    fn bound_callables(
-        &self,
-        cx: &CheckContext<'_>,
-        known: impl Fn(&heki_effect::ArgOrigin) -> bool,
-    ) -> Vec<u64> {
-        // By edge: the caller's parameter each callee parameter the call binds holds, or `None`
-        // for a binding to known functions or `None`; the others are unbound.
-        let bindings: Vec<FxHashMap<u8, Option<u8>>> = (self.edges.iter())
-            .map(|e| {
-                let decl = cx.decls.function_decl(&e.bc().callee);
-                let first = decl
-                    .and_then(|d| d.captured_params.as_deref())
-                    .map(|c| c.first);
-                let first = first.map_or(usize::MAX, usize::from);
-                (e.bc().params.iter().enumerate().take(64))
-                    .filter_map(|(k, arg)| {
-                        let caller = match arg.param {
-                            Some((q, None)) => Some(q),
-                            None if k >= first && arg.may_params.count_ones() == 1 => {
-                                u8::try_from(arg.may_params.trailing_zeros()).ok()
-                            }
-                            _ => None,
-                        };
-                        let known = known(arg);
-                        let k = u8::try_from(k).ok()?;
-                        (known || caller.is_some()).then_some((k, caller.filter(|_| !known)))
-                    })
-                    .collect()
-            })
-            .collect();
-        let mut out_edges: Vec<Vec<usize>> = vec![Vec::new(); self.nodes.len()];
-        for (e, edge) in self.edges.iter().enumerate() {
-            out_edges[edge.from].push(e);
-        }
-        let mut unbound: Vec<(usize, u8)> = (0..64).map(|k| (0, k)).collect();
-        for (e, edge) in self.edges.iter().enumerate() {
-            unbound.extend(
-                (0..64u8)
-                    .filter(|k| !bindings[e].contains_key(k))
-                    .map(|k| (edge.to, k)),
-            );
-        }
-        let handed_on = |(i, q): (usize, u8), out: &mut Vec<(usize, u8)>| {
-            for &e in &out_edges[i] {
-                let passed = bindings[e].iter().filter(|(_, caller)| **caller == Some(q));
-                out.extend(passed.map(|(k, _)| (self.edges[e].to, *k)));
-            }
-        };
-        let mut bound = vec![u64::MAX; self.nodes.len()];
-        // The budget is unmetered: one visit per node and parameter.
-        let budget = Budget::unmetered("eff_rules::Reach::bound_callables");
-        let _ = walk::reach(&budget, unbound, handed_on, |(i, k)| {
-            bound[i] &= !(1u64 << k);
-            walk::Visit::<()>::Expand
-        })
-        .open_means(None);
-        bound
     }
 
     /// The calls the boundary cannot judge in node `i`'s own body (`unresolved = "report"`):

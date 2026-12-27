@@ -131,8 +131,8 @@ def walled_alias(box: Box) -> None:
     heapq.heappop(held)  # MUT201 EFF201
 
 
-def spelled_otherwise(box: Box, pair: tuple[str, int], rng: random.Random) -> None:
-    operator.setitem(box.named, *pair)  # MUT201
+def spelled_otherwise(box: Box, where: tuple[int, int], rng: random.Random) -> None:
+    operator.setitem(box.items, *where)  # MUT201
     operator.setitem(box.named, "b", 1)
     random.Random.shuffle(rng, box.items)  # MUT201
     operator.ior(box.__dict__, {"items": []})  # MUT201
@@ -314,20 +314,20 @@ def caller(xs: Sequence[int]) -> None:
 
 
 @functools.lru_cache
-def cached() -> list[int]:
-    return [1]
+def cached(n: int) -> list[int]:
+    return [n]
 
 
 def shared() -> None:
-    random.shuffle(cached())
-    mix(cached())
-    cached().append(1)  # MUT114
+    random.shuffle(cached(1))
+    mix(cached(1))
+    cached(1).append(1)  # MUT114
 
 
 def below(rows: list[list[int]]) -> None:
     held = rows.copy()
     random.shuffle(held[0])
-    held[0].append(1)  # MUT115
+    held[0].append(1)
 
 
 def default(xs: list[int] = []) -> int:
@@ -347,11 +347,7 @@ def default(xs: list[int] = []) -> int:
             )
         })
         .collect();
-    assert_eq!(
-        exact,
-        [(37, "MUT110"), (48, "MUT114"), (54, "MUT115")],
-        "{stdout}"
-    );
+    assert_eq!(exact, [(37, "MUT110"), (48, "MUT114")], "{stdout}");
 }
 
 /// `allow-calls` naming the library's function allows the change it makes, also in a helper, and

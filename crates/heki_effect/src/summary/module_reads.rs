@@ -3,7 +3,7 @@
 
 use super::Extractor;
 use crate::environment::{AccessKind, ExternalAccess};
-use crate::resolver::{Symbol, Val};
+use crate::resolver::{Symbol, Val, plain_call};
 use heki_ast::Span;
 use heki_ir::InstKind;
 
@@ -55,21 +55,36 @@ impl Extractor<'_> {
     }
 
     /// The name of a project module (`module:name`) that `inst` reads through the module object,
-    /// calling it or not (`m._f()`, `getattr(m, "_f")`, `vars(m)["_f"]`), when a contract may
-    /// forbid importing it.
+    /// calling it or not (`m._f()`, `getattr(m, "_f")`, `vars(m)["_f"]`, `vars(m).get("_f")`),
+    /// when a contract may forbid importing it.
     fn name_read(&self, inst: &InstKind) -> Option<String> {
-        let (holder, name) = match inst {
-            InstKind::MethodCall { recv, method, .. } => (*recv, method.clone()),
-            InstKind::SubscriptLoad {
-                obj,
-                index,
-                key_const,
-                ..
-            } => {
+        let by_name = plain_call(inst, &["builtins.getattr"], |v| self.val(v));
+        let (holder, name) = match (by_name, inst) {
+            (Some((_, _, args)), _) => (*args.first()?, self.key_of(None, *args.get(1)?)?),
+            (_, InstKind::AttrLoad { obj, attr, .. }) => (*obj, attr.clone()),
+            (
+                _,
+                InstKind::MethodCall {
+                    recv, method, args, ..
+                },
+            ) => match self.dict_of.get(recv) {
+                None => (*recv, method.clone()),
+                Some(dict) if method == "get" => (dict.var?, self.key_of(None, *args.first()?)?),
+                Some(_) => return None,
+            },
+            (
+                _,
+                InstKind::SubscriptLoad {
+                    obj,
+                    index,
+                    key_const,
+                    ..
+                },
+            ) => {
                 let holder = self.dict_of.get(obj)?.var?;
                 (holder, self.key_of(key_const.as_deref(), *index)?)
             }
-            _ => (self.attr_read(inst)).map(|read| (read.obj, read.attr))?,
+            _ => return None,
         };
         let Some(Val::Ref(module)) = self.val(holder).map(Val::closed) else {
             return None;

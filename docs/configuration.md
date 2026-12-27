@@ -451,7 +451,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `unfixable` | `[]` | Rules whose fixes `heki check --fix`, `--diff`, and `--unsafe-fixes` do not apply, named as `ignore` names them (a prefix covers every rule it matches). Their reports are still shown, and the language server still offers their fixes as code actions. Selecting a [size-dependent](fixes.md#profitability) rule (`OPT110`) and listing it here shows its reports and leaves the code as it is. An unknown rule is a configuration error. |
 | `report-unused-suppressions` | `false` | Report the codes of suppression comments that suppressed no report, and the baseline entries that matched none. See [Unused suppressions](#unused-suppressions). |
 | `require-suppression-codes` | `false` | Report the `# heki: ignore` comments that name no rule. See [Suppressions that name no rule](#suppressions-that-name-no-rule). |
-| `inline-suppressions` | `"allow"` | `"report"`: every comment that suppresses heki rules is reported, so that the exceptions stay in the baseline. A table denies the suppression comments of other tools too (`# noqa`, `# type: ignore`, `# pragma: no cover`), except where its `allow` tables allow them. See [Denying inline suppressions](#denying-inline-suppressions). |
+| `inline-suppressions` | `"allow"`, with `heki check --since` `"report"` | `"report"`: every comment that suppresses heki rules is reported, so that the exceptions stay in the baseline. A table denies the suppression comments of other tools too (`# noqa`, `# type: ignore`, `# pragma: no cover`), except where its `allow` tables allow them. See [Denying inline suppressions](#denying-inline-suppressions). |
 | `unmatched-paths` | `"warning"` | `"warning"` or `"error"`: what `heki check` does with a path it is given to report on, in [`--touched`](cli-reference.md#heki-check) or as a file among PATHS, that names no analyzed file: a missing file, a directory, a file that is not Python, one outside the directories given, or an excluded one. A directory among PATHS with no analyzed file below it (no Python file, or every one excluded) counts too, so a mistyped `extend-exclude` cannot turn a CI check into a run over nothing. A warning names the paths and the run goes on, and passes when nothing it shows fails it. An error stops the run with exit code 2 before it reports, prints a diff or a prompt, or rewrites a file, so that a CI job given a wrong path fails. A TOML file that is no configuration file is passed over either way, as the pre-commit hook passes every staged one. `--unmatched-paths` overrides it. |
 | `unmatched-contract-entries` | in a run over the whole project, an error for an entry of `targets`, `scopes`, `importers`, or `producers`, else a warning | `"warning"`, `"error"`, or `"ignore"`: what `heki check` does with a contract entry that matches nothing in the analyzed files, and with a `scopes` entry of an [inline-suppression `allow` table](#denying-inline-suppressions) that does, which the default makes a warning. An error fails the run. See [Entries that match nothing](contracts/governance.md#entries-that-match-nothing). |
 | `unchecked-contracts` | a warning | `"warning"`, `"error"`, or `"ignore"`: what `heki check` does with a declared contract it does not check. That is a contract with a rule that `ignore` or `--ignore` lists, an owner contract that judged no access and passed over some of the same names on objects of unknown type, the importers an `import-boundaries` contract could not judge before its walks reached their budget, and the [files left out](#which-files-are-checked) that the analyzed files import, which are a note unless the key is set. An error fails the run. See [Contracts a run does not check](contracts/governance.md#contracts-a-run-does-not-check). |
@@ -898,43 +898,49 @@ is not reported, since Ruff reads it too (its `PGH004` reports it).
 inline-suppressions = "report"
 ```
 
-`heki init` writes this value, or `{ deny = "all" }` when it sets up coding agents or enables
-contracts.
+`heki init` writes this value, or `{ deny = "all" }` when it sets up coding agents.
 
 With `inline-suppressions = "report"`, `heki check`, `--watch`, and the language server report each
-comment that suppresses heki rules on its line (`inline-suppression`, an error), whatever it hides,
-for a project that keeps its exceptions in a [baseline](adoption.md#ratchet-baselines):
+comment that suppresses heki rules on its line (`inline-suppression`, an error), for a project that
+keeps its exceptions in a [baseline](adoption.md#ratchet-baselines):
 
 ```python
-def fill(items: list[int]) -> None:
-    for i in range(3):
-        items.insert(0, i)  # heki: ignore[OPT121]
-        items.insert(0, -i)  # noqa
-        items.append(i)  # noqa: E501
+import time
+
+
+async def poll() -> None:
+    time.sleep(1)  # heki: ignore[EFF101]
+    time.sleep(1)  # noqa
+    print("polled")  # noqa
+    print("done")  # noqa: E501
 ```
 
 ```console
 $ heki check --output-format concise
-a.py:3:29: inline-suppression [error] `# heki: ignore[OPT121]` suppresses heki rules inline
-a.py:4:30: inline-suppression [error] `# noqa` suppresses heki rules inline
+a.py:5:20: inline-suppression [error] `# heki: ignore[EFF101]` suppresses heki rules inline
+a.py:6:20: inline-suppression [error] `# noqa` suppresses heki rules inline
 ```
 
-- A `# heki: ignore`, with or without codes, a bare `# noqa`, and a `# noqa:` list that names a
-  heki rule by its code or its name are reported. A list that names only other tools' codes
+- A `# heki: ignore`, with or without codes, and a `# noqa:` list that names a heki rule by its code
+  or its name are reported whatever they hide. A bare `# noqa`, which linters read too, is reported
+  only where it hides a report that the run would show: not one of a rule that is not selected or
+  that `per-file-ignores` turns off there, or a heuristic report the run withholds. When `deny`
+  covers `noqa` (below), every bare `# noqa` is reported. A list that names only other tools' codes
   (`# noqa: E501`) is not, and the comment is read as the suppressions read it: a rule named in
-  the note after the codes (`# noqa: E501 see OPT121`) suppresses nothing and is not reported.
-- Each directive of a comment is a report of its own: `# heki: ignore[OPT121]  # noqa` is two.
+  the note after the codes (`# noqa: E501 see EFF101`) suppresses nothing and is not reported.
+- Each directive of a comment is a report of its own: `# heki: ignore[EFF101]  # noqa` is two where
+  both hide the report.
 - The comment still suppresses the reports it names: the setting reports the comment and changes
   nothing else. Its help says to fix what heki reports, or ask a maintainer to allow this comment
   in `lint.inline-suppressions`.
 - A baseline records these reports as it records other reports, so a project that adopts the
   setting can record its comments and fail only on new ones. With
-  [`report-unused-suppressions`](#unused-suppressions), an entry of a comment that is gone is an
-  error, as other entries that match nothing are.
+  [`report-unused-suppressions`](#unused-suppressions), an entry of a comment that is gone, or of a
+  bare `# noqa` that hides no report now, is an error, as other entries that match nothing are.
 - `"report"` is the table `deny = ["heki"]` below, and `"allow"`, the default, reports nothing.
-  With `heki check --since REF`, the default and `"report"` are both the table `deny = "all"`, so a
-  new comment of any tool fails the run. A project that wants only heki's own comments checked sets
-  `inline-suppressions = { deny = ["heki"] }`. A comment for other tools that the code had at `REF`
+  With `heki check --since REF`, the default is `"report"`, on the lines the change adds or modifies.
+  A project that wants a new comment of any tool to fail that run sets
+  `inline-suppressions = { deny = "all" }`. A comment for other tools that the code had at `REF`
   is not reported again when its line moves within the function or is reformatted, unless it then
   holds for more code ([Continuous integration](adoption.md#continuous-integration)). A change can
   loosen the setting itself: `--locked-config` reads it as `REF` has it
@@ -997,7 +1003,8 @@ reads too.
 How a comment is judged:
 
 - A directive speaks for one tool or more. `# noqa: E501, EFF101` is a `noqa` part naming `E501`
-  and a `heki` part naming `EFF101`. A bare `# noqa` is a bare part of each, and `*` in a
+  and a `heki` part naming `EFF101`. A bare `# noqa` is a bare part of each (where `deny` does not
+  cover `noqa`, its `heki` part counts only where it hides a report), and `*` in a
   `# noqa:` list or in `# heki: ignore[*]` is bare for heki.
 - A part is denied when `deny` covers its tool and no allow table allows it. A directive with a
   denied part is one report, which names the denied parts only.
