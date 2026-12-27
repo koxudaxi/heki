@@ -76,7 +76,9 @@ count as writes:
 - an assignment, an augmented assignment, or a `del` of the attribute, and `setattr` or `delattr`
   with a constant name.
 - a change in place of what the attribute holds (`order.tags.append(t)`,
-  `order.meta["k"] = v`, `order.meta |= other`), also through a local alias.
+  `order.meta["k"] = v`, `order.meta |= other`), also through a local alias, or by a function of
+  the standard library that changes its argument (`random.shuffle(order.tags)`,
+  `heapq.heappush(order.queue, t)`).
 - a change that a helper with an unannotated parameter makes to the typed object its caller
   hands it, reported at the call (`set_status(order)` with `def set_status(x): x.status = "paid"`).
 - a test's patch of the attribute (`monkeypatch.setattr(order, "status", v)`,

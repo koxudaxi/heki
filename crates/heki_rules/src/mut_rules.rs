@@ -25,8 +25,8 @@ use heki_effect::{
     Hold, Holds, ITEMS_ATTR, NameEnds, ObjectTarget, ProjectDecls, ProjectIndex,
     PropagatedFieldWrite, ResultCache, ReturnStep, SelfAttrWrite, Shared, SharedHop, SiteRole,
     TypeCtx, TypedFieldReadSite, TypedFieldWriteSite, Unresolved, UnresolvedWriteSite, Val,
-    WriteHook, WriteKind, at_block_starts, attr_writes, container_call_receiver,
-    initializes_own_self, is_initializer, self_attr_writes,
+    WriteHook, WriteKind, at_block_starts, attr_writes, initializes_own_self, is_initializer,
+    self_attr_writes,
 };
 use heki_env::modes::{
     self, ATTRIBUTION, FRESH_OBJECTS, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER, UNRESOLVED,
@@ -3977,24 +3977,16 @@ fn walk_callers(
 /// to. `delivers` says what of a callee runs at a call
 /// (`None`: nothing that counts, such as a callee the contract allows). The helper's summary
 /// also holds what its callees change, so a change made only inside allowed callees is no write
-/// of the helper's caller. `count_attr` leaves out changes already judged by the
-/// entry the helper writes.
+/// of the helper's caller. `counts` says which changes a function makes itself count.
 pub(crate) fn helper_changes_field<'s>(
     cx: &CheckContext<'_>,
     sites: &SitesByCaller<'s>,
     bc: &BoundCallee,
     w: &TypedFieldWriteSite,
-    count_attr: impl Fn(&FuncKey, usize, &str) -> bool,
+    counts: impl Fn(&FuncKey, usize, ParamChange<'_>) -> bool,
     delivers: impl Fn(&'s CallSite, &FuncKey) -> Option<Delivery<'s>>,
 ) -> bool {
-    helper_changes_field_view(
-        cx,
-        sites,
-        bc,
-        &WriteSiteView::of_own(w),
-        count_attr,
-        delivers,
-    )
+    helper_changes_field_view(cx, sites, bc, &WriteSiteView::of_own(w), counts, delivers)
 }
 
 fn helper_changes_field_view<'s>(
@@ -4002,7 +3994,7 @@ fn helper_changes_field_view<'s>(
     sites: &SitesByCaller<'s>,
     bc: &BoundCallee,
     w: &WriteSiteView<'_>,
-    count_attr: impl Fn(&FuncKey, usize, &str) -> bool,
+    counts: impl Fn(&FuncKey, usize, ParamChange<'_>) -> bool,
     delivers: impl Fn(&'s CallSite, &FuncKey) -> Option<Delivery<'s>>,
 ) -> bool {
     bc.params.iter().enumerate().any(|(k, o)| {
@@ -4026,7 +4018,7 @@ fn helper_changes_field_view<'s>(
             (&bc.callee, k),
             want,
             w.class_qualname,
-            &count_attr,
+            &counts,
             &delivers,
         )
     })
@@ -4079,7 +4071,7 @@ pub(crate) fn indirect_write_outside_view(
 /// or below it, a change of its attribute (rebinding it, or changing its value in place), or of
 /// any of its attributes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum ParamChange<'a> {
+pub(crate) enum ParamChange<'a> {
     Itself,
     Entries,
     Any,
@@ -4097,7 +4089,7 @@ fn changes_param<'s>(
     (func, k): (&FuncKey, usize),
     want: ParamChange<'_>,
     target: &str,
-    count_attr: &impl Fn(&FuncKey, usize, &str) -> bool,
+    counts: &impl Fn(&FuncKey, usize, ParamChange<'_>) -> bool,
     delivers: &impl Fn(&'s CallSite, &FuncKey) -> Option<Delivery<'s>>,
 ) -> bool {
     let mut stack = vec![(func.clone(), k, want)];
@@ -4118,15 +4110,13 @@ fn changes_param<'s>(
             ParamChange::Any => {
                 k < 64 && local.is_some_and(|s| s.mutates_params & (1u64 << k) != 0)
             }
-            ParamChange::Attr(attr) => {
-                paths.is_some_and(|p| p.contains(attr)) && count_attr(&func, k, attr)
-            }
+            ParamChange::Attr(attr) => paths.is_some_and(|p| p.contains(attr)),
             ParamChange::Attrs => paths.is_some_and(|p| {
                 p.iter()
                     .any(|path| !path.is_empty() && path != ELEMENTS_PATH)
             }),
         };
-        if changed_here {
+        if changed_here && counts(&func, k, want) {
             return true;
         }
         for (_, site) in sites.get(&func).into_iter().flatten() {
@@ -5924,15 +5914,15 @@ impl<'a> Mut202Fn<'a> {
         })
     }
 
-    /// The receiver `inst` changes in place as a builtin container: a call of one of a
-    /// container's changing methods with arguments it takes ([`container_call_receiver`]:
-    /// `rows.append(x)`), unless the project methods it resolves to are every implementation it
-    /// can run. A class that defines a method of that name runs its own
+    /// The value a call `inst` changes in place as a builtin container ([`TypeCtx::changed_by`]:
+    /// `rows.append(x)`, `random.shuffle(rows)`), unless the project methods it resolves to are
+    /// every implementation it can run. A class that defines a method of that name runs its own
     /// (`resolver.reverse(name)`), and what that method changes is in its summary. A value that
     /// may be a builtin `list` as well as an instance of a project subclass of it may run the
     /// builtin's method.
-    fn container_method_receiver(&self, inst: &Inst) -> Option<VarId> {
-        let recv = container_call_receiver(&inst.kind)?;
+    fn container_method_receiver(&self, bb: BlockId, inst: &Inst) -> Option<VarId> {
+        let val = |v| self.narrowed.val_at(bb, v, self.types.get(&v));
+        let recv = self.tcx.changed_by(&inst.kind, &val)?;
         let shape = self.shape();
         let runs_only_project = site_call(&|v| shape.inst(v), self.sites, inst, false).is_some()
             && (self.tcx)
@@ -6848,7 +6838,7 @@ impl<'a> Mut202Fn<'a> {
                 in_place: true,
                 ..
             } if changed_by_operator(self.cx.decls, self.types.get(lhs)) => Some(*lhs),
-            _ => self.container_method_receiver(inst),
+            _ => self.container_method_receiver(at, inst),
         };
         if let Some((v, r)) = changed.and_then(|v| Some((v, self.guarded(v, at)?))) {
             let object = |s: Shared| s.object;

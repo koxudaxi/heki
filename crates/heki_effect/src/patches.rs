@@ -4,7 +4,10 @@
 //! `pkg.api`, and `monkeypatch.setenv("K", v)` the entry `K` of `os.environ`. The one reading of
 //! the rows, for the write sites of the contracts and for the types of what the call stores.
 
-use crate::resolver::{self, ModuleDecls, ProjectDecls, Symbol};
+use crate::consumption::resolve_inst_by;
+use crate::readonly::container_call_receiver;
+use crate::resolver::{self, Callee, ModuleDecls, ProjectDecls, Symbol, TypeCtx, Val};
+use heki_ir::{BinOpKind, InstKind, VarId};
 use heki_kb::{EffectiveEcosystemKb, Patch, PatchWrites};
 
 /// The object holding what a patch call replaces: an argument, or the object a dotted string
@@ -87,13 +90,115 @@ pub(crate) fn argument_at<A: Copy>(
     argument(&slots(patch, args, kwargs), at)
 }
 
+/// The operator whose in-place method is `method` (`__iadd__` of `operator.iadd`).
+pub(crate) fn in_place_operator(method: &str) -> Option<BinOpKind> {
+    use BinOpKind::{Add, BitAnd, BitOr, BitXor, Mult, Sub};
+    [Add, Mult, BitOr, BitAnd, Sub, BitXor]
+        .into_iter()
+        .find(|op| op.in_place_method() == method)
+}
+
+/// What a variable holds where a call reads it.
+type Vals<'a, 'v> = &'a dyn Fn(VarId) -> Option<&'v Val>;
+
+impl TypeCtx<'_> {
+    /// The positional arguments of a call of the library's `symbol` whose positions are known,
+    /// after the instance a method called on its class works on (`random.Random.shuffle(rng, xs)`),
+    /// and the iterable the first `*` argument unpacks.
+    pub(crate) fn placed<'c>(
+        &self,
+        symbol: &str,
+        args: &'c [VarId],
+        star_from: Option<u8>,
+        val: Vals<'_, '_>,
+    ) -> (&'c [VarId], Option<VarId>) {
+        let known = star_from.map_or(args.len(), usize::from).min(args.len());
+        let (known, unpacked) = args.split_at(known);
+        let class = symbol.rsplit_once('.').map_or("", |(owner, _)| owner);
+        let on_class = known
+            .first()
+            .and_then(|v| val(*v))
+            .is_some_and(|v| matches!(v, Val::Inst(c, _) if self.project.derives_from(c, class)));
+        (&known[usize::from(on_class)..], unpacked.first().copied())
+    }
+
+    /// The container argument a call of `patch`'s callable changes in place, and the container
+    /// method the change amounts to: `heapq.heappush(heap, x)` changes `heap` as `heap.append(x)`
+    /// does. An in-place operator (`operator.iadd(xs, ys)`) changes only an object whose class
+    /// has it, as `xs += ys` does.
+    pub(crate) fn changed_argument<'p>(
+        &self,
+        patch: &'p Patch,
+        args: &[VarId],
+        kwargs: &[(Option<&str>, VarId)],
+        val: Vals<'_, '_>,
+    ) -> Option<(VarId, &'p str)> {
+        let method = patch.method.as_deref()?;
+        let changed = argument_at(patch, args, kwargs, patch.object)?;
+        in_place_operator(method)
+            .is_none_or(|op| self.operator_changes(val(changed), op))
+            .then_some((changed, method))
+    }
+
+    /// Whether the in-place operator `op` changes the built-in container `value` is: each class
+    /// it may be does (`list[int] | deque[int]`), but `None`, on which the operator raises.
+    pub(crate) fn operator_changes(&self, value: Option<&Val>, op: BinOpKind) -> bool {
+        let changes = |c: &String| self.project.operator_changes_in_place(c, op);
+        match value.map(Val::closed) {
+            Some(Val::Inst(class, _)) => changes(class),
+            Some(Val::Union(cs)) => (cs.iter().filter(|c| *c != "builtins.NoneType")).all(changes),
+            _ => false,
+        }
+    }
+
+    /// The value the call `kind` changes in place as a builtin container: the receiver of a
+    /// container's changing method ([`container_call_receiver`]), or an argument of a library
+    /// function ([`Self::argument_changed_by`]). `val` gives what each variable holds there.
+    pub fn changed_by(&self, kind: &InstKind, val: Vals<'_, '_>) -> Option<VarId> {
+        container_call_receiver(kind).or_else(|| self.argument_changed_by(kind, val))
+    }
+
+    /// The argument the library function the call `kind` runs changes in place
+    /// (`random.shuffle(xs)`, `operator.setitem(d, k, v)`). A patch the library undoes is no
+    /// change of a value the code shares.
+    fn argument_changed_by(&self, kind: &InstKind, val: Vals<'_, '_>) -> Option<VarId> {
+        let (InstKind::Call {
+            args,
+            kwargs,
+            star_from,
+            ..
+        }
+        | InstKind::MethodCall {
+            args,
+            kwargs,
+            star_from,
+            ..
+        }) = kind
+        else {
+            return None;
+        };
+        let Callee::External(symbol) = resolve_inst_by(self, kind, val) else {
+            return None;
+        };
+        let patch = (self.kb.patch(&symbol)).filter(|p| p.undo.is_none() && !p.patcher)?;
+        let (args, unpacked) = self.placed(&symbol, args, *star_from, val);
+        let kwargs: Vec<_> = kwargs.iter().map(|(k, v)| (k.as_deref(), *v)).collect();
+        match patch_item(patch, args, &kwargs, unpacked) {
+            Some((ItemContainer::Arg(container), _)) => Some(container),
+            _ => (self.changed_argument(patch, args, &kwargs, val)).map(|(changed, _)| changed),
+        }
+    }
+}
+
 /// The container and the key of the item a call of an item row replaces or deletes: an argument
 /// (`monkeypatch.setitem(d, k, v)`), or the library container the row names
-/// (`monkeypatch.setenv(k, v)` changes `os.environ`).
+/// (`monkeypatch.setenv(k, v)` changes `os.environ`). A key out of the iterable `unpacked`
+/// (`operator.setitem(d, *pair)`) is that iterable, which is no key heki can read.
 pub(crate) fn patch_item<A: Copy>(
     patch: &Patch,
     args: &[A],
     kwargs: &[(Option<&str>, A)],
+    unpacked: Option<A>,
 ) -> Option<(ItemContainer<A>, A)> {
     (patch.writes == PatchWrites::Item).then_some(())?;
     let slots = slots(patch, args, kwargs);
@@ -101,7 +206,7 @@ pub(crate) fn patch_item<A: Copy>(
         Some(dotted) => ItemContainer::Library(dotted.clone()),
         None => ItemContainer::Arg(argument(&slots, patch.object)?),
     };
-    Some((container, argument(&slots, patch.name)?))
+    Some((container, argument(&slots, patch.name).or(unpacked)?))
 }
 
 /// The container whose item a call of an item row changes ([`patch_item`]).
@@ -172,6 +277,8 @@ pub(crate) fn patch_writes<A: Copy>(
             })
             .collect(),
         PatchWrites::Item | PatchWrites::State => Vec::new(),
+        // The change of an argument as a container method makes it ([`changed_argument`]).
+        PatchWrites::Items if patch.method.is_some() => Vec::new(),
         PatchWrites::Items => vec![PatchWrite::Items {
             holder,
             name,
@@ -182,6 +289,16 @@ pub(crate) fn patch_writes<A: Copy>(
                 .collect(),
         }],
     }
+}
+
+/// The rows that replace an attribute ([`PatchWrite::Attr`]), each with the last part of its name.
+/// They are few among the rows, so a caller asking for each of its calls picks them once.
+pub(crate) fn replacing(kb: &EffectiveEcosystemKb) -> Vec<(&str, &Patch)> {
+    use PatchWrites::{Attribute, Attributes};
+    (kb.patches.iter())
+        .filter(|(_, row)| matches!(row.writes, Attribute | Attributes))
+        .filter_map(|(symbol, row)| Some((symbol.rsplit('.').next()?, row)))
+        .collect()
 }
 
 /// Whether the keyword `name` passes a parameter or an option of `patch`'s callable rather than

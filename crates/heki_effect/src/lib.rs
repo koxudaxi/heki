@@ -133,11 +133,11 @@ pub use module_names::{ModuleNames, names_between_roots, owners_last};
 pub use one_at_a_time::ExclusiveUse;
 pub use ownership::{LocalOrigins, Origins, ResultOf, ReturnOrigins};
 pub use query::{CallerSite, Callers, CallsByCaller, ChangeChain, HandedChange, ParamChange};
+pub use readonly::container_mutator;
 pub use readonly::{
     CachedResult, ContainerFamily, ContainerKind, ContractSharing, FamilyLevel, FamilyRole, Keeper,
     ProtectedReturn, ResultCache, ReturnStep, Shared,
 };
-pub use readonly::{container_call_receiver, container_mutator};
 pub use report::{BoundaryReport, boundary_reports, boundary_reports_in};
 pub use resolver::{
     ATTR_HOOKS, Accessor, Asker, CalledFixture, Callee, CapturedParams, ClassDecl, CollectedTest,

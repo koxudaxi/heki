@@ -262,6 +262,8 @@ struct ExternalNames {
     /// The `forbid-calls` entries of the boundaries, and the `call-owners` targets (`None`: too
     /// many globs).
     calls: Option<FunctionMatchers>,
+    /// The `allow-calls` entries of the boundaries (`None`: too many globs).
+    allowed_calls: Option<FunctionMatchers>,
     /// The `forbid-reads` entries of the boundaries, and the `read-owners` targets (`None`: too
     /// many globs).
     reads: Option<FunctionMatchers>,
@@ -360,6 +362,12 @@ impl ExternalNames {
                 .chain(call_owners)
                 .collect(),
                 "effect-boundaries.forbid-calls",
+            ),
+            allowed_calls: matchers(
+                (config.effect_boundaries.iter())
+                    .flat_map(|b| b.allow_calls.iter().filter_map(FunctionEntry::pattern))
+                    .collect(),
+                "effect-boundaries.allow-calls",
             ),
             reads: matchers(read_names, "effect-boundaries.forbid-reads"),
             writes: matchers(
@@ -768,6 +776,11 @@ impl Contracts for ConfigContracts {
             || self.external.process_state.contains(symbol)
             || names(&self.external.calls)
             || names(&self.external.reads)
+    }
+
+    fn allowed_call(&self, symbol: &str) -> bool {
+        (self.external.allowed_calls.as_ref())
+            .is_some_and(|m| !m.naming_external(symbol).is_empty())
     }
 
     fn reads_external(&self) -> bool {

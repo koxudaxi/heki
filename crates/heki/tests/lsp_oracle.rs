@@ -15037,6 +15037,10 @@ fn steps_indirect_helpers() -> Vec<Step> {
         "from pkg.rack import Rack\n\n\n{}",
         untyped_attr.replace("def refill(xs):", "def refill(xs: list[Rack]):")
     );
+    let shuffling = format!(
+        "import random\n\n\n{}",
+        RACK_OPS.replace("    empty(xs)\n", "    random.shuffle(xs)\n    empty(xs)\n")
+    );
     let writes = &[
         ("pkg/rack_view.py", "EFF201"),
         ("pkg/rack_view.py", "MUT201"),
@@ -15080,6 +15084,16 @@ fn steps_indirect_helpers() -> Vec<Step> {
         .absent(writes),
         Step::new(
             "the helper is back to its first form",
+            vec![save("pkg/rack_ops.py", RACK_OPS)],
+        )
+        .absent(writes),
+        Step::new(
+            "the helper hands the field to a library function that changes it",
+            vec![Action::Save("pkg/rack_ops.py", shuffling)],
+        )
+        .present(writes),
+        Step::new(
+            "the helper hands the field to the allowed callee alone",
             vec![save("pkg/rack_ops.py", RACK_OPS)],
         )
         .absent(writes),
