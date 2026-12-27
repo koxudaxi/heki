@@ -16,7 +16,7 @@ use crate::fs_paths;
 use crate::guarded;
 use crate::guards::{self, GuardInputs, LocalGuards, per_item_bit};
 use crate::held;
-use crate::imports::{ImportChange, ImportSite, Named as NamedModule, module_imports};
+use crate::imports::{ByNameCalls, ImportChange, Named as NamedModule, module_imports};
 use crate::infer::CellKey;
 use crate::invalidation::{self, ANY_HANDED, Events, FlowWrite, FuncFlow, Point, Reach};
 use crate::invokes;
@@ -395,7 +395,7 @@ fn extract_module(
     }
     let mut cell_aliases = CellAliases::default();
     prepare_binding_tests(&cx, &input.path, contracts, opt_in, &cell_aliases);
-    let mut imported_by_name: Vec<ImportSite> = Vec::new();
+    let mut imported_by_name: Vec<ByNameCalls> = Vec::new();
     let mut import_change = ImportChange::None;
     let mut modules_placed = SmallSet::new();
     // What the module's own lookups above rest on, every function's facts may rest on.
@@ -461,7 +461,7 @@ fn extract_module(
             forwards.insert(f.id, callees);
         }
         cell_aliases.extend(cells);
-        imported_by_name.extend(by_name);
+        imported_by_name.push(by_name);
         import_change |= function_changes;
         modules_placed.extend(function_places);
         if opt_in.dispatch {
@@ -500,7 +500,7 @@ fn extract_module(
             absorb_class_body(&mut summary, facts.summary, &key, ran);
             external.extend(facts.external);
             blind.extend(facts.blind);
-            imported_by_name.extend(facts.imports);
+            imported_by_name.push(facts.imports);
             import_change |= facts.import_change;
             modules_placed.extend(facts.modules_placed);
             unawaited.extend(facts.unawaited);
@@ -1524,7 +1524,7 @@ struct Extracted {
     /// [`FileSummary::blind_calls`].
     blind: Vec<BlindCall>,
     /// The calls importing a module by name ([`FileSummary::imports`]).
-    imports: Vec<ImportSite>,
+    imports: ByNameCalls,
     /// [`crate::imports::ModuleImports::change`], of the function's own body.
     import_change: ImportChange,
     /// [`crate::imports::ModuleImports::modules_placed`], of the function's own body.
@@ -2096,7 +2096,7 @@ struct Extractor<'a> {
     /// [`OptInFacts::blind_spots`] or [`OptInFacts::parameter_methods`].
     blind: Vec<BlindCall>,
     /// The calls importing a module by name, with [`OptInFacts::imports`].
-    imports: Vec<ImportSite>,
+    imports: ByNameCalls,
     /// [`Extracted::import_change`], with [`OptInFacts::imports`].
     import_change: ImportChange,
     /// [`Extracted::modules_placed`], with [`OptInFacts::imports`].
@@ -2644,7 +2644,7 @@ impl<'a> Extractor<'a> {
             established: OnceCell::new(),
             followed_callables: OnceCell::new(),
             blind: Vec::new(),
-            imports: Vec::new(),
+            imports: ByNameCalls::default(),
             import_change: ImportChange::None,
             modules_placed: SmallSet::new(),
             import_handlers: OnceCell::new(),
@@ -6471,7 +6471,7 @@ impl<'a> Extractor<'a> {
             // A call that recorded an import site of its own (`Self::import_by_name`) is that
             // import, which its report already counts.
             InstKind::Call { .. } | InstKind::MethodCall { .. } => {
-                !self.imports.last().is_some_and(|site| site.span == span) && of_project()
+                self.imports.sites.last().map(|site| site.span) != Some(span) && of_project()
             }
             _ => false,
         };

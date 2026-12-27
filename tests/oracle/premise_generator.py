@@ -17,6 +17,7 @@ that `STRIPS` does not know makes `generate` raise, so a new premise needs its s
 
 from __future__ import annotations
 
+import json
 import random
 import re
 
@@ -2088,11 +2089,13 @@ def imp201(rng, strip):
 
 # The ways `imp302` strips each premise of its claim. Importing the package completes: nothing it
 # loads imports the module, a handler takes the failure, or an installed distribution provides it. The
-# package of `left-out` fails where it imports the module that its build leaves out.
+# package of `left-out` fails where it imports the module that its build leaves out, and one whose
+# load the project ends for want of the extra ("Not refused before") fails there.
 IMP302_WAYS = {
     "Base module": ["unloaded", "plugin", "command"],
     "Load chain": ["function", "branch", "type-checking", "left-out"],
     "Unhandled failure": ["module-not-found", "import-error", "suppress"],
+    "Not refused before": ["raised-again", "own-error", "exits", "system-exit", "of-the-extra", "checking-module", "on-a-branch", "in-a-function", "in-a-class-body", "of-no-extra", "after-a-look", "in-a-called-look", "of-no-metadata", "after-a-flag", "on-a-called-flag", "around-a-call"],
     "Distribution": ["mapped", "unknown"],
     "No copy": ["vendored"],
     "Known dependencies": ["dynamic"],
@@ -2191,6 +2194,52 @@ def _stand_in(module):
     return {module.replace(".", "/") + ".py": "load = connect = len\n"}
 
 
+# How a handler of the package ends the load, by the way of "Not refused before".
+IMP302_REFUSALS = {
+    "raised-again": "raise",
+    "own-error": 'raise ImportError("install app[more]") from error',
+    "exits": 'sys.exit("install app[more]")',
+    "system-exit": 'raise SystemExit("install app[more]")',
+}
+
+
+def _imp302_refusal(rng, way, module):
+    """The code that ends the load where `module` is missing, and the statement it ends at."""
+    ending = IMP302_REFUSALS.get(way) or rng.choice(sorted(IMP302_REFUSALS.values()))
+    guarded = f"import {module}"
+    caught = rng.choice(["ImportError", "ModuleNotFoundError"])
+    body = block("class Needs:", [guarded]) if way == "in-a-class-body" else [guarded]
+    if way in ("after-a-look", "after-a-flag", "on-a-called-flag"):
+        ending = rng.choice(['raise ImportError("install app[more]")', IMP302_REFUSALS["exits"]])
+    code = block("try:", body) + block(f"except {caught} as error:", [ending])
+    if way == "after-a-look":
+        # A look for a submodule would import the package holding it.
+        top = module.split(".")[0]
+        code = ["import importlib.util"] + block(f'if importlib.util.find_spec("{top}") is None:', [ending])
+    elif way == "in-a-called-look":
+        top = module.split(".")[0]
+        asks = "import importlib.util", "def missing(name):", "    return importlib.util.find_spec(name) is None", ""
+        ending = 'raise ImportError("install app[more]")'
+        code = [*asks, *block("def needs_more():", block(f'if missing("{top}"):', [ending])), "", "needs_more()"]
+    elif way == "of-no-metadata":
+        # The program's interpreter has no metadata of the distribution, and `version` raises there.
+        ending = "return metadata.version(name)"
+        code = ["from importlib import metadata", *block("def needs_more(name):", [ending]), "", 'needs_more("app-more")']
+    elif way == "after-a-flag":
+        code = block("try:", [guarded, "more = True"]) + block(f"except {caught}:", ["more = False"]) + block("if not more:", [ending])
+    elif way == "on-a-called-flag":
+        stored = block("try:", [guarded, "more = True"]) + block(f"except {caught}:", ["more = False"])
+        code = [*stored, "", *block("def needs_more():", block("if not more:", [ending])), "", "needs_more()"]
+    elif way == "around-a-call":
+        code = block("def needs_more():", body) + block("try:", ["needs_more()"]) + block(f"except {caught} as error:", [ending])
+    if way == "on-a-branch":
+        code = block('if "APP_MORE" not in os.environ:', code)
+    called = ["needs_more()"] if way == "in-a-function" else []
+    if called:
+        code = block("def needs_more():", code)
+    return _module(["import os", "import sys"], code, called), guarded if ending == "raise" else ending
+
+
 def imp302(rng, strip):
     """A project distributing the package `app`, whose import loads, through none to two of its
     modules, one that imports a distribution of the extra `more`. It is installed without that
@@ -2241,6 +2290,17 @@ def imp302(rng, strip):
         path = "sys.path.insert(0, os.path.join(os.path.dirname(__file__), \"_vendor\"))"
         files[f"{base}/__init__.py"] = _module(["import os", "import sys"], [path]) + files[f"{base}/__init__.py"]
 
+    refused_at = None
+    if strip == "Not refused before":
+        refusal, end = _imp302_refusal(rng, way, "msgpack" if way in ("of-the-extra", "of-no-extra") else module)
+        loaded = rng.choice(chain)
+        path = paths[loaded]
+        if way == "checking-module":
+            files[path] = _module([_hop(rng, "app", "checks", rng.choice([True, False]))]) + files[path]
+            loaded, path = "checks", f"{base}/checks.py"
+        files[path] = refusal + files.get(path, _module(block("def helper_checks():", ["return 1"])))
+        refused_at = [f"app/{loaded}.py", _line_of(files[path], end)]
+
     if strip == "Unchanged imports":
         names = sorted({module.split(".")[0], module})
         files[f"{base}/__init__.py"] = _module(*_imp302_changes(way, names)) + files[f"{base}/__init__.py"]
@@ -2264,6 +2324,8 @@ def imp302(rng, strip):
     elif way == "other-build":
         httpx = [f'dependencies = [{{ name = "{name}-binary" }}]']
     packages = [("httpx", httpx), ("anyio", ['dependencies = [{ name = "httpx" }]']), (name, []), (f"{name}-binary", [])]
+    more = [distribution, "msgpack"] if way == "of-the-extra" else [distribution]
+    packages += [(other, []) for other in more[1:]]
     if way == "second-version":
         packages.append(("httpx", [f"dependencies = [{edge}]"]))
     resolved = {
@@ -2276,7 +2338,7 @@ def imp302(rng, strip):
         "own-extra": '{ name = "httpx" }, { name = "app", extras = ["more"] }',
         "stale-lock": '{ name = "anyio" }',
     }.get(way, '{ name = "httpx" }')
-    read += f', {{ name = "{name}", marker = "extra == \'more\'" }}'
+    read += "".join(f', {{ name = "{other}", marker = "extra == \'more\'" }}' for other in [name, *more[1:]])
     if depends and way not in ("no-lock", "dynamic"):
         files["uv.lock"] = _uv_lock(resolved, read, packages)
     installs = {**_stand_in("httpx"), **_stand_in("anyio")} if depends else {}
@@ -2286,7 +2348,7 @@ def imp302(rng, strip):
         installs.update(_stand_in("blobs"))
 
     listed = "" if way == "dynamic" else f"dependencies = [{required}]\n"
-    extra = f'\n[project.optional-dependencies]\nmore = ["{distribution}"]\n'
+    extra = f'\n[project.optional-dependencies]\nmore = {json.dumps(more)}\n'
     settings = _backend_settings(backend, src)
     if way == "dynamic":
         listed = 'dynamic = ["dependencies"]\n'
@@ -2302,7 +2364,7 @@ def imp302(rng, strip):
     table = _project_table("app", IMP104_BACKENDS[backend])
     files["pyproject.toml"] = table + 'requires-python = ">=3.12"\n' + listed + extra + settings
     last = files[paths[chain[-1]]]
-    fails_at = None
+    fails_at = refused_at
     if strip is None:
         fails_at = [f"app/{chain[-1]}.py", _line_of(last, statement)]
     elif way == "left-out":
