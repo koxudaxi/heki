@@ -16,16 +16,18 @@ mod load_hints;
 pub mod mangling;
 mod module_loads;
 mod top_level;
+mod type_checking;
 mod walk;
 
 pub use fingerprint::semantic_fingerprint;
 pub use guards::{DeadClause, Guard, GuardKind};
-use guards::{is_main_guard, sorted_guards};
+use guards::{GuardBinding, is_main_guard, sorted_guards};
 pub use hazards::{FunctionHazards, Hazards, ModuleHazardFlags, ModuleHazards};
 pub use load_hints::{HintText, LoadHint, LoadKind};
 pub use module_loads::{ImportStatement, LoadTarget, ModuleLoad, absolute_module_name};
 pub use top_level::TopLevel;
 use top_level::unconditional_bindings;
+pub use type_checking::TypeCheckingBinding;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ScopeId(pub u32);
@@ -288,7 +290,7 @@ impl SemanticModel {
                 sees_class &= s.kind == ScopeKind::TypeParameters;
                 seen
             })
-            .find(|s| s.bindings.iter().any(|b| b.name == name))
+            .find(|s| (s.bindings.binary_search_by(|b| b.name.as_str().cmp(name))).is_ok())
     }
 }
 
@@ -473,15 +475,6 @@ impl ScopeBuilder {
         }
         (effective_bindings, effective_comp_locals)
     }
-}
-
-/// What a module-scope binding makes a name, for `TYPE_CHECKING` guards.
-enum GuardBinding {
-    /// `typing.TYPE_CHECKING` itself, or `False`.
-    TypeChecking,
-    /// Any other imported name (a module whose `TYPE_CHECKING` attribute a guard may read).
-    Import,
-    Other,
 }
 
 struct Analyzer<'a> {

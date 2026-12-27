@@ -30114,7 +30114,8 @@ fn what_a_caller_reads_of_a_parsed_tree_takes_linear_time() {
 
 /// What a module may do is asked of one with `n` names made from one another and read in as many
 /// calls, a lambda with `n` parameters that reads each, `n` names only a star import can bind and as
-/// many such imports, and `n` targets given a name with `n` attributes.
+/// many such imports, `n` targets given a name with `n` attributes, an item set `n` items deep, and
+/// a chain of `n` calls that may each change what the one before returns.
 /// It takes a few times as long as parsing and analyzing the module.
 #[test]
 fn what_a_module_may_do_takes_linear_time() {
@@ -30127,7 +30128,7 @@ fn what_a_module_may_do_takes_linear_time() {
         lines.collect()
     };
     let source = [
-        "import os, sys\nfrom helpers import *\na0 = os\na0 = sys\n",
+        "import os, sys\nfrom helpers import *\na0 = os\na0 = sys\nm = []\n",
         &each("a{next} = a{}\n"),
         &format!(
             "b = lambda {}: [{}]\n",
@@ -30135,7 +30136,9 @@ fn what_a_module_may_do_takes_linear_time() {
             each("c{}.chdir('/'),")
         ),
         &each("d{}(a{}.path, e.f)\n"),
-        &each("def g{}():\n    h = a{}.chdir\n    h('/')\n"),
+        &each("def g{}():\n    h = a{}.chdir\n    h('/')\n    for n in a{}.o: n[0].add(m)\n"),
+        &format!("def p(): m{} = 1\n", each("[0]")),
+        &format!("def q(): m{}\n", each(".setdefault('a', {})")),
         &format!("i = os{}\n", each(".j{}")),
         &each("from k{} import *\n"),
         &format!("{}os{}\n", each("l{} = "), each(".m{}")),
@@ -30156,10 +30159,12 @@ fn what_a_module_may_do_takes_linear_time() {
                 ((), took)
             });
             let (module, model) = build();
+            let lines = heki_ast::LineIndex::from_source(&source);
             let limit = built * 10;
-            let (found, took) =
-                common::least_time_below(limit, || common::timed(|| model.hazards(&module)));
-            assert_eq!(found.functions.len(), NAMES);
+            let (found, took) = common::least_time_below(limit, || {
+                common::timed(|| model.module_hazards(&module, &lines))
+            });
+            assert_eq!(found.functions.len(), NAMES + 2);
             assert!(took < limit, "{took:?}, {built:?} to build");
         };
         deep.spawn_scoped(scope, run).unwrap().join().unwrap();
@@ -30185,10 +30190,11 @@ fn what_a_module_may_do_takes_no_stack_for_a_deep_expression() {
         let module = heki_ast::parse_module(&source).unwrap();
         let profile = heki_env::RuntimeProfile::from(heki_env::PythonVersion::PY315);
         let model = heki_semantic::analyze_module(&module, &source, profile);
+        let lines = heki_ast::LineIndex::from_source(&source);
         std::thread::scope(|scope| {
             let small = std::thread::Builder::new().stack_size(1 << 17);
             let asked = small
-                .spawn_scoped(scope, || model.hazards(&module))
+                .spawn_scoped(scope, || model.module_hazards(&module, &lines))
                 .unwrap();
             asked.join().unwrap()
         })
@@ -30203,4 +30209,48 @@ fn what_a_module_may_do_takes_no_stack_for_a_deep_expression() {
     let changes = heki_semantic::ModuleHazardFlags::MUTATES_PROCESS_STATE;
     assert!(found.at_import.flags.contains(changes));
     assert_eq!(found.functions.len(), 1);
+}
+
+/// Which imports only annotations need is asked of a module with `n` of them, each in the
+/// annotations of `n` functions that one function holds, in a string, and beside `n` attributes
+/// called `modules`, and one in a type quoted `n` times over in a function with a name of `n`
+/// characters, beside `n` functions that give the guard's name a value. It takes no longer than a few times as long as parsing and analyzing it.
+#[test]
+fn imports_for_annotations_take_linear_time() {
+    const NAMES: usize = 16_000;
+    let each = |line: &str| -> String {
+        (0..NAMES)
+            .map(|i| line.replace("{}", &i.to_string()))
+            .collect()
+    };
+    let source = [
+        "from __future__ import annotations\nfrom typing import TYPE_CHECKING\nif TYPE_CHECKING:\n",
+        &each("    from a import B{}\n"),
+        &each("import c{}\n"),
+        "def f(d):\n    e = 'none of these'\n",
+        &each("    def g{}(x: B{}, y: list[B{}]) -> B0: return c{}.modules\n"),
+        &each("    g{}(e)\n"),
+        &format!("h = '{}'\n", each("b{} ")),
+        &format!("def i{}(x: '{}'): ...\n", each("i"), each("B1, ")),
+        &each("def j{}(TYPE_CHECKING): return [k for k in h]\n"),
+    ]
+    .concat();
+    let build = || {
+        let module = heki_ast::parse_module(&source).unwrap();
+        let profile = heki_env::RuntimeProfile::from(heki_env::PythonVersion::PY315);
+        let model = heki_semantic::analyze_module(&module, &source, profile);
+        (module, model)
+    };
+    let ((), built) = common::least_time(|| {
+        let (_, took) = common::timed(build);
+        ((), took)
+    });
+    let (module, model) = build();
+    let limit = built * 10;
+    let (found, took) = common::least_time_below(limit, || {
+        common::timed(|| model.type_checking_bindings(&module))
+    });
+    let prunable = |b: &&heki_semantic::TypeCheckingBinding| b.can_prune_type_checking_binding;
+    assert_eq!(found.iter().filter(prunable).count(), NAMES);
+    assert!(took < limit, "{took:?}, {built:?} to build");
 }

@@ -1280,6 +1280,12 @@ const SPEC_MODEL_UNLISTED: &str = "from typing import Any, dataclass_transform\n
 const SPEC_MODEL_HIDDEN: &str = "from typing import Any, dataclass_transform\n\n\ndef model_field(*, init: bool = False) -> Any:\n    return None\n\n\n@dataclass_transform(field_specifiers=(model_field,))\ndef model(cls: Any) -> Any:\n    return cls\n";
 const SPEC_DEFS: &str = "import time\nfrom collections.abc import Callable\n\nfrom pkg.spec_model import model, model_field\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\n@model\nclass _Specified:\n    build: Callable[[], None] = model_field()\n\n\nWAITING = _Specified(nap)\n";
 const SPEC_USE: &str = "from pkg.spec_defs import _Specified\n\n\nasync def through_specifier(item: _Specified) -> None:\n    item.build()\n";
+// A dataclass whose base, a plain class of another module, defines no hook of construction.
+const PLAIN_BASE: &str = "class Named:\n    label = \"pass\"\n";
+const PLAIN_BASE_HOOKED: &str =
+    "class Named:\n    label = \"pass\"\n\n    def __post_init__(self) -> None:\n        pass\n";
+const PLAIN_BASE_DEFS: &str = "import time\nfrom collections.abc import Callable\nfrom dataclasses import dataclass\n\nfrom pkg.plain_base import Named\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\n@dataclass\nclass _Based(Named):\n    build: Callable[[], None]\n\n\nWAITING = _Based(nap)\n";
+const PLAIN_BASE_USE: &str = "from pkg.plain_base_defs import _Based\n\n\nasync def through_base(item: _Based) -> None:\n    item.build()\n";
 const HELD_FIELD: &str = "from pkg.held_defs import View, nap\n\n\nasync def through_field() -> None:\n    View(nap).run()\n";
 // A frozen dataclass's field, and a store through a receiver of unknown class: a plain one
 // raises on a frozen dataclass's or a named tuple's field, `object.__setattr__` gets past the
@@ -2264,6 +2270,9 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/spec_model.py", SPEC_MODEL),
         ("pkg/spec_defs.py", SPEC_DEFS),
         ("pkg/spec_use.py", SPEC_USE),
+        ("pkg/plain_base.py", PLAIN_BASE),
+        ("pkg/plain_base_defs.py", PLAIN_BASE_DEFS),
+        ("pkg/plain_base_use.py", PLAIN_BASE_USE),
         ("pkg/joined_sub.py", JOINED_SUB_NONE),
         ("pkg/held_partial.py", HELD_PARTIAL),
         ("pkg/held_frozen_defs.py", HELD_FROZEN_DEFS),
@@ -4237,6 +4246,7 @@ fn steps_held_functions() -> Vec<Step> {
     ];
     const META: &[(&str, &str)] = &[("pkg/meta_use.py", "EFF101 [heuristic]")];
     const SPEC: &[(&str, &str)] = &[("pkg/spec_use.py", "EFF101 [heuristic]")];
+    const BASED: &[(&str, &str)] = &[("pkg/plain_base_use.py", "EFF101 [heuristic]")];
     const CONSTANT: &[(&str, &str)] = &[("pkg/held_const_use.py", "EFF101")];
     const PAIR: &[(&str, &str)] = &[("pkg/held_pair_use.py", "EFF101")];
     const CONSTANT_AND_PAIR: &[(&str, &str)] = &[
@@ -4546,6 +4556,16 @@ fn steps_held_functions() -> Vec<Step> {
             vec![save("pkg/spec_model.py", SPEC_MODEL)],
         )
         .present(SPEC),
+        Step::new(
+            "the plain base of a dataclass gains a `__post_init__`",
+            vec![save("pkg/plain_base.py", PLAIN_BASE_HOOKED)],
+        )
+        .absent(BASED),
+        Step::new(
+            "the plain base of a dataclass defines no hook again",
+            vec![save("pkg/plain_base.py", PLAIN_BASE)],
+        )
+        .present(BASED),
         Step::new(
             "the partial object in the table holds a position",
             vec![save("pkg/held_defs.py", HELD_DEFS_POSITIONED_TABLE)],

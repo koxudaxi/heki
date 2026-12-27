@@ -151,13 +151,18 @@ impl Engine<'_, '_> {
             Part::Instance => self.instance_of(&argument)?,
             Part::Element => self.items(Some(&argument)).ty()?,
         };
-        let Some(class) = &read.container else {
-            let project = self.cx.project;
-            let declared = (decl.return_type.as_ref()).and_then(|t| project.declared_ty(t));
-            let more = declared.is_none_or(|d| project.narrower(&given, &d, self.cx.kb));
-            return more.then(|| decl.call_type(given));
-        };
-        Some(decl.call_type(Ty::container(class, Args::items(Elem::Of(given)))))
+        let project = self.cx.project;
+        let mut declared = (decl.return_type.as_ref()).and_then(|t| project.declared_ty(t));
+        if read.container.is_some() {
+            declared = self.items(declared.as_ref()).ty();
+        }
+        if declared.is_some_and(|d| !project.narrower(&given, &d, self.cx.kb)) {
+            return None;
+        }
+        Some(decl.call_type(match &read.container {
+            Some(class) => Ty::container(class, Args::items(Elem::Of(given))),
+            None => given,
+        }))
     }
 
     /// What `call`, a call of the library function or method of `row`, gives where its row names a
