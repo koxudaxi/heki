@@ -27633,6 +27633,14 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
         )
         .leaves_open("pkg/cache.py", &["Not refused before: earlier-refusal"]),
         Step::new(
+            "the module may bind the error the clause names",
+            vec![save(
+                "pkg/clock.py",
+                "import os\ntry:\n    import redis\nexcept ImportError:\n    redis = None\n\n\ndef asked():\n    if redis is None:\n        raise RuntimeError\n\n\nif \"PKG_REDIS\" in os.environ:\n    ImportError = OSError\n",
+            )],
+        )
+        .leaves_open("pkg/cache.py", &["Not refused before: earlier-refusal"]),
+        Step::new(
             "it no longer does",
             vec![save("pkg/clock.py", "import pytest\n")],
         )

@@ -71,8 +71,9 @@ Its premises:
   to the import that goes on to it, and every other module they may load by then counts whole, with
   the packages above it, its functions and its class bodies. The project may refuse at an import
   below an `except` clause that may take its failure, a `finally` body or a `with` block, and at any
-  `except` clause that names `ImportError` or `ModuleNotFoundError`, whatever its `try` runs, unless
-  the clause only imports, stores names or returns one, and so lets the code after it run on
+  `except` clause that names `ImportError` or `ModuleNotFoundError`, also in a module that may bind
+  the name itself (`ImportError = OSError`, a star import), whatever its `try` runs, unless the
+  clause only imports, stores names or returns one, and so lets the code after it run on
   (`except ImportError: typer = None`). It may refuse at any lazy import, any star import, any
   import under `TYPE_CHECKING` bound to another name, and any import whose module heki cannot tell
   (`importlib.import_module(name)`). It may refuse after any call that looks for a module or a
