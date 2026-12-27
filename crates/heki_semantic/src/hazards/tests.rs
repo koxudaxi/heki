@@ -11,21 +11,25 @@ const IMPORT: Flags = Flags::USES_DYNAMIC_IMPORT;
 const DYNAMIC: Flags = Flags::USES_DYNAMIC_ATTR_OR_GLOBALS;
 const EFFECTS: Flags = Flags::HAS_IMPORT_SIDE_EFFECTS;
 const VARIES: Flags = Flags::USES_NON_DETERMINISTIC_CALLS;
+const SHARED: Flags = Flags::MUTATES_SHARED_STATE;
+const PATCHES: Flags = Flags::PATCHES_OBJECTS;
 const NONE: Flags = Flags(0);
 
 fn hazards(source: &str) -> ModuleHazards {
     let module = parse_module(source).unwrap();
     let profile = RuntimeProfile::from(PythonVersion::PY315);
-    analyze_module(&module, source, profile).hazards(&module)
+    let lines = LineIndex::from_source(source);
+    analyze_module(&module, source, profile).module_hazards(&module, &lines)
 }
 
-/// The flags of a module without those every module has whose body calls something.
+/// The flags of a module without those that say less: a body that calls something has one, and a
+/// change of `os.environ` in a function the other.
 fn flags(source: &str) -> Flags {
-    Flags(hazards(source).module.flags.0 & !EFFECTS.0)
+    Flags(hazards(source).module.flags.0 & !(EFFECTS | SHARED).0)
 }
 
 fn open(source: &str) -> Flags {
-    Flags(hazards(source).module.open.0 & !EFFECTS.0)
+    Flags(hazards(source).module.open.0 & !(EFFECTS | SHARED).0)
 }
 
 /// Each source has the flags, and none is open.
@@ -553,6 +557,7 @@ fn an_import_has_effects_when_it_does_more_than_bind_names() {
 fn each_function_has_its_own() {
     let source = "\
 import os, sys, time
+from unittest.mock import patch
 
 @time.time
 def outer(a=os.umask(0)):
@@ -567,34 +572,185 @@ class Shop:
     def nothing(self): return 1
 
 def hands(): return os.environ
+
+@patch('shop.open')
+class TestTill:
+    @patch('shop.shut')
+    def test_run(self, shut): run = lambda: 1
 ";
     let found = hazards(source);
     let functions: Vec<_> = (found.functions.iter())
         .map(|f| {
             let text = &source[f.span.start as usize..f.span.end as usize];
             let head = text.lines().next().unwrap();
-            (f.qualname.as_str(), head, f.hazards.flags, f.hazards.open)
+            (f.qualname.as_str(), head, f.def_line, f.hazards)
         })
         .collect();
+    let told = |flags: Flags, open: Flags| Hazards { flags, open };
     assert_eq!(
         functions,
         [
-            ("outer", "@time.time", SYS | DYNAMIC, NONE),
+            ("outer", "@time.time", 5, told(SYS | DYNAMIC, SHARED)),
             (
                 "Shop.Till.run",
                 "async def run(self): os.chdir('/')",
-                PROCESS,
-                NONE
+                12,
+                told(PROCESS, NONE)
             ),
-            ("Shop.<lambda>", "lambda self: time.time()", VARIES, NONE),
-            ("hands", "def hands(): return os.environ", NONE, PROCESS),
+            (
+                "Shop.<lambda>",
+                "lambda self: time.time()",
+                13,
+                told(VARIES, NONE)
+            ),
+            (
+                "hands",
+                "def hands(): return os.environ",
+                16,
+                told(NONE, PROCESS)
+            ),
+            (
+                "TestTill.test_run",
+                "@patch('shop.shut')",
+                21,
+                told(PATCHES, NONE)
+            ),
         ]
     );
-    assert_eq!(found.at_import.flags, EFFECTS | VARIES | PROCESS);
-    let all = EFFECTS | VARIES | PROCESS | SYS | DYNAMIC;
-    assert_eq!((found.module.flags, found.module.open), (all, PROCESS));
+    assert_eq!(found.at_import.flags, EFFECTS | VARIES | PROCESS | PATCHES);
+    let all = EFFECTS | VARIES | PROCESS | SYS | DYNAMIC | PATCHES;
+    let open = PROCESS | SHARED;
+    assert_eq!((found.module.flags, found.module.open), (all, open));
     assert!(found.functions[3].hazards.may(PROCESS | SYS));
     assert!(!found.functions[3].hazards.may(SYS));
+    let stateful: Vec<_> = found.functions.iter().map(|f| f.is_stateful()).collect();
+    assert_eq!(stateful, [true, true, false, true, true]);
+    assert!(found.requires_declaration_order());
+}
+
+/// What the functions of a module with these lines above change that others see: certain, open.
+fn shared(source: &str) -> (bool, bool) {
+    let above = "\
+import helpers, os.path
+from helpers import CONFIG as config, build
+CACHE = {}
+ROWS: list = [{}]
+KINDS = collections.defaultdict(list)
+LIMIT = 3
+client = build()
+class Shop:
+    count = 0
+";
+    let found = hazards(&format!("{above}{source}"));
+    let has = |flags: Flags| flags.contains(SHARED);
+    assert!(
+        !has(found.at_import.flags | found.at_import.open),
+        "{source}"
+    );
+    (has(found.module.flags), has(found.module.open))
+}
+
+#[test]
+fn a_change_of_what_others_reach_through_a_module_counts() {
+    for source in [
+        "def f():\n    global LIMIT\n    LIMIT += 1\n",
+        "def f():\n    global LIMIT\n    for LIMIT in range(3): ...\n",
+        "def f():\n    global LIMIT\n    del LIMIT\n",
+        "def f():\n    class C:\n        global LIMIT\n        LIMIT = 4\n",
+        "def f(): CACHE['a'] = 1\n",
+        "def f(): del CACHE['a']['b'].c[0]\n",
+        "def f(): CACHE['a'] += 1\n",
+        "def f(): CACHE.update(a=1)\n",
+        "def f(): ROWS[0].clear()\n",
+        "def f(): getattr(ROWS, 'append')(1)\n",
+        "def f(): list(map(ROWS.append, x))\n",
+        "def f(): KINDS['a'].append(1)\n",
+        "def f(): Shop.count += 1\n",
+        "def f(): f.calls = 1\n",
+        "def f(): client.headers['a'] = 'b'\n",
+        "def f(): helpers.LIMIT = 1\n",
+        "def f(): helpers.shop.till['a'] = 1\n",
+        "def f(): config['a'] = 1\n",
+        "def f(): helpers.__dict__['a'] = 1\n",
+        "def f(): os.path.sep = '|'\n",
+        "def f():\n    for ROWS[0] in x: ...\n",
+        "def f():\n    with a as Shop.count: ...\n",
+        "def f():\n    def g(): CACHE['a'] = 1\n",
+        "class C:\n    def f(self, x=1): CACHE[x] = 1\n",
+        "f = lambda: CACHE.pop('a')\n",
+    ] {
+        assert_eq!(shared(source), (true, false), "{source}");
+    }
+}
+
+#[test]
+fn state_that_may_be_the_one_of_a_module_is_open() {
+    for source in [
+        // Another name for it, or for a part of it.
+        "def f():\n    c = CACHE\n    c['a'] = 1\n",
+        "def f():\n    c = CACHE['a']\n    c.append(1)\n",
+        "def f():\n    c = d = helpers.shop\n    d.count = 1\n",
+        "def f():\n    for i, row in ROWS: row['a'] = 1\n",
+        "def f():\n    for row in CACHE.values(): row['a'] = 1\n",
+        "def f(c=CACHE): c['a'] = 1\n",
+        "def f():\n    import helpers as h\n    h.LIMIT = 1\n",
+        "from helpers import *\ndef f(): SETTINGS['a'] = 1\n",
+        // Other code gets it and may change it.
+        "def f(): build(CACHE)\n",
+        "def f(): return CACHE\n",
+        "def f(): c = CACHE or {}\n",
+        "def f():\n    c = ROWS\n    build(c)\n",
+        // The name of the method alone tells it.
+        "def f(): client.add(1)\n",
+        "def f(): config.names.sort()\n",
+        "def f(): CACHE.get('a').append(1)\n",
+        // Nobody would see the change of a new object.
+        "def f(): build()['a'] = 1\n",
+        "def f(): type(self).count = 1\n",
+        "def f(): setattr(helpers, x, 1)\n",
+        "def f(): next(client)\n",
+        "def f(): vars(helpers)['a'] = 1\n",
+        "def f(): globals()['a'] = 1\n",
+        "def f(): exec(x)\n",
+    ] {
+        assert_eq!(shared(source), (false, true), "{source}");
+    }
+}
+
+#[test]
+fn state_of_a_call_or_only_read_does_not_count() {
+    for source in [
+        "def f():\n    c = {}\n    c['a'] = 1\n    c.update(CACHE['a'])\n",
+        "def f(CACHE): CACHE['a'] = 1\n",
+        "def f(self): self.rows.append(1)\n",
+        "def f():\n    n = 0\n    def g():\n        nonlocal n\n        n += 1\n    return g\n",
+        "def f(): return [CACHE.append(1) for CACHE in x]\n",
+        "def f(): return CACHE['a'], len(ROWS), LIMIT, ROWS == x, helpers.LIMIT\n",
+        "def f(): build(config, LIMIT, client, Shop, helpers.CONFIG)\n",
+        "def f():\n    for row in ROWS: print(row)\n",
+        "def f(): return next(iter(x)), build().add(1)\n",
+        "def f(x: CACHE.pop('a')): ...\n",
+        "CACHE['a'] = 1\nROWS.append(2)\nhelpers.LIMIT = 1\nbuild(CACHE)\n",
+        "class C:\n    global LIMIT\n    LIMIT = 1\n    CACHE['a'] = 1\n",
+    ] {
+        assert_eq!(shared(source), (false, false), "{source}");
+    }
+}
+
+#[test]
+fn a_patch_counts_to_what_runs_under_it() {
+    all_have(
+        PATCHES,
+        &[
+            "from unittest import mock\ndef f():\n    with mock.patch('a.b'): ...\n",
+            "import unittest.mock\ndef f(): unittest.mock.patch.object(a, 'b').start()\n",
+            "from unittest.mock import patch as p\n@p.dict(a)\ndef f(): ...\n",
+        ],
+    );
+    let found =
+        hazards("from unittest.mock import patch\n@patch('a')\ndef f(): ...\ndef g(): ...\n");
+    assert_eq!(found.functions.len(), 1);
+    assert!(found.functions[0].is_stateful() && !found.requires_declaration_order());
 }
 
 /// The answer in the form a caller keeps.
@@ -619,5 +775,5 @@ fn an_answer_can_be_saved() {
     let error = refused(r#"{"flags":[]}"#);
     assert!(error.starts_with("missing field `open`"), "{error}");
     assert!(!Flags::ALL.is_empty() && Flags::ALL.contains(PROCESS | SYS));
-    assert_eq!(Flags::ALL.names().count(), 7);
+    assert_eq!(Flags::ALL.names().count(), 9);
 }

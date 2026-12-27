@@ -29798,7 +29798,7 @@ fn a_fingerprint_reads_strings_with_other_line_ends_in_linear_time() {
 
 /// What a module may do is asked of one with `n` names made from one another and read in as many
 /// calls, a lambda with `n` parameters that reads each, `n` names only a star import can bind and as
-/// many such imports, and `n` targets given a name with `n` attributes.
+/// many such imports, `n` targets given a name with `n` attributes, and an item set `n` items deep.
 /// It takes a few times as long as parsing and analyzing the module.
 #[test]
 fn what_a_module_may_do_takes_linear_time() {
@@ -29811,7 +29811,7 @@ fn what_a_module_may_do_takes_linear_time() {
         lines.collect()
     };
     let source = [
-        "import os, sys\nfrom helpers import *\na0 = os\na0 = sys\n",
+        "import os, sys\nfrom helpers import *\na0 = os\na0 = sys\nm = []\n",
         &each("a{next} = a{}\n"),
         &format!(
             "b = lambda {}: [{}]\n",
@@ -29819,7 +29819,8 @@ fn what_a_module_may_do_takes_linear_time() {
             each("c{}.chdir('/'),")
         ),
         &each("d{}(a{}.path, e.f)\n"),
-        &each("def g{}():\n    h = a{}.chdir\n    h('/')\n"),
+        &each("def g{}():\n    h = a{}.chdir\n    h('/')\n    for n in a{}.o: n[0].add(m)\n"),
+        &format!("def p(): m{} = 1\n", each("[0]")),
         &format!("i = os{}\n", each(".j{}")),
         &each("from k{} import *\n"),
         &format!("{}os{}\n", each("l{} = "), each(".m{}")),
@@ -29840,10 +29841,11 @@ fn what_a_module_may_do_takes_linear_time() {
                 ((), took)
             });
             let (module, model) = build();
+            let lines = heki_ast::LineIndex::from_source(&source);
             let limit = built * 10;
             let (found, took) =
-                common::least_time_below(limit, || common::timed(|| model.hazards(&module)));
-            assert_eq!(found.functions.len(), NAMES);
+                common::least_time_below(limit, || common::timed(|| model.module_hazards(&module, &lines)));
+            assert_eq!(found.functions.len(), NAMES + 1);
             assert!(took < limit, "{took:?}, {built:?} to build");
         };
         deep.spawn_scoped(scope, run).unwrap().join().unwrap();
@@ -29872,7 +29874,7 @@ fn what_a_module_may_do_takes_no_stack_for_a_deep_expression() {
         std::thread::scope(|scope| {
             let small = std::thread::Builder::new().stack_size(1 << 17);
             let asked = small
-                .spawn_scoped(scope, || model.hazards(&module))
+                .spawn_scoped(scope, || model.module_hazards(&module, &lines))
                 .unwrap();
             asked.join().unwrap()
         })

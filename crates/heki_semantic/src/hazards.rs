@@ -5,8 +5,8 @@ use crate::walk::{Below, FunctionBodies};
 use crate::{ScopeId, ScopeKind, SemanticModel, top_level::target_names};
 use heki_ast::raw_ast::visitor::{self, Visitor};
 use heki_ast::raw_ast::{self as ast, Expr, Stmt};
-use heki_ast::{ParsedModule, Ranged, Span, TextRange};
-use holders::{Block, Holders, class_at, is_class};
+use heki_ast::{LineIndex, ParsedModule, Ranged, Span};
+use holders::{Block, Holders, Shared, class_at, is_class};
 use names::Counts;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 use std::borrow::Cow;
@@ -17,8 +17,8 @@ mod names;
 #[cfg(test)]
 mod tests;
 
-/// A set of things code may do ([`SemanticModel::hazards`]). Each is told by names of the standard
-/// library and by the shape of the code, never by names of other libraries.
+/// A set of things code may do ([`SemanticModel::module_hazards`]). Each is told by names of the
+/// standard library and by the shape of the code, never by names of other libraries.
 ///
 /// A flag that is not set proves nothing about code the module calls: a function of another
 /// module, a library, or a C extension can do all of it.
@@ -61,8 +61,24 @@ impl ModuleHazardFlags {
     /// extensions stay opaque, and so do files and databases. Use the flag to set code apart
     /// (never to keep its results, always to run it alone), not to declare other code safe.
     pub const USES_NON_DETERMINISTIC_CALLS: Self = Self(1 << 6);
+    /// Changes what other code reaches through a module, when a function is called: gives a name
+    /// declared `global` another value, or changes an object that a name of this module or of an
+    /// imported one leads to (`CACHE["a"] = 1`, `helpers.count += 1`, `ROWS[0].append(1)`,
+    /// `setattr(helpers, name, 1)`). What the import does counts to
+    /// [`Self::HAS_IMPORT_SIDE_EFFECTS`].
+    ///
+    /// It is open where a name of the function stands for such an object or a part of it
+    /// (`c = CACHE["a"]`), where only the name of a method tells the change (`client.add(1)`), and
+    /// where other code gets a list, a mapping or a set that the module makes (`run(CACHE)`). A
+    /// change of what a parameter holds does not count (`self.rows.append(1)`), and neither does
+    /// what other code does with an object of another module or with a part of a container, nor a
+    /// change through a name that a comprehension or an `or` gives.
+    pub const MUTATES_SHARED_STATE: Self = Self(1 << 7);
+    /// Gives attributes of objects another value for a while: `unittest.mock.patch`. As a decorator
+    /// of a function or a class it counts to the function, or to the functions of the class.
+    pub const PATCHES_OBJECTS: Self = Self(1 << 8);
 
-    const ALL: Self = Self((1 << 7) - 1);
+    const ALL: Self = Self((1 << 9) - 1);
 
     /// Whether every flag of `flags` is set.
     pub const fn contains(self, flags: Self) -> bool {
@@ -87,7 +103,7 @@ impl ModuleHazardFlags {
     }
 }
 
-const FLAG_NAMES: [(ModuleHazardFlags, &str); 7] = [
+const FLAG_NAMES: [(ModuleHazardFlags, &str); 9] = [
     (
         ModuleHazardFlags::INTROSPECTS_SOURCE_OR_DOC,
         "introspects_source_or_doc",
@@ -113,6 +129,11 @@ const FLAG_NAMES: [(ModuleHazardFlags, &str); 7] = [
         ModuleHazardFlags::USES_NON_DETERMINISTIC_CALLS,
         "uses_non_deterministic_calls",
     ),
+    (
+        ModuleHazardFlags::MUTATES_SHARED_STATE,
+        "mutates_shared_state",
+    ),
+    (ModuleHazardFlags::PATCHES_OBJECTS, "patches_objects"),
 ];
 
 impl BitOr for ModuleHazardFlags {
@@ -178,7 +199,7 @@ impl Hazards {
     }
 }
 
-/// [`Hazards`] of a module and of its parts ([`SemanticModel::hazards`]).
+/// [`Hazards`] of a module and of its parts ([`SemanticModel::module_hazards`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ModuleHazards {
@@ -193,6 +214,19 @@ pub struct ModuleHazards {
     pub functions: Vec<FunctionHazards>,
 }
 
+impl ModuleHazards {
+    /// Whether the outcome of a function of the module may depend on which others ran before it.
+    /// [`ModuleHazardFlags::PATCHES_OBJECTS`] does not count: a patch ends with the function it is
+    /// around.
+    pub const fn requires_declaration_order(&self) -> bool {
+        self.module.may(ModuleHazardFlags(
+            ModuleHazardFlags::MUTATES_SHARED_STATE.0
+                | ModuleHazardFlags::MUTATES_PROCESS_STATE.0
+                | ModuleHazardFlags::MUTATES_SYS_STATE.0,
+        ))
+    }
+}
+
 /// [`Hazards`] of one function.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -204,7 +238,23 @@ pub struct FunctionHazards {
     pub qualname: String,
     /// The `def` statement with its decorators, or the lambda.
     pub span: Span,
+    /// The line of `def` or `async`, below the decorators, or the one the lambda starts on.
+    pub def_line: u32,
     pub hazards: Hazards,
+}
+
+impl FunctionHazards {
+    /// Whether a call may change what code outside the function sees, for a while or for good: what
+    /// must not run beside others in one process.
+    pub const fn is_stateful(&self) -> bool {
+        self.hazards.may(ModuleHazardFlags(
+            ModuleHazardFlags::MUTATES_SHARED_STATE.0
+                | ModuleHazardFlags::PATCHES_OBJECTS.0
+                | ModuleHazardFlags::MUTATES_PROCESS_STATE.0
+                | ModuleHazardFlags::MUTATES_SYS_STATE.0
+                | ModuleHazardFlags::USES_DYNAMIC_IMPORT.0,
+        ))
+    }
 }
 
 impl SemanticModel {
@@ -238,6 +288,7 @@ impl SemanticModel {
     /// them included:
     ///
     /// ```
+    /// use heki_ast::LineIndex;
     /// use heki_env::{PythonVersion, RuntimeProfile};
     /// use heki_semantic::{Hazards, ModuleHazardFlags};
     ///
@@ -247,7 +298,8 @@ impl SemanticModel {
     ///         let module = heki_ast::parse_module(source).unwrap();
     ///         let profile = RuntimeProfile::from(PythonVersion::PY314);
     ///         let model = heki_semantic::analyze_module(&module, source, profile);
-    ///         let found = model.hazards(&module).module;
+    ///         let lines = LineIndex::from_source(source);
+    ///         let found = model.module_hazards(&module, &lines).module;
     ///         all.flags |= found.flags;
     ///         all.open |= found.open;
     ///     }
@@ -263,11 +315,12 @@ impl SemanticModel {
     ///
     /// A test also runs code that its module does not load: the `conftest.py` files above it and
     /// plugins. What a library does stays unknown, a fixture such as `monkeypatch` included.
-    pub fn hazards(&self, module: &ParsedModule) -> ModuleHazards {
+    pub fn module_hazards(&self, module: &ParsedModule, lines: &LineIndex) -> ModuleHazards {
         let bodies = FunctionBodies::of(self, module.suite());
         let holders = Holders::of(self, &bodies, module.suite());
         let mut search = Search {
             model: self,
+            lines,
             bodies,
             holders,
             at: At {
@@ -276,6 +329,7 @@ impl SemanticModel {
                 role: Role::Handed,
             },
             class: None,
+            patched: Hazards::default(),
             found: ModuleHazards::default(),
         };
         search.imported_functions();
@@ -350,12 +404,16 @@ impl At {
 
 struct Search<'a> {
     model: &'a SemanticModel,
+    lines: &'a LineIndex,
     bodies: FunctionBodies,
     holders: Holders<'a>,
     /// Where the statement being visited stands.
     at: At,
     /// The qualified name of the class whose body is being visited, outside functions.
     class: Option<&'a str>,
+    /// What decorators do around a function defined here, of
+    /// [`ModuleHazardFlags::PATCHES_OBJECTS`] only.
+    patched: Hazards,
     found: ModuleHazards,
 }
 
@@ -385,6 +443,36 @@ impl<'a> Search<'a> {
         }
     }
 
+    /// A change of `object` or of what it holds, `sure` unless only the name of a method tells it.
+    /// It counts if other code can reach the object through a module.
+    fn changes(&mut self, object: &'a Expr, at: At, sure: bool) {
+        let (mut object, mut called) = (object, false);
+        let shared = loop {
+            object = match self.holders.path(object, at.block).0 {
+                Expr::Subscript(item) => &item.value,
+                Expr::Name(name) => break self.holders.shared(&name.id, at.block),
+                // Nobody would see `f().a = 1` if the call returned a new object, but
+                // `query().add(1)` may well return one.
+                Expr::Call(_) if sure => break Some(Shared::default()),
+                Expr::Call(call) => {
+                    called = true;
+                    &call.func
+                }
+                _ => break None,
+            };
+        };
+        // `CACHE.get("a").append(1)`
+        if let Some(shared) = shared.filter(|shared| !called || shared.container) {
+            self.shared_state(at, !called && shared.certain && (sure || shared.container));
+        }
+    }
+
+    fn shared_state(&mut self, at: At, certain: bool) {
+        if at.function.is_some() && at.role != Role::Noted {
+            self.count(at, ModuleHazardFlags::MUTATES_SHARED_STATE, certain);
+        }
+    }
+
     fn look(&mut self, expr: &'a Expr, role: Role) {
         let mut below = Below::new(expr, self.at.with(role));
         while let Some((expr, at)) = below.next() {
@@ -394,6 +482,9 @@ impl<'a> Search<'a> {
     }
 
     fn expression(&mut self, expr: &'a Expr, at: At, below: &mut Below<'a, At>) {
+        if at.role == Role::Changed {
+            self.changes(expr, at, true);
+        }
         match expr {
             Expr::Name(name) if !name.ctx.is_load() && at.role != Role::Changed => {}
             Expr::Name(_) => self.path(expr, None, at, below),
@@ -405,6 +496,7 @@ impl<'a> Search<'a> {
                 // `+=` reads it first.
                 let read = at.role == Role::Changed;
                 let role = if read { Role::Changed } else { Role::Stored };
+                self.changes(expr, at, true);
                 self.path(expr, None, at.with(role), below);
             }
             Expr::Subscript(item) => {
@@ -430,7 +522,8 @@ impl<'a> Search<'a> {
                     .map(|parameter| parameter.name().as_str());
                 let names = names.chain(assigned_inside(&lambda.body)).collect();
                 let block = self.holders.block_inside(at.block, names);
-                let function = self.function(at, "<lambda>", expr.range());
+                let line = self.lines.line(expr.start().to_u32());
+                let function = self.function(at, "<lambda>", Span::from(expr.range()), line);
                 below.add(
                     &lambda.body,
                     At {
@@ -484,6 +577,11 @@ impl<'a> Search<'a> {
             return self.path(expr, None, at, below);
         }
         self.acts(at, at.role != Role::Noted);
+        if let [object, ..] = &*call.arguments.args
+            && (self.holders).is_builtin(&call.func, at.block, &names::CHANGERS)
+        {
+            self.changes(object, at, false);
+        }
         let reads = self
             .holders
             .is_builtin(&call.func, at.block, &names::READERS);
@@ -545,6 +643,10 @@ impl<'a> Search<'a> {
                 }
             }
         }
+        let uses = matches!(at.role, Role::Called | Role::Handed | Role::Named);
+        if uses && (attributes.last()).is_some_and(|last| names::CHANGES.contains(last)) {
+            self.changes(expr, at, false);
+        }
         let Expr::Name(name) = base else {
             // What the attributes are of, or what is called, may be one of several values.
             return below.add(base, at.part(Role::Handed));
@@ -552,6 +654,12 @@ impl<'a> Search<'a> {
         let name = name.id.as_str();
         if name == "__doc__" {
             self.count(at, ModuleHazardFlags::INTROSPECTS_SOURCE_OR_DOC, true);
+        }
+        if at.role == Role::Handed && attributes.is_empty() {
+            let shared = self.holders.shared(name, at.block);
+            if shared.is_some_and(|shared| shared.container) {
+                self.shared_state(at, false);
+            }
         }
         let held = self.holders.held(name, at.block);
         // A name that only a star import binds is not followed.
@@ -571,6 +679,8 @@ impl<'a> Search<'a> {
             self.count(at, found.flags, found.certain && held.certain);
             if matches!(found.name, "builtins.eval" | "builtins.exec") {
                 self.count(at, ModuleHazardFlags::ALL, false);
+            } else if found.name == "builtins.globals" {
+                self.shared_state(at, false);
             }
         }
     }
@@ -584,8 +694,9 @@ impl<'a> Search<'a> {
         })
     }
 
-    /// The function that what `definition` holds counts to: the one around it, or itself.
-    fn function(&mut self, at: At, name: &str, definition: TextRange) -> Option<usize> {
+    /// The function that what the definition at `span` holds counts to: the one around it, or
+    /// itself.
+    fn function(&mut self, at: At, name: &str, span: Span, def_line: u32) -> Option<usize> {
         if at.function.is_some() {
             return at.function;
         }
@@ -594,8 +705,9 @@ impl<'a> Search<'a> {
                 Some(class) => format!("{class}.{name}"),
                 None => name.to_owned(),
             },
-            span: Span::from(definition),
-            hazards: Hazards::default(),
+            span,
+            def_line,
+            hazards: self.patched,
         });
         Some(self.found.functions.len() - 1)
     }
@@ -676,6 +788,13 @@ impl<'a> Visitor<'a> for Search<'a> {
                 self.acts(self.at, false);
                 visitor::walk_stmt(self, stmt);
             }
+            Stmt::Global(global) => {
+                let scope = self.model.scope(self.at.block.scope);
+                let gives = |name: &ast::Identifier| {
+                    scope.is_some_and(|scope| holders::binding(scope, name).is_some())
+                };
+                self.shared_state(self.at, global.names.iter().any(gives));
+            }
             _ => visitor::walk_stmt(self, stmt),
         }
     }
@@ -710,7 +829,10 @@ impl<'a> Search<'a> {
         }
     }
 
-    fn decorators(&mut self, decorators: &'a [ast::Decorator]) {
+    /// Visits what the import runs, and notes the patches around the calls of the function or the
+    /// class below. Returns those noted before.
+    fn decorators(&mut self, decorators: &'a [ast::Decorator]) -> Hazards {
+        let before = std::mem::take(&mut self.found.at_import);
         for decorator in decorators {
             let plain = ["classmethod", "property", "staticmethod"];
             let block = self.at.block;
@@ -719,10 +841,20 @@ impl<'a> Search<'a> {
             }
             self.visit_expr(&decorator.expression);
         }
+        let found = std::mem::replace(&mut self.found.at_import, before);
+        self.found.at_import.add(found.flags, true);
+        self.found.at_import.add(found.open, false);
+        let around = self.patched;
+        let patches = |flags: ModuleHazardFlags| {
+            ModuleHazardFlags(flags.0 & ModuleHazardFlags::PATCHES_OBJECTS.0)
+        };
+        self.patched.add(patches(found.flags), true);
+        self.patched.add(patches(found.open), false);
+        around
     }
 
     fn function_def(&mut self, def: &'a ast::StmtFunctionDef) {
-        self.decorators(&def.decorator_list);
+        let patched = self.decorators(&def.decorator_list);
         self.visit_parameters(&def.parameters);
         def.type_params
             .iter()
@@ -732,17 +864,19 @@ impl<'a> Search<'a> {
             .for_each(|returns| self.visit_annotation(returns));
         let around = self.at;
         let scope = self.bodies.at(def.start().to_u32());
+        let line = (scope.and_then(|scope| self.model.scope(scope))).map_or(0, |scope| scope.line);
         self.at = At {
             block: scope.map_or(around.block, Block::body),
-            function: self.function(around, def.name.as_str(), def.range()),
+            function: self.function(around, def.name.as_str(), Span::from(def.range()), line),
             ..around
         };
+        self.patched = patched;
         self.visit_body(&def.body);
         self.at = around;
     }
 
     fn class_def(&mut self, class: &'a ast::StmtClassDef) {
-        self.decorators(&class.decorator_list);
+        let patched = self.decorators(&class.decorator_list);
         class
             .type_params
             .iter()
@@ -764,6 +898,7 @@ impl<'a> Search<'a> {
         }
         self.visit_body(&class.body);
         (self.at, self.class) = around;
+        self.patched = patched;
     }
 }
 

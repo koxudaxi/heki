@@ -1,5 +1,6 @@
-//! The names of the standard library that [`SemanticModel::hazards`](crate::SemanticModel::hazards)
-//! looks for, and nothing of any other library.
+//! The names of the standard library that
+//! [`SemanticModel::module_hazards`](crate::SemanticModel::module_hazards) looks for, and nothing of
+//! any other library.
 
 use super::ModuleHazardFlags as Flags;
 
@@ -24,6 +25,12 @@ const SYS: Flags = Flags::MUTATES_SYS_STATE;
 const IMPORT: Flags = Flags::USES_DYNAMIC_IMPORT;
 const DYNAMIC: Flags = Flags::USES_DYNAMIC_ATTR_OR_GLOBALS;
 const VARIES: Flags = Flags::USES_NON_DETERMINISTIC_CALLS;
+const PATCHES: Flags = Flags::PATCHES_OBJECTS;
+
+/// What a name holds that other code reaches through a module, and no name of [`NAMES`] tells: any
+/// object, and a list, a mapping or a set that the module makes. What either holds is an object.
+pub(super) const OBJECT: &str = "<object>";
+pub(super) const CONTAINER: &str = "<container>";
 
 #[rustfmt::skip]
 pub(super) const NAMES: &[Name] = &[
@@ -67,7 +74,20 @@ pub(super) const NAMES: &[Name] = &[
     ("pydoc.getdoc", Counts::Used, DOC),
     ("pydoc.render_doc", Counts::Used, DOC),
 
+    ("asyncio.set_event_loop", Counts::Used, PROCESS),
+    ("asyncio.set_event_loop_policy", Counts::Used, PROCESS),
     ("contextlib.chdir", Counts::Used, PROCESS),
+    ("faulthandler.disable", Counts::Used, PROCESS),
+    ("faulthandler.dump_traceback_later", Counts::Used, PROCESS),
+    ("faulthandler.enable", Counts::Used, PROCESS),
+    ("faulthandler.register", Counts::Used, PROCESS),
+    ("faulthandler.unregister", Counts::Used, PROCESS),
+    ("gc.disable", Counts::Used, PROCESS),
+    ("gc.enable", Counts::Used, PROCESS),
+    ("gc.freeze", Counts::Used, PROCESS),
+    ("gc.set_debug", Counts::Used, PROCESS),
+    ("gc.set_threshold", Counts::Used, PROCESS),
+    ("gc.unfreeze", Counts::Used, PROCESS),
     ("locale.setlocale", Counts::Used, PROCESS),
     ("os.chdir", Counts::Used, PROCESS),
     ("os.chroot", Counts::Used, PROCESS),
@@ -85,6 +105,11 @@ pub(super) const NAMES: &[Name] = &[
     ("signal.setitimer", Counts::Used, PROCESS),
     ("signal.signal", Counts::Used, PROCESS),
     ("time.tzset", Counts::Used, PROCESS),
+    ("tracemalloc.clear_traces", Counts::Used, PROCESS),
+    ("tracemalloc.start", Counts::Used, PROCESS),
+    ("tracemalloc.stop", Counts::Used, PROCESS),
+
+    ("unittest.mock.patch", Counts::Used, PATCHES),
 
     ("contextlib.redirect_stderr", Counts::Used, SYS),
     ("contextlib.redirect_stdout", Counts::Used, SYS),
@@ -96,6 +121,7 @@ pub(super) const NAMES: &[Name] = &[
     ("sys.meta_path.*", Counts::Used, SYS),
     ("sys.modules", Counts::Changed, SYS),
     ("sys.modules.*", Counts::Used, SYS),
+    ("sys.monitoring.*", Counts::Used, SYS),
     ("sys.path", Counts::Changed, SYS),
     ("sys.path.*", Counts::Used, SYS),
     ("sys.path_hooks", Counts::Changed, SYS),
@@ -194,6 +220,55 @@ const LOOKS: [&str; 11] = [
     "items",
     "keys",
     "values",
+];
+
+/// The methods that change a list, a mapping or a set.
+pub(super) const CHANGES: [&str; 30] = [
+    "__delitem__",
+    "__iadd__",
+    "__iand__",
+    "__imul__",
+    "__ior__",
+    "__isub__",
+    "__ixor__",
+    "__setitem__",
+    "add",
+    "append",
+    "appendleft",
+    "clear",
+    "difference_update",
+    "discard",
+    "extend",
+    "extendleft",
+    "insert",
+    "intersection_update",
+    "move_to_end",
+    "pop",
+    "popitem",
+    "popleft",
+    "remove",
+    "reverse",
+    "rotate",
+    "setdefault",
+    "sort",
+    "subtract",
+    "symmetric_difference_update",
+    "update",
+];
+
+/// The builtins that change their first argument, or give its namespace.
+pub(super) const CHANGERS: [&str; 4] = ["delattr", "next", "setattr", "vars"];
+
+/// The functions that make a list, a mapping or a set, by the last part of their names.
+pub(super) const MAKERS: [&str; 8] = [
+    "Counter",
+    "OrderedDict",
+    "bytearray",
+    "defaultdict",
+    "deque",
+    "dict",
+    "list",
+    "set",
 ];
 
 /// The builtins that keep nothing of their positional arguments and change nothing in them.

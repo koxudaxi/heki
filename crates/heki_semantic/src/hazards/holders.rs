@@ -2,6 +2,7 @@
 
 use super::names;
 use crate::mangling::{is_private, mangle};
+use crate::top_level::target_names;
 use crate::walk::FunctionBodies;
 use crate::{Binding, ModuleImport, NameResolution, Scope, ScopeId, ScopeKind, SemanticModel};
 use heki_ast::Ranged;
@@ -11,6 +12,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::rc::Rc;
 
 const MODULE: ScopeId = ScopeId(0);
+
+/// Stands among the attributes of an [`Alias`] for an item, which no name of [`super::names`] is.
+const ITEM: &str = "[]";
 
 /// A name in the scope that binds it, as the model spells it.
 type Holder<'a> = (ScopeId, &'a str);
@@ -40,6 +44,16 @@ struct Inner<'a> {
 pub(super) struct Held {
     pub(super) places: Vec<&'static str>,
     pub(super) certain: bool,
+}
+
+/// What a name holds that other code reaches through a module.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Shared {
+    /// The module binds the name. Otherwise only a star import may, or a function gives the name to
+    /// what may be a number as well.
+    pub(super) certain: bool,
+    /// A list, a mapping or a set that the module makes.
+    pub(super) container: bool,
 }
 
 /// An assignment, or the default of a parameter, that gives a name to what another name, or an
@@ -98,20 +112,25 @@ impl<'a> Holders<'a> {
         };
         let mut new = Vec::new();
         for import in model.imports.iter().filter(|i| live(i.span.start)) {
-            if let Some(place) = imported_place(import) {
-                let holder = holders.holder(&import.bound_name, Block::body(import.scope));
+            let place = imported_place(import);
+            let holder = holders.holder(&import.bound_name, Block::body(import.scope));
+            for place in place.into_iter().chain([names::OBJECT]) {
                 (holder.into_iter()).for_each(|holder| holders.hold(holder, place, &mut new));
-                holders.imported.push(place);
             }
+            holders.imported.extend(place);
         }
         let mut found = Aliases {
             holders: &mut holders,
             bodies,
             scope: MODULE,
             found: Vec::new(),
+            containers: Vec::new(),
         };
         found.visit_body(suite);
-        let aliases = found.found;
+        let (aliases, containers) = (found.found, found.containers);
+        for holder in containers {
+            holders.hold(holder, names::CONTAINER, &mut new);
+        }
         holders.follow(&aliases, new);
         holders
     }
@@ -122,6 +141,9 @@ impl<'a> Holders<'a> {
         for alias in aliases {
             made_from.entry(alias.from).or_default().push(alias);
             let (scope, name) = alias.from;
+            if scope == MODULE && self.of_module(name).is_some() {
+                self.hold(alias.to, names::OBJECT, &mut new);
+            }
             if scope == MODULE && !self.binds(name) {
                 let held = self.free(name);
                 let places = held.places.into_iter().filter(|_| held.certain);
@@ -159,7 +181,9 @@ impl<'a> Holders<'a> {
         };
         let mut places = Vec::new();
         for holder in self.read_from(binder) {
-            places.extend(self.held.get(&holder).into_iter().flatten().copied());
+            let known = self.held.get(&holder).into_iter().flatten().copied();
+            places
+                .extend(known.filter(|place| !matches!(*place, names::OBJECT | names::CONTAINER)));
             if holder.0 == MODULE && !self.binds(holder.1) && places.is_empty() {
                 return self.free(holder.1);
             }
@@ -168,6 +192,28 @@ impl<'a> Holders<'a> {
             certain: !places.is_empty(),
             places,
         }
+    }
+
+    /// Whether other code reaches what `name` holds where `block` reads it.
+    pub(super) fn shared(&mut self, name: &'a str, block: Block) -> Option<Shared> {
+        let mut found = None;
+        let binder = self.binder(name, block)?;
+        for holder in self.read_from(binder) {
+            let held = self.held.get(&holder).map_or(&[][..], Vec::as_slice);
+            let container = held.contains(&names::CONTAINER);
+            let named = held.contains(&names::OBJECT) || container;
+            let of_module = (holder.0 == MODULE).then(|| self.of_module(holder.1));
+            if let Some(certain) = of_module.flatten().or(named.then_some(false)) {
+                found = found.or(Some(Shared { certain, container }));
+            }
+        }
+        found
+    }
+
+    /// Whether the module binds `name`, `Some(false)` if only a star import may.
+    fn of_module(&self, name: &str) -> Option<bool> {
+        let bound = self.bound.contains_key(name);
+        (bound || !self.stars.is_empty()).then_some(bound)
     }
 
     /// Whether the module gives `name` a value of its own wherever it is read.
@@ -350,7 +396,7 @@ impl<'a> Holders<'a> {
     }
 }
 
-fn binding<'a>(scope: &'a Scope, name: &str) -> Option<&'a Binding> {
+pub(super) fn binding<'a>(scope: &'a Scope, name: &str) -> Option<&'a Binding> {
     let i = (scope.bindings).binary_search_by(|binding| binding.name.as_str().cmp(name));
     scope.bindings.get(i.ok()?)
 }
@@ -361,6 +407,10 @@ fn declares(sorted: &[String], name: &str) -> bool {
 
 /// The place the attributes of `place` lead to, the first one first.
 fn below(place: &'static str, attributes: &[&str]) -> Option<&'static str> {
+    if matches!(place, names::OBJECT | names::CONTAINER) {
+        let whole = attributes.is_empty();
+        return Some(if whole { place } else { names::OBJECT });
+    }
     (attributes.iter()).try_fold(place, |place, attribute| names::leads_to(place, attribute))
 }
 
@@ -405,12 +455,30 @@ fn named_attribute(call: &ExprCall) -> Option<(&Expr, &str)> {
     Some((object, name.as_string_literal_expr()?.value.to_str()))
 }
 
+/// Whether `value` is a new list, mapping or set.
+fn makes_container(value: &Expr) -> bool {
+    let callee = match value {
+        Expr::List(_) | Expr::Dict(_) | Expr::Set(_) => return true,
+        Expr::ListComp(_) | Expr::DictComp(_) | Expr::SetComp(_) => return true,
+        Expr::Call(call) => &*call.func,
+        _ => return false,
+    };
+    let name = match callee {
+        Expr::Name(name) => name.id.as_str(),
+        Expr::Attribute(attribute) => attribute.attr.as_str(),
+        _ => return false,
+    };
+    names::MAKERS.contains(&name)
+}
+
 /// Collects the aliases of the statements that run.
 struct Aliases<'h, 'a> {
     holders: &'h mut Holders<'a>,
     bodies: &'h FunctionBodies,
     scope: ScopeId,
     found: Vec<Alias<'a>>,
+    /// The names of the module that get a list, a mapping or a set made there.
+    containers: Vec<Holder<'a>>,
 }
 
 impl<'a> Aliases<'_, 'a> {
@@ -422,8 +490,17 @@ impl<'a> Aliases<'_, 'a> {
         scope: ScopeId,
         to: impl Iterator<Item = &'a str>,
         of: ScopeId,
+        item: bool,
     ) -> bool {
-        let (base, attributes, _) = self.holders.path(value, Block::body(scope));
+        let (mut base, mut attributes, _) = self.holders.path(value, Block::body(scope));
+        let whole = base.is_name_expr();
+        while let Expr::Subscript(item) = base {
+            (base, attributes, _) = self.holders.path(&item.value, Block::body(scope));
+            attributes.push(ITEM);
+        }
+        if item {
+            attributes.push(ITEM);
+        }
         let Expr::Name(base) = base else {
             return false;
         };
@@ -438,7 +515,7 @@ impl<'a> Aliases<'_, 'a> {
                 to,
             }));
         }
-        true
+        whole
     }
 }
 
@@ -456,7 +533,7 @@ impl<'a> StatementVisitor<'a> for Aliases<'_, 'a> {
                 for parameter in def.parameters.iter_non_variadic_params() {
                     let name = parameter.name().as_str();
                     if let Some(value) = &parameter.default {
-                        self.alias(value, around, std::iter::once(name), body);
+                        self.alias(value, around, std::iter::once(name), body, false);
                     }
                 }
                 self.scope = body;
@@ -466,9 +543,21 @@ impl<'a> StatementVisitor<'a> for Aliases<'_, 'a> {
         }
         if let Some((targets, value)) = named_values(stmt) {
             let names = (targets.iter()).filter_map(|target| Some(&*target.as_name_expr()?.id));
-            if self.alias(value, around, names, around) {
+            if self.alias(value, around, names.clone(), around, false) {
                 self.holders.followed.insert(start);
+            } else if around == MODULE && makes_container(value) {
+                self.containers.extend(names.map(|name| (MODULE, name)));
             }
+        }
+        if let Stmt::For(each) = stmt {
+            let mut names = Vec::new();
+            target_names(&each.target, &mut names);
+            let over = match &*each.iter {
+                // `CACHE.values()`
+                Expr::Call(call) if call.arguments.is_empty() => &*call.func,
+                iter => iter,
+            };
+            self.alias(over, around, names.into_iter(), around, true);
         }
         walk_stmt(self, stmt);
         self.scope = around;
