@@ -1251,6 +1251,179 @@ fn boto3_and_django_block_on_their_calls_and_lazy_querysets_do_not() {
     );
 }
 
+const MODELS: &str = r#"from django.db import models
+
+
+class Order(models.Model):
+    pass
+"#;
+
+/// `NAME` stands for the class as the line `IMPORT` binds it.
+const QUERY_SETS: &str = r#"IMPORT
+
+from models import Order
+
+
+class Report:
+    def __init__(self, rows: NAME[Order]) -> None:
+        self.rows = rows
+
+
+async def of_parameter(rows: NAME[Order]) -> int:
+    return rows.count()
+
+
+async def one(rows: NAME[Order]) -> Order:
+    return rows.get(pk=1)
+
+
+async def made(rows: NAME[Order]) -> Order:
+    return rows.create(pk=1)
+
+
+async def of_attribute(report: Report) -> Order:
+    return report.rows.get(pk=1)
+
+
+async def of_test(rows: object) -> None:
+    if isinstance(rows, NAME):
+        rows.delete()
+
+
+async def of_local(found) -> None:
+    rows: NAME[Order] = found
+    rows.update(paid=True)
+
+
+async def of_union(rows: NAME[Order] | list[Order]) -> int:
+    return rows.count()
+
+
+async def constructed() -> Order:
+    return NAME(Order).get(pk=1)
+
+
+def in_a_loop(rows: NAME[Order], ids: list[int]) -> None:
+    for i in ids:
+        rows.get(pk=i)
+        rows.filter(pk=i).exists()
+
+
+def builds(rows: NAME[Order], ids: list[int]) -> None:
+    for i in ids:
+        rows.filter(pk=i)
+"#;
+
+/// The reports of [`QUERY_SETS`] beside `models`, with the class bound by `import`.
+fn query_sets(name: &str, import: &str, models: &str) -> Vec<(u64, String, String, String)> {
+    let p = Project::new(name);
+    p.write("models.py", models);
+    let (line, class) = import.split_once(" -> ").unwrap();
+    let app = QUERY_SETS.replace("IMPORT", line).replace("NAME", class);
+    p.write("app.py", &app);
+    check_in(&p, "app.py", "EFF101,EFF103")
+}
+
+/// A `QuerySet` has the same reports, as certain, by the name Django documents and by the name of
+/// the module defining it, which the catalog lists it by: where nothing replaces what a method
+/// runs, and where a project subclass or a model's own `save` may. A call that only builds a
+/// query has none.
+#[test]
+fn a_query_set_has_the_same_reports_by_each_of_its_names() {
+    let q = |line, certain: bool, qualname, method: &str| {
+        let rule = if qualname == "in_a_loop" {
+            "EFF103"
+        } else {
+            "EFF101"
+        };
+        let rule = format!("{rule}{}", if certain { "" } else { " [heuristic]" });
+        d(
+            line,
+            &rule,
+            qualname,
+            &format!("django.db.models.query.QuerySet.{method}"),
+        )
+    };
+    let expected = |fetches, create| {
+        vec![
+            q(12, false, "of_parameter", "count"),
+            q(16, fetches, "one", "get"),
+            q(20, create, "made", "create"),
+            q(24, fetches, "of_attribute", "get"),
+            q(29, fetches, "of_test", "delete"),
+            q(34, true, "of_local", "update"),
+            q(38, false, "of_union", "count"),
+            q(42, fetches, "constructed", "get"),
+            q(47, fetches, "in_a_loop", "get"),
+            q(48, false, "in_a_loop", "exists"),
+        ]
+    };
+    let fetching = format!(
+        "{MODELS}\n\nclass Cached(models.QuerySet):\n    def _fetch_all(self):\n        return None\n"
+    );
+    let saving = MODELS.replace("pass", "def save(self, **kwargs):\n        return None");
+    for (case, models, expected) in [
+        ("plain", MODELS, expected(true, true)),
+        ("fetching", &fetching, expected(false, true)),
+        ("saving", &saving, expected(true, false)),
+    ] {
+        for (spelling, import) in [
+            (
+                "listed",
+                "from django.db.models.query import QuerySet -> QuerySet",
+            ),
+            (
+                "public",
+                "from django.db.models import QuerySet -> QuerySet",
+            ),
+            ("package", "from django.db import models -> models.QuerySet"),
+        ] {
+            let name = format!("catalog_query_set_{case}_{spelling}");
+            assert_eq!(query_sets(&name, import, models), expected, "{name}");
+        }
+    }
+}
+
+const MANAGER: &str = r#"from django.db.models.manager import Manager
+
+
+async def total(rows: Manager) -> int:
+    return rows.first_page()
+
+
+async def first(rows: Manager) -> int:
+    return rows.get(pk=1)
+"#;
+
+/// A row the configuration writes under the name of the annotation answers for its method, and
+/// the class of a project module that has the library's name is the project's.
+#[test]
+fn a_configured_method_and_a_project_class_keep_the_name_as_written() {
+    let configured = "[[tool.heki.ecosystem]]\nsymbol = \"django.db.models.manager.Manager.first_page\"\neffects = [\"blocking_db\"]\n";
+    assert_eq!(
+        check_configured("catalog_manager", configured, "app.py", MANAGER, "EFF101"),
+        vec![
+            d(
+                5,
+                "EFF101",
+                "total",
+                "django.db.models.manager.Manager.first_page"
+            ),
+            d(9, "EFF101", "first", "django.db.models.Manager.get"),
+        ]
+    );
+    let p = Project::new("catalog_own_manager");
+    for package in ["django", "django/db", "django/db/models"] {
+        p.write(&format!("{package}/__init__.py"), "");
+    }
+    p.write(
+        "django/db/models/manager.py",
+        "class Manager:\n    def get(self, pk: int) -> int:\n        return pk\n",
+    )
+    .write("app.py", MANAGER);
+    assert_eq!(check_in(&p, "app.py", "EFF101"), vec![]);
+}
+
 const BULK: &str = r#"from django.db.models.query import QuerySet
 from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.collection import Collection

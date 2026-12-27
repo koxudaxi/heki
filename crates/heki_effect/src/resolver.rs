@@ -22792,7 +22792,7 @@ impl<'a> TypeCtx<'a> {
         if self.attribute_value(recv, method).is_some() {
             return false;
         }
-        match recv {
+        match self.looked_up_on(recv, method) {
             Recv::Inst(class, excluded) => (self.project).instance_targets_complete(
                 (class, LookupOn::Instance),
                 method,
@@ -23586,7 +23586,7 @@ impl<'a> TypeCtx<'a> {
     }
 
     pub(crate) fn method_call_targets(&self, recv: Option<Recv<'_>>, method: &str) -> Callee {
-        let recv = recv.filter(|r| !r.says_nothing());
+        let recv = (recv.filter(|r| !r.says_nothing())).map(|r| self.looked_up_on(r, method));
         let declared = match recv {
             Some(Recv::Ref(fqn)) => self.followed_class(fqn, method),
             _ => None,

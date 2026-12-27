@@ -2,7 +2,8 @@
 //! What the function writes is in its summary ([`crate::TypedFieldWriteSite::accessor`]).
 
 use super::{
-    Asker, CHA_CANDIDATE_LIMIT, DeclKeys, KeyKind, ProjectDecls, TypeCtx, Val, decorator_parts,
+    Asker, CHA_CANDIDATE_LIMIT, DeclKeys, KeyKind, ProjectDecls, Recv, TypeCtx, Val,
+    decorator_parts, member_fqn,
 };
 use crate::{EntryKey, FileSummary, FuncKey, WriteKind};
 use heki_ir::small::SmallMap;
@@ -244,6 +245,21 @@ impl ProjectDecls {
 }
 
 impl TypeCtx<'_> {
+    /// `recv` as a call of `method` looks it up: an instance of a library class by the name the
+    /// catalog lists (`EffectiveEcosystemKb::listed_class`). A class of a project module is
+    /// itself, and so is one the configuration lists `method` of under the name as written.
+    pub(super) fn looked_up_on<'r>(&'r self, recv: Recv<'r>, method: &str) -> Recv<'r> {
+        let Recv::Inst(class, excluded) = recv else {
+            return recv;
+        };
+        let listed = self.kb.listed_class(class);
+        let kept = || self.project.in_project_module(class);
+        if listed == class || kept() || self.kb.declared(&member_fqn(class, method)).is_some() {
+            return recv;
+        }
+        Recv::Inst(listed, excluded)
+    }
+
     /// The functions of the project that an access of `attr` on what `value` holds may run and
     /// no call follows: the accessors of a property that share one summary, the methods of a
     /// class that run for any name, and those of a descriptor. Empty where heki does not list
