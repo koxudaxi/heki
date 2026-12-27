@@ -2611,11 +2611,10 @@ impl<'e, 'a> Engine<'e, 'a> {
                     }
                     Fact::Known(ty)
                 }),
-                _ => match p
-                    .annotation
-                    .as_deref()
+                _ => match (p.annotation.as_deref())
                     .and_then(|a| cx.declared_param(f, a))
                     .and_then(|t| t.bind_self(self.self_ty.as_ref()))
+                    .filter(|t| !names_no_class(t) || cx.fixture_param(f, i).is_none())
                 {
                     // `*args: T` is a tuple of `T`, `**kwargs: T` a dict of them.
                     Some(t) => Fact::Known(match t {

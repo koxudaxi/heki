@@ -2,11 +2,11 @@
 //! the scope function (`mutates-params`) and the state outside it (`global-state`), by one flow
 //! along the followed calls.
 
-use super::{Boundary, Reach, RootCode, body_locals, chain_to, initializes_own_self};
+use super::{Boundary, EntryWrites, Reach, RootCode, body_locals, chain_to, initializes_own_self};
 use crate::CheckContext;
-use crate::mut_rules::SiteId;
+use crate::mut_rules::{self, SiteId};
 use heki_ast::Span;
-use heki_effect::{BoundCallee, CallHop, Facts, FuncKey, Origins, SharedState};
+use heki_effect::{AccessKind, BoundCallee, CallHop, Facts, FuncKey, Origins, SharedState};
 use heki_ir::walk::{self, Budget, JoinMap, Or, Sparse, Visit, fixpoint, reach_breadth_first};
 use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,6 +57,39 @@ pub(super) fn param_changes(
         out.extend(ParamChange::made_at(*at, of));
     }
     out
+}
+
+impl Boundary {
+    /// Whether the change `func` makes at `at` is one a function outside the project makes of its
+    /// argument (`random.shuffle(xs)`) that `allow-calls` names, marking the entry.
+    pub(super) fn allows_change(&self, cx: &CheckContext<'_>, func: &FuncKey, at: Span) -> bool {
+        let made = cx.external_accesses(func).find(|(_, a)| {
+            a.kind == AccessKind::Call && a.span == at && self.allows_symbol(cx, &a.name)
+        });
+        made.inspect(|(_, a)| self.mark_named(cx, &a.name, &a.name))
+            .is_some()
+    }
+
+    /// Whether the change a helper makes of its parameter, one of `class` for an attribute,
+    /// counts as a write of its caller: neither judged as a write of its own (`entries`) nor
+    /// made in calls `allow-calls` names alone ([`Self::allows_change`]).
+    pub(super) fn counts_change(
+        &self,
+        cx: &CheckContext<'_>,
+        (func, param, change): (&FuncKey, usize, mut_rules::ParamChange<'_>),
+        class: &str,
+        entries: &EntryWrites,
+    ) -> bool {
+        if let mut_rules::ParamChange::Attr(attr) = change
+            && !entries.is_empty()
+            && entries.get(&(func.clone(), param, class.to_owned(), attr.to_owned())) == Some(&true)
+        {
+            return false;
+        }
+        let places = (cx.index.local_summary(func).zip(u8::try_from(param).ok()))
+            .and_then(|(s, p)| s.param_change_sites.get(&p));
+        !places.is_some_and(|places| places.iter().all(|at| self.allows_change(cx, func, *at)))
+    }
 }
 
 /// What a call hands a parameter of its callee.
@@ -328,6 +361,10 @@ impl Reach<'_> {
                 let below = if change.below { copied } else { 0 };
                 let scope_params = (full | below) & counted;
                 if scope_params == 0 {
+                    continue;
+                }
+                let allowed = |at: &Span| b.allows_change(cx, func, *at);
+                if !places.is_empty() && places.iter().all(allowed) {
                     continue;
                 }
                 out.bits |= scope_params;

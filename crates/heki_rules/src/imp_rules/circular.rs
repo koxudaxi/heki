@@ -12,6 +12,7 @@
 
 use super::{chosen_cut, cut_help, hop_text};
 use crate::premises::{self, OpenCause};
+use crate::project::modules::shared_names;
 use crate::{CheckContext, RuleConfigError};
 use heki_diagnostics::{Certainty, Diagnostic, OpenRecord};
 use heki_effect::code_kind::is_test_module;
@@ -31,10 +32,17 @@ struct Circular {
     names: Vec<Option<&'static OpenCause>>,
     /// Whether code of the modules whose names are fixed may load modules dynamically.
     dynamic: bool,
+    /// The modules whose name a file of another source root has too.
+    shared: FxHashSet<u32>,
 }
 
 impl Circular {
-    fn of(cx: &CheckContext<'_>, graph: &ImportGraph<'_>, failures: &[CircularFailure]) -> Self {
+    fn of(
+        cx: &CheckContext<'_>,
+        graph: &ImportGraph<'_>,
+        failures: &[CircularFailure],
+        shared: FxHashSet<u32>,
+    ) -> Self {
         let groups = graph.loading_groups();
         let mut cuts = FxHashMap::default();
         for failure in failures {
@@ -51,6 +59,7 @@ impl Circular {
             cuts,
             names,
             dynamic,
+            shared,
         }
     }
 
@@ -67,8 +76,10 @@ impl Circular {
         graph: &ImportGraph<'_>,
     ) -> Vec<(&'static OpenCause, Option<u32>)> {
         let mut open = Vec::new();
-        if failure.not_plain.is_some() {
-            open.push((&premises::RUN_NOT_PLAIN, failure.not_plain));
+        if let Some(m) = failure.not_plain {
+            let shared = self.shared.contains(&m);
+            let shared = shared.then_some(&premises::SHARED_MODULE_NAME);
+            open.push((shared.unwrap_or(&premises::RUN_NOT_PLAIN), Some(m)));
         }
         let from = graph.name(ModuleRef::Project(failure.from));
         if cx.decls.module(from).is_some_and(|m| m.is_package) {
@@ -126,11 +137,15 @@ pub(crate) fn imp102(
         return Ok(());
     }
     let graph = super::graphs::judged_graph(cx);
-    let failures = graph.circular_failures(cx.decls, &graph.budget("import_failures"));
+    let layout = cx.layout.expect("the rules run with the project's layout");
+    let files = (cx.index.files().values()).map(|file| (&*file.path, &*file.module_name));
+    let shared = shared_names(layout, &Vec::from_iter(files)).into_keys();
+    let shared = shared.filter_map(|name| graph.module(name)).collect();
+    let failures = graph.circular_failures(cx.decls, &shared, &graph.budget("import_failures"));
     if failures.is_empty() {
         return Ok(());
     }
-    let circular = Circular::of(cx, &graph, &failures);
+    let circular = Circular::of(cx, &graph, &failures, shared);
     for failure in &failures {
         report(cx, &graph, &circular, failure, out);
     }

@@ -3,7 +3,7 @@
 
 use crate::FuncKey;
 use heki_ast::Span;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, Visitor};
 use serde::{Serialize, Serializer};
 use std::any::Any;
@@ -81,6 +81,8 @@ pub(crate) struct Numbered {
     numbers: FxHashMap<usize, usize>,
     /// The other shared values read.
     read_values: Vec<Shared>,
+    /// The names read ([`shared_name`]).
+    names: FxHashSet<Arc<str>>,
     /// Hops are written in full ([`Self::during`]).
     whole_hops: bool,
 }
@@ -185,6 +187,58 @@ pub(crate) fn read<T: Send + Sync + 'static>(value: Arc<T>, same: fn(&T, &T) -> 
 pub(crate) fn read_as<T: Send + Sync + 'static>(number: usize) -> Option<Arc<T>> {
     let value = HOPS.with_borrow(|t| t.as_ref()?.read_values.get(number).cloned())?;
     value.downcast().ok()
+}
+
+/// A name read, one in memory for all the equal ones read inside one [`numbered_hops`]: values
+/// that differ, and so are read apart, name the same things.
+pub(crate) fn shared_name<'de, D: Deserializer<'de>>(from: D) -> Result<Arc<str>, D::Error> {
+    let name: Arc<str> = Deserialize::deserialize(from)?;
+    Ok(HOPS.with_borrow_mut(|t| {
+        let Some(t) = t else { return name };
+        if let Some(kept) = t.names.get(&name) {
+            return Arc::clone(kept);
+        }
+        t.names.insert(Arc::clone(&name));
+        name
+    }))
+}
+
+/// For a field many values share: inside [`numbered_hops`] it is written in full once, and by its
+/// number after that; elsewhere always in full.
+pub(crate) mod once {
+    use super::{Arc, Deserialize, Deserializer, Serialize, Serializer, de};
+
+    pub(crate) fn serialize<T, S: Serializer>(value: &Arc<T>, to: S) -> Result<S::Ok, S::Error>
+    where
+        T: Serialize + Send + Sync + 'static,
+    {
+        if !super::numbered() {
+            return T::serialize(value, to);
+        }
+        let number = super::number_of(value);
+        let whole = number.is_none().then_some(&**value);
+        let written = (number, whole).serialize(to)?;
+        if number.is_none() {
+            super::wrote(Arc::clone(value));
+        }
+        Ok(written)
+    }
+
+    pub(crate) fn deserialize<'de, T, D: Deserializer<'de>>(from: D) -> Result<Arc<T>, D::Error>
+    where
+        T: Deserialize<'de> + Eq + Send + Sync + 'static,
+    {
+        if !super::numbered() {
+            return T::deserialize(from).map(Arc::new);
+        }
+        let (number, whole): (Option<usize>, Option<T>) = Deserialize::deserialize(from)?;
+        match (number, whole) {
+            (None, Some(value)) => Ok(super::read(Arc::new(value), T::eq)),
+            (Some(number), None) => super::read_as(number)
+                .ok_or_else(|| de::Error::custom("no value of this type has the number")),
+            _ => Err(de::Error::custom("a value and a number, or neither")),
+        }
+    }
 }
 
 impl Serialize for SharedHop {

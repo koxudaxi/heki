@@ -19,7 +19,8 @@ Each is checked on instances this script builds
   5. The `return_type` of an argument case: the call gives an instance of exactly that class when
      it is passed an instance of each class the case names.
   6. `[[patches]]`: the positions a row names are positional parameters of the callable, and its
-     value keyword is a parameter (`patch_rows.py`).
+     value keyword is a parameter (`patch_rows.py`); the call of a function that changes an
+     argument in place changes that argument (`change_rows.py`).
   7. `task_scope`: cancelling the scope a `with` over the call's result enters cancels the task
      inside; `wraps_generator`: the call makes a context manager of a generator function, run to
      its `yield` on entry and resumed on exit (`task_scope_rows.py`).
@@ -60,6 +61,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from change_rows import change_row_failures
 from patch_rows import patch_row_failures
 from context_token_rows import resolve_path, context_token_failures
 from data_value_rows import data_value_failures
@@ -471,9 +473,12 @@ def run() -> int:
     patches = data.get("patches", [])
     for row in patches:
         owner, _, name = row["symbol"].rpartition(".")
-        failures += checked(
-            row["symbol"], lambda: patch_row_failures(row["symbol"], row, resolve(owner), name)
-        )
+        if row.get("patcher"):
+            failures += checked(
+                row["symbol"], lambda: patch_row_failures(row["symbol"], row, resolve(owner), name)
+            )
+        else:
+            failures += checked(row["symbol"], lambda: change_row_failures(row))
     print(
         f"Python {sys.version.split()[0]}: {len(data.get('attributes', []))} attribute rows, "
         f"{entries} typed entries, {len(patches)} patch rows checked"
