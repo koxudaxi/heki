@@ -1415,6 +1415,43 @@ fn a_cached_run_follows_the_circular_imports_of_the_default_rules() {
     assert_eq!(way, alone);
 }
 
+/// A failing circular import turns heuristic when a file of another source root gets the name of
+/// one of its modules, whether heki takes it for the module or not, and exact when it goes.
+#[test]
+fn a_cached_run_follows_a_module_name_of_two_source_roots() {
+    const APP: &str = "from work import go\n\nX = 1\n";
+    let p = Project::new("cache_oracle_two_source_roots");
+    p.write("pyproject.toml", "[tool.heki]\nsrc = [\"a\", \"b\"]\n")
+        .write("a/app.py", APP)
+        .write(
+            "b/work.py",
+            "from app import X\n\n\ndef go() -> None:\n    print(X)\n",
+        );
+    let cache = p.dir.join(".heki_cache");
+    let run = |exact: bool, app: &str| {
+        let ((code, out, _), _) = p.heki_incrementally(&cache, &["check"]);
+        assert_eq!(
+            (code, out.matches("IMP102").count()),
+            if exact { (1, 2) } else { (0, 0) }
+        );
+        let ((_, out, _), way) = p.heki_incrementally(&cache, &["check", "--heuristic"]);
+        for path in [app, "b/work.py"] {
+            assert!(out.contains(&format!("{path}:1:")), "{out}");
+        }
+        way
+    };
+    assert!(run(true, "a/app.py").starts_with("cold"));
+    for (second, text, app) in [
+        ("a/work.py", "def go() -> None: ...\n", "a/app.py"),
+        ("b/app.py", APP, "b/app.py"),
+    ] {
+        p.write(second, text);
+        assert!(run(false, app).starts_with("warm ("));
+        std::fs::remove_file(p.dir.join(second)).unwrap();
+        assert!(run(true, "a/app.py").starts_with("warm ("));
+    }
+}
+
 /// A connection whose `restart` and `retry` call each other: each drops the socket only through
 /// one of its calls, and `make` returns the result of a call (`MUT112`'s facts). The facts hold
 /// the places of those calls.

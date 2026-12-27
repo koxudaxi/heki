@@ -8,6 +8,7 @@ use common::Project;
 const QUIET: &str = "def go() -> None:\n    pass\n";
 const WAITS: &str = "import time\n\n\ndef go() -> None:\n    time.sleep(1)\n";
 const HANDLER: &str = "from work import go\n\n\nasync def handler() -> None:\n    go()\n";
+const LATE: &str = "import time\n\n\nasync def late() -> None:\n    time.sleep(1)\n";
 
 /// `a/handler.py` calls the function of `a/work.py` when Python runs it, which does not wait.
 fn two_roots(name: &str) -> Project {
@@ -33,23 +34,39 @@ fn run(p: &Project, args: &[&str]) -> (i32, Vec<String>, Vec<String>) {
     (code, sites.collect(), said.map(str::to_owned).collect())
 }
 
+/// What a watched run says on stderr.
+fn watched(p: &Project) -> String {
+    let out = common::heki_command()
+        .args(["check", "--watch"])
+        .current_dir(&p.dir)
+        .env("HEKI_WATCH_MAX_RUNS", "0")
+        .output()
+        .unwrap();
+    String::from_utf8(out.stderr).unwrap()
+}
+
 #[test]
 fn a_run_names_the_files_and_one_source_root_at_a_time_is_right() {
     let p = two_roots("shared_names_two_roots");
-    p.write("heki-a.toml", "src = [\"a\"]\nextend-exclude = [\"b\"]\n")
-        .write("heki-b.toml", "src = [\"b\"]\nextend-exclude = [\"a\"]\n");
-    let found = || vec!["a/handler.py:5:5".to_owned()];
-    // Cold, then from the cache: the report is about the file Python does not import.
+    p.write("heki-a.toml", "src = [\"a\"]\nextend-exclude = [\"./b\"]\n")
+        .write("heki-b.toml", "src = [\"b\"]\nextend-exclude = [\"./a\"]\n")
+        .write("a/b/late.py", LATE)
+        .write("b/a/late.py", LATE);
+    let sites = |sites: &[&str]| (sites.iter()).map(|&s| s.to_owned()).collect::<Vec<_>>();
+    // Cold, then from the cache: the report on the handler is about the file Python does not
+    // import.
     for _ in 0..2 {
+        let found = sites(&["a/b/late.py:5:5", "a/handler.py:5:5", "b/a/late.py:5:5"]);
         let warning = format!("warning: {MESSAGE}");
-        assert_eq!(run(&p, &[]), (1, found(), vec![warning]));
+        assert_eq!(run(&p, &[]), (1, found, vec![warning]));
     }
-    for config in ["heki-a.toml", "heki-b.toml"] {
-        assert_eq!(run(&p, &["--config", config]), (0, vec![], vec![]));
-    }
+    let of_a = || run(&p, &["--config", "heki-a.toml"]);
+    assert_eq!(of_a(), (1, sites(&["a/b/late.py:5:5"]), vec![]));
+    let of_b = run(&p, &["--config", "heki-b.toml"]);
+    assert_eq!(of_b, (1, sites(&["b/a/late.py:5:5"]), vec![]));
     p.write("a/work.py", WAITS).write("b/work.py", QUIET);
-    let of_a = run(&p, &["--config", "heki-a.toml"]);
-    assert_eq!(of_a, (1, found(), vec![]));
+    let found = sites(&["a/b/late.py:5:5", "a/handler.py:5:5"]);
+    assert_eq!(of_a(), (1, found, vec![]));
 }
 
 #[test]
@@ -64,14 +81,22 @@ fn every_format_has_the_warning() {
         assert!(out.contains(&record), "{format}: {out}");
         assert_eq!(err.matches(MESSAGE).count(), 1, "{format}: {err}");
     }
-    let out = common::heki_command()
-        .args(["check", "--watch"])
-        .current_dir(&p.dir)
-        .env("HEKI_WATCH_MAX_RUNS", "0")
-        .output()
-        .unwrap();
-    let err = String::from_utf8(out.stderr).unwrap();
+    let err = watched(&p);
     assert_eq!(err.matches(MESSAGE).count(), 1, "{err}");
+}
+
+/// The other file is the one Python imports where only its source root is on the path, also when
+/// heki cannot parse it.
+#[test]
+fn the_other_file_is_the_one_that_defines_the_module_of_its_source_root() {
+    let p = two_roots("shared_names_other");
+    p.write("a/work/__init__.py", "def go(:\n")
+        .write("b/work/__init__.py", WAITS);
+    let named = "`work` is a/work/__init__.py and b/work/__init__.py, and heki takes b/work/__init__.py for";
+    let (_, _, said) = run(&p, &[]);
+    assert!(said.iter().any(|line| line.contains(named)), "{said:?}");
+    let err = watched(&p);
+    assert!(err.contains(named), "{err}");
 }
 
 /// The file heki takes is the one its import graph takes, also where it cannot parse that file.
