@@ -20,7 +20,7 @@ use super::{
 use crate::{CheckContext, SitesByCaller};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
-use heki_effect::{Access, ClassObjectOf, FuncKey, NameEnds, Unresolved};
+use heki_effect::{Access, ClassObjectOf, EntriesRead, FuncKey, NameEnds, Unresolved};
 use heki_env::modes::{self, UNRESOLVED_OWNERS};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
@@ -317,6 +317,10 @@ type MatchedPatterns<'r> = (&'r CallOwnerRule<'r>, Vec<usize>, Vec<usize>, [bool
 /// of one name in one function share it, and each would walk the same callers.
 type Classified<'k, N> = FxHashMap<(usize, &'k FuncKey, u64, N), bool>;
 
+/// The name of an attribute read on an object of unknown class, with the entries the read may
+/// read: what decides the targets it may be one of.
+type ReadName<'s> = (&'s str, &'s EntriesRead);
+
 /// `MUT206`: reads of an attribute named like a target of a strict `read-owners` contract on
 /// an object of unknown class.
 pub(super) fn mut206(
@@ -334,9 +338,9 @@ pub(super) fn mut206(
     let no_class = FxHashSet::default();
     // The targets of each rule an attribute name matches, and the classes they cover, found once
     // per rule and name rather than once per read.
-    let mut matched: FxHashMap<(usize, &str), MatchedTargets<'_>> = FxHashMap::default();
+    let mut matched: FxHashMap<(usize, ReadName<'_>), MatchedTargets<'_>> = FxHashMap::default();
     let mut globs = GlobFamilies::default();
-    let mut classified: Classified<'_, &str> = Classified::default();
+    let mut classified: Classified<'_, ReadName<'_>> = Classified::default();
     let mut reports = MergedReports::default();
     for (key, s) in cx.defined_functions() {
         for a in &s.unresolved_access_sites {
@@ -346,12 +350,14 @@ pub(super) fn mut206(
             for (r, table) in strict.iter().enumerate() {
                 // The classes of the targets an access of the name is one of through
                 // ([`ContractTarget::keeps`]).
-                let kept_by =
-                    |hits: &[&ContractTarget], c: &str| hits.iter().any(|t| t.keeps(c, &a.name));
-                let of_name = matched.entry((r, a.name.as_str()));
+                let keeps = |t: &ContractTarget, c: &str| t.keeps_read(c, &a.name, &a.entries);
+                let kept_by = |hits: &[&ContractTarget], c: &str| hits.iter().any(|t| keeps(t, c));
+                let read: ReadName<'_> = (&a.name, &a.entries);
+                let of_name = matched.entry((r, read));
                 let &mut (rule, ref hits, [named, passed]) = of_name.or_insert_with(|| {
                     let mut named = false;
                     let mut hits: Vec<usize> = (table.all.targets.iter().enumerate())
+                        .filter(|(_, t)| t.may_read_entries(&a.name, &a.entries))
                         .filter(|(k, t)| {
                             let membership = t.matches_on_unknown(&a.name, || {
                                 let at = ((r, *k), table.all.allowance.made);
@@ -365,7 +371,7 @@ pub(super) fn mut206(
                         .collect();
                     let of = (&mut globs, Some(&*a.name));
                     let (rule, first) =
-                        table.judge(cx, of, &mut hits, |r| &r.targets, |t, c, n| t.keeps(c, n));
+                        table.judge(cx, of, &mut hits, |r| &r.targets, |t, c, _| keeps(t, c));
                     let hits: Vec<_> = hits.iter().map(|k| &rule.targets[k - first]).collect();
                     let classes = hits.iter().any(|t| t.names_project_members());
                     let unique = named
@@ -388,7 +394,7 @@ pub(super) fn mut206(
                 if hits.is_empty()
                     || through_allowed_protocol(cx, &rule.allowance, a.protocol.as_deref(), &a.name)
                     || !*classified
-                        .entry((r, owner, a.obj_params, a.name.as_str()))
+                        .entry((r, owner, a.obj_params, read))
                         .or_insert_with(|| {
                             let reported = counts(named);
                             if passed && !reported {

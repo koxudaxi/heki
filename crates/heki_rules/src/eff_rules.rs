@@ -5631,19 +5631,10 @@ impl<'a> Reach<'a> {
                     leave_open(Some(state));
                     continue;
                 };
-                let site = TypedFieldReadSite {
-                    class_qualname: class.to_string(),
-                    attr: a.name.clone(),
-                    kind,
-                    obj_params: a.obj_params,
-                    span: a.span,
-                    through_protocol: via_protocol
-                        .as_deref()
-                        .is_some_and(|protocol| cx.decls.protocol_declares(protocol, &a.name)),
-                    class_object: false,
-                    implementer_class: false,
-                    candidate: false,
-                };
+                let through_protocol = via_protocol
+                    .as_deref()
+                    .is_some_and(|protocol| cx.decls.protocol_declares(protocol, &a.name));
+                let site = a.read_of(class, kind, through_protocol);
                 if site.counts_for_contracts() {
                     typed.push((site, state, length));
                 }

@@ -51,13 +51,13 @@ use crate::witness;
 use crate::{
     Access, ArgBinding, ArgOrigin, ArgTargets, AttrKeyPath, BoundCallee, CallHop, CallSite,
     CallTarget, CallTests, CallbackBinding, ComputedRead, ContainerParams, ContractClass,
-    Contracts, Dispatch, EffectSummary, EntryKey, ExitTests, FileSummary, FuncKey, GuardSubject,
-    GuardTest, HandedBy, HandedCallable, HandedOn, HandedState, HeldClasses, Implementers,
-    InputGuard, Items, KeptFacts, ListedCache, MayGiven, ModuleInput, MustExec, NameEnds, NewArg,
-    NewFrom, NewKind, OnEveryReturn, OptInFacts, OverrideRoles, ParamCall, PerItem, ProjectDecls,
-    RareOrigin, ReadKind, ReturnsNew, Runner, SharedHop, SharedLine, SharedStateFacts, SiteRole,
-    Slot, TypedFieldReadSite, TypedFieldWriteSite, UnawaitedHandoff, Unresolved,
-    UnresolvedAccessSite, UnresolvedWriteSite, WriteKind,
+    Contracts, Dispatch, EffectSummary, EntriesRead, EntryKey, ExitTests, FileSummary, FuncKey,
+    GuardSubject, GuardTest, HandedBy, HandedCallable, HandedOn, HandedState, HeldClasses,
+    Implementers, InputGuard, Items, KeptFacts, ListedCache, MayGiven, ModuleInput, MustExec,
+    NameEnds, NewArg, NewFrom, NewKind, OnEveryReturn, OptInFacts, OverrideRoles, ParamCall,
+    PerItem, ProjectDecls, RareOrigin, ReadKind, ReturnsNew, Runner, SharedHop, SharedLine,
+    SharedStateFacts, SiteRole, Slot, TypedFieldWriteSite, UnawaitedHandoff, Unresolved,
+    UnresolvedWriteSite, WriteKind,
 };
 use crate::{ClassObjectOf, ClassOwner, ConstArg, PassedFunctions, attempts};
 use heki_ast::{Place, Span};
@@ -80,6 +80,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod accesses;
+mod attribute_reads;
 mod beside;
 mod calls;
 mod computed_names;
@@ -1976,6 +1977,8 @@ struct Extractor<'a> {
     outer_budget: Budget,
     /// One allowance for expanding held getter names and keys at all their uses.
     getter_budget: OnceCell<Budget>,
+    /// The budget of the walks over the uses of the attributes read ([`Self::entries_read`]).
+    entry_reads: OnceCell<Budget>,
     /// Bytes of parameter paths copied out of the shared walk into receiver origins.
     receiver_paths: OnceCell<Budget>,
     /// Each resolved itemgetter call's result and the variable it subscripts.
@@ -2596,6 +2599,7 @@ impl<'a> Extractor<'a> {
             walk_budget: Budget::of_function("summary::walks", f),
             outer_budget: Budget::of_function("summary::outer_state", f),
             getter_budget: OnceCell::new(),
+            entry_reads: OnceCell::new(),
             receiver_paths: OnceCell::new(),
             getter_items: FxHashMap::default(),
             rebound: OnceCell::new(),
@@ -8437,7 +8441,7 @@ impl<'a> Extractor<'a> {
                     self.record_self_read(*dst, attr);
                 }
                 let owner = self.owner_of(*obj);
-                self.typed_read(owner, attr, ReadKind::DirectAttr, span);
+                self.typed_read(owner, attr, ReadKind::DirectAttr, Some(*dst), span);
                 // A returned attribute that `readonly-returns` names (`Class.attr`).
                 if self.may_return(*dst)
                     && let Some(Val::Inst(class, _)) = self.val(*obj)
@@ -8471,7 +8475,9 @@ impl<'a> Extractor<'a> {
                 // `obj.__dict__["attr"]`, `obj.__dict__[KEY]`, or a key heki cannot read.
                 if let Some(owner) = self.dict_of.get(obj).cloned() {
                     match self.key_of(key_const.as_deref(), *index) {
-                        Some(k) => self.typed_read(owner, &k, ReadKind::DictDirect, span),
+                        Some(k) => {
+                            self.typed_read(owner, &k, ReadKind::DictDirect, Some(*dst), span)
+                        }
                         None => self.computed_read(&owner, ReadKind::DictDirect, span),
                     }
                 }
@@ -8652,7 +8658,9 @@ impl<'a> Extractor<'a> {
                         _ => obj_args.first().and_then(|a| self.resolved_str(*a)),
                     };
                     match key {
-                        Some(k) => self.typed_read(owner, &k, ReadKind::DictDirect, span),
+                        Some(k) => {
+                            self.typed_read(owner, &k, ReadKind::DictDirect, Some(*dst), span)
+                        }
                         None => self.computed_read(&owner, ReadKind::DictDirect, span),
                     }
                 }
@@ -10087,69 +10095,6 @@ impl<'a> Extractor<'a> {
         self.summary.typed_field_write_sites.own.insert(site);
     }
 
-    /// Read of attribute `attr` on the object `owner`, when it has a project class or is the
-    /// class object of one (`Model.KIND`, `cls.KIND`, `kind.KIND` of a `kind: type[Model]`).
-    fn typed_read(&mut self, owner: Owner, attr: &str, kind: ReadKind, span: Span) {
-        let project = self.cx.project;
-        self.keep_access(self.reads_guarded(attr), span, owner.var);
-        // A read through classes heki guessed is one of those that may have the name; when none
-        // can, heki cannot tell the object's class. A declared class keeps the read: the
-        // declaration states what the object is.
-        let guessed = owner.guessed && !owner.typed_classes.is_empty();
-        let typed_classes: Vec<String> = (owner.typed_classes.into_iter())
-            .filter(|c| !guessed || project.may_have_attr(c, attr))
-            .collect();
-        let no_candidate = guessed && typed_classes.is_empty();
-        if no_candidate
-            || owner
-                .var
-                .map_or(owner.unknown_class, |v| self.unknown_class(v))
-        {
-            self.unresolved_access_site(attr, Access::Read(kind), owner.var, span);
-        }
-        if let Some(var) = owner.var
-            && let Some((module, true)) = self.named_holder(var)
-        {
-            let module = module.to_owned();
-            self.namespace_access(&module, attr, AccessKind::NamespaceRead(Some(kind)), span);
-        }
-        // A read through a protocol declaring the attribute is one of every class implementing
-        // it; the read contracts judge it by the protocol, the type the code reads it through.
-        let protocol = match owner.value.as_deref() {
-            Some(Val::Inst(c, _)) => project.is_protocol(c).then(|| c.clone()),
-            _ => owner.var.and_then(|v| self.typed_protocol(v)),
-        }
-        .filter(|p| project.protocol_declares(p, attr));
-        let held = (owner.var.and_then(|v| self.val(v))).or(owner.value.as_deref());
-        let candidate = matches!(held, Some(Val::Open(_)));
-        let class_object = held
-            .and_then(|v| v.closed().class_object(project))
-            .map(str::to_owned);
-        // A class object typed `type[P]` reads the attribute of the class implementing `P` it
-        // is, judged by `P` as a read through an instance of `P` is (an instance's classes
-        // hold `P` already).
-        let implemented = (protocol.clone()).filter(|_| class_object.is_some());
-        let classes = typed_classes.into_iter().map(|c| (c, false));
-        let class_objects = class_object.into_iter().chain(implemented.clone());
-        for (class, class_object) in classes.chain(class_objects.map(|c| (c, true))) {
-            let through_protocol = protocol.as_ref().is_some_and(|p| *p != class);
-            let implementer_class = implemented.as_ref() == Some(&class);
-            self.summary
-                .typed_field_read_sites
-                .insert(TypedFieldReadSite {
-                    class_qualname: class,
-                    attr: attr.to_owned(),
-                    kind,
-                    obj_params: owner.may_params,
-                    span,
-                    through_protocol,
-                    class_object,
-                    implementer_class,
-                    candidate,
-                });
-        }
-    }
-
     /// Record a read under a name heki cannot read on `owner`'s object ([`ComputedRead`]), when
     /// an effect boundary judges such reads: one per project class it may be an instance or the
     /// class object of, and one for an object of unknown class. An object of another known class
@@ -10302,43 +10247,12 @@ impl<'a> Extractor<'a> {
     /// only when it is one on every path.
     fn unresolved_access(&mut self, name: &str, access: Access, obj: VarId, span: Span) {
         if self.unknown_class(obj) {
-            self.unresolved_access_site(name, access, Some(obj), span);
+            self.unresolved_access_site((name, access), Some(obj), EntriesRead::Any, span);
         }
-    }
-
-    /// [`Self::unresolved_access`] on an object heki cannot tie to a class.
-    fn unresolved_access_site(
-        &mut self,
-        name: &str,
-        access: Access,
-        obj: Option<VarId>,
-        span: Span,
-    ) {
-        let Some(c) = self.contracts else {
-            return;
-        };
-        let named = match access {
-            Access::Read(_) => c.unresolved_read(name),
-            Access::Call => c.unresolved_call(name),
-        };
-        if !named {
-            return;
-        }
-        let obj_params = obj.map_or(0, |o| self.exact_param(o));
-        let protocol = obj.and_then(|o| self.unknown_protocol(o));
-        self.summary
-            .unresolved_access_sites
-            .insert(UnresolvedAccessSite {
-                name: name.to_owned(),
-                access,
-                span,
-                obj_params,
-                protocol,
-            });
     }
 
     /// The project protocol `var`'s object is typed with although heki cannot tie it to a class
-    /// ([`UnresolvedAccessSite::protocol`]): an instance of a protocol whose implementations
+    /// ([`crate::UnresolvedAccessSite::protocol`]): an instance of a protocol whose implementations
     /// heki cannot list, or a class object typed `type[P]`: `type(v)` of an instance of `P`
     /// ([`Self::protocol_type_of`]), or a place annotated so ([`ProjectDecls::protocol_class`]).
     fn unknown_protocol(&self, var: VarId) -> Option<String> {
@@ -13686,7 +13600,7 @@ impl<'a> Extractor<'a> {
             if let Some(keys) = keys {
                 for key in keys {
                     if let heki_kb::LiteralValue::Str(name) = key {
-                        self.typed_read(owner.clone(), name, ReadKind::DictDirect, span);
+                        self.typed_read(owner.clone(), name, ReadKind::DictDirect, None, span);
                     }
                 }
             } else {
@@ -13782,7 +13696,7 @@ impl<'a> Extractor<'a> {
             let mut stored = true;
             for (index, name) in path.iter().enumerate() {
                 let owner = self.read_owner(&on);
-                self.typed_read(owner, name, ReadKind::GetAttr, span);
+                self.typed_read(owner, name, ReadKind::GetAttr, None, span);
                 let (callee, ty) = match &on {
                     ReadOn::Var(v) => (
                         self.cx.resolve_attr_load(self.val(*v), name),
@@ -15373,7 +15287,7 @@ impl<'a> Extractor<'a> {
         if let (Some(kind), Some(obj)) = (read_kind.filter(|_| written), args.first()) {
             let owner = self.owner_of(*obj);
             match args.get(1).and_then(|a| self.resolved_str(*a)) {
-                Some(attr) => self.typed_read(owner, &attr, kind, span),
+                Some(attr) => self.typed_read(owner, &attr, kind, self.result_of_own(own), span),
                 None => self.computed_read(&owner, kind, span),
             }
             return;

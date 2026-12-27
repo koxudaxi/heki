@@ -562,6 +562,34 @@ fn a_cached_run_after_each_edit_prints_what_a_run_with_no_cache_prints() {
     run_steps(&p, &steps());
 }
 
+/// The entries a read looks up are kept only while a contract names one: a configuration naming
+/// one analyzes the whole project, and the cached run then follows each edit of a reader.
+#[test]
+fn a_cached_run_follows_the_entries_a_read_looks_up() {
+    let p = project("cache_oracle_read_entries");
+    let reader = |key: &str| {
+        let body = format!("    return picked.raw.get(\"{key}\")\n");
+        format!("from pkg.models import Picked\n\n\ndef look(picked: Picked):\n{body}")
+    };
+    p.write("pkg/look.py", &reader("other"));
+    let contract = "\n[[tool.heki.read-owners]]\nname = \"entry\"\ntargets = ['pkg.models.Picked.raw[\"k\"]']\nallowed-readers = [\"pkg.models\"]\n";
+    let steps = [
+        step(
+            "a contract names an entry no code reads",
+            vec![write("pyproject.toml", format!("{CONFIG}{contract}"))],
+            Way::Cold,
+        ),
+        step(
+            "a function reads it",
+            vec![write("pkg/look.py", reader("k"))],
+            Way::Warm(&["pkg/look.py"]),
+        ),
+    ];
+    run_steps(&p, &steps);
+    let (_, stdout, _) = p.check(&["--output-format", "json"]);
+    assert!(stdout.contains("look.py"), "{stdout}");
+}
+
 /// A class of its own module, a subclass in a second one, and a waiting call through an instance
 /// in a third.
 const BASE: &str = "class Base:

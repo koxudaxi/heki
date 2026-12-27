@@ -64,6 +64,7 @@ pub use asker::Asker;
 mod binding;
 mod chained_methods;
 mod class_access;
+use class_access::base_at_run_time;
 pub(crate) use class_access::{class_read, module_receiver_read};
 mod decorated;
 mod distribution;
@@ -9708,11 +9709,7 @@ impl ProjectDecls {
         if !self.is_project_class(&canonical) {
             return crate::types::changes_in_place(class, op);
         }
-        // A base subscripting a `typing` alias (`Dict[str, int]`) is the builtin at run time.
-        let in_place = |c: &str| match c.strip_prefix("typing.").and_then(typing_alias) {
-            Some(builtin) => crate::types::changes_in_place(&format!("builtins.{builtin}"), op),
-            None => crate::types::changes_in_place(c, op),
-        };
+        let in_place = |c: &str| crate::types::changes_in_place(&base_at_run_time(c), op);
         let inherited = match self.special_method_owner(&canonical, op.in_place_method()) {
             MethodOwner::Project => return false,
             MethodOwner::Library(owner) => in_place(&owner),
@@ -13797,7 +13794,9 @@ impl ProjectDecls {
         let class = self.canonical(class);
         let key = (class.clone(), name.to_owned(), asker);
         self.kept(&self.never_has, key, || {
-            let declares = |c: &String| !self.is_project_class(c) && library_declares(kb, c, name);
+            let declares = |c: &String| {
+                !self.is_project_class(c) && library_declares(kb, &base_at_run_time(c), name)
+            };
             let known = if self.is_project_class(&class) {
                 !self.is_protocol(&class)
                     && !self.mro(&class).iter().any(declares)

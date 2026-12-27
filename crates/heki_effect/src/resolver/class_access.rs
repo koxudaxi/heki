@@ -3,6 +3,7 @@
 //! receiver checks share cached class-wide facts across functions, siblings, and attributes on
 //! `ProjectDecls`.
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -16,9 +17,19 @@ use super::accessors::{AccessOn, Runs};
 use super::{
     Asker, AttrRead, BodyBindings, Chase, ClassDecl, ContainerFamily, EVERY_STORE, FnShape,
     FromImport, KeptAnswers, KeyKind, MethodOwner, ModuleDecls, ModuleInput, NewInstance,
-    PLAIN_BASES, ProjectDecls, StarBinding, TypeCtx, runtime_builtin, unread_base,
+    PLAIN_BASES, ProjectDecls, StarBinding, TypeCtx, runtime_builtin, typing_alias, unread_base,
 };
 use crate::FuncKey;
+
+/// The class the base `base` of a class statement is at run time: the builtin container a
+/// `typing` alias names (`Dict[str, int]`), or the one `TypedDict` and `NamedTuple` stand for
+/// ([`runtime_builtin`]).
+pub(super) fn base_at_run_time(base: &str) -> Cow<'_, str> {
+    match base.strip_prefix("typing.").and_then(typing_alias) {
+        Some(builtin) => format!("builtins.{builtin}").into(),
+        None => runtime_builtin(base).unwrap_or(base).into(),
+    }
+}
 
 /// How a class or module receiver reference was read at a construction site, separating bare
 /// global/local lookups inside the reader's module from attribute reads on a bare global receiver
