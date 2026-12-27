@@ -3114,8 +3114,8 @@ impl<'a> Extractor<'a> {
                         lhs,
                         in_place: true,
                         ..
-                    } => self
-                        .has_in_place_operator(*lhs, *op)
+                    } => (self.cx)
+                        .operator_changes(self.val(*lhs), *op)
                         .then_some((*dst, *lhs)),
                     kind @ (InstKind::Call {
                         dst,
