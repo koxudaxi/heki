@@ -608,6 +608,18 @@ impl TestFiles {
 mod tests {
     use super::*;
 
+    /// Compiles only while `TestFiles` is `Send` and `Sync`.
+    #[test]
+    fn threads_share_the_test_files() {
+        let files = TestFiles::default();
+        std::thread::scope(|scope| {
+            scope.spawn(|| assert!(!files.contains("a.py")));
+            scope.spawn(|| assert!(!files.contains("b.py")));
+        });
+        let moved = std::thread::spawn(move || files == TestFiles::default());
+        assert!(moved.join().unwrap());
+    }
+
     fn pyproject_open(text: &str) -> bool {
         pyproject_section(text).is_some_and(|section| discovery_open(&section))
     }

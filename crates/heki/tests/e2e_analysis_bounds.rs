@@ -29731,6 +29731,33 @@ fn what_a_caller_asks_of_one_module_takes_linear_time() {
     assert!(took < limit, "{took:?}, {built:?} to build");
 }
 
+/// `n` strings with line ends of Windows, each of several lines and with an escape: the hash of the
+/// module reads each of them again, not the module for each.
+#[test]
+fn a_fingerprint_reads_strings_with_other_line_ends_in_linear_time() {
+    const STRINGS: usize = 8_000;
+    let source: String = (0..STRINGS)
+        .map(|i| format!("x{i} = '''a\n\\r{i}''', f'''b\n\\r{{x}}\n'''\n"))
+        .collect();
+    let of = |source: &str| {
+        let build = || {
+            let module = heki_ast::parse_module(source).unwrap();
+            let profile = heki_env::RuntimeProfile::from(heki_env::PythonVersion::PY315);
+            let model = heki_semantic::analyze_module(&module, source, profile);
+            (module, model)
+        };
+        let (_, built) = common::least_time(|| ((), common::timed(build).1));
+        let (module, model) = build();
+        let limit = built * 10;
+        let (hash, took) = common::least_time_below(limit, || {
+            common::timed(|| heki_semantic::semantic_fingerprint(&module, source, &model).to_hex())
+        });
+        assert!(took < limit, "{took:?}, {built:?} to build");
+        hash
+    };
+    assert_eq!(of(&source), of(&source.replace('\n', "\r\n")));
+}
+
 /// What a module may do is asked of one with `n` names made from one another and read in as many
 /// calls, a lambda with `n` parameters that reads each, `n` names only a star import can bind and as
 /// many such imports, and `n` targets given a name with `n` attributes.

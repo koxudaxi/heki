@@ -9,7 +9,7 @@ use heki_env::{EntryPlace, HekiConfig, Problem, Severity, UnmatchedEntries};
 use heki_rules::allowance_uses::Unchecked;
 use heki_rules::project::{
     Facts, IgnoredBy, IgnoredImport, LeftOutImport, Project, ProjectEnv, ProjectSources, canonical,
-    ignored_imports, loaded_left_out, paths_leave_out, rel_posix,
+    ignored_imports, loaded_left_out, paths_leave_out, rel_posix, shared_names_message,
 };
 use heki_rules::{RuleSelection, UnjudgedImporters, contracts_off, recommend};
 use std::collections::BTreeSet;
@@ -171,13 +171,14 @@ impl Analyzed {
             project,
             only.map(|touched| &touched.files),
         );
-        let files = (project.files.iter()).map(|f| (f.path.as_path(), f.module_name.as_str()));
+        let read = (project.files.iter()).map(|f| (&*f.path, &*f.module_name, true));
+        let unread = (project.unread.iter()).map(|f| (&*f.path, &*f.module_name, false));
         // Code the paths leave out may hold what a contract checks.
         let nothing = (found.checking_nothing.iter()).filter(|_| self.whole_project);
         not_checked(
             &project.env,
             &self.selection,
-            files,
+            read.chain(unread),
             &found.imports,
             (nothing, unjudged),
         )
@@ -194,7 +195,9 @@ pub(crate) struct NotChecked {
     message: String,
 }
 
-/// What a run of the rules `selection` over `files`, each with its module, does not check of the
+/// What a run of the rules `selection` over `files`, each with its module and whether heki could
+/// read it, may judge wrong as files of several source roots have one name
+/// ([`shared_names_message`]), and what it does not check of the
 /// contracts `env` declares, as `lint.unchecked-contracts` says: the contracts `ignore` turns off
 /// ([`contracts_off`]), those that judged `nothing` of what they passed over, the importers that
 /// the walks of a contract left (`unjudged`, each where its contract is written), and the files of
@@ -203,21 +206,30 @@ pub(crate) struct NotChecked {
 pub(crate) fn not_checked<'f, C>(
     env: &ProjectEnv<C>,
     selection: &RuleSelection,
-    files: impl IntoIterator<Item = (&'f Path, &'f str)>,
+    files: impl IntoIterator<Item = (&'f Path, &'f str, bool)>,
     imports: &[Vec<String>],
     (nothing, unjudged): (
         impl IntoIterator<Item = &'f Unchecked>,
         Vec<(Option<&EntryPlace>, String)>,
     ),
 ) -> Result<Vec<NotChecked>> {
+    let files = Vec::from_iter(files);
+    let all = Vec::from_iter(files.iter().map(|&(path, module, _)| (path, module)));
+    let shared = shared_names_message(env, &all, shown_dir).map(|message| NotChecked {
+        kind: NoticeKind::Execution,
+        level: Some(Severity::Warning),
+        place: None,
+        message,
+    });
+    let mut found = Vec::from_iter(shared);
     let configured = match env.cfg.lint.unchecked_contracts {
         None => None,
         Some(UnmatchedEntries::Warning) => Some(Severity::Warning),
         Some(UnmatchedEntries::Error) => Some(Severity::Error),
-        Some(UnmatchedEntries::Ignore) => return Ok(Vec::new()),
+        Some(UnmatchedEntries::Ignore) => return Ok(found),
     };
     if !env.cfg.declares_contracts() {
-        return Ok(Vec::new());
+        return Ok(found);
     }
     let written = |kind, at: Option<&EntryPlace>, message| NotChecked {
         kind,
@@ -226,14 +238,13 @@ pub(crate) fn not_checked<'f, C>(
         message,
     };
     let off = contracts_off(&env.cfg, selection).into_iter();
-    let mut found: Vec<NotChecked> = off
-        .map(|off| written(UNCHECKED, off.at.map(|at| &at.place), off.message))
-        .collect();
+    found.extend(off.map(|off| written(UNCHECKED, off.at.map(|at| &at.place), off.message)));
     let nothing = nothing.into_iter();
     found.extend(nothing.map(|(at, message)| written(UNCHECKED, at.as_ref(), message.clone())));
     let unjudged = unjudged.into_iter();
     found.extend(unjudged.map(|(at, message)| written(NoticeKind::Execution, at, message)));
-    let (ignored, complete) = ignored_imports(env, files, imports)?;
+    let read = (files.iter()).filter_map(|&(path, module, read)| read.then_some((path, module)));
+    let (ignored, complete) = ignored_imports(env, read, imports)?;
     found.extend(
         ignored_imports_message(&ignored, complete).map(|message| NotChecked {
             kind: UNCHECKED,

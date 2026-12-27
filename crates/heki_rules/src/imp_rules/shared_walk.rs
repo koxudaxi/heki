@@ -30,6 +30,7 @@ use super::{
 };
 use crate::project::{Indexed, rel_posix};
 use crate::{CheckContext, RuleConfigError};
+use heki_effect::ModuleNames;
 use heki_effect::imports::{ImportGraph, ModuleRef, Timing};
 use heki_env::{EntryPlace, ImportExclusion};
 use heki_ir::walk::dominators::{UNREACHED, immediate_dominators};
@@ -949,8 +950,7 @@ impl UnjudgedImporters {
     }
 
     /// Warnings for `unjudged`, scoped to `reported` files of `project` (including unread and
-    /// unparsed files, matching `ImportGraph`'s `module_precedence` ownership) when `Some`, or
-    /// counting every importer of each contract when `None`.
+    /// unparsed files) when `Some`, or counting every importer of each contract when `None`.
     pub fn messages_for_project<'a, T, C>(
         unjudged: &'a [Self],
         project: &'a crate::project::Project<T, C>,
@@ -962,8 +962,8 @@ impl UnjudgedImporters {
         Self::messages_for(unjudged, files, reported)
     }
 
-    /// Warnings for `unjudged`, scoped to `reported` files when `Some` (matching `ImportGraph`'s
-    /// `module_precedence` ownership), or counting every importer of each contract when `None`.
+    /// Warnings for `unjudged`, scoped to `reported` files when `Some`, or counting every
+    /// importer of each contract when `None`.
     pub fn messages_for<'a>(
         unjudged: &'a [Self],
         files: impl IntoIterator<Item = (&'a std::path::Path, &'a str)>,
@@ -986,24 +986,16 @@ impl UnjudgedImporters {
     }
 }
 
-/// The module names whose owning file (`heki_effect::module_precedence`, matching `ImportGraph`)
-/// satisfies `reported`.
+/// The names of the modules whose file ([`ModuleNames`], as for `ImportGraph`) satisfies
+/// `reported`.
 fn reported_modules<'a>(
     files: impl IntoIterator<Item = (&'a std::path::Path, &'a str)>,
     reported: impl Fn(&std::path::Path) -> bool,
 ) -> FxHashSet<&'a str> {
-    let mut files: Vec<(&'a std::path::Path, &'a str)> = files
-        .into_iter()
-        .filter(|(_, module)| !module.is_empty())
-        .collect();
-    files.sort_by(|a, b| {
-        heki_effect::module_precedence(a.0).cmp(&heki_effect::module_precedence(b.0))
-    });
-    let owners: FxHashMap<&'a str, &'a std::path::Path> =
-        files.into_iter().map(|(p, m)| (m, p)).collect();
-    owners
-        .into_iter()
-        .filter_map(|(module, path)| reported(path).then_some(module))
+    ModuleNames::of(files.into_iter().map(|(path, module)| (module, path, path)))
+        .into_owners()
+        .filter(|(module, path)| !module.is_empty() && reported(path))
+        .map(|(module, _)| module)
         .collect()
 }
 
