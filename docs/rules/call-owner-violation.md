@@ -305,11 +305,13 @@ No automatic fix.
     the targets).
   - `message`: the help of every report of the contract.
   - `fail`: `true` (default) makes every report of the contract fail `heki check` (exit code 1), whatever its tier and severity, and `false` leaves them to the lint settings (`fail-on`, and `fail` naming the rule).
-  - `unresolved`: `"ignore"` (default) or `"report"`: also report the calls the contract cannot
-    tie to a class, under `MUT207`. A function some code hands
-    on as a value (a display, a class attribute, an argument, a return: `HANDLERS = [helper]`,
-    `REQUIRE = staticmethod(helper)`) has callers heki does not see: with `"report"`, it judges
-    its calls itself, as if it had no callers.
+  - `unresolved`: `"unique"` (default), `"ignore"` or `"report"`: also report the calls the
+    contract cannot tie to a class, under `MUT207`, with `"unique"` only those of a name no other
+    project class has, or where a caller passes an instance of a target's class
+    ([names other classes have](../contracts/ownership.md#names-other-classes-have)).
+    A function some code hands on as a value (a display, a class attribute, an argument, a
+    return: `HANDLERS = [helper]`, `REQUIRE = staticmethod(helper)`) has callers heki does not
+    see: with `"report"`, it judges its calls itself, as if it had no callers.
   - `references`: `"ignore"` (default), `"calls"`, `"calls-and-bases"`, or `"all"`: a
     reference handing a target on to be called later counts as a call of it, with
     `"calls-and-bases"` a class statement naming a class target among its bases too, and with

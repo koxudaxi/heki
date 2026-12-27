@@ -591,22 +591,21 @@ pub struct Restored {
 }
 
 impl Workspace {
-    /// Index every Python file under `paths` (each file's IR is dropped once its summary is made,
-    /// before propagation). `overrides` replaces the disk text of open documents. `baseline`
-    /// replaces the Ratchet baseline of the configuration (`--baseline`). `facts`:
-    /// [`Facts::Editor`] for the language server, [`Facts::Check`] for `heki check --watch`.
-    pub fn load(
+    /// [`Self::load`], with the modules outside the project that a load before it found.
+    fn load_with(
         opts: &ProjectOptions<'_>,
         selectors: &Selectors,
         baseline: Option<&Path>,
         facts: Facts,
         texts: &RunTexts<'_>,
+        outside: Option<BTreeSet<String>>,
     ) -> Result<(Self, Vec<FileError>), EngineError> {
         let opts = &ProjectOptions {
             follows_edits: true,
             ..*opts
         };
-        let project = Project::load(opts).map_err(EngineError::Project)?;
+        let mut project = Project::load(opts).map_err(EngineError::Project)?;
+        project.take_modules_outside(outside);
         let patching_builtins = project.patching_builtins().map(Path::to_path_buf).collect();
         let (mut project, parsed) = project.split_parses();
         let selection = (project.env.select(selectors)).map_err(EngineError::Selection)?;
@@ -777,7 +776,7 @@ impl Workspace {
     /// judgment. `texts` gives the text of every file.
     #[allow(clippy::too_many_arguments)]
     pub fn restore(
-        env: ProjectEnv,
+        mut env: ProjectEnv,
         paths: &[PathBuf],
         selection: RuleSelection,
         snapshot: Option<SummarySnapshot>,
@@ -828,13 +827,14 @@ impl Workspace {
         // The declarations in the order the load's are made in.
         heki_effect::owners_last(&mut summaries, |file| &file.path);
         let modules: Vec<_> = summaries.iter().map(|f| f.decls.clone()).collect();
-        let (mut decls, index) = rayon::join(
+        let (mut decls, mut index) = rayon::join(
             || DeclPasses::of_passes_derived(modules, &pass1, derived),
             || ProjectIndex::of_propagated(summaries, contracts, typed_writes, opt_in),
         );
         decls.set_data_directories(data_directories);
         let example_owners = ExampleOwners::new(&env.cfg, &selection);
         let completed = decls.completed();
+        reload::settle_restored(&mut env, &mut index, completed, &selection)?;
         let tables = SideTables::of(&env, &selection, snapshot.as_ref(), &index, completed)?;
         let (check_reads, mut read) = CheckReads::restored(reads);
         let mut ws = Self {

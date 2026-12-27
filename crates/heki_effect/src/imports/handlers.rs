@@ -165,7 +165,7 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
                     Match::Always => {
                         let ends = (self.body_ends).get_or_init(|| BodyEnds::of(self.shape));
                         Visit::Stop(
-                            names_import_failure(exc_types, shadowed)
+                            names_import_failure(exc_types, shadowed) == Match::Always
                                 && !ends.completes[then_bb.0 as usize],
                         )
                     }
@@ -299,8 +299,8 @@ pub(crate) struct ByNameCalls {
     pub(crate) looks: Vec<u32>,
 }
 
-/// Whether the module has an `except` clause that names an import error: what the clause stores may
-/// be why a function refuses later.
+/// Whether the module has an `except` clause that may name an import error: what the clause
+/// stores may be why a function refuses later.
 pub(super) fn has_clause(ir: &ModuleIr) -> bool {
     let mut blocks = ir.functions.iter().flat_map(|f| &f.blocks);
     blocks.any(|b| b.insts.iter().any(|i| is_clause(ir, &i.kind)))
@@ -308,12 +308,12 @@ pub(super) fn has_clause(ir: &ModuleIr) -> bool {
 
 fn is_clause(ir: &ModuleIr, kind: &InstKind) -> bool {
     matches!(kind, InstKind::CatchException { exc_types, .. }
-        if names_import_failure(exc_types.as_ref(), &ir.constants.shadowed))
+        if names_import_failure(exc_types.as_ref(), &ir.constants.shadowed) != Match::Never)
 }
 
 /// Where `f` first may refuse what the project lacks, whatever asked for it: at a clause that
-/// names an import error, unless it [`goes_on`], and at a `raise`, an `assert`, or a call that ends
-/// the process: in a body a load runs, and in any function when the module `has_clause`.
+/// may name an import error, unless it [`goes_on`], and at a `raise`, an `assert`, or a call that
+/// ends the process: in a body a load runs, and in any function when the module `has_clause`.
 pub(super) fn first_refusal(ir: &ModuleIr, f: &IrFunction, has_clause: bool) -> Option<u32> {
     let shape = OnceCell::new();
     let may_end = has_clause || f.id == ir.module_fn || f.is_class_body;
@@ -456,16 +456,25 @@ fn matches(types: Option<&CaughtTypes>, raised: Raised, shadowed: &BTreeSet<Stri
 }
 
 /// Whether an `except` clause whose classes are `types` names a class of an import failure
-/// itself: `ImportError` or `ModuleNotFoundError` of the builtins.
-fn names_import_failure(types: Option<&CaughtTypes>, shadowed: &BTreeSet<String>) -> bool {
-    (types.iter().flat_map(|t| t.classes.iter().flatten())).any(|class| {
-        let (name, qualified) = match class.strip_prefix("builtins.") {
-            Some(name) => (name, true),
-            None => (class.as_str(), false),
-        };
-        ["ImportError", "ModuleNotFoundError"].contains(&name)
-            && (qualified || !shadowed.contains(name))
-    })
+/// itself: `ImportError` or `ModuleNotFoundError` of the builtins. It may when the module may
+/// rebind the name.
+fn names_import_failure(types: Option<&CaughtTypes>, shadowed: &BTreeSet<String>) -> Match {
+    (types.iter().flat_map(|t| t.classes.iter().flatten()))
+        .map(|class| {
+            let (name, qualified) = match class.strip_prefix("builtins.") {
+                Some(name) => (name, true),
+                None => (class.as_str(), false),
+            };
+            if !["ImportError", "ModuleNotFoundError"].contains(&name) {
+                Match::Never
+            } else if qualified || !shadowed.contains(name) {
+                Match::Always
+            } else {
+                Match::May
+            }
+        })
+        .max()
+        .unwrap_or(Match::Never)
 }
 
 /// How the class named `class` in an `except` clause matches `failure`, or an exception of

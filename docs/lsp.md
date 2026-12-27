@@ -97,7 +97,8 @@ change of the file loads the folder again.
 - `refactor.rewrite.heki` code actions for the proven-safe size-dependent rewrites. A fix whose
   result would not parse is never offered, as `heki check --fix` refuses it.
 - A quick fix that appends `# heki: ignore[CODE]` to the line of any diagnostic, unless a comment
-  cannot go there (the line ends inside a string or with a `\` continuation), or the project's
+  cannot go there (the line ends inside a string, also in a `{...}` field of an f-string, or with
+  a `\` continuation), or the project's
   [`inline-suppressions`](configuration.md#denying-inline-suppressions) could make the comment a
   report: it is `"report"`, or a table that denies `heki` with no allow table that allows the
   comment everywhere (`tools` covering `heki`, no `scopes`, and `codes` naming the rule if given).

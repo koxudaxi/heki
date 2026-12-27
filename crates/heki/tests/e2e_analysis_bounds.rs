@@ -7968,6 +7968,43 @@ fn targets_list_the_classes_and_modules_of_the_project_once() {
     assert_eq!(targets, ["requests.get", "C0.run"]);
 }
 
+/// Thousands of `producers` that start with a class of the project (`C0.run`) are each asked, before
+/// the summaries are made and once more after, whether the name is one of a module outside it: the
+/// classes, the modules, and the imports of the project are listed once for all of them.
+#[test]
+fn producers_naming_methods_read_the_classes_and_imports_of_the_project_once() {
+    let found = |producers: usize| {
+        let p = Project::new("bounds_producers_of_methods");
+        let model: String = (0..5 * producers)
+            .map(|c| format!("class C{c}:\n    size = 0\n\n\n"))
+            .collect();
+        let imports: String = (0..producers).map(|m| format!("import far{m}\n")).collect();
+        let entries: Vec<String> = (0..producers).map(|c| format!("\"C{c}.run\"")).collect();
+        p.write("m.py", &model)
+            .write("web.py", &imports)
+            .write(
+                "use.py",
+                "class C0:\n    def run(self) -> dict[str, int]:\n        return {}\n\n\ndef f(c: C0) -> None:\n    got = c.run()\n    got[\"b\"] = 1\n",
+            )
+            .write(
+                "heki.toml",
+                &format!(
+                    "[[readonly-returns]]\nname = \"many\"\nproducers = [\"far0.*\", {}]\n",
+                    entries.join(", ")
+                ),
+            );
+        let start = std::time::Instant::now();
+        let out = run(&p, &["check", "--output-format", "json"], &[0, 1]);
+        let took = start.elapsed();
+        let diags: Vec<Value> = serde_json::from_slice(&out).unwrap();
+        (
+            diags.iter().filter(|d| d["rule_code"] == "MUT202").count(),
+            took,
+        )
+    };
+    assert_eq!(timed_linear(300, 3_000, found), (1, 1));
+}
+
 /// The contracts of one table share the patterns of its allowances, and thousands of patterns are
 /// matched in several sets: neither the 159 contracts of 160 layers, nor the 40 of as many
 /// independent entries, nor nine thousand patterns of one contract are too many to match together.
@@ -30405,10 +30442,11 @@ fn a_module_handed_down_many_chains_is_open_past_the_budget() {
     assert!(!judged(1_000));
 }
 
-/// A module of `n` decorated functions, a list of `n` rows, a chain of `n` calls, and a call that
-/// passes `3 * n` parameters by name and may pass as many more by a mapping. What a library caller
-/// reads of the tree (every call, the arguments and branches of the decorators, the values of the
-/// literals, where comments fit) takes a few times as long as parsing it.
+/// A module of `n` decorated functions, a list of `n` rows, a list of `n` f-strings of two lines, a
+/// chain of `n` calls, and a call that passes `3 * n` parameters by name and may pass as many more
+/// by a mapping. What a library caller reads of the tree (every call, the arguments and branches of
+/// the decorators, the values of the literals, where comments fit) takes a few times as long as
+/// parsing it.
 #[test]
 fn what_a_caller_reads_of_a_parsed_tree_takes_linear_time() {
     use heki_ast::{LiteralValue, Passed, raw_ast::Stmt};
@@ -30421,6 +30459,7 @@ fn what_a_caller_reads_of_a_parsed_tree_takes_linear_time() {
     let source = [
         "@each([(-1, 'a')], name='b') if c else d.e\ndef f(): pass\n".repeat(ROWS),
         format!("rows = [{}]\n", "(-1, 'a', None),\n".repeat(ROWS)),
+        format!("texts = [{}]\n", "f\"\"\"{a}\n{b}\"\"\",\n".repeat(ROWS)),
         format!("total = f(){}\n", " + f()".repeat(ROWS)),
         format!("name = a{}\n", ".b".repeat(ROWS)),
         format!("wide = registry[k]({by_name}**more)\n"),
@@ -30474,7 +30513,7 @@ fn what_a_caller_reads_of_a_parsed_tree_takes_linear_time() {
         3 * ROWS,
         2 * ROWS + 1,
         2 * NAMES,
-        source.lines().count(),
+        source.lines().count() - ROWS,
     );
     assert_eq!(found, expected);
     assert!(took < limit, "{took:?}, {parsed:?} to parse");

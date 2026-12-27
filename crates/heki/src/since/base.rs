@@ -169,6 +169,8 @@ impl Base {
             cfg = contracts::with_contracts(cfg, of_base.as_ref().ok());
         }
         cfg.declared.clone_from(&project.env.cfg.declared);
+        // What the files of the run tell, not those of the base.
+        cfg.sources.modules_outside.clear();
         let mut sources = ProjectSources::read_in(&tree, project, cfg)?;
         if let Some(unread) = sources.errors.iter().find(|e| !e.kind.is_report()) {
             bail!("git cannot read its `{}`", path_text(&unread.path));

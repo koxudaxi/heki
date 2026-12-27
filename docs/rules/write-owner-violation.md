@@ -438,11 +438,13 @@ No automatic fix.
   - `fail`: `true` (default) makes every report of the contract fail `heki check` (exit code 1), whatever its tier and severity, and `false` leaves them to the lint settings (`fail-on`, and `fail` naming the rule).
   - `fresh-objects`: `"allow"` (default) or `"report"`: whether writes that construct the object
     they write are reported.
-  - `unresolved`: `"ignore"` (default) or `"report"`: also report the writes the contract
-    cannot tie to a class, under `MUT205`. A function some code hands
-    on as a value (a display, a class attribute, an argument, a return: `HANDLERS = [helper]`,
-    `REQUIRE = staticmethod(helper)`) has callers heki does not see: with `"report"`, it judges
-    its writes itself, as if it had no callers.
+  - `unresolved`: `"unique"` (default), `"ignore"` or `"report"`: also report the writes the
+    contract cannot tie to a class, under `MUT205`, with `"unique"` only those of a name no other
+    project class has
+    ([names other classes have](../contracts/ownership.md#names-other-classes-have)).
+    A function some code hands on as a value (a display, a class attribute, an argument, a
+    return: `HANDLERS = [helper]`, `REQUIRE = staticmethod(helper)`) has callers heki does not
+    see: with `"report"`, it judges its writes itself, as if it had no callers.
   - `attribution`: `"call-graph"` (default) or `"lexical"`: whether a private helper hands its
     writes to its callers and a function that only runs inside allowed writers is allowed, or
     each write is judged in the function holding it.

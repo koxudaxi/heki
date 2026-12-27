@@ -1547,6 +1547,31 @@ fn watch_reloads_when_a_name_of_a_contract_gets_or_loses_a_value() {
     assert_eq!(status.code(), Some(0));
 }
 
+/// A file that imports the module an entry of `producers` starts with, by name in a function, makes it
+/// one outside the project: the project is loaded again, and again when the import goes.
+#[test]
+fn watch_reloads_when_a_file_imports_the_module_of_a_producer() {
+    let p = Project::new("watch_modules_outside");
+    let get = "def get():\n    return __import__(\"mail\")\n";
+    p.write(
+        "heki.toml",
+        "[[readonly-returns]]\nname = \"mail\"\nproducers = [\"mail.*\"]\n",
+    )
+    .write("web.py", get)
+    .write(
+        "shop.py",
+        "class Plan:\n    def mail(self) -> dict[str, int]:\n        return {\"a\": 1}\n\n\ndef f(plan: Plan) -> None:\n    got = plan.mail()\n    got[\"b\"] = 2\n",
+    );
+    let (child, rx) = spawn_watch(&p, &["--output-format", "concise"], "2");
+    wait_for(&rx, "[heki watch] 0 diagnostic(s) in 2 file(s)");
+    p.write("web.py", "");
+    wait_for(&rx, "[heki watch] 1 diagnostic(s) in 2 file(s)");
+    p.write("web.py", get);
+    wait_for(&rx, "[heki watch] 0 diagnostic(s) in 2 file(s)");
+    let (status, _) = finish(child);
+    assert_eq!(status.code(), Some(0));
+}
+
 /// More values than a table may have, or more `invalidation` contracts than there may be, are an
 /// error, on start and after a change, that ends when one of them goes.
 #[test]
