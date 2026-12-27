@@ -2,12 +2,15 @@
 //! What the function writes is in its summary ([`crate::TypedFieldWriteSite::accessor`]).
 
 use super::{
-    Asker, CHA_CANDIDATE_LIMIT, DeclKeys, KeyKind, ProjectDecls, TypeCtx, Val, decorator_parts,
+    Asker, CHA_CANDIDATE_LIMIT, Callee, DeclKeys, Excluded, KeyKind, LookupOn, ProjectDecls,
+    TypeCtx, Val, decorator_parts, member_fqn,
 };
 use crate::{EntryKey, FileSummary, FuncKey, WriteKind};
 use heki_ir::small::SmallMap;
 use heki_ir::{FunctionKind, IrFunction};
+use heki_kb::EffectiveEcosystemKb;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -241,9 +244,45 @@ impl ProjectDecls {
             }
         })
     }
+
+    /// The name the catalog lists the class of `(class, method)` by, which its row and the
+    /// project's subclasses are kept by: the class itself where either name is of a project
+    /// module or the configuration lists the method.
+    pub(super) fn listed<'c>(&self, kb: &'c EffectiveEcosystemKb, of: (&'c str, &str)) -> &'c str {
+        let (listed, written) = (kb.listed_class(of.0), of.0);
+        let ours = |class: &str| self.in_project_module(class);
+        let configured = || kb.declared(&member_fqn(written, of.1)).is_some();
+        let renames = listed != written && !ours(written) && !ours(listed) && !configured();
+        if renames { listed } else { written }
+    }
+
+    /// The library method `name` by the name [`Self::listed`] gives its class.
+    pub(super) fn listed_name<'s>(&self, kb: &EffectiveEcosystemKb, name: &'s str) -> Cow<'s, str> {
+        let of = name.rsplit_once('.').unwrap_or_default();
+        match self.listed(kb, of) {
+            listed if listed == of.0 => Cow::Borrowed(name),
+            listed => Cow::Owned(member_fqn(listed, of.1)),
+        }
+    }
 }
 
 impl TypeCtx<'_> {
+    /// [`ProjectDecls::instance_targets_complete`] of `class` by the name the catalog lists.
+    pub(super) fn instance_complete(
+        &self,
+        (class, excluded): (&str, &Excluded),
+        method: &str,
+        callee: &Callee,
+    ) -> bool {
+        let listed = self.project.listed(self.kb, (class, method));
+        let callee = match callee {
+            Callee::External(_) if listed != class => &Callee::External(member_fqn(listed, method)),
+            callee => callee,
+        };
+        let (on, kb) = ((listed, LookupOn::Instance), self.kb);
+        (self.project).instance_targets_complete(on, method, excluded, callee, kb, self.asker())
+    }
+
     /// The functions of the project that an access of `attr` on what `value` holds may run and
     /// no call follows: the accessors of a property that share one summary, the methods of a
     /// class that run for any name, and those of a descriptor. Empty where heki does not list
