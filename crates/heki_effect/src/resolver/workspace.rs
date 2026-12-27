@@ -2,9 +2,9 @@
 //! member's own layout, the way installing the member puts its packages on the import path.
 
 use super::ProjectTree;
-use super::layout::{is_source_dir, source_roots};
 use globset::{GlobBuilder, GlobMatcher};
 use heki_env::WorkspaceMembers;
+use heki_env::project_layout::{is_source_dir, standard_source_roots};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -44,7 +44,7 @@ pub(super) fn member_dirs(
 }
 
 /// The layout of the workspace members below `root` ([`member_dirs`]). Its source roots are the
-/// ones the project root would have ([`source_roots`]) with the member's directory name as the
+/// ones the project root would have ([`standard_source_roots`]) with the member's directory name as the
 /// project name; without any, its top-level packages are named below it.
 pub(super) fn member_layout(
     root: &Path,
@@ -56,7 +56,7 @@ pub(super) fn member_layout(
     let mut holders: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for member in &members {
         let dir = root.join(member);
-        let own = source_roots(&dir, None, files);
+        let own = standard_source_roots(&dir, None, files);
         if own.is_empty() {
             for package in packages_in(&dir, files) {
                 holders.entry(package).or_default().push(member);

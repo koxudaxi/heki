@@ -41,6 +41,7 @@ mod markers;
 pub mod modes;
 #[cfg(feature = "contracts")]
 pub mod problem;
+pub mod project_layout;
 #[cfg(feature = "contracts")]
 mod published;
 pub mod pytest_plugins;
@@ -63,6 +64,7 @@ pub use declared::{
     Build, Declared, EntryPoint, Locked, PackagesFind, builds_extension_modules,
     normalize_distribution, requirement_name, setup_cfg_builds,
 };
+pub use project_layout::source_root;
 pub use pytest_settings::{
     PYTEST_SETTINGS_FILES, TestFiles, pytest_discovery_open, pytest_skips_imported_tests,
 };
@@ -74,7 +76,7 @@ pub use {
         ArgSlotSetting, CACHE_DIR_NAME, ConfigError, ConfigLayout, ContextTokenReset,
         ContextTokenSetting, CopySanitizerSetting, DataValueSetting, EcosystemOverride,
         ExceptionsConfig, GroupSetting, GroupTable, HekiConfig, ImportsConfig, LambdaParameters,
-        LintConfig, NondeterminismSetting, OrderedOutputSetting, Severity, VERSION, source_root,
+        LintConfig, NondeterminismSetting, OrderedOutputSetting, Severity, VERSION,
     },
     config_schema::config_schema,
     contract_names::{NamedTwice, contract_label},

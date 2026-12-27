@@ -4,6 +4,7 @@
 use super::*;
 use ExecEffectKind::*;
 use heki_ast::parse_module;
+use heki_env::project_layout::standard_source_roots;
 use heki_env::{PythonVersion, RuntimeProfile};
 use heki_ir::build_module_ir;
 use heki_kb::EffectiveEcosystemKb;
@@ -1449,7 +1450,7 @@ fn module_names_and_relative_imports() {
 #[test]
 fn source_root_detection() {
     let root = std::env::temp_dir().join(format!("heki_effect_src_layout_{}", std::process::id()));
-    let detected = |name: Option<&str>| detect_source_roots(&root, name);
+    let detected = |name: Option<&str>| standard_source_roots(&root, name, ProjectTree::disk());
     let python_file = |rel: &str| {
         let path = root.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

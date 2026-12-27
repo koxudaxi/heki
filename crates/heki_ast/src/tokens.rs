@@ -43,6 +43,23 @@ impl ParsedModule {
         self.header_lines(clause.start(), keyword, lines)
     }
 
+    /// The 1-based line of the keyword that opens the definition of a function or a class (`async`
+    /// of `async def`), below its decorators: the line on which Python makes it and runs the
+    /// defaults, while `co_firstlineno` is the first one of [`Self::clause_header_lines`]. `None` for
+    /// any other statement.
+    pub fn definition_keyword_line(&self, stmt: &Stmt, lines: &LineIndex) -> Option<u32> {
+        let decorators = match stmt {
+            Stmt::FunctionDef(def) => &*def.decorator_list,
+            Stmt::ClassDef(class) => &*class.decorator_list,
+            _ => return None,
+        };
+        let below = decorators.last().map_or(stmt.start(), Ranged::end);
+        let keywords = [TokenKind::Async, TokenKind::Def, TokenKind::Class];
+        let mut tokens = self.tokens_from(below).iter();
+        let keyword = tokens.find(|token| keywords.contains(&token.kind()))?;
+        Some(lines.line(keyword.start().to_u32()))
+    }
+
     /// The lines of the `else` header of a `for`, a `while` or a `try`, as
     /// [`Self::clause_header_lines`] gives them. `None` for a statement without one, and for an
     /// `if`, whose `else` is a clause of the tree.
@@ -246,5 +263,19 @@ mod tests {
         assert_eq!(module.past_semicolon(end("y")), end(";"));
         assert_eq!(module.past_semicolon(end("z")), end(" ;") + 1);
         assert_eq!(module.past_semicolon(end("w")), end("w"));
+    }
+
+    #[test]
+    fn a_definition_is_made_on_the_line_of_its_keyword() {
+        let source = concat!(
+            "@wrap(\n    \"def in_a_string():\",\n)\n# def in_a_comment():\n",
+            "async def f(): ...\n\n@wrap\nclass C: ...\n\ndef g(): ...\n\nx = 1\n",
+        );
+        let module = parse_module(source).unwrap();
+        let lines = LineIndex::from_source(source);
+        let found: Vec<Option<u32>> = (module.suite().iter())
+            .map(|stmt| module.definition_keyword_line(stmt, &lines))
+            .collect();
+        assert_eq!(found, [Some(5), Some(8), Some(10), None]);
     }
 }

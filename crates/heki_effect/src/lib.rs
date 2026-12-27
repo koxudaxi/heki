@@ -146,8 +146,8 @@ pub use resolver::{
     LazyListing, LazyModule, ModuleDecls, ModuleFound, ModuleLayout, NamedAttr, ParamGlobal,
     ProjectDecls, ProjectTree, PublicMembers, PublicModule, ReadOnlyAttr, ReadOnlyKind,
     RequestedBy, RestoredBy, StrConstant, StrValue, TestBinding, TestRun, TypeCtx, UnsetPath, Val,
-    WriteHook, aliases_of, detect_source_roots, func_qualname, is_source_dir, module_name_for_path,
-    module_prefix, resolve_relative_module, self_aliases,
+    WriteHook, aliases_of, func_qualname, is_source_dir, module_name_for_path, module_prefix,
+    resolve_relative_module, self_aliases,
 };
 pub use runner::Runner;
 pub use summary::BLOCKING_EFFECTS;

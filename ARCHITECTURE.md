@@ -143,9 +143,9 @@ LSP diagnostics and code actions `heki_lsp::convert`. `heki check --watch`
 | Place | What it holds |
 | ----- | ------------- |
 | `heki_ast::source` | decoding of source files as CPython does |
-| `heki_ast::tokens` | what only the tokens tell: the lines of a clause's header |
+| `heki_ast::tokens` | what only the tokens tell: the lines of a clause's header and of a definition's keyword |
 | `heki_semantic` | scopes, bindings, PEP 709 / 649 / 695 / 810, name mangling (`mangling`) |
-| `heki_semantic::{guards, load_hints, fingerprint, exports}` | what a library caller asks of one module, computed when asked: its dead clauses, the modules and files it names, a hash of what it runs (of the whole, and of its import and each symbol with what they use), the names it gives to others |
+| `heki_semantic::{guards, load_hints, fingerprint, exports, executable, pytest}` | what a library caller asks of one module, computed when asked: its dead clauses, the modules and files it names, a hash of what it runs (of the whole, and of its import and each symbol with what they use), the names it gives to others, the lines and branches that run, the tests and fixtures pytest finds |
 | `heki_semantic::module_loads` | every place of one module that may load others, computed when asked, and the reading of import statements that heki's import facts share with it |
 | `heki_ir::builder` | lowering of the syntax tree into the IR |
 | `heki_ir::facts` | size, lifetime, origin, and path facts both lanes share |
@@ -154,6 +154,7 @@ LSP diagnostics and code actions `heki_lsp::convert`. `heki check --watch`
 | `heki_ir::special_methods` | the special methods Python looks up to run an instruction |
 | `heki_kb` | Layer 1 and Layer 2 types, projection, and typeshed declarations (`stubs`) |
 | `heki_env` | `RuntimeProfile`, the environment, globs, pytest settings |
+| `heki_env::project_layout` | the source roots a project declares or shows, the module of a file, and the files of a module |
 | `heki_env::config` | configuration (with `fold`, `schema`, `defaults`), behind the feature `contracts` that `heki_semantic` and `heki_ir` do without |
 | `heki_env::declared` | what `pyproject.toml` declares about the distribution it builds |
 | `heki_env::uv_workspace` | the uv workspace a directory belongs to, and its members |
