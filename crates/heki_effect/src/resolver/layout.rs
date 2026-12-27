@@ -164,6 +164,9 @@ fn names_bound(init: &Path, files: &ProjectTree) -> Option<FxHashSet<String>> {
 
 /// The longest dotted prefix of `name` (itself included) that `is_module` accepts: the module a
 /// dotted name resolves into, the rest of the name naming something in it.
+// The resolver asks this for every dotted name it looks up, from other modules, where the compiler
+// otherwise leaves the loop a call of its own.
+#[inline]
 pub fn module_prefix(name: &str, mut is_module: impl FnMut(&str) -> bool) -> Option<&str> {
     let mut end = name.len();
     loop {
