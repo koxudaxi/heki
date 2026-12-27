@@ -1839,6 +1839,27 @@ fn lsp_logs_an_import_contract_whose_walks_stop_early() {
     lsp.stop(true);
 }
 
+/// A module name of files of several source roots is logged as `heki check` warns about it: when
+/// the folder loads, and when a file that shares one appears.
+#[test]
+fn lsp_logs_a_module_name_of_two_source_roots() {
+    let p = Project::new("lsp_shared_names");
+    p.write("heki.toml", "src = [\"a\", \"b\"]\n")
+        .write("a/work.py", "")
+        .write("b/work.py", "")
+        .write("a/conf.py", "");
+    let mut lsp = ready_server(&p, json!({}));
+    let log = lsp.log("heki: 1 module name(s) belong to files of several source roots: `work` is a/work.py and b/work.py");
+    assert_eq!(log["params"]["type"], 2, "{log}");
+    p.write("b/conf.py", "");
+    lsp.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": uri(&p.dir.join("b/conf.py")), "type": 1}]}),
+    );
+    lsp.log("heki: 2 module name(s) belong to files of several source roots: `conf` is a/conf.py and b/conf.py");
+    lsp.stop(true);
+}
+
 /// A contract entry that matches nothing is logged as a warning when the folder loads, in the
 /// text `heki check` warns with. An entry that matches gets no log: a configuration edit that
 /// makes the first entry match logs only the one that still matches nothing. A group no
