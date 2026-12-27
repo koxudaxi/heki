@@ -79,7 +79,9 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
     let globs = std::cell::RefCell::new(GlobFamilies::default());
     let membership = |at: ((usize, usize), Made), t: &ContractTarget, member: &str| {
         let mut globs = globs.borrow_mut();
-        let family = globs.of(cx, at, |members| t.family_members(members, cx.decls));
+        let family = globs.of(cx, at, |m| {
+            t.family_members(m, cx.decls, &t.keys_told_apart())
+        });
         family.membership(member)
     };
     // Whether a write of an attribute name on an object of unknown class may be one of the
@@ -401,6 +403,9 @@ pub(super) fn mut206(
     // per rule and name rather than once per read.
     let mut matched: FxHashMap<(usize, ReadName<'_>), MatchedTargets<'_>> = FxHashMap::default();
     let mut globs = GlobFamilies::default();
+    // The place of each target in `globs` by the keys a read tells apart, which decide the
+    // classes that have the member.
+    let mut places: FxHashMap<(usize, usize, Vec<Option<&str>>), usize> = FxHashMap::default();
     let mut classified: Classified<'_, ReadName<'_>> = Classified::default();
     let mut reports = MergedReports::default();
     for (key, s) in cx.defined_functions() {
@@ -421,8 +426,12 @@ pub(super) fn mut206(
                         .filter(|(_, t)| t.may_read_entries(&a.name, &a.entries))
                         .filter(|(k, t)| {
                             let membership = t.matches_on_unknown(&a.name, || {
-                                let at = ((r, *k), table.all.allowance.made);
-                                let family = globs.of(cx, at, |m| t.family_members(m, cx.decls));
+                                let keys = t.keys_read(&a.entries);
+                                let next = places.len();
+                                let place = places.entry((r, *k, keys.clone())).or_insert(next);
+                                let at = ((r, *place), table.all.allowance.made);
+                                let family =
+                                    globs.of(cx, at, |m| t.family_members(m, cx.decls, &keys));
                                 family.membership(&a.name)
                             });
                             named |= membership == Membership::Has;
@@ -432,7 +441,7 @@ pub(super) fn mut206(
                         .collect();
                     let of = (&mut globs, Some(&*a.name));
                     let (rule, first) =
-                        table.judge(cx, of, &mut hits, |r| &r.targets, |t, c, _| keeps(t, c));
+                        table.judge(cx, of, &mut hits, |r| &r.targets, |t, c, n| t.keeps(c, n));
                     let hits: Vec<_> = hits.iter().map(|k| &rule.targets[k - first]).collect();
                     let classes = hits.iter().any(|t| t.names_project_members());
                     let unique = named

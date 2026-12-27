@@ -36,11 +36,14 @@ impl EntriesRead {
         }
     }
 
-    /// Add what another use of the value reads.
-    pub(crate) fn add(&mut self, other: Self) {
-        match (&mut *self, other) {
-            (Self::Only(keys), Self::Only(more)) => keys.extend(*more),
-            _ => *self = Self::Any,
+    /// What the uses of a value read together; any where none is told apart.
+    pub(crate) fn of<P>(uses: &[(P, Self)]) -> Self {
+        let keys = uses.iter().map(|(_, read)| read.keys());
+        match keys.collect::<Option<Vec<_>>>() {
+            Some(keys) if !keys.is_empty() => {
+                Self::Only(Box::new(keys.into_iter().flatten().cloned().collect()))
+            }
+            _ => Self::Any,
         }
     }
 }
