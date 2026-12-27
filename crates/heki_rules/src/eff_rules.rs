@@ -1071,9 +1071,9 @@ mod unretained_task;
 mod unshielded_cleanup;
 mod yield_in_scope;
 
-pub use bare_searches::SearchSteps;
 use bare_searches::{Later, count_steps, judge_or_leave, project_call_edges, search_budget};
-pub(crate) use bare_searches::{LeftSearches, judge_left};
+pub(crate) use bare_searches::{LeftSearches, count_budget, judge_left};
+pub use bare_searches::{SearchSteps, Searching};
 pub use folding::{FoldedCount, ROOT_CAUSE_GROUP_THRESHOLD, fold_root_causes};
 pub(crate) use lattice::boundary_reports_unresolved;
 pub(crate) use lattice::{

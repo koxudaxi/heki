@@ -2616,6 +2616,64 @@ fn files_checked_again_share_the_budget_with_the_others() {
     assert_eq!((unused, &*way), (false, OUT_OF_STEPS));
 }
 
+/// A run over part of the project judges no allowance: where their searches spend the budget, it
+/// still checks the edited file alone.
+#[test]
+fn a_run_over_part_of_the_project_keeps_its_analysis_past_the_budget() {
+    let p = scopes_above_a_chain("cache_oracle_bare_budget_part", 40, 100);
+    p.write("scripts/tool.py", "ONE = 1\n");
+    let part = |way_now: &str| {
+        let ((code, out, err), way) =
+            p.heki_incrementally(&p.dir.join(".heki_cache"), &["check", "pkg"]);
+        assert_eq!(code, 0, "{out}{err}");
+        assert!(err.contains("`unused-allowances` judged no entry"), "{err}");
+        assert!(way.starts_with(way_now), "{way}");
+    };
+    part("cold (no run");
+    for n in 0..2 {
+        p.write("pkg/other.py", &format!("ONE = {n}\n"));
+        part("warm (1 file ");
+    }
+    let (unused, _) = unused_entry(&p);
+    p.write("pkg/other.py", "ONE = 2\n");
+    let (unused_now, way) = unused_entry(&p);
+    assert_eq!((unused, unused_now, &*way), (false, false, OUT_OF_STEPS));
+}
+
+/// The walks from the importers that the `exclude` of an import contract exempts share a budget
+/// over the files of a run too, in proportion to the imports of the project. An entry whose
+/// importers it leaves unjudged counts as used, until a run has steps enough for them.
+#[test]
+fn a_kept_run_follows_the_budget_of_the_exempt_importers() {
+    let p = Project::new("cache_oracle_exempt_budget");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"IMP201\"]\n\n[[tool.heki.import-boundaries]]\nname = \"walls\"\nimporters = [\"tests.*\"]\nforbid-imports = [\"json\"]\nreach = \"all\"\nexclude = [\"tests.*\"]\nunused-allowances = \"error\"\n",
+    )
+    .write("tests/__init__.py", "");
+    // Each of 150 walks passes the 1,000 modules `hub` imports. The budget has 64 steps for each
+    // import and each module: too few by some 2,000, until `other` has 100 imports more.
+    let hub: String = (0..1000).map(|i| format!("import ext_{i}\n")).collect();
+    p.write("hub.py", &hub);
+    for i in 0..150 {
+        p.write(&format!("tests/t{i}.py"), "import hub\n");
+    }
+    for (n, unused_now, way_now) in [
+        (1, false, "cold (no run"),
+        (2, false, OUT_OF_STEPS),
+        (100, true, OUT_OF_STEPS),
+        (99, true, "warm (1 file "),
+        (1, false, OUT_OF_STEPS),
+    ] {
+        p.write("other.py", &"import math\n".repeat(n));
+        let ((code, out, err), way) = p.heki_incrementally(&p.dir.join(".heki_cache"), &["check"]);
+        let unused = err.contains("`exclude` entry `tests.*`");
+        assert_eq!(code, i32::from(unused), "{out}{err}");
+        assert!(way.starts_with(way_now), "{n} imports: {way}");
+        assert_eq!(unused, unused_now, "{n} imports");
+    }
+}
+
 /// Where the budget is not spent, a run after an edit checks the edited file alone. Each check of a
 /// file with searches counts its steps once more, until a run from nothing counts them anew.
 #[test]

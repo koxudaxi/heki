@@ -262,9 +262,9 @@ pub(crate) fn taken(
 pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Warmed, String> {
     let reading = heki_ir::walk::phase("read kept");
     let state = run.cache.read_state(run.base_of.unwrap_or(run.key))?;
-    // A budget that ran out marked the entries of searches it never made. Nothing reads the marks
-    // of a base.
-    if run.base_of.is_none() && state.search_steps.ran_out() {
+    // A budget that ran out marked the entries of searches it never made. A run over part of the
+    // project judges no allowance, and nothing reads the marks of a base.
+    if run.whole_project && run.base_of.is_none() && state.search_steps.ran_out() {
         return Err(OUT_OF_STEPS.into());
     }
     let texts: FxHashMap<&Path, &str> = (sources.files.iter())
@@ -559,7 +559,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Wa
                 .marked_by()
                 .ok_or("an allowance was marked outside a judgment")?;
             search_steps.add(&by.search_steps);
-            if !search_steps.fit(ws.index()) {
+            if run.whole_project && !ws.makes_all(&search_steps) {
                 return Err(OUT_OF_STEPS.into());
             }
             let shared = if ws.stats().shared_judgments > 0 {

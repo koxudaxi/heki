@@ -1504,6 +1504,7 @@ pub(crate) fn clean(args: &CleanArgs) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use heki_rules::Searching;
     use serde_json::{Value, json};
 
     /// The serialized layout of every type a file of the cache stores, as a text that changes
@@ -1542,6 +1543,7 @@ mod tests {
             .unwrap();
         tracer.trace_simple_type::<heki_env::Severity>().unwrap();
         tracer.trace_simple_type::<heki_kb::Seen>().unwrap();
+        tracer.trace_simple_type::<Searching>().unwrap();
         tracer
             .trace_simple_type::<heki_diagnostics::stored::StoredSite>()
             .unwrap();

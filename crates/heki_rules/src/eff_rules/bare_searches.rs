@@ -6,55 +6,76 @@
 use super::{Boundary, Refused, boundaries};
 use crate::allowance_uses::Judging;
 use crate::sites::SharedSites;
-use crate::{CheckContext, RuleConfigError};
+use crate::{CheckContext, ProjectShared, RuleConfigError};
 use heki_effect::ProjectIndex;
 use heki_ir::walk::Budget;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
+use std::cell::LazyCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-/// What the searches of a run took of their budgets, by the place of the boundary: `None` where
-/// one ran out. The marks a run keeps hold for a later one only while a run from nothing would make
-/// every search as well ([`Self::fit`]).
+/// Whose searches share a budget over the files of a run, by the place of their contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Searching {
+    /// Those past the allowances of an effect boundary.
+    EffectBoundary(usize),
+    /// Those from the importers that the `exclude` of an import contract exempts.
+    ExemptImporters(usize),
+}
+
+/// What the searches of a run took of their budgets: `None` where one ran out. The marks a run
+/// keeps hold for a later one only while a run from nothing would make every search as well
+/// ([`Self::fit`]).
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SearchSteps(BTreeMap<usize, Option<usize>>);
+pub struct SearchSteps(BTreeMap<Searching, Option<usize>>);
 
 impl SearchSteps {
+    pub(crate) fn count(&mut self, whose: Searching, steps: Option<usize>) {
+        let taken = self.0.entry(whose).or_insert(Some(0));
+        *taken = (taken.zip(steps)).map(|(taken, steps)| taken.saturating_add(steps));
+    }
+
     /// Count the steps of `later` searches too.
     pub fn add(&mut self, later: &Self) {
-        for (&place, &steps) in &later.0 {
-            let taken = self.0.entry(place).or_insert(Some(0));
-            *taken = (taken.zip(steps)).map(|(taken, steps)| taken.saturating_add(steps));
-        }
+        (later.0.iter()).for_each(|(&whose, &steps)| self.count(whose, steps));
     }
 
     pub fn ran_out(&self) -> bool {
         self.0.values().any(Option::is_none)
     }
 
-    /// Whether a run over `index` makes all these searches within its budgets. A search takes the
-    /// same steps whatever was searched before it, and a run searches from a node once, however
-    /// many files ask: the sum is the most it takes.
-    pub fn fit(&self, index: &ProjectIndex) -> bool {
-        let most = self.0.values().copied().max().flatten();
-        let fits = |steps| search_budget(project_call_edges(index)).fits(steps);
-        !self.ran_out() && most.is_none_or(fits)
+    /// Whether a run over `index`, whose judgments are `shared`, makes all these searches within
+    /// its budgets. A search takes the same steps whatever was searched before it, and a run
+    /// searches from a node once, however many files ask: the sum is the most it takes.
+    pub fn fit(&self, index: &ProjectIndex, shared: &ProjectShared) -> bool {
+        let calls = LazyCell::new(|| search_budget(project_call_edges(index)));
+        let imports = shared.imports.exempt_budget();
+        self.0.iter().all(|(whose, steps)| {
+            steps.is_some_and(|steps| match whose {
+                Searching::EffectBoundary(_) => calls.fits(steps),
+                Searching::ExemptImporters(_) => imports.as_ref().is_none_or(|b| b.fits(steps)),
+            })
+        })
     }
 }
 
 /// Count what the searches with the budgets of `boundaries` took among the steps of the run.
 pub(super) fn count_steps(cx: &CheckContext<'_>, boundaries: &[Boundary]) {
-    let mut steps = SearchSteps::default();
     for (place, boundary) in boundaries.iter().enumerate() {
         let budget = (boundary.bare.as_deref()).and_then(|bare| bare.search_budget.as_ref());
-        if let Some(budget) = budget.filter(|budget| budget.taken() > 0) {
-            (steps.0).insert(place, (!budget.spent()).then(|| budget.taken()));
+        if let Some(budget) = budget {
+            count_budget(cx, Searching::EffectBoundary(place), budget);
         }
     }
-    if let Some(uses) = cx.allowance_uses {
-        uses.count_searches(&steps);
+}
+
+/// Count what the searches with `budget` took among the steps of the run.
+pub(crate) fn count_budget(cx: &CheckContext<'_>, whose: Searching, budget: &Budget) {
+    let taken = budget.taken();
+    if let Some(uses) = cx.allowance_uses.filter(|_| taken > 0) {
+        uses.count_searches(whose, (!budget.spent()).then_some(taken));
     }
 }
 

@@ -7,7 +7,7 @@
 
 use crate::CheckContext;
 use crate::contract_view::sites::SiteNotes;
-use crate::eff_rules::SearchSteps;
+use crate::eff_rules::{SearchSteps, Searching};
 use crate::mut_rules::{Matchers, Overrides, places};
 use crate::selection::RuleSelection;
 use crate::unchecked::{checks_nothing, passes_over};
@@ -580,9 +580,9 @@ impl AllowanceUses {
         }
     }
 
-    pub(crate) fn count_searches(&self, steps: &SearchSteps) {
+    pub(crate) fn count_searches(&self, whose: Searching, steps: Option<usize>) {
         let mut counted = (self.search_steps.lock()).unwrap_or_else(PoisonError::into_inner);
-        counted.add(steps);
+        counted.count(whose, steps);
     }
 
     /// The slots marked so far.
