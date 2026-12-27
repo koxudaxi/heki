@@ -24,6 +24,7 @@ use heki_diagnostics::{
     RelatedLocation,
 };
 use heki_effect::ProjectDecls;
+use heki_effect::code_kind::is_migration;
 use heki_effect::guards::{loop_bit, per_item_bit};
 use heki_effect::resolver::{NoItems, PassedArgument};
 use heki_effect::with_paths;
@@ -369,12 +370,7 @@ pub(crate) fn eff102_103(
     let want103 = cx.enabled("EFF103", unit)
         && !ORM_PACKAGES.iter().any(|p| {
             unit.input.module_name == *p || unit.input.module_name.starts_with(&format!("{p}."))
-        })
-        && !unit
-            .input
-            .rel_path
-            .split('/')
-            .any(|c| c == "migrations" || c == "alembic");
+        });
     if !want102 && !want103 {
         return;
     }
@@ -400,10 +396,9 @@ pub(crate) fn eff102_103(
         if f.loops.is_empty() && !per_item_calls {
             continue;
         }
-        let migration_fn = f.name == "upgrade" || f.name == "downgrade";
         let wanted = |e: &SiteEffect| match e.effect {
             ExecEffectKind::UnpooledClientAlloc => want102,
-            ExecEffectKind::DbQuery => want103 && !migration_fn,
+            ExecEffectKind::DbQuery => want103 && !is_migration(&unit.input, f),
             _ => false,
         };
         let sizes = Sizes::new(cx, &tcx, &no_types, FnShape::new(f), unit, &constants);

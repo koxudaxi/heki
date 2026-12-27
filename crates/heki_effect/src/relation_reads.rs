@@ -204,6 +204,10 @@ pub struct LocalReads {
     /// What the function stores, or loads into objects it has, is read without a query. Which
     /// object has it is not followed.
     loaded: BTreeSet<String>,
+    /// A migration ([`crate::code_kind::is_migration`]), no loop of which counts, for its callers
+    /// neither.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) migration: bool,
 }
 
 /// What a function's callers read of it.
@@ -309,7 +313,9 @@ impl LocalReads {
             if attr.is_some_and(has) || has(&ANY.to_owned()) {
                 return;
             }
-            held.each = held.each.filter(|_| !has(&few(held.depth)));
+            held.each = held
+                .each
+                .filter(|_| !self.migration && !has(&few(held.depth)));
             if let Source::Param(param) = held.source {
                 if out.facts.reads.len() < MAX_READS {
                     out.facts.reads.insert(ParamRead {
@@ -812,6 +818,7 @@ impl Finder<'_, '_> {
             reads,
             returns: kept(&returns),
             loaded: loaded.iter().cloned().collect(),
+            migration: false,
         })
     }
 

@@ -1014,3 +1014,153 @@ def run(session: Session):
     let (code, stdout, stderr) = p.heki(&["recommend", "."]);
     assert_eq!(code, 0, "{stdout}{stderr}");
 }
+
+/// A migration runs once per database: its loops are left out, by the folder of the file and by
+/// the name of the step, as `EFF103` leaves them out.
+#[test]
+fn a_loop_of_a_migration() {
+    let step = "\
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models import Order
+
+
+def fill(session: Session):
+    for order in session.scalars(select(Order)):
+        print(order.items)
+";
+    let steps = "\
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models import Order
+
+
+def upgrade(session: Session):
+    for order in session.scalars(select(Order)):
+        print(order.items)
+
+
+def downgrade(session: Session):
+    for order in session.scalars(select(Order)):
+        print(order.items)
+
+
+def upgraded(session: Session):
+    for order in session.scalars(select(Order)):  # heuristic EFF126
+        print(order.items)
+";
+    let kept = step.replace("select(Order)):", "select(Order)):  # heuristic EFF126");
+    check(
+        "eff126_migrations",
+        &[
+            ("app/migrations/fill.py", step),
+            ("app/alembic/versions/fill.py", step),
+            ("app/migrations_of_users.py", &kept),
+            ("app/steps.py", steps),
+        ],
+    );
+}
+
+/// What a migration does with rows it is handed is no loop of its caller, and a generator
+/// expression in one is code of it.
+#[test]
+fn a_loop_of_a_migration_run_by_other_code() {
+    let fill = "\
+def fill(orders):
+    for order in orders:
+        print(order.items)
+
+
+def shown(order):
+    print(order.items)
+";
+    let steps = "\
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models import Order
+
+
+def upgrade(orders, session: Session, ids):
+    for order in orders:
+        print(order.items)
+    return sum(len(o.items) for _ in ids for o in session.scalars(select(Order)))
+
+
+def upgraded(orders):
+    for order in orders:
+        print(order.items)
+";
+    let run = "\
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.migrations.fill import fill, shown
+from app.models import Order
+from app.steps import upgrade, upgraded
+
+
+def run(session: Session):
+    orders = session.scalars(select(Order)).all()
+    fill(orders)
+    upgrade(orders, session, [1])
+
+
+def run_and_loop(session: Session):
+    for order in session.scalars(select(Order)):  # heuristic EFF126
+        shown(order)
+
+
+def run_other(session: Session):
+    upgraded(session.scalars(select(Order)).all())  # heuristic EFF126
+";
+    check(
+        "eff126_migrations_run",
+        &[
+            ("app/migrations/__init__.py", ""),
+            ("app/migrations/fill.py", fill),
+            ("app/steps.py", steps),
+            ("app/run.py", run),
+        ],
+    );
+}
+
+/// The statements a migration sends per row are left out in the same places.
+#[test]
+fn a_statement_per_row_of_a_migration() {
+    let of = |name: &str, mark: &str| {
+        format!(
+            "\
+import sqlite3
+
+
+def {name}(conn: sqlite3.Connection, rows):
+    for row in rows:
+        conn.execute(\"SELECT ?\", (row,)){mark}
+
+
+def shown():
+    def {name}(conn: sqlite3.Connection, rows):
+        return max(conn.execute(\"SELECT ?\", (row,)).rowcount for row in rows){mark}
+
+    return {name}
+"
+        )
+    };
+    let step = of("fill", "");
+    let reported = "  # exact EFF103";
+    check_tiers(
+        "eff103_migrations",
+        "EFF103",
+        &[
+            ("app/migrations/fill.py", &step),
+            ("app/alembic/versions/fill.py", &step),
+            ("app/migrations_of_users.py", &of("fill", reported)),
+            ("app/up.py", &of("upgrade", "")),
+            ("app/down.py", &of("downgrade", "")),
+            ("app/steps.py", &of("upgraded", reported)),
+        ],
+    );
+}

@@ -607,7 +607,7 @@ fn extract_module(
             handoffs.dedup();
         }
         summary.environment_types = used_environment.get();
-        file.file_beside(&key, beside);
+        file.file_beside(&key, beside, crate::code_kind::is_migration(input, f));
         // Same qualname defined twice (conditional definitions): keep the union of facts.
         match file.local_functions.get_mut(&key) {
             Some(existing) => {
