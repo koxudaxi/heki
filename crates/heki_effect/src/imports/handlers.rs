@@ -280,11 +280,15 @@ fn goes_on(ir: &ModuleIr, shape: &FnShape<'_>, body: BlockId) -> bool {
 }
 
 /// The functions that tell whether a module is there: their caller may refuse to go on without it.
-pub(crate) const LOOKS: [&str; 5] = [
+pub(crate) const LOOKS: [&str; 9] = [
     "importlib.find_loader",
     "importlib.metadata.distribution",
     "importlib.metadata.version",
     "importlib.util.find_spec",
+    "importlib_metadata.distribution",
+    "importlib_metadata.version",
+    "pkg_resources.get_distribution",
+    "pkg_resources.require",
     "pkgutil.find_loader",
 ];
 
@@ -295,24 +299,32 @@ pub(crate) struct ByNameCalls {
     pub(crate) looks: Vec<u32>,
 }
 
+/// Whether the module has an `except` clause that names an import error: what the clause stores may
+/// be why a function refuses later.
+pub(super) fn has_clause(ir: &ModuleIr) -> bool {
+    let mut blocks = ir.functions.iter().flat_map(|f| &f.blocks);
+    blocks.any(|b| b.insts.iter().any(|i| is_clause(ir, &i.kind)))
+}
+
+fn is_clause(ir: &ModuleIr, kind: &InstKind) -> bool {
+    matches!(kind, InstKind::CatchException { exc_types, .. }
+        if names_import_failure(exc_types.as_ref(), &ir.constants.shadowed))
+}
+
 /// Where `f` first may refuse what the project lacks, whatever asked for it: at a clause that
-/// names an import error, unless it [`goes_on`], and in a body a load runs, at a `raise`, an
-/// `assert`, or a call that ends the process.
-pub(super) fn first_refusal(ir: &ModuleIr, f: &IrFunction) -> Option<u32> {
+/// names an import error, unless it [`goes_on`], and at a `raise`, an `assert`, or a call that ends
+/// the process: in a body a load runs, and in any function when the module `has_clause`.
+pub(super) fn first_refusal(ir: &ModuleIr, f: &IrFunction, has_clause: bool) -> Option<u32> {
     let shape = OnceCell::new();
-    let in_body = f.id == ir.module_fn || f.is_class_body;
+    let may_end = has_clause || f.id == ir.module_fn || f.is_class_body;
     let refuses = |b: BlockId, kind: &InstKind| match kind {
-        InstKind::CatchException { exc_types, .. } => {
-            names_import_failure(exc_types.as_ref(), &ir.constants.shadowed)
-                && !goes_on(ir, shape.get_or_init(|| FnShape::new(f)), b)
-        }
         InstKind::Call { callee: name, .. } | InstKind::MethodCall { method: name, .. } => {
-            in_body && ["exit", "quit", "_exit"].contains(&name.as_str())
+            may_end && ["exit", "quit", "_exit"].contains(&name.as_str())
         }
-        _ => false,
+        _ => is_clause(ir, kind) && !goes_on(ir, shape.get_or_init(|| FnShape::new(f)), b),
     };
     let at = f.blocks.iter().flat_map(|b| {
-        let raises = in_body && matches!(b.terminator, Terminator::Raise(_));
+        let raises = may_end && matches!(b.terminator, Terminator::Raise(_));
         let ends = b.insts.iter().filter(|i| refuses(b.id, &i.kind));
         (ends.map(|i| i.span)).chain(b.term_span.filter(|_| raises))
     });

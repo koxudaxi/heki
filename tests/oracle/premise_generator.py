@@ -2095,7 +2095,7 @@ IMP302_WAYS = {
     "Base module": ["unloaded", "plugin", "command"],
     "Load chain": ["function", "branch", "type-checking", "left-out"],
     "Unhandled failure": ["module-not-found", "import-error", "suppress"],
-    "Not refused before": ["raised-again", "own-error", "exits", "system-exit", "of-the-extra", "checking-module", "on-a-branch", "in-a-function", "in-a-class-body", "of-no-extra", "after-a-look", "in-a-called-look", "of-no-metadata", "after-a-flag", "around-a-call"],
+    "Not refused before": ["raised-again", "own-error", "exits", "system-exit", "of-the-extra", "checking-module", "on-a-branch", "in-a-function", "in-a-class-body", "of-no-extra", "after-a-look", "in-a-called-look", "of-no-metadata", "after-a-flag", "on-a-called-flag", "around-a-call"],
     "Distribution": ["mapped", "unknown"],
     "No copy": ["vendored"],
     "Known dependencies": ["dynamic"],
@@ -2209,7 +2209,7 @@ def _imp302_refusal(rng, way, module):
     guarded = f"import {module}"
     caught = rng.choice(["ImportError", "ModuleNotFoundError"])
     body = block("class Needs:", [guarded]) if way == "in-a-class-body" else [guarded]
-    if way in ("after-a-look", "after-a-flag"):
+    if way in ("after-a-look", "after-a-flag", "on-a-called-flag"):
         ending = rng.choice(['raise ImportError("install app[more]")', IMP302_REFUSALS["exits"]])
     code = block("try:", body) + block(f"except {caught} as error:", [ending])
     if way == "after-a-look":
@@ -2227,6 +2227,9 @@ def _imp302_refusal(rng, way, module):
         code = ["from importlib import metadata", *block("def needs_more(name):", [ending]), "", 'needs_more("app-more")']
     elif way == "after-a-flag":
         code = block("try:", [guarded, "more = True"]) + block(f"except {caught}:", ["more = False"]) + block("if not more:", [ending])
+    elif way == "on-a-called-flag":
+        stored = block("try:", [guarded, "more = True"]) + block(f"except {caught}:", ["more = False"])
+        code = [*stored, "", *block("def needs_more():", block("if not more:", [ending])), "", "needs_more()"]
     elif way == "around-a-call":
         code = block("def needs_more():", body) + block("try:", ["needs_more()"]) + block(f"except {caught} as error:", [ending])
     if way == "on-a-branch":

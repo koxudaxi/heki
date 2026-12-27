@@ -1018,7 +1018,8 @@ impl BodyOrder {
                     .flatten(),
             )
         });
-        let refusals = (ir.functions.iter()).filter_map(|f| handlers::first_refusal(ir, f));
+        let clause = handlers::has_clause(ir);
+        let refusals = (ir.functions.iter()).filter_map(|f| handlers::first_refusal(ir, f, clause));
         Self {
             bound_before,
             any_bound_before,

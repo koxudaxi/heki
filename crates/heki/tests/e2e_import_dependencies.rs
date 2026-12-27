@@ -3172,6 +3172,66 @@ module-distributions = { toolkit = ["typer"], "toolkit.ext" = ["toolkit-ext"] }
             "open",
         ),
         (
+            "a function raises on the name a handler stored",
+            &[(
+                "acme/__init__.py",
+                "try:\n    import typer\nexcept ImportError:\n    typer = None\n\ndef needs():\n    if typer is None:\n        raise RuntimeError(\"install acme[cli]\")\n\nneeds()\nimport rich\n",
+            )],
+            "acme/__init__.py:11",
+            "open",
+        ),
+        (
+            "a function of a module loaded before ends the process on a flag",
+            &[
+                (
+                    "acme/__init__.py",
+                    "from .app import needs\nneeds()\nimport rich\n",
+                ),
+                (
+                    "acme/app.py",
+                    "import sys\ntry:\n    import typer\n    more = True\nexcept ModuleNotFoundError:\n    more = False\n\ndef needs():\n    if not more:\n        sys.exit(\"install acme[cli]\")\n",
+                ),
+            ],
+            "acme/__init__.py:3",
+            "open",
+        ),
+        (
+            "a method asserts what a handler stored",
+            &[(
+                "acme/__init__.py",
+                "try:\n    import typer\nexcept ImportError:\n    typer = None\n\nclass Needs:\n    def __init__(self):\n        assert typer, \"install acme[cli]\"\n\nNeeds()\nimport rich\n",
+            )],
+            "acme/__init__.py:11",
+            "open",
+        ),
+        (
+            "a function asks the backport for the version",
+            &[(
+                "acme/__init__.py",
+                "from importlib_metadata import version\n\ndef needs(name):\n    return version(name)\n\nneeds(\"typer\")\nimport rich\n",
+            )],
+            "acme/__init__.py:7",
+            "open",
+        ),
+        (
+            "a function requires the distribution",
+            &[(
+                "acme/__init__.py",
+                "import pkg_resources\n\ndef needs(name):\n    pkg_resources.require(name)\n\nneeds(\"typer\")\nimport rich\n",
+            )],
+            "acme/__init__.py:7",
+            "open",
+        ),
+        (
+            "a function answers what a handler stored, and none raises",
+            &[(
+                "acme/__init__.py",
+                "try:\n    import typer\nexcept ImportError:\n    typer = None\n\ndef has():\n    return typer is not None\n\nhas()\nimport rich\n",
+            )],
+            "acme/__init__.py:10",
+            "exact",
+        ),
+        (
             "a look comes later",
             &[(
                 "acme/__init__.py",
