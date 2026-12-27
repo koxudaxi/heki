@@ -60,7 +60,7 @@ use crate::{
     UnresolvedWriteSite, WriteKind,
 };
 use crate::{ClassObjectOf, ClassOwner, ConstArg, PassedFunctions, attempts};
-use heki_ast::{Place, Span};
+use heki_ast::{Place, Span, is_dotted_name};
 use heki_ir::small::{SmallMap, SmallSet};
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, KeySet, Or, Use};
 use heki_ir::{
@@ -608,7 +608,7 @@ fn extract_module(
             handoffs.dedup();
         }
         summary.environment_types = used_environment.get();
-        file.file_beside(&key, beside);
+        file.file_beside(&key, beside, crate::code_kind::is_migration(input, f));
         // Same qualname defined twice (conditional definitions): keep the union of facts.
         match file.local_functions.get_mut(&key) {
             Some(existing) => {
@@ -2352,16 +2352,6 @@ fn decorated_as(module: &ModuleDecls, f: &IrFunction, names: &[&str]) -> bool {
     f.decorators
         .iter()
         .any(|d| module.decorator_is(d, names, every))
-}
-
-/// Whether `text` is a dotted name (`get`, `handler`, `self.on_done`).
-fn is_dotted_name(text: &str) -> bool {
-    text.split('.').all(|part| {
-        part.chars()
-            .next()
-            .is_some_and(|c| c == '_' || c.is_alphabetic())
-            && part.chars().all(|c| c == '_' || c.is_alphanumeric())
-    })
 }
 
 impl Extractor<'_> {

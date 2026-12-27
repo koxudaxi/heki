@@ -4,16 +4,18 @@
 //! thin and universal), and PE (Windows). A file is read in parts, each checked against its length
 //! and against a limit on all of them, so a damaged one costs little and stops nothing.
 
-use super::Root;
+use super::{PythonBuild, Root};
+use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// An extension module below a root ([`native_extensions`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativeExtension {
     /// The name it is imported by when its root is on `sys.path` (`numpy._core._multiarray_umath`).
     pub module: String,
+    /// Saving one that is not UTF-8 is an error.
     pub path: PathBuf,
     pub init: ModuleInit,
 }
@@ -22,7 +24,7 @@ pub struct NativeExtension {
 /// answers. Its use is to leave out the [`Self::SinglePhase`] modules early, before anything is
 /// tried. [`Self::MultiPhase`] is no guarantee that a sub-interpreter can load the module: only
 /// an import there tells.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ModuleInit {
     /// The file imports `PyModuleDef_Init`, or it has the export hook of PEP 793
     /// (`PyModExport_NAME`, Python 3.15) and no `PyInit_NAME`.
@@ -42,22 +44,40 @@ pub enum ModuleInit {
     Unknown,
 }
 
-/// The extension modules below `roots`, in the order of the roots and then by path: each `.so`,
-/// `.pyd` or `.dylib` that exports the hook Python calls for its file name (`PyInit_NAME` or
+/// The extension modules below `roots`, in the order of the roots and then by path: each `.so` or
+/// `.pyd` that exports the hook Python calls for its file name (`PyInit_NAME` or
 /// `PyModExport_NAME`), and each that could not be read. Whether a sub-interpreter can load one is
 /// not answered ([`ModuleInit`]). Another shared library is left out, as is all below a directory
-/// that has a `.` in its name (`numpy.libs`), which no import reaches.
+/// that has a `.` in its name (`numpy.libs`), which no import reaches, and a `.dylib`, which CPython
+/// never imports. Links to files are followed, links to directories are not.
 ///
 /// The tag in the file name is not compared with a Python: `x.cpython-313-darwin.so` is listed
-/// for every environment that holds it, and a `.dylib`, which CPython never imports, too. Links to
-/// files are followed, links to directories are not.
+/// for every environment that holds it. [`native_extensions_for`] is told the Python.
 pub fn native_extensions(roots: &[Root]) -> Vec<NativeExtension> {
+    below(roots, &|_| true)
+}
+
+/// Those of [`native_extensions`] whose file name `python` looks for, so that what another Python
+/// left in a directory is not taken for a module of this one: `x.cpython-314-darwin.so`, `x.abi3.so`
+/// and `x.so` for Python 3.14, and not `x.cpython-312-darwin.so`.
+///
+/// A module may be listed that is never imported. The platform in a name is not compared. Neither
+/// are the files of one module: Python takes the first of `x.cpython-314-darwin.so`, `x.abi3.so`
+/// and `x.so` in a directory, and all of them are listed. A file without a tag (`x.so`) may be of
+/// any Python.
+pub fn native_extensions_for(roots: &[Root], python: PythonBuild) -> Vec<NativeExtension> {
+    below(roots, &|tags| python.imports(tags))
+}
+
+/// The extension modules below `roots` in the files that have `imported` tags after the name of
+/// the module (`cpython-314-darwin.so`).
+fn below(roots: &[Root], imported: &dyn Fn(&str) -> bool) -> Vec<NativeExtension> {
     (roots.iter())
         .flat_map(|root| {
             let mut found = Vec::new();
             let mut packages = vec![(root.path.clone(), String::new())];
             while let Some((dir, package)) = packages.pop() {
-                add_in(&dir, &package, &mut found, &mut packages);
+                add_in(&dir, &package, imported, &mut found, &mut packages);
             }
             found.sort_by(|a, b| a.path.cmp(&b.path));
             found
@@ -69,6 +89,7 @@ pub fn native_extensions(roots: &[Root]) -> Vec<NativeExtension> {
 fn add_in(
     dir: &Path,
     package: &str,
+    imported: &dyn Fn(&str) -> bool,
     found: &mut Vec<NativeExtension>,
     packages: &mut Vec<(PathBuf, String)>,
 ) {
@@ -82,8 +103,8 @@ fn add_in(
             continue;
         };
         let suffix = tags.rsplit('.').next().unwrap_or_default();
-        let native = ["so", "pyd", "dylib"].map(|native| suffix.eq_ignore_ascii_case(native));
-        if native == [false; 3] || stem.is_empty() || !path.is_file() {
+        let native = ["so", "pyd"].map(|native| suffix.eq_ignore_ascii_case(native));
+        if native == [false; 2] || stem.is_empty() || !imported(tags) || !path.is_file() {
             continue;
         }
         // The file of a package is imported by the name of its directory. A root is no package.
@@ -481,6 +502,7 @@ fn pe<R: Read + Seek>(image: &mut Image<R>, hook: &str) -> Option<Symbols> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PythonVersion;
     use std::io::Cursor;
 
     /// A file built number by number.
@@ -861,7 +883,9 @@ mod tests {
         write("one/pkg/data.txt", b"");
         write("one/pkg/__pycache__/x.so", b"");
         write("one/pkg.libs/x.so", &multi("PyInit_x"));
-        write("two/top.dylib", &multi("PyInit_top"));
+        write("one/pkg/lib.dylib", &multi("PyInit_lib"));
+        write("two/top.cpython-312-darwin.so", &multi("PyInit_top"));
+        write("two/top.cpython-314t-darwin.so", &multi("PyInit_top"));
         write("two/__init__.abi3.so", &multi("PyInit___init__"));
         std::fs::create_dir_all(dir.join("one/pkg/folder.so")).unwrap();
         #[cfg(unix)]
@@ -870,8 +894,9 @@ mod tests {
             path: dir.join(root),
             pth: None,
         });
-        let found: Vec<(String, ModuleInit)> = (native_extensions(&roots).into_iter())
-            .map(|found| (found.module, found.init))
+        let found = native_extensions(&roots);
+        let named: Vec<(&str, ModuleInit)> = (found.iter())
+            .map(|found| (found.module.as_str(), found.init))
             .collect();
         let expected = [
             ("pkg", ModuleInit::MultiPhase),
@@ -879,11 +904,31 @@ mod tests {
             ("pkg.sub.fast", ModuleInit::MultiPhase),
             ("__init__", ModuleInit::MultiPhase),
             ("top", ModuleInit::MultiPhase),
+            ("top", ModuleInit::MultiPhase),
         ];
-        assert_eq!(
-            found,
-            expected.map(|(module, init)| (module.to_owned(), init))
-        );
+        assert_eq!(named, expected);
+
+        let of = |python: PythonBuild| native_extensions_for(&roots, python);
+        let py314 = PythonBuild::from(PythonVersion::PY314);
+        let but = |left_out: &[usize]| -> Vec<NativeExtension> {
+            let kept = (found.iter().enumerate()).filter(|(at, _)| !left_out.contains(at));
+            kept.map(|(_, found)| found.clone()).collect()
+        };
+        assert_eq!(of(py314), but(&[4]));
+        let with_gil = PythonBuild {
+            free_threaded: Some(false),
+            ..py314
+        };
+        assert_eq!(of(with_gil), but(&[4, 5]));
+        assert_eq!(of(PythonVersion::PY312.into()), but(&[0, 5]));
+
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        struct Saved {
+            found: Vec<NativeExtension>,
+        }
+        let saved = Saved { found };
+        let text = toml::to_string(&saved).unwrap();
+        assert_eq!(toml::from_str::<Saved>(&text).unwrap(), saved, "{text}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

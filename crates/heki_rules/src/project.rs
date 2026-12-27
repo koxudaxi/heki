@@ -38,6 +38,7 @@ mod checks;
 mod facts;
 mod file_reports;
 mod left_out;
+mod modules;
 mod names;
 mod places;
 mod settings;
@@ -47,6 +48,7 @@ pub use left_out::{
     paths_leave_out,
 };
 use left_out::{module_in, modules_beside};
+pub use modules::{module_of, shared_names_message, unread_module};
 use names::modules_of;
 use places::{RulesRead, place_in, restored_files};
 pub use {places::own_path, settings::Settings};
@@ -963,36 +965,6 @@ impl ProjectFile<()> {
             comments: parsed.comment_spans(),
             blocks,
         }))
-    }
-}
-
-/// The project-relative POSIX path of the file at `path`, the module it defines, and whether
-/// that module is a package.
-fn module_identity(path: &Path, root: &Path, layout: &ModuleLayout) -> (String, String, bool) {
-    let rel = rel_posix(path, root);
-    let (module_name, is_package) = module_of(&rel, path, layout);
-    (rel, module_name, is_package)
-}
-
-/// The module the file at `path`, `rel` below the project root, defines under `layout`, and
-/// whether it is a package. A file outside a module layout defines the module of its stem.
-pub fn module_of(rel: &str, path: &Path, layout: &ModuleLayout) -> (String, bool) {
-    layout.module_name(Path::new(rel)).unwrap_or_else(|| {
-        let stem = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        (stem, false)
-    })
-}
-
-/// The file at `path` that heki could not read or parse, as the module it would define.
-pub fn unread_module(path: &Path, root: &Path, layout: &ModuleLayout) -> UnreadModule {
-    let (_, module_name, is_package) = module_identity(path, root, layout);
-    UnreadModule {
-        path: display_path(path),
-        module_name,
-        is_package,
     }
 }
 

@@ -1,13 +1,15 @@
 //! A hash of what a module does when it runs, whatever its layout, comments, and docstrings.
 
-use crate::{GuardKind, SemanticModel, analyze_module};
+use crate::{GuardKind, SemanticModel};
 use heki_ast::raw_ast::comparable::ComparableStmt;
 use heki_ast::raw_ast::visitor::{self, Visitor};
 use heki_ast::raw_ast::{self as ast, Expr, InterpolatedStringElement, Stmt, Suite};
-use heki_ast::{ParsedModule, TextRange, parse_module};
-use heki_env::{PythonVersion, RuntimeProfile};
+use heki_ast::{ParsedModule, TextRange};
+use line_ends::{as_read, read_strings};
 use rustc_hash::FxHashSet;
 use std::hash::{Hash, Hasher};
+
+mod line_ends;
 
 /// A hash of the module's syntax tree for a caller that keeps something until the module may
 /// behave differently. Two sources that run differently have two hashes. Two that differ only in
@@ -40,27 +42,17 @@ use std::hash::{Hash, Hasher};
 /// comments that tools read, and before Python 3.14 whether a module without annotations that run
 /// has an `__annotations__`. The hash covers this module alone, not those it imports.
 ///
-/// The value is the same on every platform and for every [`RuntimeProfile`]. It can change with a
-/// release of this crate, as the parser's tree does: store the version beside a hash. A source
-/// with `\r` in its line ends is parsed and analyzed again. Like [`crate::analyze_module`], it
-/// takes more stack the deeper the code is nested.
+/// The value is the same on every platform, and for every [`heki_env::RuntimeProfile`] and
+/// [`crate::ModuleIdentity`] that `model` was built with, except in a module whose
+/// `__lazy_modules__` only the identity makes readable (`[__package__ + ".a"]`) or is named by the
+/// annotation of a local variable, which counts as a use of it before Python 3.14 only. The value
+/// can change with a release of this crate, as the parser's tree does: store the version beside a
+/// hash. Like [`crate::analyze_module`], it takes more stack the deeper the code is nested.
 pub fn semantic_fingerprint(
     module: &ParsedModule,
     source: &str,
     model: &SemanticModel,
 ) -> blake3::Hash {
-    // Python reads every line end as `\n`, also inside a string, where the parser keeps it.
-    let read = (source.contains('\r')).then(|| source.replace("\r\n", "\n").replace('\r', "\n"));
-    if let Some(source) = &read
-        && let Ok(module) = &parse_module(source)
-    {
-        let profile = RuntimeProfile::from(PythonVersion::PY315);
-        return hash_of(module, source, &analyze_module(module, source, profile));
-    }
-    hash_of(module, source, model)
-}
-
-fn hash_of(module: &ParsedModule, source: &str, model: &SemanticModel) -> blake3::Hash {
     let lazy = (model.imports.iter()).filter(|import| import.is_lazy || import.lazy_open);
     let unreached = Unreached {
         model,
@@ -68,6 +60,9 @@ fn hash_of(module: &ParsedModule, source: &str, model: &SemanticModel) -> blake3
     };
     let mut body: Suite = module.suite().iter().cloned().collect();
     reduce(&mut body, true, Some(&unreached));
+    if source.contains('\r') {
+        read_strings(&mut body, source);
+    }
     let mut hash = Digest(blake3::Hasher::new());
     let statements: Vec<ComparableStmt<'_>> = body.iter().map(ComparableStmt::from).collect();
     statements.hash(&mut hash);
@@ -206,7 +201,8 @@ struct SourceTexts<'s> {
 
 impl SourceTexts<'_> {
     fn text(&mut self, range: TextRange) {
-        (self.source.get(range.to_std_range()).unwrap_or_default()).hash(&mut self.hash);
+        let text = self.source.get(range.to_std_range()).unwrap_or_default();
+        as_read(text).hash(&mut self.hash);
     }
 
     /// The parser reads each lone surrogate (`"\ud800"`) as the replacement character, so that only

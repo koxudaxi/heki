@@ -7,10 +7,14 @@
 
 mod installed;
 mod native_extensions;
+mod python_build;
 
 pub(crate) use installed::entry_points_of_all;
 pub use installed::{EntryPoint, dist_info_fingerprint, entry_points};
-pub use native_extensions::{ModuleInit, NativeExtension, native_extensions};
+pub use native_extensions::{
+    ModuleInit, NativeExtension, native_extensions, native_extensions_for,
+};
+pub use python_build::PythonBuild;
 
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;

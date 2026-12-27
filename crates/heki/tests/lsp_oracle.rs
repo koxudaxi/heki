@@ -5581,13 +5581,20 @@ fn steps_relations() -> Vec<Step> {
 
 /// `EFF126`: a loop in one module over the rows that a function of another queries, which passes
 /// each row to a function of a third. What the relation, the query and the reader say each decides
-/// the report.
+/// the report, and whether a function handed all rows is a migration.
 fn steps_relation_queries() -> Vec<Step> {
     const MODELS: &str = "from sqlalchemy import Column, ForeignKey, Integer\nfrom sqlalchemy.orm import DeclarativeBase, relationship\n\n\nclass Base(DeclarativeBase):\n    pass\n\n\nclass Bill(Base):\n    __tablename__ = \"bill\"\n    id = Column(Integer, primary_key=True)\n    lines = relationship(\"Line\", lazy=\"select\")\n\n\nclass Line(Base):\n    __tablename__ = \"line\"\n    bill_id = Column(ForeignKey(\"bill.id\"))\n";
     const QUERY: &str = "from sqlalchemy import select\nfrom sqlalchemy.orm import Session, selectinload\n\nfrom pkg.rq_models import Bill\n\n\ndef bills(session: Session):\n    return session.scalars(select(Bill)).all()\n";
     const VIEW: &str = "def view(bill, lines=True):\n    if lines:\n        return len(bill.lines)\n    return bill.id\n";
     const USE: &str = "from pkg.rq_query import bills\nfrom pkg.rq_view import view\n\n\ndef run(session):\n    for bill in bills(session):\n        view(bill)\n";
+    const RUN: &str = "from pkg.rq_fill import fill\nfrom pkg.rq_query import bills\n\n\ndef run(session):\n    fill(bills(session))\n";
     const READ: &[(&str, &str)] = &[("pkg/rq_use.py", "EFF126 [heuristic]")];
+    const FILLED: &[(&str, &str)] = &[("pkg/rq_run.py", "EFF126 [heuristic]")];
+    let fill = |name: &str| {
+        format!(
+            "def {name}(rows):\n    for bill in rows:\n        print(bill.lines)\n\n\nfill = {name}\n"
+        )
+    };
     let edit = |path: &'static str, text: &str, from: &str, to: &str| {
         vec![save(path, &text.replace(from, to))]
     };
@@ -5633,6 +5640,24 @@ fn steps_relation_queries() -> Vec<Step> {
         )
         .absent(READ),
         Step::new("it is again", edit("pkg/rq_view.py", VIEW, "", "")).present(READ),
+        Step::new(
+            "the loop is in a function handed the rows",
+            vec![
+                Action::Create("pkg/rq_fill.py", fill("fill_all")),
+                Action::Create("pkg/rq_run.py", RUN.to_owned()),
+            ],
+        )
+        .present(FILLED),
+        Step::new(
+            "that function is a step of a migration",
+            vec![save("pkg/rq_fill.py", &fill("upgrade"))],
+        )
+        .absent(FILLED),
+        Step::new(
+            "it is one no longer",
+            vec![save("pkg/rq_fill.py", &fill("fill_all"))],
+        )
+        .present(FILLED),
     ]
 }
 
