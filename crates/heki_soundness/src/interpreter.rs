@@ -33,7 +33,8 @@ const MAX_PASSES: usize = 64;
 /// Builtin names that resolve to the real `builtins` in one module (Assumption A1(b)).
 #[derive(Debug, Clone, Default)]
 pub struct BuiltinScope {
-    all_shadowed: bool,
+    /// A file of the project may patch `builtins`.
+    patched: bool,
     /// Module globals may be bound behind the IR (`from m import *`, `exec(...)` at module
     /// level, `globals()`), so not even an imported name keeps its binding.
     dynamic_globals: bool,
@@ -65,16 +66,33 @@ impl BuiltinScope {
             }
         }
         Self {
-            all_shadowed: dynamic_globals
-                || project_patches_builtins
-                || crate::module_patches_builtins(ir),
+            patched: project_patches_builtins || crate::module_patches_builtins(ir),
             dynamic_globals,
             shadowed,
         }
     }
 
+    /// Whether heki establishes that the global `name` is the builtin. `false` does not say that
+    /// it is another object.
     pub fn resolves(&self, name: &str) -> bool {
-        !self.all_shadowed && !self.shadowed.contains(name)
+        !self.patched && !self.dynamic_globals && !self.shadowed.contains(name)
+    }
+
+    /// Why [`Self::resolves`] does not establish `name`.
+    pub fn doubt(&self, name: &str) -> Option<String> {
+        if self.shadowed.contains(name) {
+            Some(format!("`{name}` is rebound in this module"))
+        } else if self.dynamic_globals {
+            Some(format!(
+                "a star import, `exec`, or `globals()` may rebind `{name}` in this module"
+            ))
+        } else {
+            self.patched.then(|| {
+                format!(
+                    "heki cannot establish that `{name}` is the builtin: a file of the project uses the `builtins` module or cannot be read"
+                )
+            })
+        }
     }
 
     pub fn dynamic_globals(&self) -> bool {

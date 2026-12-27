@@ -948,6 +948,9 @@ impl ProjectFile<()> {
     }
 
     pub(crate) fn parse(self, runtime: RuntimeProfile) -> Result<ParsedFile, FileError> {
+        // The text of an open document was never decoded.
+        heki_ast::source_encoding(self.source.as_bytes())
+            .map_err(|e| FileError::unreadable(&self.path, &e.into()))?;
         let parsed = heki_ast::parse_module(&self.source)
             .map_err(|errs| FileError::syntax(&self.path, &self.source, &errs))?;
         let identity = heki_semantic::ModuleIdentity {
@@ -1173,6 +1176,8 @@ pub enum FileErrorKind {
     Unreadable,
     /// The bytes of the file are not text in its declared encoding.
     Undecodable,
+    /// The file declares an encoding heki does not read. Python runs it when it knows the encoding.
+    UnreadEncoding,
     /// The file changed on disk while `--fix` was fixing it: its fixes were not written.
     ChangedWhileFixing,
 }
@@ -1183,22 +1188,14 @@ impl FileErrorKind {
     /// `heki init` may exclude it. An unreadable file may be readable on the next run: the run
     /// failed there.
     pub fn is_report(self) -> bool {
-        matches!(self, Self::Syntax | Self::Undecodable)
+        matches!(
+            self,
+            Self::Syntax | Self::Undecodable | Self::UnreadEncoding
+        )
     }
 }
 
 impl FileError {
-    /// A read error of the file at `path`: bytes that are not text in the file's encoding
-    /// (`InvalidData`) make it undecodable, any other error leaves it unreadable.
-    pub fn unreadable(path: &Path, cause: &std::io::Error) -> Self {
-        let kind = if cause.kind() == std::io::ErrorKind::InvalidData {
-            FileErrorKind::Undecodable
-        } else {
-            FileErrorKind::Unreadable
-        };
-        Self::new(display_path(path), kind, cause.to_string())
-    }
-
     /// The first of the syntax errors `errs` of `source`, the text of the file at `path`.
     pub fn syntax(path: &Path, source: &str, errs: &[heki_ast::ParseError]) -> Self {
         let first = &errs[0];
@@ -1230,10 +1227,8 @@ impl FileError {
 impl Explain for FileError {
     fn explain(&self) -> Problem {
         let message = match self.kind {
-            FileErrorKind::Unreadable | FileErrorKind::Undecodable => {
-                format!("cannot read the file: {}", self.message)
-            }
-            _ => self.message.clone(),
+            FileErrorKind::Syntax | FileErrorKind::ChangedWhileFixing => self.message.clone(),
+            _ => format!("cannot read the file: {}", self.message),
         };
         let problem = Problem::new(message);
         let problem = match self.position {
@@ -1244,7 +1239,9 @@ impl Explain for FileError {
             FileErrorKind::Syntax => problem
                 .help("fix the syntax error")
                 .docs(Docs::CheckedFiles),
-            FileErrorKind::Unreadable | FileErrorKind::Undecodable => problem
+            FileErrorKind::Unreadable
+            | FileErrorKind::Undecodable
+            | FileErrorKind::UnreadEncoding => problem
                 .help("make the file readable UTF-8 text, or exclude it with `extend-exclude`")
                 .docs(Docs::CheckedFiles),
             FileErrorKind::ChangedWhileFixing => problem

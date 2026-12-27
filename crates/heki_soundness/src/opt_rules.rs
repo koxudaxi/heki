@@ -2232,17 +2232,15 @@ impl<'a, 'c> Rules<'a, 'c> {
 
     // ------------------------------------------------------------------- hoisting helpers
 
-    /// `SideEffectFree(set)` is blocked when the `set(...)` a hoisting edit writes would not be
-    /// the builtin: rebound in the module, or a local name of this function or an enclosing one
-    /// (`def f(items, set=...)`).
+    /// `SideEffectFree(set)` is blocked when the `set(...)` a hoisting edit writes may not be the
+    /// builtin: the global name is in doubt, or it is a local name of this function or an
+    /// enclosing one (`def f(items, set=...)`).
     fn set_not_builtin(&self) -> Option<ProofObligation> {
-        let why = if !self.m.builtins.resolves("set") {
-            "`set` is rebound in this module"
-        } else if self.m.binds_locally(self.f(), "set") {
-            "`set` is a local name of this function or an enclosing one"
-        } else {
-            return None;
+        let local = || {
+            (self.m.binds_locally(self.f(), "set"))
+                .then(|| "`set` is a local name of this function or an enclosing one".to_owned())
         };
+        let why = self.m.builtins.doubt("set").or_else(local)?;
         Some(self.ck.ob(K::SideEffectFree, "set", blocked(why)))
     }
 
