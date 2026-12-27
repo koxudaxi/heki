@@ -4,20 +4,20 @@
 //! effect boundaries forbid no import of.
 
 use super::statements::{Text, Walk};
-use super::{Call, Extractor, Passed, Val, is_dotted_name};
-use crate::environment::absolute_module_name;
+use super::{Call, Extractor, Passed, Val};
 use crate::imports::{
     ImportChange, ImportForm, ImportHandlers, ImportSite, ImportedName, LOOKS, Named, STATEMENT,
     Spelling, Timing,
 };
 use crate::patches;
-use heki_ast::Span;
+use heki_ast::{Span, is_dotted_name};
 use heki_ir::small::SmallSet;
 use heki_ir::walk::{Answer, Use, Visit, reach};
 use heki_ir::{
     BinOpKind, BlockId, CompareOpKind, DictEntry, InstKind, LastBindings, Terminator, VarId,
 };
 use heki_kb::ArgSlot;
+use heki_semantic::absolute_module_name;
 use std::sync::Arc;
 
 /// An argument by position and keyword ([`resolver::passed_var`]).
