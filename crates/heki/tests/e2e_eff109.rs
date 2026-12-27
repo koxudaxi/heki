@@ -2282,6 +2282,72 @@ class Counter(Base):
     );
 }
 
+/// The way to a lock is that of the first implementation the call runs, though an abstract method,
+/// which never runs, reaches the lock by a shorter one through the same helper. A run that reads
+/// the kept analysis back reports the same way as one that analyzes every file.
+#[test]
+fn eff109_names_the_way_of_an_implementation_after_unrelated_edits() {
+    let p = Project::new("eff109_way_of_an_implementation");
+    let files = [
+        (
+            "shared.py",
+            "import threading\n\nLOCK = threading.Lock()\n\n\ndef inner():\n    with LOCK:\n        pass\n\n\ndef middle():\n    inner()\n",
+        ),
+        (
+            "base.py",
+            "import abc\n\nfrom shared import inner\n\n\nclass A(abc.ABC):\n    @abc.abstractmethod\n    def take(self):\n        inner()\n",
+        ),
+        (
+            "impl.py",
+            "from base import A\nfrom shared import middle\n\n\nclass B(A):\n    def take(self):\n        middle()\n",
+        ),
+        (
+            "caller.py",
+            "from base import A\nfrom impl import B\nfrom shared import LOCK\n\n\ndef invoke(a: A):\n    a.take()\n\n\ndef held(a: A):\n    with LOCK:\n        invoke(a)\n",
+        ),
+    ];
+    for (file, source) in files {
+        p.write(file, source);
+    }
+    let cache = p.dir.join("cache");
+    let args = [
+        "check",
+        "--select",
+        "EFF109",
+        "--output-format",
+        "json",
+        ".",
+    ];
+    let way = || {
+        let ((_, out, err), how) = p.heki_incrementally(&cache, &args);
+        let diags: Vec<Value> = serde_json::from_str(&out).unwrap();
+        assert_eq!(diags.len(), 1, "{out}{err}");
+        assert_eq!(diags[0]["certainty"], "exact", "{out}");
+        let way = related(&diags[0])
+            .into_iter()
+            .map(|(_, _, message)| message);
+        (way.collect::<Vec<_>>(), how)
+    };
+    let (first, _) = way();
+    assert_eq!(
+        first,
+        [
+            "`held` takes `shared.LOCK` here",
+            "`held` calls `caller.invoke`",
+            "`invoke` calls `impl.B.take`",
+            "`B.take` calls `shared.middle`",
+            "`middle` calls `shared.inner`",
+            "`inner` takes the lock again here",
+        ]
+    );
+    for (file, source) in files {
+        p.write(file, &format!("{source}\n\ndef added():\n    return 1\n"));
+        let (after, how) = way();
+        assert!(how.starts_with("warm"), "{how}");
+        assert_eq!(after, first, "after an edit of {file}");
+    }
+}
+
 /// A lock taken in the body of a class a helper defines is taken on every return of the helper
 /// only when the `class` statement runs on every return, also for a class nested in another:
 /// the helpers defining the class on one path only are heuristic, the one defining it always is

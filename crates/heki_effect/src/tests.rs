@@ -808,8 +808,7 @@ fn a_line_above_a_module_moves_its_places_and_its_final_facts_alike() {
         );
         let path = Path::new(rel);
         let (old, new) = (&before.files[path], &after.files[path]);
-        let relocation = (new.relocation_from(old))
-            .unwrap_or_else(|| panic!("{rel}: the local facts differ in more than their places"));
+        let relocation = (new.relocation_from(old)).expect("facts that only moved");
         for place in old.places() {
             let moved = Span {
                 start: place.start + by,
@@ -817,8 +816,9 @@ fn a_line_above_a_module_moves_its_places_and_its_final_facts_alike() {
             };
             assert_eq!(relocation.span(place), Some(moved), "{rel}");
         }
+        let mut moving = positions::Moving::new(path, &relocation);
         for (func, held) in &old.functions {
-            let moved = positions::relocated(&**held, path, path, &relocation)
+            let moved = (moving.relocated(&**held, path))
                 .unwrap_or_else(|| panic!("{rel}: {func:?} holds an offset the facts do not"));
             let moved = moved.as_ref().unwrap_or(&**held);
             assert_eq!(moved, &*new.functions[func], "{rel}: {func:?}");

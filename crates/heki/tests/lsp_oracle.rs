@@ -1537,6 +1537,12 @@ const LOCK_POOL_PLAIN: &str = "import threading\n\nLOCK = threading.Lock()\n\n\n
 const LOCK_USE: &str = "from pkg.lock_pool import LOCK, Pool, refill\n\n\nclass Spool(Pool):\n    def grow(self):\n        with self._lock:\n            return self.size()\n\n\ndef drain():\n    with LOCK:\n        return refill()\n";
 const LOCK_USE_FORCED: &str = "from pkg.lock_pool import LOCK, Pool, refill\n\n\nclass Spool(Pool):\n    def grow(self):\n        return self.size()\n\n\ndef drain():\n    with LOCK:\n        return refill(force=True)\n";
 
+// An abstract method, which never runs, reaching a lock by a shorter way than its implementation.
+const LOCK_WAYS: &str = "import threading\n\nLOCK = threading.Lock()\n\n\ndef inner():\n    with LOCK:\n        pass\n\n\ndef middle():\n    inner()\n";
+const LOCK_WAYS_BASE: &str = "import abc\n\nfrom pkg.lock_ways import inner\n\n\nclass A(abc.ABC):\n    @abc.abstractmethod\n    def take(self):\n        inner()\n";
+const LOCK_WAYS_IMPL: &str = "from pkg.lock_ways import middle\nfrom pkg.lock_ways_base import A\n\n\nclass B(A):\n    def take(self):\n        middle()\n";
+const LOCK_WAYS_USE: &str = "from pkg.lock_ways import LOCK\nfrom pkg.lock_ways_base import A\nfrom pkg.lock_ways_impl import B\n\n\ndef invoke(a: A):\n    a.take()\n\n\ndef held(a: A):\n    with LOCK:\n        invoke(a)\n";
+
 // One reader two tasks use (`EFF110`): the coroutine in another module that reads it, and a
 // function gathering two of them.
 const FAN_READ: &str = "import asyncio\n\n\nasync def read_line(reader: asyncio.StreamReader):\n    return await reader.readline()\n";
@@ -16101,8 +16107,10 @@ fn steps_mut113() -> Vec<Step> {
 /// state on the way to the lock (`CallSite::state_tests`), and the summaries carry the facts
 /// only while the rule is selected (`OptInFacts`). The exact tier follows whether the helper
 /// takes the lock on every return (`LockAcquire::on_every_return`), and a report goes when a
-/// method of the other module gives the lock back first (`LockFacts::gives_back`).
+/// method of the other module gives the lock back first (`LockFacts::gives_back`). The way to the
+/// lock is the same whether the functions on it are analyzed again or read as they were.
 fn steps_eff109() -> Vec<Step> {
+    const ADDED: &str = "\n\ndef added():\n    return 1\n";
     let more = LOCK_POOL.replace(
         "            return 1\n\n\ndef refill",
         "            return 1\n\n    def checked_size(self):\n        if self.closed:\n            return 0\n        return self.size()\n\n\ndef reset():\n    global LOCK\n    LOCK = threading.Lock()\n\n\ndef refill",
@@ -16274,6 +16282,48 @@ fn steps_eff109() -> Vec<Step> {
             ],
         )
         .present(&[("pkg/lock_use.py", "EFF109")]),
+        Step::new(
+            "a call runs the one implementation of an abstract method that reaches the lock by a \
+             shorter way: the report names the way of the implementation",
+            vec![
+                Action::Create("pkg/lock_ways.py", LOCK_WAYS.to_owned()),
+                Action::Create("pkg/lock_ways_base.py", LOCK_WAYS_BASE.to_owned()),
+                Action::Create("pkg/lock_ways_impl.py", LOCK_WAYS_IMPL.to_owned()),
+                Action::Create("pkg/lock_ways_use.py", LOCK_WAYS_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/lock_ways_use.py", "EFF109")]),
+        Step::new(
+            "the locks' module gains a function nothing calls",
+            vec![Action::Save("pkg/lock_ways.py", format!("{LOCK_WAYS}{ADDED}"))],
+        )
+        .present(&[("pkg/lock_ways_use.py", "EFF109")]),
+        Step::new(
+            "so does the abstract method's module",
+            vec![Action::Save(
+                "pkg/lock_ways_base.py",
+                format!("{LOCK_WAYS_BASE}{ADDED}"),
+            )],
+        )
+        .present(&[("pkg/lock_ways_use.py", "EFF109")]),
+        Step::new(
+            "so does the module of the call",
+            vec![Action::Save(
+                "pkg/lock_ways_use.py",
+                format!("{LOCK_WAYS_USE}{ADDED}"),
+            )],
+        )
+        .present(&[("pkg/lock_ways_use.py", "EFF109")]),
+        Step::new(
+            "the four modules go away",
+            vec![
+                Action::Delete("pkg/lock_ways_use.py"),
+                Action::Delete("pkg/lock_ways_impl.py"),
+                Action::Delete("pkg/lock_ways_base.py"),
+                Action::Delete("pkg/lock_ways.py"),
+            ],
+        )
+        .absent(&[("pkg/lock_ways_use.py", "EFF109")]),
     ]
 }
 

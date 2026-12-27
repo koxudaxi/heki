@@ -186,7 +186,7 @@ impl TypedWriteSites {
 
 /// One underlying write site carried inside [`PropagatedFieldWrite::origins`].
 ///
-/// Wraps `Place` (`path` + `span`) so `positions::relocated` shifts spans in the writer's file.
+/// Wraps `Place` (`path` + `span`) so `positions::Moving` shifts spans in the writer's file.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct OriginSite {
     pub writer: String,
