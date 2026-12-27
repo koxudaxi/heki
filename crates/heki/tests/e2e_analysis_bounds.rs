@@ -28874,6 +28874,83 @@ fn many_constructions_of_a_model_inheriting_its_validator_stay_linear() {
     );
 }
 
+/// Many constructions of the last class of a long chain, whose first one's generated `__init__`
+/// calls a `__post_init__` or none is generated: the MRO is walked for it once, whatever the
+/// answer, and following it adds a few steps per call.
+#[test]
+fn many_constructions_of_a_class_inheriting_its_post_init_stay_linear() {
+    const N: usize = 200;
+    let steps = |decorator: &str| {
+        let mut lines = vec![
+            "from dataclasses import dataclass".to_owned(),
+            decorator.to_owned(),
+            "class C0:".to_owned(),
+            "    x: int = 0".to_owned(),
+            "    def __post_init__(self):".to_owned(),
+            "        print(self.x)".to_owned(),
+        ];
+        lines.extend((1..N).map(|i| format!("class C{i}(C{}): pass", i - 1)));
+        lines.extend((0..N).map(|i| format!("def build_{i}(): return C{}()", N - 1)));
+        let p = Project::new("bounds_post_init_chain_calls");
+        p.write("m.py", &(lines.join("\n") + "\n")).write(
+            "heki.toml",
+            "[lint]\nselect = [\"EFF201\"]\n\n[[effect-boundaries]]\nname = \"b\"\nscopes = [\"m.build_*\"]\nforbid = [\"io\"]\n",
+        );
+        let (found, steps) = check_counted_with(&p, &["--heuristic"]);
+        let taken = |owner: &str| steps[&(owner.to_owned(), None)].taken;
+        let walked = taken("heki_effect::validators::hook");
+        (found.len(), walked, taken("index ProjectDecls::modules"))
+    };
+    let (found, walked, with) = steps("@dataclass");
+    let (none, walked_for_none, without) = steps("@dataclass(init=False)");
+    assert_eq!((found, none), (N, 0));
+    // One step for the question, and one per class.
+    let once = 1 + N as u64;
+    assert_eq!((walked, walked_for_none), (once, once));
+    assert!(
+        with <= without + 100 * N as u64,
+        "{with} steps with the method, {without} without"
+    );
+}
+
+/// Many texts validated by the last model of a long chain, whose first one has an `__init__` or none
+/// has: the chain is walked once for it and once for a `__new__`, whatever the answer, so the
+/// answer changes what the texts take by a few steps each.
+#[test]
+fn many_validations_by_a_model_inheriting_its_init_stay_linear() {
+    const N: usize = 200;
+    let steps = |method: &str| {
+        let mut lines = vec![
+            "from pydantic import BaseModel".to_owned(),
+            "class M0(BaseModel):".to_owned(),
+            format!("    def {method}(self, **data):"),
+            "        print(data)".to_owned(),
+        ];
+        lines.extend((1..N).map(|i| format!("class M{i}(M{}): pass", i - 1)));
+        for i in 0..N {
+            lines.push(format!("def read_{i}(text):"));
+            lines.push(format!("    return M{}.model_validate_json(text)", N - 1));
+        }
+        let p = Project::new("bounds_model_init_chain_calls");
+        p.write("m.py", &(lines.join("\n") + "\n")).write(
+            "heki.toml",
+            "[lint]\nselect = [\"EFF201\"]\n\n[[effect-boundaries]]\nname = \"b\"\nscopes = [\"m.read_*\"]\nforbid = [\"io\"]\n",
+        );
+        let (found, steps) = check_counted_with(&p, &["--heuristic"]);
+        let taken = |owner: &str| steps[&(owner.to_owned(), None)].taken;
+        let asked = taken("heki_effect::validators::hook");
+        (found.len(), asked, taken("index ProjectDecls::modules"))
+    };
+    let (found, asked, with) = steps("__init__");
+    let (none, asked_for_none, without) = steps("start");
+    assert_eq!((found, none), (N, 0));
+    assert_eq!((asked, asked_for_none), (2, 2));
+    assert!(
+        with.abs_diff(without) <= 100 * N as u64,
+        "{with} steps with an `__init__`, {without} without"
+    );
+}
+
 /// A generator of many `yield`s in nested loops over batches, near the size of a function heki
 /// reads: each is judged by its innermost loop.
 #[test]
