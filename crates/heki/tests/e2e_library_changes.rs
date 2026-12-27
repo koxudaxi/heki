@@ -143,6 +143,8 @@ from pkg.store import Frozen, cached, shared
 
 def changes(frozen: Frozen) -> None:
     random.shuffle(shared())  # MUT202
+    operator.setitem(shared(), 0, 1)  # MUT202
+    operator.iadd(shared(), [1])  # MUT202
     random.shuffle(cached())  # MUT114
     random.shuffle(frozen.items)  # MUT108
 

@@ -16420,6 +16420,7 @@ fn attr_calls<'f>(
         }
     }
     let class_of = |v: VarId| patch_receiver(ix, &names, kb, v);
+    let replacing = OnceCell::new();
     for inst in insts() {
         let (rows, args, kwargs): (Vec<&heki_kb::Patch>, _, _) = match &inst.kind {
             InstKind::Call {
@@ -16448,11 +16449,9 @@ fn attr_calls<'f>(
                 // under another name (`swap(mp)`, `MonkeyPatch.context() as mp`): every row of
                 // the method's name, which only costs certainty where it is none.
                 None => {
-                    let rows = (kb.patches.iter())
-                        .filter(|(symbol, _)| symbol.rsplit('.').next() == Some(method))
-                        .map(|(_, row)| row)
-                        .collect();
-                    (rows, args, kwargs)
+                    let rows: &Vec<_> = replacing.get_or_init(|| patches::replacing(kb));
+                    let named = rows.iter().filter(|(name, _)| *name == method.as_str());
+                    (named.map(|(_, row)| *row).collect(), args, kwargs)
                 }
             },
             _ => continue,

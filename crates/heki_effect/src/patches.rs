@@ -260,6 +260,16 @@ pub(crate) fn patch_writes<A: Copy>(
     }
 }
 
+/// The rows that replace an attribute ([`PatchWrite::Attr`]), each with the last part of its name.
+/// They are few among the rows, so a caller asking for each of its calls picks them once.
+pub(crate) fn replacing(kb: &EffectiveEcosystemKb) -> Vec<(&str, &Patch)> {
+    use PatchWrites::{Attribute, Attributes};
+    (kb.patches.iter())
+        .filter(|(_, row)| matches!(row.writes, Attribute | Attributes))
+        .filter_map(|(symbol, row)| Some((symbol.rsplit('.').next()?, row)))
+        .collect()
+}
+
 /// Whether the keyword `name` passes a parameter or an option of `patch`'s callable rather than
 /// an attribute or an item it sets (`patch.multiple(target="pkg.api", run=f)`).
 fn configures(patch: &Patch, name: &str) -> bool {
