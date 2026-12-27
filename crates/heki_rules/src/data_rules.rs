@@ -12,7 +12,7 @@ use crate::premises::{self, OpenCause, Told};
 use crate::{CheckContext, FnSites, ModuleUnit};
 use heki_diagnostics::{Certainty, Diagnostic, OpenPremise, OpenRecord};
 use heki_effect::resolver::Val;
-use heki_effect::{CallHop, CallSite, CallTarget, SiteEffect, TypeCtx, with_paths};
+use heki_effect::{CallHop, CallSite, CallTarget, SiteEffect, TypeCtx, with_sure_paths};
 use heki_ir::walk::{Answer, Budget, Def, FnShape, Visit, reach};
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, ConstLiteral, FnIndex, Inst, InstKind, IrFunction,
@@ -218,7 +218,7 @@ fn established_updates(
     let owner = "heki_rules::data_rules::established_updates";
     let budget = Budget::of_function(owner, f);
     let explaining = cx.open_premises.then(|| Budget::of_function(owner, f));
-    with_paths(tcx, f, types, owner, |paths, ix| {
+    with_sure_paths(tcx, f, types, owner, |paths, ix| {
         let decision = UpdateDecision {
             cx,
             unit,
@@ -305,9 +305,10 @@ impl UpdateDecision<'_, '_> {
             told.step(&premises::PREVIOUS_VALUE_NOT_HELD);
         }
         let every_iteration = || {
-            self.paths
-                .on_every_iteration(li, hit.position, Progress::Returned)
-                == Answer::Known(Must::Every)
+            self.paths.sure(|p| {
+                p.on_every_iteration(li, hit.position, Progress::Returned)
+                    == Answer::Known(Must::Every)
+            })
         };
         if !told.stopped && !every_iteration() {
             told.step(&premises::NOT_EVERY_ITERATION);

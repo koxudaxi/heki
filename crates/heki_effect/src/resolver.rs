@@ -6980,7 +6980,7 @@ impl ProjectDecls {
     /// an MRO, of a module's function): a dotted name rebinds it, or a store heki types by its
     /// receiver ([`Self::rebound_by_store`]).
     /// A test module's rebinding counts only when test code asks.
-    fn rebound_elsewhere_canonical(&self, fqn: &str, asker: Asker) -> bool {
+    pub(crate) fn rebound_elsewhere_canonical(&self, fqn: &str, asker: Asker) -> bool {
         self.read(|k| k.note(KeyKind::GrownGlobal, fqn));
         self.rebound_elsewhere.contains(fqn)
             || self.rebound_by_store(fqn, Asker::Production)
@@ -21435,8 +21435,10 @@ pub struct TypeCtx<'a> {
     captured: std::sync::OnceLock<FxHashMap<String, Vec<usize>>>,
     /// The module's sort key definitions and what distinguishes their results, on first use.
     pub(crate) sort_keys: crate::order_flow::SortKeys,
+    /// [`Self::open_constants`], on first use.
+    pub(crate) open_constants: OnceCell<Option<Box<heki_ir::ModuleConstants>>>,
     /// The module's bindings for the path facts, built on first use.
-    bindings: std::cell::OnceCell<heki_ir::ModuleBindings>,
+    pub(crate) bindings: std::cell::OnceCell<heki_ir::ModuleBindings>,
     /// [`Self::applied`] of every function of the module, read on first use.
     applied: OnceCell<applied::AppliedByFunction>,
     /// [`Self::validators_run`] by class, asked once per module as [`Self::taken`] is.
@@ -21579,6 +21581,7 @@ impl<'a> TypeCtx<'a> {
             scopes: crate::infer::Scopes::default(),
             captured: std::sync::OnceLock::new(),
             sort_keys: crate::order_flow::SortKeys::default(),
+            open_constants: OnceCell::new(),
             bindings: std::cell::OnceCell::new(),
             applied: OnceCell::new(),
             validators_run: RefCell::default(),
@@ -21673,12 +21676,6 @@ impl<'a> TypeCtx<'a> {
             self.fixture_joins.borrow_mut().clear();
             self.fixture_renames.borrow_mut().clear();
         }
-    }
-
-    /// The module's bindings ([`heki_ir::ModuleBindings`]).
-    pub(crate) fn bindings(&self) -> &heki_ir::ModuleBindings {
-        self.bindings
-            .get_or_init(|| heki_ir::ModuleBindings::of(self.ir))
     }
 
     pub fn module_name(&self) -> &str {

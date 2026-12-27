@@ -33,13 +33,13 @@ use crate::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
 #[cfg(test)]
 mod tests;
 
 /// How far the call at a point has run on a path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Progress {
     /// It was made: an exception the call itself raises still counts.
@@ -623,6 +623,10 @@ pub struct Paths<'p, 'a> {
     pub budget: &'p Budget,
     on_return: OnceCell<Answer<Dominance>>,
     on_iteration: RefCell<FxHashMap<usize, Answer<Dominance>>>,
+    /// The facts of the same function that decide fewer branches ([`Self::sure`]).
+    pub open: Option<&'p Self>,
+    /// [`Self::sure`] asks these facts alone ([`Self::alone`]).
+    alone: Cell<bool>,
 }
 
 impl<'p, 'a> Paths<'p, 'a> {
@@ -669,7 +673,23 @@ impl<'p, 'a> Paths<'p, 'a> {
             budget,
             on_return: OnceCell::new(),
             on_iteration: RefCell::new(FxHashMap::default()),
+            open: None,
+            alone: Cell::new(false),
         }
+    }
+
+    /// Whether `holds` of these facts, and of those that leave more branches open: what an exact
+    /// claim asks. What the function may do at all is asked of these facts alone.
+    pub fn sure(&self, holds: impl Fn(&Self) -> bool) -> bool {
+        holds(self) && (self.alone.get() || self.open.is_none_or(holds))
+    }
+
+    /// What `read` answers while [`Self::sure`] asks these facts alone.
+    pub fn alone<R>(&self, read: impl FnOnce() -> R) -> R {
+        self.alone.set(true);
+        let answer = read();
+        self.alone.set(false);
+        answer
     }
 
     /// Whether the point `at` (instruction `at.1` of block `at.0`) has run, to `progress`,

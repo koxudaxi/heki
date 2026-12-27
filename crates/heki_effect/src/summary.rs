@@ -513,14 +513,14 @@ fn extract_module(
             let in_function = |site: CallSite| CallSite {
                 drops_last: false,
                 flow: None,
-                on_every_return: run_through(site.on_every_return, ran),
+                on_every_return: site.on_every_return.through(ran),
                 after: site.after.map(|after| Box::new(rebased(*after, base))),
                 ..site
             };
             sites.extend(facts.sites.into_iter().map(in_function));
             references.extend(facts.references);
             let nested = facts.class_runs.into_iter();
-            class_runs.extend(nested.map(|(id, run)| (id, run_through(run, ran))));
+            class_runs.extend(nested.map(|(id, run)| (id, run.through(ran))));
         }
         // Site-list indices of the function become indices into the file's call sites.
         let offset = u32::try_from(file.call_sites.len()).unwrap_or(u32::MAX);
@@ -846,19 +846,6 @@ pub(crate) fn class_body_made(ir: &ModuleIr, kind: &InstKind) -> Option<Function
     }
 }
 
-/// [`CallSite::on_every_return`] of a point of a class body (a call, or the `class` statement of
-/// a nested class) in the code that runs the body, from `body`, that code's flags of its `class`
-/// statement ([`Extractor::class_runs`]). The point has run whenever the code returns only when
-/// the body has returned too: an exception the body raised before the point may have been
-/// caught there.
-fn run_through(point: OnEveryReturn, body: OnEveryReturn) -> OnEveryReturn {
-    OnEveryReturn {
-        called: point.called && body.returned,
-        returned: point.returned && body.returned,
-        unreached: point.unreached || body.unreached,
-    }
-}
-
 /// Add the waits `more` keeps ([`EffectSummary::waits`]) to `into`'s.
 fn join_waits(into: &mut EffectSummary, more: Option<&waits::WaitFacts>) {
     if let Some(more) = more {
@@ -915,7 +902,8 @@ fn absorb_class_body(
     join_waits(into, body.waits.as_deref());
     let mut locks = body.locks;
     for l in locks.iter_mut().filter(|l| !l.acquires.is_empty()) {
-        (l.acquires.own_mut().values_mut()).for_each(|(a, _)| a.on_every_return &= ran.returned);
+        (l.acquires.own_mut().values_mut())
+            .for_each(|(a, _)| a.on_every_return &= ran.surely_returned());
     }
     into.absorb_lock_facts(locks);
     // A change the body makes whenever it returns is one the function makes when the body has
@@ -13140,8 +13128,9 @@ impl<'a> Extractor<'a> {
         let cx = self.guard_inputs();
         for bb in &self.f.blocks {
             for (index, inst) in bb.insts.iter().enumerate() {
-                let returned =
-                    || (self.must_run.get(&(bb.id, index))).is_some_and(|run| run.returned);
+                let returned = || {
+                    (self.must_run.get(&(bb.id, index))).is_some_and(|run| run.surely_returned())
+                };
                 let (callee, args, kwargs, star_from) = match &inst.kind {
                     InstKind::Call {
                         callee_var,
@@ -14194,46 +14183,6 @@ impl<'a> Extractor<'a> {
                     })
                     .map(|bb| bb.id)
                     .collect();
-                let mut must_run = FxHashMap::default();
-                let mut class_runs: FxHashMap<FunctionId, OnEveryReturn> = FxHashMap::default();
-                for bb in &f.blocks {
-                    for (index, inst) in bb.insts.iter().enumerate() {
-                        let at = (bb.id, index);
-                        if locks
-                            && may_take_lock(&inst.kind)
-                            && every(paths.on_every_return(at, Progress::Called))
-                        {
-                            takes.insert(at);
-                        }
-                        let class_body = class_body_made(ir, &inst.kind);
-                        if class_body.is_none() && !crate::anchors_call_site(&inst.kind) {
-                            continue;
-                        }
-                        let run = OnEveryReturn {
-                            called: every(paths.on_every_return(at, Progress::Called)),
-                            returned: every(paths.on_every_return(at, Progress::Returned)),
-                            unreached: dead_blocks.contains(&bb.id),
-                        };
-                        match class_body {
-                            // A `class` statement in a `finally` body is made once per way out
-                            // of its `try`: the body has run when one of them has, and is
-                            // reached when one of them is.
-                            Some(id) => {
-                                let any = class_runs.entry(id).or_insert(OnEveryReturn {
-                                    unreached: true,
-                                    ..OnEveryReturn::default()
-                                });
-                                any.called |= run.called;
-                                any.returned |= run.returned;
-                                any.unreached &= run.unreached;
-                            }
-                            None => {
-                                must_run.insert(at, run);
-                            }
-                        }
-                    }
-                }
-                let never_returns = stored_values::never_returns(paths, f);
                 let mut must_reads = SmallSet::new();
                 for (attr, points) in &read_points {
                     let read = |at: &[Position]| {
@@ -14258,6 +14207,45 @@ impl<'a> Extractor<'a> {
                         }
                     }
                 }
+                let mut must_run = FxHashMap::default();
+                let mut class_runs: FxHashMap<FunctionId, OnEveryReturn> = FxHashMap::default();
+                for bb in &f.blocks {
+                    for (index, inst) in bb.insts.iter().enumerate() {
+                        let at = (bb.id, index);
+                        if locks
+                            && may_take_lock(&inst.kind)
+                            && paths.sure(|p| every(p.on_every_return(at, Progress::Called)))
+                        {
+                            takes.insert(at);
+                        }
+                        let class_body = class_body_made(ir, &inst.kind);
+                        if class_body.is_none() && !crate::anchors_call_site(&inst.kind) {
+                            continue;
+                        }
+                        let run = OnEveryReturn::of(paths, at, dead_blocks.contains(&bb.id));
+                        match class_body {
+                            // A `class` statement in a `finally` body is made once per way out
+                            // of its `try`: the body has run when one of them has, and is
+                            // reached when one of them is.
+                            Some(id) => {
+                                let any = class_runs.entry(id).or_insert(OnEveryReturn {
+                                    unreached: true,
+                                    ..OnEveryReturn::default()
+                                });
+                                any.called |= run.called;
+                                any.returned |= run.returned;
+                                any.surely = any.surely.max(run.surely);
+                                any.unreached &= run.unreached;
+                            }
+                            None => {
+                                must_run.insert(at, run);
+                            }
+                        }
+                    }
+                }
+                let never_returns = stored_values::never_returns(paths, f);
+                let open = never_returns && !paths.sure(|p| stored_values::never_returns(p, f));
+                let never_returns = (never_returns, open);
                 (must_run, dead_blocks, class_runs, never_returns, must_reads)
             });
         if !must_reads.is_empty() {
@@ -14267,9 +14255,10 @@ impl<'a> Extractor<'a> {
         self.dead_blocks = dead_blocks;
         self.class_runs = class_runs;
         self.takes_on_every_return = takes;
-        if never_returns && self.opt_in.must_effects {
+        if never_returns.0 && self.opt_in.must_effects {
             self.summary.must_exec = Some(Box::new(MustExec {
-                never_returns,
+                never_returns: true,
+                open: never_returns.1,
                 ..MustExec::default()
             }));
         }
@@ -14297,16 +14286,17 @@ impl<'a> Extractor<'a> {
         let owner = "heki_effect::summary::Extractor::must_through_one_of";
         let established: Vec<ExecEffectKind> =
             crate::with_paths(self.cx, self.f, &self.types, owner, |paths, _| {
-                open.into_iter()
-                    .filter(|e| {
-                        let points: Vec<Position> = (calls.iter())
-                            .filter(|(k, ..)| k == e)
-                            .map(|(_, at, _)| *at)
-                            .collect();
-                        paths.on_every_return_passes_one_of(&points, Progress::Returned)
-                            == Answer::Known(true)
-                    })
-                    .collect()
+                let passes = |p: &heki_ir::Paths<'_, '_>, e: &ExecEffectKind| {
+                    let points: Vec<Position> = (calls.iter())
+                        .filter(|(k, ..)| k == e)
+                        .map(|(_, at, _)| *at)
+                        .collect();
+                    p.on_every_return_passes_one_of(&points, Progress::Returned)
+                        == Answer::Known(true)
+                };
+                open.retain(|e| passes(paths, e));
+                open.retain(|e| paths.open.is_none_or(|p| passes(p, e)));
+                open
             });
         for e in established {
             let hops: Vec<&SharedHop> = (calls.iter())

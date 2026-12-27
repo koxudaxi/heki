@@ -4318,6 +4318,57 @@ fn origins_past_the_walk_budget_count_as_made_in_every_loop() {
     assert_eq!(eff102(check_past_budgets(30, &["guards"], shape)), 1);
 }
 
+/// A query in each of `depth` nested loops over the data, in a module with a flag that the code of
+/// another module binds again when it runs `use_of_the_flag`.
+fn queries_under_nested_loops(depth: usize, use_of_the_flag: &str) -> Project {
+    let mut lines = vec![
+        "import sqlite3".to_owned(),
+        String::new(),
+        "OFFLINE = False".to_owned(),
+        String::new(),
+        String::new(),
+        "def sync(conn: sqlite3.Connection, rows: list[int]):".to_owned(),
+    ];
+    for d in 0..depth {
+        lines.push(format!("{}for r{d} in rows:", " ".repeat(4 + d)));
+        let indent = " ".repeat(5 + d);
+        lines.push(format!("{indent}conn.execute('SELECT ?', (r{d},))"));
+    }
+    let p = Project::new(&format!("bounds_nested_queries_{depth}"));
+    p.write("work.py", &(lines.join("\n") + "\n")).write(
+        "cli.py",
+        &format!("import work\n\n\ndef main():\n    {use_of_the_flag}\n"),
+    );
+    p
+}
+
+/// Where code elsewhere binds a constant again, whether a call runs on every iteration is read a
+/// second time with the constant left open, from what the first reading left of the owner's one
+/// budget: no report is lost, and the calls the budget has nothing left for are not exact.
+#[test]
+fn the_reading_that_leaves_constants_open_shares_the_budget_of_the_first() {
+    let owner = "heki_rules::eff_rules::established_loop_calls";
+    let of_sync = |p: &Project| {
+        let (found, steps) = check_counted(p);
+        let steps = &steps[&(owner.to_owned(), Some("sync".to_owned()))];
+        (found, (steps.budgets, steps.limits, steps.spent))
+    };
+    let queries = |found: &[Value], tier: &str| {
+        (found.iter())
+            .filter(|d| d["rule_code"] == "EFF103" && d["certainty"] == tier)
+            .count()
+    };
+    let kept = queries_under_nested_loops(30, "return work.OFFLINE");
+    let (found, (budgets, limits, spent)) = of_sync(&kept);
+    assert_eq!((queries(&found, "exact"), spent), (30, false));
+    let stored = |depth| queries_under_nested_loops(depth, "work.OFFLINE = True");
+    let found = check_past_budgets(30, &[owner], stored);
+    let (exact, open) = (queries(&found, "exact"), queries(&found, "heuristic"));
+    assert!(open > 0, "{exact} exact");
+    assert_eq!(exact + open, 30);
+    assert_eq!(of_sync(&stored(30)).1, (budgets, limits, true));
+}
+
 /// Comparisons whose two operands are one value (`b1 = b0 == b0`), under an invalidation
 /// contract: whether a branch depends on a flag, and the flag values on each edge, are decided
 /// once per value instead of once per path to it.

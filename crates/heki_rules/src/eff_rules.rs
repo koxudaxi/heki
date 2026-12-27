@@ -27,7 +27,7 @@ use heki_effect::ProjectDecls;
 use heki_effect::code_kind::is_migration;
 use heki_effect::guards::{loop_bit, per_item_bit};
 use heki_effect::resolver::{NoItems, PassedArgument};
-use heki_effect::with_paths;
+use heki_effect::with_sure_paths;
 use heki_effect::{
     Access, AccessKind, Asker, BlindCall, BoundCallee, BoundaryReport, CallHop, CallSite,
     CallTarget, ClassOwner, ComputedRead, Delivery, EffectSummary, EntryKey, ExternalAccess, Facts,
@@ -771,7 +771,7 @@ fn established_loop_calls(
     let path = &unit.input.path;
     // What the loops step through, asked once per loop.
     let left_out: RefCell<FxHashMap<usize, Option<&ConditionCause>>> = RefCell::default();
-    with_paths(tcx, f, &types, owner, |paths, ix| {
+    with_sure_paths(tcx, f, &types, owner, |paths, ix| {
         // The premises of loop `li` for the call `q` sending one of `ends` with `progress`, told
         // to `steps` ("Every iteration", then "Origin" or the condition in its place): the items'
         // origins when every one holds.
@@ -781,12 +781,10 @@ fn established_loop_calls(
                           progress: Progress,
                           steps: &mut dyn FnMut(OpenStep) -> ControlFlow<()>|
          -> Option<Option<DataOrigins>> {
-            let mut open = false;
-            if paths.on_every_iteration(li, q.at, progress) != Answer::Known(Must::Every) {
-                open = true;
-                if steps(OpenStep::Premise(&premises::NOT_EVERY_ITERATION)).is_break() {
-                    return None;
-                }
+            let every = Answer::Known(Must::Every);
+            let mut open = !paths.sure(|p| p.on_every_iteration(li, q.at, progress) == every);
+            if open && steps(OpenStep::Premise(&premises::NOT_EVERY_ITERATION)).is_break() {
+                return None;
             }
             let fixed = match q.claim.over_the_data {
                 true => OpenStep::Premise(&premises::FIXED_BY_THE_CODE),

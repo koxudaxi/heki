@@ -16,6 +16,8 @@ version, run `heki baseline upgrade` once
 
 ### Fixed
 
+- `EFF101`, `EFF102`, `EFF103`, `EFF109` and `DATA101` no longer make an exact claim that holds only while a module constant keeps its value when other code of the project binds the constant again (`work.OFFLINE = True`). Such reports are heuristic now.
+- The rule pages of `MUT201`, `MUT203` and `MUT204` give the default of `unresolved`, which is `"unique"`.
 - `heki dump-open-premises` and the text output name the premise "Not refused before" of an `IMP302` report again when the module that may refuse first can bind `ImportError` or `ModuleNotFoundError` itself (`if ...: ImportError = OSError`, or a star import). An `except` clause with such a name may still catch the failed import. (#2747)
 - The editor no longer offers to add `# heki: ignore[...]` at the end of a line inside an f-string or t-string, where the comment became part of the text (`f"""{x}`) or, in a replacement field, does not parse on Python 3.11. `ParsedModule::takes_comment_at` of `heki_ast` answers the same.
 
