@@ -812,7 +812,9 @@ def test_other(run): ...
   (`"requests.sessions.Session.request"`).
 - `mocker` is typed where the project declares the `pytest-mock` distribution (or annotates the
   parameter `pytest_mock.MockerFixture`). Without either, `mocker.patch.object(obj, "name")`
-  has no known receiver and writes nothing.
+  has no known receiver and writes nothing. A parameter annotated `Any` or `object`
+  (`mocker: Any`, `monkeypatch: Any`) is typed as an unannotated one, unless a module of the
+  project defines or imports a fixture of the name.
 - A patcher of `unittest.mock` used in a `with` writes where the `with` runs. One used as a
   decorator writes in the function it decorates. `mocker.patch*` writes where it is called.
 - A patch heki cannot tie to a target (an object of unknown class, a computed name, a string
@@ -872,8 +874,8 @@ forbidden-readers = ["pkg.parser.*"]
   `"pytest_mock.MockerFixture._Patcher.*"`, and `"pytest_mock.MockerFixture.spy"`, and for
   `unittest.mock`, `"unittest.mock.patch"` and `"unittest.mock.patch.*"`. The fixtures
   `class_mocker`, `module_mocker`, `package_mocker`, and `session_mocker` have the same class. As in
-  [Patch calls](#patch-calls), an unannotated `mocker` has it where the project declares the
-  `pytest-mock` distribution.
+  [Patch calls](#patch-calls), a `mocker` that is unannotated or annotated `Any` has it where the project
+  declares the `pytest-mock` distribution.
 - `<external>.<name>` names the members of every module and class outside the project whose last
   name `<name>` matches: `<external>._*` the private ones. A glob there leaves out the names that
   are public API although they start with an underscore: dunder (`__name__`) and sunder

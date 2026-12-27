@@ -28717,9 +28717,11 @@ const FIXTURES_CONFTEST: &str = "import pytest\n\nfrom pkg.db import Db, Other\n
 const FIXTURES_TEST: &str =
     "def test_a(db, monkeypatch):\n    db.save()\n    monkeypatch.setattr(db, \"x\", 1)\n";
 
+const FIXTURES_ANY_TEST: &str = "from typing import Any\n\n\ndef test_b(monkeypatch: Any):\n    monkeypatch.setattr(monkeypatch, \"x\", 1)\n";
+
 /// A test's parameters follow the fixtures other files define: a conftest fixture starting to
-/// shadow a builtin one, a fixture's return annotation changed, a nearer conftest added, and
-/// `pytest_generate_tests` added.
+/// shadow a builtin one, also of a parameter annotated `Any`, a fixture's return annotation
+/// changed, a nearer conftest added, and `pytest_generate_tests` added.
 #[test]
 fn lsp_diagnostics_equal_a_full_check_for_pytest_fixtures() {
     let files = vec![
@@ -28727,6 +28729,7 @@ fn lsp_diagnostics_equal_a_full_check_for_pytest_fixtures() {
         ("pkg/db.py", FIXTURES_DB.to_owned()),
         ("tests/conftest.py", FIXTURES_CONFTEST.to_owned()),
         ("tests/sub/test_a.py", FIXTURES_TEST.to_owned()),
+        ("tests/sub/test_any.py", FIXTURES_ANY_TEST.to_owned()),
     ];
     let mut s = Session::start_with("lsp_oracle_pytest_fixtures", FIXTURES_CONFIG, files, false);
     let shadowing = format!(
@@ -28736,12 +28739,20 @@ fn lsp_diagnostics_equal_a_full_check_for_pytest_fixtures() {
     let nearer = "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture\ndef db() -> Db:\n    return Db()\n";
     let generating = format!("{nearer}\n\ndef pytest_generate_tests(metafunc):\n    pass\n");
     let steps = [
-        Step::new("initial index", Vec::new()).present(&[("tests/sub/test_a.py", "MUT204")]),
+        Step::new("initial index", Vec::new())
+            .present(&[("tests/sub/test_a.py", "MUT204")])
+            .reported("tests/sub/test_any.py", &[(5, "MUT204")]),
         Step::new(
             "a conftest fixture shadows monkeypatch",
             vec![save("tests/conftest.py", &shadowing)],
         )
-        .present(&[("tests/sub/test_a.py", "MUT204")]),
+        .present(&[("tests/sub/test_a.py", "MUT204")])
+        .absent(&[("tests/sub/test_any.py", "MUT204")]),
+        Step::new(
+            "the conftest fixture is gone again",
+            vec![save("tests/conftest.py", FIXTURES_CONFTEST)],
+        )
+        .reported("tests/sub/test_any.py", &[(5, "MUT204")]),
         Step::new(
             "the fixture's return annotation changes",
             vec![save("tests/conftest.py", &retyped)],
