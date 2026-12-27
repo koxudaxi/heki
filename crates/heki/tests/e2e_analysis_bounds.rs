@@ -2772,25 +2772,30 @@ fn the_uses_of_many_loads_into_one_name_stay_within_one_budget() {
     assert!(messages.iter().all(any), "{messages:#?}");
 }
 
-/// Many loads of one attribute, each looked up by a parameter that is one of as many strings:
-/// every load keeps the strings it may look up, so they count against the budget the loads share,
-/// and the loads past it may read any entry.
+/// Many loads of one attribute, each looked up by a parameter that is one of as many strings, or
+/// one long string: every load keeps the strings it may look up, so their text counts against the
+/// budget the loads share, and the loads past it may read any entry.
 #[test]
 fn the_keys_of_many_lookups_stay_within_one_budget() {
     let lookups = 1_600;
-    let found = check_past_budgets(lookups, &["summary::entry_reads"], |lookups| {
-        let keys: Vec<String> = (0..lookups).map(|i| format!("\"key{i}\"")).collect();
-        let params = format!("key: Literal[{}]", keys.join(", "));
-        let body = vec!["    print(order.meta[key])".to_owned(); lookups];
-        entry_reader(&format!("bounds_entry_keys_{lookups}"), &params, &body)
-    });
-    let of_entry: Vec<&str> = (found.iter())
-        .filter(|d| d["rule_code"] == "MUT203")
-        .map(|d| d["message"].as_str().unwrap())
-        .collect();
-    assert!((lookups / 2..lookups).contains(&of_entry.len()));
-    let any = |m: &&str| m.contains("which may read any key");
-    assert!(of_entry.iter().all(any), "{of_entry:#?}");
+    let many = |n: usize| (0..n).map(|i| format!("\"key{i}\"")).collect::<Vec<_>>();
+    let long = |_: usize| vec![format!("\"{}\"", "x".repeat(32_000))];
+    let shapes: [(&str, &dyn Fn(usize) -> Vec<String>); 2] = [("many", &many), ("long", &long)];
+    for (shape, keys) in shapes {
+        let found = check_past_budgets(lookups, &["summary::entry_reads"], |lookups| {
+            let params = format!("key: Literal[{}]", keys(lookups).join(", "));
+            let body = vec!["    print(order.meta[key])".to_owned(); lookups];
+            let name = format!("bounds_entry_keys_{shape}_{lookups}");
+            entry_reader(&name, &params, &body)
+        });
+        let of_entry: Vec<&str> = (found.iter())
+            .filter(|d| d["rule_code"] == "MUT203")
+            .map(|d| d["message"].as_str().unwrap())
+            .collect();
+        assert!((lookups / 2..lookups).contains(&of_entry.len()), "{shape}");
+        let any = |m: &&str| m.contains("which may read any key");
+        assert!(of_entry.iter().all(any), "{shape}: {of_entry:#?}");
+    }
 }
 
 /// A value looked up many times takes one step per lookup.

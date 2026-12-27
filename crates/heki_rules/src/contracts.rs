@@ -16,8 +16,8 @@ use crate::inspect::ContractRole;
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, FunctionMatcher, FunctionMatchers,
     MemberPattern, Overrides, ReadOnlyProducers, References, UnresolvedMode, call_owner_targets,
-    entry_matchers, named_part, namespace_form, overrides_in, parse_read_targets, parse_targets,
-    patterns, places, project_classes, split_item, summary_call_target,
+    entry_matchers, named_part, namespace_form, overrides_in, parse_targets, patterns, places,
+    project_classes, read_owner_targets, split_item, summary_call_target,
 };
 use crate::outside_names::EXTERNAL;
 use crate::{
@@ -1210,9 +1210,7 @@ impl Declared {
         }
         let mut read_targets = Vec::new();
         for rule in &config.read_owners {
-            let context = "read-owners.targets";
-            let targets =
-                parse_read_targets(cx, &all_classes, &rule.targets, "read-owners", context)?;
+            let targets = read_owner_targets(cx, &all_classes, rule)?;
             read_targets.extend(targets.into_iter().filter(|t| t.key.is_none()));
         }
         let mut call_targets = Vec::new();

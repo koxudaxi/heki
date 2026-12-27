@@ -166,8 +166,12 @@ const FORMS: &[(&str, Reads)] = &[
     ("o.meta.pop('k', None)", Other),
     ("return o.meta.pop('k')", Key),
     ("return o.meta.pop('other')", Other),
+    ("o.meta.pop(o.name, None)", Other),
+    ("return o.meta.pop(o.name, None)", Any),
     ("o.meta.setdefault('k', [])", Other),
     ("o.meta.setdefault('k', []).append(1)", Key),
+    ("o.meta.setdefault(o.name, [])", Other),
+    ("o.meta.setdefault(o.name, []).append(1)", Any),
     ("return o.meta.popitem()", Any),
     // Tests of the value, not of an entry.
     ("return 1 if o.meta else 2", Other),
@@ -210,6 +214,7 @@ const FORMS: &[(&str, Reads)] = &[
     ("m = o.meta\n    return m['other'], m.get('more')", Other),
     ("m = o.meta\n    return m['other'], m.get('k')", Key),
     ("m = o.meta\n    take(m['other'])\n    take(m)", Any),
+    ("m = o.meta\n    take(m)\n    take(m['other'])", Any),
     (
         "m = o.meta if take(1) else {}\n    return m['other']",
         Other,
@@ -719,102 +724,9 @@ fn a_read_of_another_key_changes_no_answer_for_the_entry() {
     }
 }
 
-const LOCKED: &str = r#"import threading
-
-
-class Cache:
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self.entries: dict[str, int] = {}
-
-    def held(self) -> int:
-        with self._lock:
-            return self.entries["k"]
-
-    def free(self) -> int:
-        return self.entries["k"]
-
-    def other(self) -> int:
-        return self.entries["other"]
-
-    def taken_out(self) -> int:
-        with self._lock:
-            entries = self.entries
-        return entries["k"]
-
-    def taken_before(self) -> int:
-        entries = self.entries
-        with self._lock:
-            return entries["k"]
-
-    def another_after(self) -> int:
-        entries = self.entries
-        with self._lock:
-            found = entries["k"]
-        return found + entries["other"]
-
-    def handed_out(self) -> dict[str, int]:
-        with self._lock:
-            return self.entries
-
-    def _look(self) -> int:
-        entries = self.entries
-        return entries["k"]
-
-    def through(self) -> int:
-        with self._lock:
-            return self._look()
-
-    def through_free(self) -> int:
-        return self._look()
-
-
-def of_another(cache: Cache) -> int:
-    entries = cache.entries
-    with cache._lock:
-        return entries["k"]
-"#;
-
-/// `guarded-by` guards the reads of the entry alone, where the code looks it up: a contract on
-/// the whole attribute guards the read of the attribute.
-#[test]
-fn a_lock_guards_the_reads_of_one_entry() {
-    let (whole, key) = (
-        "app.locked.Cache.entries",
-        r#"app.locked.Cache.entries["k"]"#,
-    );
-    let contract = |name: &str, target: &str| {
-        format!(
-            "[[tool.heki.read-owners]]\nname = \"{name}\"\ntargets = ['{target}']\nguarded-by = \"app.locked.Cache._lock\"\n\n"
-        )
-    };
-    let contracts = format!("{}{}", contract("entry", key), contract("all", whole));
-    let p = project("entries_locked", &contracts, "");
-    p.write("app/locked.py", LOCKED);
-    let diags = diagnostics(&p);
-    let of = |target: &str| -> Vec<&str> {
-        let reports = found(&diags).into_iter().filter(|(.., t)| *t == target);
-        reports.map(|(function, ..)| function).collect()
-    };
-    assert_eq!(
-        of(key),
-        ["Cache.free", "Cache.taken_out", "Cache.through_free"]
-    );
-    assert_eq!(
-        of(whole),
-        [
-            "Cache.another_after",
-            "Cache.free",
-            "Cache.other",
-            "Cache.taken_before",
-            "Cache.through_free",
-            "of_another",
-        ]
-    );
-}
-
 /// The items of a class are read by no attribute, heki keeps no key of a read of a name outside
-/// the project, and an effect boundary judges reads by attribute: each is a configuration error.
+/// the project, and an effect boundary and a contract with `guarded-by` judge reads by attribute:
+/// each is a configuration error.
 #[test]
 fn a_target_no_read_can_be_is_a_configuration_error() {
     let boundary = |key: &str| {
@@ -826,6 +738,11 @@ fn a_target_no_read_can_be_is_a_configuration_error() {
     let items = "the items of a class (`Class[*]`) are a write target only";
     let outside = "are judged for attributes of project classes only";
     let of_boundary = "is a target of `read-owners` and `write-owners` only";
+    let locked = |targets: &str| {
+        let lock = "guarded-by = \"app.model.Order._lock\"\ntargets";
+        owners(targets).replace("targets", lock)
+    };
+    let under_lock = "a contract with `guarded-by` judges the reads of `Class.attr`";
     for (name, contracts, why) in [
         ("entries_items", owners("'app.model.Quiet[*]'"), items),
         (
@@ -842,6 +759,23 @@ fn a_target_no_read_can_be_is_a_configuration_error() {
         ),
         ("entries_forbid", boundary("forbid-reads"), of_boundary),
         ("entries_allow", boundary("allow-reads"), of_boundary),
+        (
+            "entries_locked",
+            locked(r#"'app.model.Order.meta["k"]'"#),
+            under_lock,
+        ),
+        (
+            "entries_locked_key",
+            locked("{ classes = 'app.model.Order', attributes = 'meta', key = 'k' }"),
+            under_lock,
+        ),
+        (
+            "entries_locked_exclude",
+            locked(
+                r#"{ classes = 'app.model.Order', attributes = '*', exclude = ['app.model.Order.meta["k"]'] }"#,
+            ),
+            under_lock,
+        ),
     ] {
         let p = project(name, &contracts, "");
         let (code, stdout, stderr) = p.check(&[]);

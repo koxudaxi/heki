@@ -35,17 +35,6 @@ impl EntriesRead {
             Self::Only(keys) => Some(keys),
         }
     }
-
-    /// What the uses of a value read together; any where none is told apart.
-    pub(crate) fn of<P>(uses: &[(P, Self)]) -> Self {
-        let keys = uses.iter().map(|(_, read)| read.keys());
-        match keys.collect::<Option<Vec<_>>>() {
-            Some(keys) if !keys.is_empty() => {
-                Self::Only(Box::new(keys.into_iter().flatten().cloned().collect()))
-            }
-            _ => Self::Any,
-        }
-    }
 }
 
 /// A read or a call heki cannot tie to a class (`MUT206`, `MUT207`): an attribute read, or a

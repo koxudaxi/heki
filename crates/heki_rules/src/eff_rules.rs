@@ -2330,7 +2330,7 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
         let forbid_writes = targets(&b.forbid_writes, "effect-boundaries.forbid-writes")?;
         let allow_writes = targets(&b.allow_writes, "effect-boundaries.allow-writes")?;
         let read_targets = |entries: &[AttributeEntry], context: &'static str| {
-            parse_read_targets(cx, &all_classes, entries, context, context)
+            parse_read_targets(cx, &all_classes, entries, (context, false), context)
         };
         let forbid_reads = read_targets(&b.forbid_reads, "effect-boundaries.forbid-reads")?;
         let allow_reads = read_targets(&b.allow_reads, "effect-boundaries.allow-reads")?;

@@ -123,12 +123,6 @@ impl ContractTarget {
         read.into_iter().collect()
     }
 
-    /// Whether the locks of a read of the target are those held where the value read is looked up
-    /// in: the target tells entries apart.
-    pub(super) fn reads_entries(&self) -> bool {
-        self.first_keyed().is_some()
-    }
-
     /// [`Self::keeps`], for a read of `attr` that may read `entries`.
     pub(super) fn keeps_read(&self, class: &str, attr: &str, entries: &EntriesRead) -> bool {
         self.keeps(class, attr) && self.names_entry_read(class, attr, entries)
@@ -184,8 +178,8 @@ impl ContractTarget {
     }
 
     /// The target, or an entry of its `exclude` at any depth, that no read target of `section`
-    /// may be, with why.
-    fn refused_for_reads(&self, section: &str) -> Option<(&Self, RefusedEntry)> {
+    /// may be, or none of a contract with `guarded-by` (`guarded`), with why.
+    fn refused_for_reads(&self, section: &str, guarded: bool) -> Option<(&Self, RefusedEntry)> {
         let outside = || {
             let first = self.text.split('.').next().unwrap_or_default();
             self.classes.is_empty() && heki_env::is_stdlib_module(first)
@@ -193,11 +187,12 @@ impl ContractTarget {
         let refused = match self.key() {
             _ if self.names_items() => Some(RefusedEntry::Items),
             Some(_) if section != "read-owners" => Some(RefusedEntry::OfBoundary),
+            Some(_) if guarded => Some(RefusedEntry::UnderLock),
             Some(_) if outside() => Some(RefusedEntry::OutsideProject),
             _ => None,
         };
         let own = refused.map(|refused| (self, refused));
-        own.or_else(|| (self.exclude.iter()).find_map(|e| e.refused_for_reads(section)))
+        own.or_else(|| (self.exclude.iter()).find_map(|e| e.refused_for_reads(section, guarded)))
     }
 }
 
@@ -208,6 +203,9 @@ pub enum RefusedEntry {
     Items,
     /// An effect boundary judges reads by attribute.
     OfBoundary,
+    /// Heki knows the locks held where an attribute is loaded, not where a key is looked up in
+    /// the value.
+    UnderLock,
     /// Heki keeps no key of a read of a name outside the project.
     OutsideProject,
 }
@@ -221,6 +219,9 @@ impl RefusedEntry {
             Self::OfBoundary => {
                 "a container entry (`Class.attr[\"key\"]`) is a target of `read-owners` and `write-owners` only; a boundary's reads are of `Class.attr`"
             }
+            Self::UnderLock => {
+                "a contract with `guarded-by` judges the reads of `Class.attr`, not those of one entry (`Class.attr[\"key\"]`)"
+            }
             Self::OutsideProject => {
                 "the reads of an entry (`Class.attr[\"key\"]`) are judged for attributes of project classes only"
             }
@@ -232,6 +233,9 @@ impl RefusedEntry {
             Self::Items => {
                 "a read target is `Class.attr`: name an attribute of the class, or make the entry a `write-owners` target"
             }
+            Self::UnderLock => {
+                "drop the `[\"key\"]`, or name the entry in a contract without `guarded-by`"
+            }
             Self::OfBoundary | Self::OutsideProject => {
                 "drop the `[\"key\"]` to judge every read of the name"
             }
@@ -239,16 +243,17 @@ impl RefusedEntry {
     }
 }
 
-/// [`parse_targets`] for reads, which name attributes, and in `read-owners` their entries.
+/// [`parse_targets`] for reads, which name attributes, and in a `read-owners` contract without
+/// `guarded-by` (`guarded`) their entries.
 pub(crate) fn parse_read_targets(
     cx: &CheckContext<'_>,
     all: &ContractClasses,
     targets: &[AttributeEntry],
-    section: &'static str,
+    (section, guarded): (&'static str, bool),
     context: &'static str,
 ) -> Result<Vec<ContractTarget>, RuleConfigError> {
     let out = parse_targets(cx, all, targets, section, context)?;
-    match out.iter().find_map(|t| t.refused_for_reads(section)) {
+    match (out.iter()).find_map(|t| t.refused_for_reads(section, guarded)) {
         Some((t, refused)) => Err(RuleConfigError::ItemTarget {
             section,
             target: t.text.clone(),
@@ -256,6 +261,16 @@ pub(crate) fn parse_read_targets(
         }),
         None => Ok(out),
     }
+}
+
+/// [`parse_read_targets`] of the `read-owners` contract `rule`.
+pub(crate) fn read_owner_targets(
+    cx: &CheckContext<'_>,
+    all: &ContractClasses,
+    rule: &heki_env::ReadOwnerRule,
+) -> Result<Vec<ContractTarget>, RuleConfigError> {
+    let section = ("read-owners", rule.guarded_by.is_some());
+    parse_read_targets(cx, all, &rule.targets, section, "read-owners.targets")
 }
 
 /// The name outside the project a read target or read entry of a boundary names, as written. A

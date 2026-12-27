@@ -2,9 +2,9 @@
 //! ([`crate::EffectSummary::guarded`]).
 
 use super::Extractor;
+use crate::ArgOrigin;
 use crate::guarded::origin::Origins;
 use crate::guarded::{self, LockPoints, LockedAccess};
-use crate::{ArgOrigin, EntriesRead};
 use heki_ast::Span;
 use heki_ir::small::SmallMap;
 use heki_ir::{InstKind, VarId};
@@ -108,7 +108,7 @@ impl<'f> Extractor<'f> {
     /// it (`judged`).
     pub(super) fn keep_access(&mut self, judged: bool, span: Span, object: Option<VarId>) {
         if judged {
-            self.accessed_at.push((span, self.pos, object, None));
+            self.accessed_at.push((span, self.pos, object));
         }
     }
 
@@ -141,28 +141,27 @@ impl<'f> Extractor<'f> {
             .collect();
         let blocks = self.f.blocks.iter().filter(|_| !named.is_empty());
         let insts = blocks.flat_map(|bb| {
-            let at = move |(i, inst): (usize, &heki_ir::Inst)| (inst.span, (bb.id, i), None, None);
+            let at = move |(i, inst): (usize, &heki_ir::Inst)| (inst.span, (bb.id, i), None);
             bb.insts.iter().enumerate().map(at)
         });
         let of_modules = insts.filter(|(span, ..)| named.contains(span));
         let origins = self.origins();
-        let mut out: SmallMap<(Span, Option<EntriesRead>), LockedAccess> = SmallMap::new();
-        for (span, at, var, entries) in self.accessed_at.iter().cloned().chain(of_modules) {
+        let mut out: SmallMap<Span, LockedAccess> = SmallMap::new();
+        for (span, at, var) in self.accessed_at.iter().copied().chain(of_modules) {
             let object = var.and_then(|v| origins.of(v));
             let here = LockedAccess {
                 span,
-                entries: entries.clone(),
                 locks: points.named_at(at.0, at.1),
                 own: points.own_at(at, object.as_ref()),
                 param: (object.and_then(|o| o.param(self.shape)))
                     .filter(|_| !points.released_entry_at(at.0, at.1)),
             };
-            (out.entry((span, entries)))
+            (out.entry(span))
                 .and_modify(|same| same.meet(&here))
                 .or_insert(here);
         }
         (out.into_values())
-            .filter(|a| !a.holds_nothing() || a.entries.is_some())
+            .filter(|a| !a.locks.is_empty() || !a.own.is_empty() || a.param.is_some())
             .collect()
     }
 }
