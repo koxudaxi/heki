@@ -256,6 +256,74 @@ fn a_property_is_allowed_by_its_name() {
     assert_eq!(open("\"app.core.*.note\""), ["many"]);
 }
 
+/// heki does not follow a read of a property with a setter, as its getter and its setter share one
+/// summary: a boundary says so where the getter may write or read an attribute the boundary
+/// names. What the setter stores is no write of a function that reads the property.
+#[test]
+fn a_getter_with_a_setter_that_uses_a_named_attribute_is_open() {
+    let store = "self.kept = value";
+    let accessors = [
+        ("writes", "self.kept = \"\"", store),
+        ("fills", "self.items[\"a\"] = 1", store),
+        ("reads", "print(self.secret)", store),
+        ("quiet", "print(self.other)", store),
+        ("declared", "print(self.part.secret)", store),
+        (
+            "computed",
+            "print(self.other)",
+            "setattr(self, self.key, value)",
+        ),
+    ];
+    let mut core = String::from(
+        "from typing import Protocol\n\n\nclass Part(Protocol):\n    secret: str\n\n\nclass Bolt:\n    def __init__(self) -> None:\n        self.secret = \"\"\n\n\nclass Nut:\n    def __init__(self) -> None:\n        self.secret = \"\"\n\n\nclass Order:\n    def __init__(self, part: Part, key: str) -> None:\n        self.kept = \"\"\n        self.items = {}\n        self.secret = \"\"\n        self.other = \"\"\n        self.part = part\n        self.key = key\n",
+    );
+    for (name, getter, setter) in accessors {
+        core.push_str(&format!("\n    @property\n    def {name}(self) -> str:\n        {getter}\n        return \"\"\n\n    @{name}.setter\n    def {name}(self, value: str) -> None:\n        {setter}\n"));
+    }
+    for (name, ..) in accessors {
+        core.push_str(&format!(
+            "\n\ndef read_{name}(order: Order) -> str:\n    return order.{name}\n"
+        ));
+    }
+    let p = project("effect_contract_getters", "");
+    p.write("app/core.py", &core);
+    let read = |lists: &str| {
+        let more = format!("unresolved = \"report\"\n{lists}");
+        p.write(
+            "heki.toml",
+            &format!(
+                "[[effect-boundaries]]\nname = \"b\"\nscopes = [\"app.core.read_*\"]\n{more}\n"
+            ),
+        );
+        let found = reports(&p, &[]);
+        assert!(
+            (found.iter()).all(|d| d["target"] == "b:unresolved-calls"),
+            "{found:?}"
+        );
+        let functions = found.iter().map(|d| d["qualname"].as_str().unwrap());
+        functions.map(str::to_owned).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        read("forbid-writes = [\"app.core.Order.kept\", \"app.core.Order.items\"]"),
+        ["read_writes", "read_fills"]
+    );
+    assert_eq!(
+        read("forbid-reads = [\"app.core.Order.secret\"]"),
+        ["read_reads"]
+    );
+    // A read through a protocol two classes implement is one of the protocol.
+    let none: [&str; 0] = [];
+    assert_eq!(read("forbid-reads = [\"app.core.Bolt.secret\"]"), none);
+    // An access the boundary allows is none, and an access of an attribute only another boundary
+    // names is that one's.
+    let secret = "forbid-reads = [\"app.core.Order.secret\"]\nallow-reads = [\"app.core.Order.*\"]";
+    assert_eq!(read(secret), none);
+    let kept = "forbid-writes = [\"app.core.Order.*\"]\nallow-writes = [\"app.core.Order.kept\", \"app.core.Order.items\"]";
+    assert_eq!(read(kept), none);
+    let beside = "forbid-writes = [\"app.core.Order.items\"]\n\n[[effect-boundaries]]\nname = \"beside\"\nscopes = [\"app.core.read_quiet\"]\nforbid-writes = [\"app.core.Order.kept\"]\nunresolved = \"report\"";
+    assert_eq!(read(beside), ["read_fills"]);
+}
+
 /// A contract is judged whatever rules `--select` names, one that forbids an effect too.
 #[test]
 fn a_boundary_runs_whatever_is_selected() {

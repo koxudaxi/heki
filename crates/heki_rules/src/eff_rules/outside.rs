@@ -6,14 +6,16 @@ use super::lattice::Fact;
 use super::param_changes::{ParamChange, param_changes};
 use super::{
     Boundary, Found, Listed, ListedWhat, Reach, Unjudged, chain_to, count_fact, note_listed,
+    write_hits,
 };
-use crate::mut_rules::SiteId;
+use crate::allowance_uses::{EntryMarks, marks_made};
+use crate::mut_rules::{ContractTarget, SiteId};
 use crate::{CheckContext, SharedSites};
 
 use heki_ast::Span;
 use heki_effect::{
     AccessKind, Asker, Blind, BoundCallee, CallHop, CallSite, CallTarget, EffectSummary,
-    ExternalAccess, Facts, FuncKey, SharedState,
+    ExternalAccess, Facts, FuncKey, NewArg, SharedState, TypedFieldReadSite, TypedFieldWriteSite,
 };
 use heki_kb::{EcosystemEntry, EnvironmentWrite, ProcessStateWrite};
 use std::collections::{BTreeMap, BTreeSet};
@@ -124,6 +126,19 @@ pub(super) fn unimplemented(cx: &CheckContext<'_>, caller: &FuncKey, func: &Func
         .any(|k| !cx.index.summary(&k).is_some_and(EffectSummary::is_abstract))
 }
 
+/// Whether an entry of `allowances` `names` the access, marking each that does as used.
+fn allows(
+    allowances: &[ContractTarget],
+    marks: &EntryMarks,
+    names: impl Fn(&ContractTarget) -> bool,
+) -> bool {
+    let naming = (allowances.iter().enumerate()).filter(|(_, t)| names(t));
+    naming.fold(false, |_, (position, _)| {
+        marks.set(position);
+        true
+    })
+}
+
 impl Boundary {
     /// Whether the accessors of the property `property`, whose facts share one summary, only
     /// read and store attributes of their object, the stores in the setter or the deleter: the
@@ -141,8 +156,12 @@ impl Boundary {
             matches!(&site.target, CallTarget::Layer2 { effects, .. }
                 if effects.iter().all(|e| self.forbidden.effect(*e).is_none()))
         };
+        let marked = marks_made();
         let keeps = sites.followed(property).iter().all(quiet) && self.only_stores(cx, property);
-        (self.keep_to_object.borrow_mut()).insert(property.clone(), keeps);
+        // An allowance deciding it is used by every function that reads the property.
+        if marks_made() == marked {
+            (self.keep_to_object.borrow_mut()).insert(property.clone(), keeps);
+        }
         keeps
     }
 
@@ -169,7 +188,38 @@ impl Boundary {
                 && cx.index.blind_spots_of(property).is_empty()
                 && !(cx.external_accesses(property)).any(|(_, a)| self.forbids_access(cx, a))
                 && (!self.forbidden.changes_handed() || keeps_state(s))
+                && !self.may_use_forbidden(cx, property, s)
         })
+    }
+
+    /// Whether reading the property `property`, whose accessors share the summary `s`, may write or
+    /// read an attribute the boundary forbids by name and does not allow. The writes of a setter
+    /// or a deleter are those of the function assigning or deleting the property
+    /// ([`Reach::typed_writes`]). A write or a read heki ties to no class does not count: no site of
+    /// one says which of the accessors it is in.
+    fn may_use_forbidden(
+        &self,
+        cx: &CheckContext<'_>,
+        property: &FuncKey,
+        s: &EffectSummary,
+    ) -> bool {
+        let asker = cx.decls.asker_of(property);
+        let fresh = |object: &NewArg| self.allow_fresh && object.is_new();
+        let (allowed, marks) = (&self.allowances, &self.marks);
+        let writes = |w: &TypedFieldWriteSite| {
+            w.accessor.is_none()
+                && !fresh(&w.construction)
+                && !(write_hits(cx, property, &self.forbid_writes, w).1).is_empty()
+                && !allows(&allowed.allow_writes, &marks.writes, |t| t.matches_write(w))
+        };
+        let reads = |r: &TypedFieldReadSite| {
+            let names = |t: &ContractTarget| t.matches_read(cx.decls, asker, r);
+            r.counts_for_contracts()
+                && self.forbid_reads.iter().any(names)
+                && !allows(&allowed.allow_reads, &marks.reads, names)
+        };
+        s.typed_field_write_sites.own.iter().any(writes)
+            || s.typed_field_read_sites.iter().any(reads)
     }
 
     /// Whether a token or a list of the boundary forbids `access`.
