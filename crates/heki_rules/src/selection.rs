@@ -22,7 +22,7 @@ use crate::inline_policy::InlinePolicy;
 use crate::severity::names_invalid_syntax;
 use crate::unchecked::ContractsRun;
 use crate::{Activation, CORE_RULES, Certainty, RuleMeta, find_rule, removed_rule};
-use heki_diagnostics::Diagnostic;
+use heki_diagnostics::{BaselineKey, Diagnostic};
 use heki_env::glob::FileSelector;
 use heki_env::{Docs, Explain, HekiConfig, LintConfig, Problem, Setting};
 use std::collections::{BTreeMap, BTreeSet};
@@ -206,6 +206,8 @@ pub struct RuleSelection {
     selects_no_rule: Vec<String>,
     /// The inline suppression comments `lint.inline-suppressions` reports.
     inline: InlinePolicy,
+    /// Whether the command line leaves out reports that the configuration alone shows.
+    narrowed: bool,
     /// Whether an exact report fails the run also when its rule's default severity is `warning`:
     /// `heki check --since` shows only what a change adds.
     pub fail_on_exact: bool,
@@ -415,7 +417,20 @@ impl RuleSelection {
     /// selector, and every name in `lint.severity`, must name a rule; `lint.severity` and
     /// `lint.fail` also take `invalid-syntax`.
     pub fn resolve(lint: &LintConfig, cli: &Selectors) -> Result<Self, SelectionError> {
-        Self::resolve_in(CORE_RULES, lint, cli)
+        let mut selection = Self::resolve_in(CORE_RULES, lint, cli)?;
+        if !cli.select.is_empty() || !cli.ignore.is_empty() || cli.heuristic == Some(false) {
+            // What the command line replaces may be a selector that names no rule.
+            let configured = Self::resolve_in(CORE_RULES, lint, &Selectors::default());
+            selection.narrowed = configured.map_or(true, |c| selection.leaves_out_of(&c));
+        }
+        Ok(selection)
+    }
+
+    /// Whether this selection leaves out reports that `other` shows.
+    fn leaves_out_of(&self, other: &Self) -> bool {
+        !other.enabled.is_subset(&self.enabled)
+            || (self.exact_reports_only.intersection(&other.enabled))
+                .any(|code| !other.withholds_heuristic(code))
     }
 
     /// Exactly the rules `codes`, given by their codes so that no heuristic report of theirs is
@@ -496,6 +511,7 @@ impl RuleSelection {
             ignored,
             fail,
             unfixable,
+            narrowed: false,
             fail_on_exact: false,
         })
     }
@@ -604,6 +620,18 @@ impl RuleSelection {
             .partition(|d| self.withholds(d));
         *diags = shown;
         withheld
+    }
+
+    /// Whether a run shows the report `d`: its rule runs, and the report is not withheld.
+    pub(crate) fn shows(&self, d: &Diagnostic) -> bool {
+        self.is_enabled(&d.rule_code) && !self.withholds(d)
+    }
+
+    /// Whether a run can judge the baseline entry `key`, when the rule of it runs. A bare
+    /// `# noqa` may be reported only for what it hides, and its entry does not name the rules: a
+    /// run whose command line leaves some out knows nothing of it.
+    pub(crate) fn judges(&self, key: &BaselineKey) -> bool {
+        !self.narrowed || !self.inline.follows_the_hidden(key)
     }
 
     /// Whether the selection withholds the report `d`: a heuristic one of a rule nothing names.
@@ -866,6 +894,7 @@ mod tests {
             unfixable: BTreeSet::new(),
             selects_no_rule: Vec::new(),
             inline: InlinePolicy::default(),
+            narrowed: false,
             fail_on_exact: false,
         };
         let mut diags = vec![

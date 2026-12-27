@@ -76,7 +76,9 @@ for the analyzed files only.
   the groups heki is sure of. The edits are in the JSON object; none of it enters the block.
 - **Rules to turn on**: every rule the configuration leaves off, and every exact rule
   whose heuristic reports it withholds, with the reports naming it in `extend-select` would add
-  (exact and heuristic, and with a baseline the regressions among them), its consequence, and
+  (exact and heuristic, and with a baseline the regressions among them; with
+  [`inline-suppressions`](configuration.md#denying-inline-suppressions), the exact reports on the
+  bare `# noqa` comments that hide reports of the rule are among them), its consequence, and
   the published measurement of how often its reports are right about the code
   ([Rule Precision](precision.md)), or "not measured". A rule that runs now and withholds its
   heuristic reports says so. A line under the rows gives the `heki check --extend-select` command
