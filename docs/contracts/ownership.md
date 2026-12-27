@@ -98,6 +98,8 @@ count as writes:
   initialization, `own-receiver = "allow"`, and `fresh-objects` allow none of these changes. A
   change in the initialization of the object handing the container on, through its own `self`,
   comes before it hands it on and writes its own attribute alone.
+- the value a `cached_property` keeps, for a target that names attributes by a wildcard
+  ([below](#every-attribute-of-a-class)).
 
 These are allowed without an entry:
 
@@ -178,6 +180,8 @@ removed form and key.
   the `writes.attrs` of its record from `heki inspect --project`. A test that imports the classes
   reads what each class and its subclasses declare (`__annotations__`, `vars(cls)`), a
   `functools.cached_property` or the cached property decorator the project uses among them.
+  A target over [every attribute of a class](#every-attribute-of-a-class) reports the writes of
+  the cached properties and `__dict__` keys no contract lists without a test.
 
 ## Locks
 
@@ -298,6 +302,41 @@ allowed-readers = ["Cache.snapshot"]     # one builtin copy, `dict(self._entries
   `pkg.cache.Cache._lock`" or the contract's `message`.
 - What counts as not holding the lock (Open) is as for writes.
 
+## Every attribute of a class
+
+A wildcard names the attributes a class has and those code adds to it later:
+
+```toml
+[[tool.heki.write-owners]]
+name = "graph"
+targets = [{ classes = { subclasses-of = ["pkg.graph.Node"] }, attributes = "*", exclude = ["pkg.graph.Node.label"] }]
+allowed-writers = ["pkg.graph.Store.*"]
+unresolved = "report"
+```
+
+- A `cached_property` stores the value its getter returns in the instance's `__dict__`, so its
+  getter writes the attribute of that name. The report is at the definition of the property. To
+  allow it, name the property in the target's `exclude`, or its getter in `allowed-writers`
+  (`pkg.graph.Node.*` allows those of the class, as its other methods). The getters of
+  `functools`, Django, Werkzeug and every other decorator named `cached_property` count, also
+  under another name in the module (`from functools import cached_property as kept`). The getter
+  is judged by itself, private or not, and is allowed when only allowed code reads the property.
+  A target that writes the name out (`pkg.graph.Node.order`) does not count it: such a contract is
+  about who replaces or drops the value. Neither does one with `guarded-by`, for which
+  `heki inspect --contracts` still counts the property as a place it checks. heki does not see a
+  read through `hasattr` or `object.__getattribute__`, an `abstractmethod` imported under another
+  name, or that a class has no place for the value (`__slots__ = ()`), and of two definitions in
+  the branches of a condition it reports the first.
+- With `unresolved = "report"`, a constant key written in the `__dict__` of an object of unknown
+  class (`node.__dict__["cache"] = v`, `vars(node)["cache"] = v`, `node.__dict__.update(cache=v)`,
+  `del node.__dict__["cache"]`) is `MUT205` when the wildcard matches the key, also when no class
+  has an attribute of that name. To allow it, name the function in `allowed-writers`, or the key in
+  the target's `exclude` as an attribute of a class the target selects (`pkg.graph.Node.cache`):
+  that says which class has it. An assignment of such a name (`node.cache = v`) is not reported:
+  it is what any object gets ([below](#globs-on-objects-of-unknown-class)).
+- What a class statement binds is a definition, no write: a subclass that defines a method, a
+  property or a class attribute of the same name is not reported.
+
 ## Items of a container class
 
 A target `Class[*]` names the items of the instances of a project class deriving from a builtin
@@ -364,7 +403,8 @@ of a base class.
 With `unresolved = "report"`, `MUT205` reports:
 
 - an attribute named like a target, written on an object of unknown class (for a glob target, a
-  name its classes have, [below](#globs-on-objects-of-unknown-class)).
+  name its classes have, [below](#globs-on-objects-of-unknown-class), or any constant key of the
+  object's `__dict__`, [above](#every-attribute-of-a-class)).
 - a computed attribute name (`setattr(obj, name, v)`, `obj.__dict__[name] = v`,
   `obj.__dict__.update(other)`, `vars(obj) |= other`, `obj.__dict__.clear()`) written on an
   instance of a target class, on the class itself with `setattr` or `delattr`
@@ -808,6 +848,11 @@ forbidden-readers = ["pkg.parser.*"]
   (`*._getframe`), or a module part names project code only. A leading glob names project
   definitions by their qualified names (`*.split` names `pkg.refs.split` and
   `pkg.refs.Cutter.split`).
+- A `call-owners` target that starts with a module outside the project (`resource.*`, a module of
+  the standard library or one an analyzed `.py` file imports) names the members of that module
+  only. A method `Planner.resource` is none, nor is a function `resource` or what is nested in it:
+  name them as `Planner.resource` or `resource`. When the project has a class or a top-level
+  module of the name, the target names its code too.
 - A library class an import gives more than one name is one class under each of them: the name
   its package exports and that of the module defining it. `json.decoder.JSONDecoder.decode` also
   names the calls through `json.JSONDecoder`, `openpyxl.Workbook.s*` those on a parameter annotated
@@ -901,6 +946,8 @@ is that base's API, which any object may have: with `targets = ["Context._*"]` a
 - `_*` matches the dunder names a class has too (`__iter__`, `__len__`), which any object may
   have. `_[!_]*` names only the private ones, an `_` and a character other than `_` first: a name
   written `__name` in a class body is held as `_Class__name`, which it matches.
+- A constant key written in the object's `__dict__` (`obj.__dict__["_zzz"] = 1`) is one of a
+  `write-owners` glob that matches it, whatever names the classes have, unless `exclude` names it.
 - A glob naming no holder (`_*` among the `call-owners` targets) matches the names of every
   project class. One naming only modules (`pkg.util.*`) or symbols outside the project matches
   none: no object of unknown class has them as members.
