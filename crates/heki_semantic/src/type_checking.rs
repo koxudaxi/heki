@@ -3,7 +3,7 @@
 use crate::walk::{Below, FunctionBodies};
 use crate::{NameResolution, ScopeId, ScopeKind, SemanticModel};
 use heki_ast::raw_ast::visitor::{self, Visitor};
-use heki_ast::raw_ast::{Expr, FStringPartRef, Stmt};
+use heki_ast::raw_ast::{Expr, FStringPartRef, InterpolatedStringElement, Stmt};
 use heki_ast::{ParsedModule, Ranged, Span};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -41,7 +41,7 @@ pub struct TypeCheckingBinding {
 }
 
 /// The names of what evaluates annotations, or gives code the namespace they are evaluated in.
-const EVALUATORS: [&str; 14] = [
+const EVALUATORS: [&str; 15] = [
     "ForwardRef",
     "__annotate__",
     "__annotations__",
@@ -51,6 +51,7 @@ const EVALUATORS: [&str; 14] = [
     "eval_str",
     "exec",
     "f_globals",
+    "f_locals",
     "get_annotations",
     "get_type_hints",
     "globals",
@@ -204,16 +205,9 @@ impl<'a> Uses<'a> {
                         || name == "modules" && self.is_sys(&attribute.value);
                 }
                 Expr::StringLiteral(string) => self.text(string.value.to_str(), stands),
-                Expr::FString(string) => {
-                    for part in &string.value {
-                        match part {
-                            FStringPartRef::Literal(text) => self.text(&text.value, stands),
-                            FStringPartRef::FString(fields) => {
-                                let texts = fields.elements.literals();
-                                texts.for_each(|text| self.text(&text.value, stands));
-                            }
-                        }
-                    }
+                Expr::FString(_) | Expr::TString(_) => {
+                    let texts = joined_texts(expr);
+                    texts.iter().for_each(|text| self.text(text, stands));
                 }
                 Expr::Call(call) => {
                     let mut names = call
@@ -243,9 +237,15 @@ impl<'a> Uses<'a> {
     }
 
     /// A string: the names in it count where it stands, as in a quoted annotation.
-    fn text(&mut self, text: &'a str, stands: Stands) {
+    fn text(&mut self, text: &str, stands: Stands) {
         self.evaluates |= EVALUATORS.contains(&text);
-        for word in text.split(|c: char| !c.is_alphanumeric() && c != '_') {
+        let words = text.split(|c: char| c.is_ascii() && !c.is_ascii_alphanumeric() && c != '_');
+        // Some characters outside ASCII that are no letters can stand in a name (`l·l`).
+        let narrower = (!text.is_ascii())
+            .then(|| text.split(|c: char| !c.is_alphanumeric() && c != '_'))
+            .into_iter()
+            .flatten();
+        for word in words.chain(narrower) {
             match (self.imported.get(word).copied(), stands) {
                 (Some(name), Stands::InAnnotation) => self.note(name),
                 (Some(name), _) => {
@@ -269,6 +269,30 @@ impl<'a> Uses<'a> {
             self.elsewhere.insert(name);
         }
     }
+}
+
+/// The texts of an f-string or a t-string between what it interpolates: `f'{x}B' 'ar'` holds `Bar`.
+fn joined_texts<'a>(expr: &'a Expr) -> Vec<String> {
+    let text = |element: &'a InterpolatedStringElement| match element {
+        InterpolatedStringElement::Literal(text) => Some(&*text.value),
+        InterpolatedStringElement::Interpolation(_) => None,
+    };
+    let mut parts: Vec<Option<&str>> = Vec::new();
+    if let Expr::TString(string) = expr {
+        let elements = string.value.iter().flat_map(|part| &part.elements);
+        parts.extend(elements.map(text));
+    }
+    if let Expr::FString(string) = expr {
+        for part in &string.value {
+            match part {
+                FStringPartRef::Literal(text) => parts.push(Some(&text.value)),
+                FStringPartRef::FString(part) => parts.extend(part.elements.iter().map(text)),
+            }
+        }
+    }
+    let runs = parts.split(Option::is_none);
+    runs.map(|run| run.iter().flatten().copied().collect())
+        .collect()
 }
 
 impl<'a> Visitor<'a> for Uses<'a> {
@@ -298,6 +322,13 @@ impl<'a> Visitor<'a> for Uses<'a> {
             }
             Stmt::ClassDef(_) => {
                 self.around = Around::Other;
+                visitor::walk_stmt(self, stmt);
+            }
+            Stmt::AugAssign(assign) => {
+                // `B |= None` reads `B`, which the scopes do not list as a read.
+                let target = assign.target.as_name_expr().map(|name| name.id.as_str());
+                self.elsewhere
+                    .extend(target.and_then(|name| self.imported.get(name)));
                 visitor::walk_stmt(self, stmt);
             }
             _ => visitor::walk_stmt(self, stmt),
@@ -383,6 +414,8 @@ if TYPE_CHECKING:
             "x: B = 1\ndef f(x: B): ...\n",
             "def f(x: B): y: B = x\n",
             "def f(x: B): print(f'{B}')\n",
+            "    B |= None\ndef f(x: B): ...\n",
+            "def f(x: B): ...\ndef g():\n    global B\n    B |= None\n",
         ] {
             assert_eq!(prunes(source), [false], "{source}");
         }
@@ -399,6 +432,8 @@ if TYPE_CHECKING:
             "from annotationlib import Format",
             "eval('1')",
             "globals()['a']",
+            "route(inspect.currentframe().f_globals['f'])",
+            "route(inspect.currentframe().f_locals['f'])",
             "getattr(f, '__annotations__')",
             "signature(f(1), eval_str=True)",
             "import sys; sys.modules[__name__] = x",
@@ -437,6 +472,31 @@ if TYPE_CHECKING:
         ] {
             assert_eq!(prunes(source), [false], "{source}");
         }
+    }
+
+    /// A string is whole when its parts are joined, and a name may hold more than letters.
+    #[test]
+    fn a_name_in_a_string_is_found_whole() {
+        for (name, string, prune) in [
+            ("Bar", "[f'B' 'ar']", false),
+            ("Bar", "['B' f'ar{x}']", false),
+            ("Bar", "t'Bar'.strings", false),
+            ("Bar", "(t'{x}B' t'ar').strings", false),
+            ("Bar", "f'B{x}ar' 'Ba'", true),
+            ("Bar", "t'B{x}ar'", true),
+            ("l·l", "['l·l']", false),
+            ("l·l", "cast('list[l·l]', x)", false),
+            ("l", "'「l」'", false),
+        ] {
+            let source = format!(
+                "from __future__ import annotations\nfrom typing import TYPE_CHECKING\n\
+                 if TYPE_CHECKING: from a import {name}\ndef f(x: {name}): ...\ny = {string}\n"
+            );
+            let found = bindings(&source);
+            assert_eq!(found[0].name, name);
+            assert_eq!(found[0].can_prune_type_checking_binding, prune, "{source}");
+        }
+        assert_eq!(prunes("def f(x: f'{y}B'): ...\n"), [true]);
     }
 
     #[test]
