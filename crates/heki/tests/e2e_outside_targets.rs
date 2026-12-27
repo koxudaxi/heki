@@ -723,3 +723,231 @@ fn a_read_target_only_called_under_another_name_of_the_class_is_unmatched() {
         );
     }
 }
+
+/// Methods, a nested function, and a function named like modules of the standard library, and a
+/// class named like one.
+const NAMED_LIKE_MODULES: &str = r#"import time
+
+
+class Planner:
+    def resource(self, names: list[str]) -> list[str]:
+        def key(name: str) -> str:
+            return name[1:]
+
+        return sorted(names, key=key)
+
+    def time(self) -> int:
+        return 1
+
+    def requests(self) -> int:
+        return 1
+
+
+class select:
+    def poll(self) -> int:
+        return 1
+
+
+class Queue:
+    def queue(self) -> int:
+        return 1
+
+
+def calendar() -> int:
+    return 3
+
+
+def plan(names: list[str]) -> list[str]:
+    planner = Planner()
+    planner.time()
+    time.sleep(1)
+    planner.requests()
+    select().poll()
+    Queue().queue()
+    calendar()
+    return planner.resource(names)
+"#;
+
+/// The lines of [`NAMED_LIKE_MODULES`] with a report under `contract`, whose `{}` is `entry`.
+fn lines_of(p: &Project, contract: &str, entry: &str) -> Vec<u64> {
+    p.write("heki.toml", &contract.replace("{}", entry));
+    let (diags, _) = found(p);
+    diags.into_iter().map(|(line, ..)| line).collect()
+}
+
+/// An entry starting with a module outside the project names the members of that module alone,
+/// not a method, a function, or a nested function whose dotted name holds the module's name. An
+/// entry of one name, one with a leading glob, one starting with a class, and one starting with
+/// a name no file imports keep their meaning.
+#[test]
+fn an_entry_starting_with_a_module_outside_the_project_names_its_members_alone() {
+    let p = Project::new("outside_targets_module_names");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/plan.py", NAMED_LIKE_MODULES);
+    let owners =
+        "[[call-owners]]\nname = \"c\"\ntargets = [\"{}\"]\nforbidden-callers = [\"pkg.*\"]\n";
+    let boundary =
+        "[[effect-boundaries]]\nname = \"b\"\nscopes = [\"pkg.*\"]\nforbid-calls = [\"{}\"]\n";
+    let allowed = "[[effect-boundaries]]\nname = \"a\"\nscopes = [\"pkg.plan.plan\"]\nforbid-calls = [\"Planner.time\", \"pkg.plan.calendar\", \"select\"]\nallow-calls = [\"{}\"]\n";
+    for contract in [owners, boundary] {
+        for (entry, lines) in [
+            ("resource.*", vec![]),
+            ("calendar.*", vec![]),
+            ("queue.*", vec![]),
+            ("time.*", vec![35]),
+            ("time.sleep", vec![35]),
+            ("requests.*", vec![36]),
+            ("select.*", vec![37, 37]),
+            ("Queue.*", vec![38, 38]),
+            ("calendar", vec![39]),
+            ("*.time", vec![34]),
+        ] {
+            let mut found = lines_of(&p, contract, entry);
+            // An effect boundary reports one entry of a function once.
+            found.dedup();
+            let mut lines = lines.clone();
+            lines.dedup();
+            assert_eq!(found, lines, "{entry}: {contract}");
+        }
+    }
+    for (entry, lines) in [
+        ("sys.*", vec![34, 37, 39]),
+        ("time.*", vec![34, 37, 39]),
+        ("calendar.*", vec![34, 37, 39]),
+        ("select.*", vec![34, 39]),
+        ("Planner.time", vec![37, 39]),
+        ("calendar", vec![34, 37]),
+    ] {
+        assert_eq!(lines_of(&p, allowed, entry), lines, "allow-calls {entry}");
+    }
+    // A file importing the module says that the name is its own, by name too. An import whose
+    // first name is computed tells of no module.
+    for (import, lines) in [
+        ("importlib.import_module(name)", vec![36]),
+        ("importlib.import_module(f\"requests{name}\")", vec![36]),
+        ("importlib.import_module(f\"requests.{name}\")", vec![]),
+        ("__import__(\"requests\")", vec![]),
+    ] {
+        let web = "import importlib\n\n\ndef get(name: str) -> object:\n    return ";
+        p.write("pkg/web.py", &format!("{web}{import}\n"));
+        assert_eq!(lines_of(&p, owners, "requests.*"), lines, "{import}");
+    }
+    // A module of the project shadows the one of the standard library.
+    p.write("calendar.py", "def month() -> int:\n    return 1\n")
+        .write(
+            "pkg/use.py",
+            "import calendar\n\n\ndef use() -> int:\n    return calendar.month()\n",
+        );
+    assert_eq!(lines_of(&p, owners, "calendar.*"), vec![5, 39]);
+}
+
+/// A class defined in a method named like a module is no member of the module: constructing it is
+/// allowed by no entry of that module.
+#[test]
+fn a_class_in_a_method_named_like_a_module_is_no_member_of_the_module() {
+    let p = Project::new("outside_targets_local_class");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/plan.py",
+        "class Planner:\n    def signal(self) -> object:\n        class Handler:\n            pass\n\n        return Handler()\n",
+    );
+    let allowing = "[[effect-boundaries]]\nname = \"a\"\nscopes = [\"pkg.*\"]\nforbid-calls = [\"Handler\"]\nallow-calls = [\"{}\"]\n";
+    assert_eq!(lines_of(&p, allowing, "signal.*"), vec![6]);
+    assert_eq!(lines_of(&p, allowing, "Planner.*"), Vec::<u64>::new());
+}
+
+/// In a project that is itself a package, an import written with the name of that package takes
+/// a module of the project: the name is of no module outside it, and `tools.*` names the method
+/// `tools`. What a stub imports never runs, and says nothing of the name either.
+#[test]
+fn an_import_of_a_module_of_the_project_makes_no_name_one_of_a_module_outside() {
+    let parent = Project::new("outside_targets_package_root");
+    parent.write("tools/__init__.py", "");
+    let p = Project {
+        dir: parent.dir.join("tools"),
+    };
+    p.write("fixture.py", "def f() -> int:\n    return 1\n").write(
+        "use.py",
+        "from tools.fixture import f\n\n__all__ = [\"f\"]\n\n\nclass Planner:\n    def tools(self) -> int:\n        return 1\n\n    def mail(self) -> int:\n        return 1\n\n\ndef plan() -> int:\n    return Planner().tools() + Planner().mail()\n",
+    );
+    let owners =
+        "[[call-owners]]\nname = \"c\"\ntargets = [\"{}\"]\nforbidden-callers = [\"use\"]\n";
+    assert_eq!(lines_of(&p, owners, "tools.*"), vec![15]);
+    assert_eq!(lines_of(&p, owners, "mail.*"), vec![15]);
+    p.write("__init__.py", "def mail() -> int:\n    return 1\n");
+    for (stub, import) in [
+        ("typed.pyi", "from . import mail as mail\n"),
+        ("typed.pyi", "import mail\n"),
+        ("extra.py", "from . import mail as mail\n"),
+    ] {
+        p.write(stub, import);
+        assert_eq!(lines_of(&p, owners, "mail.*"), vec![15], "{stub}: {import}");
+    }
+    p.write("extra.py", "import mail\n");
+    assert_eq!(lines_of(&p, owners, "mail.*"), Vec::<u64>::new());
+}
+
+/// An allowance of a module outside the project is read from the first name of what is called:
+/// `time.*` allows `time.sleep`, not the class `datetime.time`.
+#[test]
+fn an_allowed_module_outside_the_project_is_no_later_part_of_a_name() {
+    let p = Project::new("outside_targets_allowed_suffix");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/clock.py",
+        "import datetime\nimport time\n\n\ndef now() -> object:\n    time.sleep(0)\n    return datetime.time()\n",
+    );
+    let allowing = "[[effect-boundaries]]\nname = \"a\"\nscopes = [\"pkg.*\"]\nforbid-calls = [\"time.sleep\", \"datetime.time\"]\nallow-calls = [\"{}\"]\n";
+    for (entry, lines) in [
+        ("time.*", vec![7]),
+        ("time.sleep", vec![7]),
+        ("datetime.*", vec![6]),
+        ("datetime.time", vec![6]),
+    ] {
+        assert_eq!(lines_of(&p, allowing, entry), lines, "allow-calls {entry}");
+    }
+}
+
+/// The import of a file too large to analyze is not resolved. An entry of the module it writes may
+/// name code outside the project, so it is no unmatched entry, and names a method of the project
+/// as an entry of any other name does.
+#[test]
+fn an_import_of_a_file_too_large_to_analyze_only_may_name_a_module_outside() {
+    let p = Project::new("outside_targets_large_file");
+    p.write("pkg/__init__.py", "")
+        .write(
+            "pkg/table.py",
+            &format!("import mail\n\nROWS = [\n{}]\n", "    1,\n".repeat(60_000)),
+        )
+        .write(
+            "pkg/use.py",
+            "class Planner:\n    def mail(self) -> int:\n        return 1\n\n\ndef plan() -> int:\n    return Planner().mail()\n",
+        );
+    let owners =
+        "[[call-owners]]\nname = \"c\"\ntargets = [\"{}\"]\nforbidden-callers = [\"pkg.*\"]\n";
+    assert_eq!(lines_of(&p, owners, "mail.*"), vec![7]);
+    for (entry, unmatched) in [("mail.send", false), ("post.send", true)] {
+        p.write("heki.toml", &owners.replace("{}", entry));
+        let (diags, stderr) = found(&p);
+        assert_eq!(diags, vec![], "{entry}");
+        assert_eq!(
+            stderr.contains(&format!("`targets` entry `{entry}`")),
+            unmatched,
+            "{entry}: {stderr}"
+        );
+    }
+}
+
+/// `<external>` is the holder of an entry, not a module, also where an import by name is given
+/// that text.
+#[test]
+fn an_import_of_the_text_external_leaves_external_entries_alone() {
+    let p = Project::new("outside_targets_external_import");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/odd.py", "ODD = __import__(\"<external>\")\n")
+        .write(
+            "pkg/use.py",
+            "import sys\n\n\ndef frame() -> object:\n    return sys._getframe()\n",
+        );
+    let owners =
+        "[[call-owners]]\nname = \"c\"\ntargets = [\"{}\"]\nforbidden-callers = [\"pkg.*\"]\n";
+    assert_eq!(lines_of(&p, owners, "<external>._*"), vec![5]);
+}

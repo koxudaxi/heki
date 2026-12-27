@@ -14,13 +14,15 @@ use super::call_owners::{CallOwnerRule, CallTargetPattern, calls_of};
 use super::call_views::{CallViews, Made};
 use super::{
     Accessed, Allowance, AllowedExamples, ClassMembers, ContractTarget, Entering, FamilyMembers,
-    MemberNames, Membership, MergedReports, Named, OwnerRule, ReadOwnerRule, placed_functions,
-    project_classes, runs_inside_allowed, write_hits,
+    MemberNames, MemberPattern, Membership, MergedReports, Named, OwnerRule, ReadOwnerRule,
+    placed_functions, project_classes, runs_inside_allowed, write_hits,
 };
 use crate::{CheckContext, SitesByCaller};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
-use heki_effect::{Access, ClassObjectOf, FuncKey, NameEnds, Unresolved};
+use heki_effect::{
+    Access, ClassObjectOf, FuncKey, NameEnds, Unresolved, UnresolvedWriteSite, WriteKind,
+};
 use heki_env::modes::{self, UNRESOLVED_OWNERS};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
@@ -84,6 +86,14 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
     let mut unique: FxHashMap<(usize, &str), bool> = FxHashMap::default();
     // Whether each target may hold a function, by the place [`GlobFamilies`] goes by.
     let mut functions: FxHashMap<(usize, usize), bool> = FxHashMap::default();
+    // The targets of each rule that gain keys, and whether one gains a key its glob names.
+    let gaining = |table: &Strict<'_, OwnerRule>| {
+        let targets = table.all.targets.iter().enumerate();
+        let gaining = targets.filter(|(_, t)| t.is_wildcard() && !t.classes.is_empty());
+        gaining.map(|(k, _)| k).collect::<Vec<_>>()
+    };
+    let gaining: Vec<_> = strict.iter().map(gaining).collect();
+    let mut gained: FxHashMap<(usize, usize, &str), bool> = FxHashMap::default();
     let mut reports = MergedReports::default();
     for (key, s) in cx.defined_functions() {
         for w in &s.unresolved_write_sites {
@@ -98,6 +108,20 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                     })
                     .map(|(k, _)| k)
                     .collect();
+                // A key that no class of a target may have: only `"report"` names the write, the
+                // other modes pass it over.
+                let reports_new = table.all.unresolved == UnresolvedMode::Report;
+                let is_new = hits.is_empty();
+                if let Some(key) = dict_key(w).filter(|_| is_new || reports_new) {
+                    let gains = |k: &usize| {
+                        let t = &table.all.targets[*k];
+                        t.names_new(key)
+                            && *(gained.entry((r, *k, key))).or_insert_with(|| t.gains(key))
+                    };
+                    hits.extend(gaining[r].iter().copied().filter(gains));
+                    hits.sort_unstable();
+                    hits.dedup();
+                }
                 if hits.is_empty() {
                     continue;
                 }
@@ -141,7 +165,7 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                         let globs = &mut globs.borrow_mut();
                         unique_to(rule.unresolved, globs, cx, (attr, named), in_family)
                     });
-                    if !is_unique {
+                    if !is_unique || is_new && !reports_new {
                         rule.allowance.marks.pass_over((cx, "MUT205", key), || {
                             named && !allowed() && counts(&no_class, Callers::TieEveryClass)
                         });
@@ -283,6 +307,42 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
             }
         }
     });
+}
+
+/// The constant key `w` writes in the `__dict__` of an object of unknown class.
+pub(crate) fn dict_key(w: &UnresolvedWriteSite) -> Option<&str> {
+    match &w.what {
+        Unresolved::Receiver(attr) if w.kind == WriteKind::DictDirect => Some(attr),
+        _ => None,
+    }
+}
+
+/// A store in the `__dict__` of an object of unknown class ([`dict_key`]) adds what its class does
+/// not declare, so a glob names its key though no class has the name. An assignment of such a name
+/// (`obj.new = v`) is what any object gets ([`ContractTarget::matches_on_unknown`]).
+impl ContractTarget {
+    /// Whether the target names whole attributes by a glob.
+    pub(super) fn is_wildcard(&self) -> bool {
+        self.key.is_none() && self.attr.as_ref().is_some_and(MemberPattern::is_glob)
+    }
+
+    /// Whether the glob of the target names `key`, before its exclusions.
+    pub(crate) fn names_new(&self, key: &str) -> bool {
+        self.is_wildcard() && self.matches_attr(key)
+    }
+
+    /// Whether the target takes `key` as a member an object of its family gets. The classes that
+    /// have the name are those the exclusions name with it, so one that does leaves none.
+    pub(crate) fn gains(&self, key: &str) -> bool {
+        let excluded = || self.exclude.iter().any(|entry| self.loses(entry, key));
+        self.names_new(key) && !self.classes.is_empty() && !excluded()
+    }
+
+    /// Whether `entry`, one of the exclusions, names `key` as a member of a class of the family.
+    pub(crate) fn loses(&self, entry: &ContractTarget, key: &str) -> bool {
+        let names = |class: &String| entry.matches_entry(class, key, None);
+        self.names_new(key) && entry.matches_attr(key) && self.classes.iter().any(names)
+    }
 }
 
 /// What heki knows of a computed name (`UnresolvedWriteSite::name_ends`, `names_function`), which

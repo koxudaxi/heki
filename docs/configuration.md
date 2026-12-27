@@ -203,14 +203,15 @@ With `src = ["a", "b"]`, `a/work.py` and `b/work.py` are both the module `work`.
 them for every import of `work`, whichever file imports it: a package before a module file, then the
 path that sorts last. Python takes the one its import path finds first. So reports on these files,
 and on code that imports them, can be wrong or missing. `heki check` warns about it in every format
-(the `json` format has the warning on stderr), and the language server in its log.
+(the `json` format has the warning on stderr), and the language server in its log. With `--since`, the
+warning is about the files as they are now, not about those of the base.
 
 Check one source root at a time: name it in `src`, and leave the others out with `extend-exclude`.
 
 ```toml
 # heki-a.toml, for `heki check --config heki-a.toml`
 src = ["a"]
-extend-exclude = ["b"]
+extend-exclude = ["./b"]
 ```
 
 The file takes the place of the project's configuration, so the contracts and the lint settings go
