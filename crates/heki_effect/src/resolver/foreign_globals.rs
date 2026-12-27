@@ -138,16 +138,6 @@ impl ProjectDecls {
         out
     }
 
-    /// Note in `out` the modules whose globals other statements bind than in `before`.
-    pub(super) fn stated_changes(&self, before: &Self, out: &mut super::DeclKeys) {
-        let (then, now) = (&before.stated_globals, &self.stated_globals);
-        for module in then.keys().chain(now.keys()) {
-            if then.get(module) != now.get(module) {
-                out.insert(KeyKind::GrownGlobal, module);
-            }
-        }
-    }
-
     /// The globals of the module `module` a statement of the project binds again or deletes
     /// through the module object (`work.OFFLINE = True`), as the code `asker` names finds them. A
     /// call that does so (`setattr`, a patch) is outside the bindings the path facts take as given.
@@ -157,7 +147,7 @@ impl ProjectDecls {
         asker: super::Asker,
     ) -> impl Iterator<Item = &str> {
         self.read(|k| k.note(KeyKind::GrownGlobal, module));
-        (self.stated_globals.get(module).into_iter().flatten())
+        (self.elsewhere.stated.get(module).into_iter().flatten())
             .filter(move |(_, production)| **production || asker == super::Asker::Tests)
             .map(|(name, _)| name.as_str())
     }

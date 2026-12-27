@@ -1482,8 +1482,8 @@ const LC_SETTINGS: &str = "PAUSE = 0\n";
 const LC_SETTINGS_WAIT: &str = "PAUSE = 1\n";
 const LC_SETTINGS_COMPUTED: &str = "BASE = 2\nPAUSE = BASE - 2\n";
 const LC_USE: &str = "import time\n\nfrom pkg.lc_settings import PAUSE\n\n\nasync def nap():\n    time.sleep(PAUSE)\n";
-const CB_WORK: &str = "from time import sleep\n\nOFFLINE = False\n\n\ndef load():\n    if OFFLINE:\n        return None\n    sleep(1)\n";
-const CB_WEB: &str = "from pkg import cb_work\n\n\nasync def show():\n    cb_work.load()\n";
+const CB_WORK: &str = "from functools import wraps\nfrom time import sleep\n\nOFFLINE = False\n\n\ndef load():\n    if OFFLINE:\n        return None\n    sleep(1)\n\n\ndef online(fn):\n    @wraps(fn)\n    def wrapper():\n        if OFFLINE:\n            return None\n        return fn()\n\n    return wrapper\n\n\n@online\ndef ping():\n    sleep(1)\n";
+const CB_WEB: &str = "from pkg import cb_work\n\n\nasync def show():\n    cb_work.load()\n\n\nasync def pong():\n    cb_work.ping()\n";
 const CB_CLI: &str = "from pkg import cb_work\n\n\ndef main():\n    return cb_work.OFFLINE\n";
 const CB_CLI_STORES: &str =
     "from pkg import cb_work\n\n\ndef main():\n    cb_work.OFFLINE = True\n";
@@ -6271,8 +6271,8 @@ fn steps_imported_constants() -> Vec<Step> {
             vec![save("pkg/lc_rebind.py", LC_REBIND)],
         )
         .absent(&[("pkg/lc_use.py", "EFF101")]),
-        // `heki_effect::paths::ModuleFacts`: the constant decides a branch while no other module
-        // binds it.
+        // `heki_effect::paths::ModuleFacts`: the constant decides a branch, of a function and of
+        // the wrapper a decorator returns, while no other module binds it.
         Step::new(
             "another module binds the flag a function tests",
             vec![save("pkg/cb_cli.py", CB_CLI_STORES)],

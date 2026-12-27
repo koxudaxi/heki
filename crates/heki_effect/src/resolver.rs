@@ -123,7 +123,6 @@ pub(crate) mod tables {
         pub(crate) GrownElsewhere = "index ProjectDecls::grown_elsewhere";
         pub(crate) ReboundElsewhere = "index ProjectDecls::rebound_elsewhere";
         pub(crate) ReboundInTests = "index ProjectDecls::rebound_in_tests";
-        pub(crate) StatedGlobals = "index ProjectDecls::stated_globals";
         pub(crate) GetattrCalled = "index ProjectDecls::getattr_called";
         pub(crate) GetattrOpen = "index ProjectDecls::getattr_open";
         pub(crate) ReboundOwners = "index ProjectDecls::rebound_owners";
@@ -171,6 +170,7 @@ pub(crate) mod tables {
         pub(crate) ElsewhereNewOnClasses = "index ProjectDecls::elsewhere.new_on_classes";
         pub(crate) ElsewhereNewOnLibrary = "index ProjectDecls::elsewhere.new_on_library";
         pub(crate) Relations = "index ProjectDecls::elsewhere.relations";
+        pub(crate) ElsewhereStated = "index ProjectDecls::elsewhere.stated";
     }
 }
 
@@ -213,7 +213,6 @@ struct Indexes {
     grown_elsewhere: Metered<FxHashSet<String>, tables::GrownElsewhere>,
     rebound_elsewhere: Metered<FxHashSet<String>, tables::ReboundElsewhere>,
     rebound_in_tests: Metered<FxHashSet<String>, tables::ReboundInTests>,
-    stated_globals: Metered<foreign_globals::StatedGlobals, tables::StatedGlobals>,
     getattr_called: Metered<FxHashSet<String>, tables::GetattrCalled>,
     getattr_open: Metered<FxHashSet<String>, tables::GetattrOpen>,
     changed_paths: Metered<BTreeMap<String, PathChange>, tables::ChangedPaths>,
@@ -5480,7 +5479,6 @@ pub struct ProjectDecls {
     /// cannot read, or rebinds or stores into a global the hook reads
     /// ([`GetattrExports::globals`]).
     getattr_open: Metered<FxHashSet<String>, tables::GetattrOpen>,
-    stated_globals: Metered<foreign_globals::StatedGlobals, tables::StatedGlobals>,
     /// The dotted prefixes of the names in `rebound_elsewhere` and `rebound_in_tests` (`pkg.mod.C` of
     /// `pkg.mod.C.run.__code__`): another module rebinds no attribute of a class not among them.
     rebound_owners: Metered<FxHashSet<String>, tables::ReboundOwners>,
@@ -6062,7 +6060,6 @@ impl ProjectDecls {
                     grown_elsewhere,
                     rebound_elsewhere,
                     rebound_in_tests,
-                    stated_globals,
                     getattr_called,
                     getattr_open,
                     changed_paths,
@@ -6098,7 +6095,6 @@ impl ProjectDecls {
             grown_elsewhere,
             rebound_elsewhere,
             rebound_in_tests,
-            stated_globals,
             getattr_called,
             getattr_open,
             rebound_owners,
@@ -6255,7 +6251,6 @@ impl ProjectDecls {
             &before.rebound_owners,
             &self.rebound_owners,
         );
-        self.stated_changes(before, &mut out);
         for module in names_in_one(&before.getattr_open, &self.getattr_open) {
             out.insert(KeyKind::GrownGlobal, &format!("{module}.__getattr__"));
         }
@@ -6330,7 +6325,6 @@ impl ProjectDecls {
             grown_elsewhere: self.grown_elsewhere.clone(),
             rebound_elsewhere: self.rebound_elsewhere.clone(),
             rebound_in_tests: self.rebound_in_tests.clone(),
-            stated_globals: self.stated_globals.clone(),
             getattr_called: self.getattr_called.clone(),
             getattr_open: self.getattr_open.clone(),
             changed_paths: self.changed_paths.clone(),
@@ -6453,7 +6447,6 @@ impl ProjectDecls {
         self.rebound_elsewhere =
             Metered::new(self.globals_rebound(|m| m.rebound_globals_if(false)));
         self.rebound_in_tests = Metered::new(self.globals_rebound(|m| m.rebound_globals_if(true)));
-        self.stated_globals = Metered::new(self.globals_stated());
         self.forget_class_reads();
         self.getattr_called = (self
             .globals_changed_elsewhere(|m| &m.getattr_loads)

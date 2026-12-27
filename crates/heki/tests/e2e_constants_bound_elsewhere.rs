@@ -112,6 +112,17 @@ fn a_constant_no_statement_elsewhere_binds_decides_its_branches() {
     );
 }
 
+/// The stores of a test module run under the test runner alone.
+#[test]
+fn a_constant_the_tests_bind_decides_the_branches_of_production_code() {
+    check(
+        "constant-in-tests",
+        PLAIN,
+        "exact",
+        &[("tests/test_work.py", BINDS)],
+    );
+}
+
 /// The branch the store opens deletes a name whose load the function takes for one that raises.
 #[test]
 fn a_name_another_module_deletes_may_be_unbound() {
