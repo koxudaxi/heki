@@ -2912,7 +2912,8 @@ fn a_cached_run_judges_what_a_wildcard_names_as_a_run_with_no_cache_does() {
             "from functools import cached_property\n\n\nclass Shape:\n    @{decorator}\n    def size(self) -> int:\n        return 1\n"
         )
     };
-    let draw = "from pkg.shape import Shape\n\n\ndef area(shape: Shape) -> int:\n    return shape.size\n";
+    let draw =
+        "from pkg.shape import Shape\n\n\ndef area(shape: Shape) -> int:\n    return shape.size\n";
     let mark = "def mark(obj):\n    obj.__dict__[\"added\"] = 1\n";
     let p = project("cache_oracle_wildcard");
     p.write("pyproject.toml", &(CONFIG.to_owned() + contract))

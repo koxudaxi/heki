@@ -132,7 +132,10 @@ fn getters(model: &str) -> Vec<String> {
             class = rest.split(['(', ':']).next().unwrap();
         }
         if let Some((_, name)) = line.split_once("# writes ") {
-            let getter = line.split(['(', ' ']).skip_while(|word| *word != "def").nth(1);
+            let getter = line
+                .split(['(', ' '])
+                .skip_while(|word| *word != "def")
+                .nth(1);
             found.push(format!("MUT201 {class}.{} {name}", getter.unwrap()));
         }
     }
@@ -218,7 +221,11 @@ fn a_cached_property_stores_the_value_it_gives_under_the_name_the_instance_has()
     let names = |attributes: &str| {
         let targets = format!("targets = [{{ classes = \"pkg.model.Model\", {attributes} }}]");
         let keys = format!("{targets}\nallowed-writers = []");
-        written(&project("wildcard_stored", &keys, &[("pkg/model.py", STORING)]))
+        written(&project(
+            "wildcard_stored",
+            &keys,
+            &[("pkg/model.py", STORING)],
+        ))
     };
     assert_eq!(names("attributes = \"*\""), stored);
     // A private name is the mangled one, written either way.
@@ -512,12 +519,15 @@ fn an_exclusion_takes_a_new_key_from_the_classes_it_names() {
             true, // It takes `__init__`.
         ),
     ] {
-        let targets = format!(
-            "[{{ classes = {classes}, attributes = \"*\", exclude = [{exclude}] }}]"
-        );
+        let targets =
+            format!("[{{ classes = {classes}, attributes = \"*\", exclude = [{exclude}] }}]");
         let p = state_project(&format!("wildcard_keys_{name}"), report, &targets);
         let (_, stdout, stderr) = p.check(&["--output-format", "json"]);
-        assert_eq!(!stdout.contains("`left_out` writes `_mark`"), takes, "{name}");
+        assert_eq!(
+            !stdout.contains("`left_out` writes `_mark`"),
+            takes,
+            "{name}"
+        );
         let names_nothing = stderr.contains("has an `exclude` entry");
         assert_eq!(!names_nothing, is_used, "{name}: {stderr}");
     }
@@ -539,7 +549,11 @@ fn a_target_that_names_only_new_keys_names_something() {
         let p = state_project(&format!("wildcard_names_{name}"), &keys, &targets);
         let (_, _, stderr) = p.check(&[]);
         let nothing = ["selects no attribute", "names no attribute"];
-        assert_eq!(nothing.iter().any(|text| stderr.contains(text)), warns, "{name}: {stderr}");
+        assert_eq!(
+            nothing.iter().any(|text| stderr.contains(text)),
+            warns,
+            "{name}: {stderr}"
+        );
     }
 }
 
@@ -551,14 +565,26 @@ fn a_new_dict_key_is_passed_over_by_the_default_mode() {
     for (name, keys, said) in [
         ("default", "allowed-writers = []", true),
         ("allowed", "allowed-writers = [\"pkg.writers.item\"]", false),
-        ("ignored", "allowed-writers = []\nunresolved = \"ignore\"", false),
+        (
+            "ignored",
+            "allowed-writers = []\nunresolved = \"ignore\"",
+            false,
+        ),
     ] {
         let every = r#"targets = [{ classes = "pkg.state.Model", attributes = "*" }]"#;
         let files = [("pkg/state.py", model), ("pkg/writers.py", writes)];
-        let p = project(&format!("wildcard_passed_{name}"), &format!("{every}\n{keys}"), &files);
+        let p = project(
+            &format!("wildcard_passed_{name}"),
+            &format!("{every}\n{keys}"),
+            &files,
+        );
         assert_eq!(written(&p), Vec::<String>::new(), "{name}");
         let (_, _, stderr) = p.check(&[]);
-        assert_eq!(stderr.contains("checked no write"), said, "{name}: {stderr}");
+        assert_eq!(
+            stderr.contains("checked no write"),
+            said,
+            "{name}: {stderr}"
+        );
     }
 }
 

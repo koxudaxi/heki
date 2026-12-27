@@ -13208,7 +13208,10 @@ fn tables_leaving_out_a_new_key_do_not_each_read_every_function() {
         let class = |i| format!("class C{i}:\n    a: int = 0\n\n\n");
         p.write("pkg/__init__.py", "")
             .write("pkg/m.py", &(0..n).map(class).collect::<String>())
-            .write("pkg/mark.py", "def mark(obj):\n    obj.__dict__[\"mark\"] = 1\n");
+            .write(
+                "pkg/mark.py",
+                "def mark(obj):\n    obj.__dict__[\"mark\"] = 1\n",
+            );
         let function = |i| format!("def f{i}():\n    return {i}\n\n\n");
         for k in 0..8 {
             let functions: String = (0..n).map(function).collect();
