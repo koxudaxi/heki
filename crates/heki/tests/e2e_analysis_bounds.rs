@@ -29695,10 +29695,7 @@ fn what_a_decorator_does_with_a_coroutine_takes_linear_time() {
 #[test]
 fn what_a_caller_asks_of_one_module_takes_linear_time() {
     const NAMES: usize = 16_000;
-    let each = |line: &str| -> String {
-        let lines = (0..NAMES).map(|i| line.replace("{}", &i.to_string()));
-        lines.collect()
-    };
+    let each = |line: &str| line_for_each(NAMES, line);
     let source = [
         "from typing import TYPE_CHECKING\n",
         &each("if TYPE_CHECKING: import a{}\n"),
@@ -29708,10 +29705,57 @@ fn what_a_caller_asks_of_one_module_takes_linear_time() {
         &each("    x{} = live{}(\"a\") / dead{}(\"b\")\n"),
     ]
     .concat();
+    let found = asked_of_one_module(&source, |module, model| {
+        let hash = heki_semantic::semantic_fingerprint(module, &source, model);
+        let dead = model.dead_clauses(module).len();
+        (dead, model.load_hints(module).len(), hash.to_hex())
+    });
+    assert_eq!((found.0, found.1), (NAMES + 1, 2 * NAMES));
+}
+
+/// `n` imports of a function that loads modules by name, each called under its own name with a
+/// string, a sum of as many strings that names one module, and as many plugins.
+#[test]
+fn the_loads_of_one_module_take_linear_time() {
+    const NAMES: usize = 16_000;
+    const PARTS: usize = 2_000;
+    let source = [
+        "def f():\n",
+        &line_for_each(NAMES, "    from importlib import import_module as load{}\n"),
+        &line_for_each(NAMES, "    load{}(\"a.b{}\")\n"),
+        "load0(\"a\"",
+        &" + \"a\"".repeat(PARTS),
+        ")\npytest_plugins = [\n",
+        &line_for_each(NAMES, "    \"c.d{}\",\n"),
+        "]\n",
+    ]
+    .concat();
+    let identity = heki_semantic::ModuleIdentity {
+        name: "app",
+        is_package: false,
+        root_is_package: false,
+    };
+    let found = asked_of_one_module(&source, |module, model| {
+        model.module_loads(module, identity).len()
+    });
+    // Each string of a call and of the list is one more place that spells a module.
+    assert_eq!(found, NAMES + 2 * NAMES + 1 + 2 * NAMES);
+}
+
+fn line_for_each(count: usize, line: &str) -> String {
+    let lines = (0..count).map(|i| line.replace("{}", &i.to_string()));
+    lines.collect()
+}
+
+/// What `ask` answers of the module `source`, in at most ten times the time it takes to build.
+fn asked_of_one_module<T: PartialEq + std::fmt::Debug>(
+    source: &str,
+    ask: impl Fn(&heki_ast::ParsedModule, &heki_semantic::SemanticModel) -> T,
+) -> T {
     let build = || {
-        let module = heki_ast::parse_module(&source).unwrap();
+        let module = heki_ast::parse_module(source).unwrap();
         let profile = heki_env::RuntimeProfile::from(heki_env::PythonVersion::PY315);
-        let model = heki_semantic::analyze_module(&module, &source, profile);
+        let model = heki_semantic::analyze_module(&module, source, profile);
         (module, model)
     };
     let ((), built) = common::least_time(|| {
@@ -29720,13 +29764,34 @@ fn what_a_caller_asks_of_one_module_takes_linear_time() {
     });
     let (module, model) = build();
     let limit = built * 10;
-    let (found, took) = common::least_time_below(limit, || {
-        common::timed(|| {
-            let hash = heki_semantic::semantic_fingerprint(&module, &source, &model);
-            let dead = model.dead_clauses(&module).len();
-            (dead, model.load_hints(&module).len(), hash.to_hex())
-        })
-    });
-    assert_eq!((found.0, found.1), (NAMES + 1, 2 * NAMES));
+    let (found, took) = common::least_time_below(limit, || common::timed(|| ask(&module, &model)));
     assert!(took < limit, "{took:?}, {built:?} to build");
+    found
+}
+
+/// `n` strings with line ends of Windows, each of several lines and with an escape: the hash of the
+/// module reads each of them again, not the module for each.
+#[test]
+fn a_fingerprint_reads_strings_with_other_line_ends_in_linear_time() {
+    const STRINGS: usize = 8_000;
+    let source: String = (0..STRINGS)
+        .map(|i| format!("x{i} = '''a\n\\r{i}''', f'''b\n\\r{{x}}\n'''\n"))
+        .collect();
+    let of = |source: &str| {
+        let build = || {
+            let module = heki_ast::parse_module(source).unwrap();
+            let profile = heki_env::RuntimeProfile::from(heki_env::PythonVersion::PY315);
+            let model = heki_semantic::analyze_module(&module, source, profile);
+            (module, model)
+        };
+        let (_, built) = common::least_time(|| ((), common::timed(build).1));
+        let (module, model) = build();
+        let limit = built * 10;
+        let (hash, took) = common::least_time_below(limit, || {
+            common::timed(|| heki_semantic::semantic_fingerprint(&module, source, &model).to_hex())
+        });
+        assert!(took < limit, "{took:?}, {built:?} to build");
+        hash
+    };
+    assert_eq!(of(&source), of(&source.replace('\n', "\r\n")));
 }

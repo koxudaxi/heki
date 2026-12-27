@@ -2,10 +2,9 @@
 //! same for every graph over one state of the index, so the checks of the state share it.
 
 use super::{ANY_NAME, Answer, ImportForm, ImportGraph, ImportSite, Named, ReadTime, Timing};
-use crate::{ExternalAccess, FuncKey, ProjectIndex, module_precedence};
+use crate::{ExternalAccess, FileSummary, FuncKey, ModuleNames, ProjectIndex};
 use heki_semantic::{RootPackage, SemanticModel};
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -116,27 +115,18 @@ impl ImportSite {
 
 impl ProjectModules {
     /// The modules of the files of `index`. A module several files define is the one of its
-    /// owner, the greatest of them ([`module_precedence`]).
+    /// owner ([`ModuleNames`]).
     pub fn of(index: &ProjectIndex) -> Self {
-        let mut owners: FxHashMap<&str, &Path> = FxHashMap::default();
-        let mut shared = FxHashSet::default();
-        let mut lazy_imports = false;
-        for file in index.files.values() {
-            lazy_imports |= (file.imports()).is_some_and(|facts| facts.switches_lazy_imports);
-            match owners.entry(&file.module_name) {
-                Entry::Vacant(owner) => {
-                    owner.insert(&file.path);
-                }
-                Entry::Occupied(mut owner) => {
-                    shared.insert(file.module_name.clone());
-                    if module_precedence(owner.get()) < module_precedence(&file.path) {
-                        owner.insert(&file.path);
-                    }
-                }
-            }
-        }
-        owners.remove("");
-        let mut modules: Vec<(&str, &Path)> = owners.into_iter().collect();
+        let lazy_imports = (index.files.values().filter_map(FileSummary::imports))
+            .any(|facts| facts.switches_lazy_imports);
+        let named = ModuleNames::of_summaries(index.files.values());
+        let shared = (named.shared().iter())
+            .map(|name| (*name).to_owned())
+            .collect();
+        let mut modules: Vec<(&str, &Path)> = (named.into_owners())
+            .filter(|(name, _)| !name.is_empty())
+            .map(|(name, file)| (name, file.path.as_path()))
+            .collect();
         modules.sort_unstable_by_key(|(name, _)| *name);
         Self {
             names: modules.iter().map(|(name, _)| (*name).to_owned()).collect(),

@@ -4,8 +4,8 @@
 
 use crate::resolver::{self, DeclPasses};
 use crate::{
-    Contracts, FileSummary, Files, ModuleInput, OptInFacts, ProjectDeclarations, ProjectIndex,
-    TypedWrites, summary,
+    Contracts, FileSummary, Files, ModuleInput, ModuleNames, OptInFacts, ProjectDeclarations,
+    ProjectIndex, TypedWrites, summary,
 };
 use heki_kb::{EffectiveEcosystemKb, EffectiveSoundnessKb};
 use rayon::prelude::*;
@@ -156,13 +156,9 @@ impl ProjectIndex {
         let of = |path| self.files.get(path).map(|file| file.module_name.as_str());
         let modules: FxHashSet<&str> = paths.into_iter().filter_map(of).collect();
         let named = |file: &&FileSummary| modules.contains(file.module_name.as_str());
-        let mut defining = self
-            .files
-            .values()
-            .filter(named)
-            .map(|file| file.module_name.as_str());
-        let mut defined = FxHashSet::default();
-        !defining.all(|module| defined.insert(module))
+        !ModuleNames::of_summaries(self.files.values().filter(named))
+            .shared()
+            .is_empty()
     }
 
     /// The index's file summaries with their final facts reset to the local ones, the call

@@ -571,7 +571,17 @@ pub fn interpolated_expressions(expr: &ruff_python_ast::Expr) -> Vec<&ruff_pytho
 /// (`ALTER TABLE ` of `f"ALTER TABLE {name} ADD {column}"`, implicitly concatenated literals
 /// included), all of its text when it has none. `None` for any other expression.
 pub fn fstring_head(expr: &ruff_python_ast::Expr) -> Option<String> {
-    use ruff_python_ast::{FStringPartRef, InterpolatedStringElement};
+    fstring_known(expr, |_| None).map(|(head, _)| head)
+}
+
+/// The text of an f-string before the first field that `known` gives no text for, and whether
+/// that is all of it. A field with a conversion or a format specification is not asked for: its
+/// text is another. `None` for any other expression.
+pub fn fstring_known(
+    expr: &ruff_python_ast::Expr,
+    known: impl Fn(&ruff_python_ast::Expr) -> Option<String>,
+) -> Option<(String, bool)> {
+    use ruff_python_ast::{ConversionFlag, FStringPartRef, InterpolatedStringElement};
 
     let fs = expr.as_f_string_expr()?;
     let mut head = String::new();
@@ -582,13 +592,21 @@ pub fn fstring_head(expr: &ruff_python_ast::Expr) -> Option<String> {
                 for element in &f.elements {
                     match element {
                         InterpolatedStringElement::Literal(lit) => head.push_str(&lit.value),
-                        InterpolatedStringElement::Interpolation(_) => return Some(head),
+                        InterpolatedStringElement::Interpolation(field) => {
+                            let is_plain = field.conversion == ConversionFlag::None
+                                && field.format_spec.is_none()
+                                && field.debug_text.is_none();
+                            match is_plain.then(|| known(&field.expression)).flatten() {
+                                Some(text) => head.push_str(&text),
+                                None => return Some((head, false)),
+                            }
+                        }
                     }
                 }
             }
         }
     }
-    Some(head)
+    Some((head, true))
 }
 
 /// The text an f-string ends with: its literals after its last replacement field (`_changed`
@@ -790,6 +808,16 @@ pub fn dotted_name(expr: &ruff_python_ast::Expr) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Whether `text` is a dotted name (`get`, `handler`, `self.on_done`).
+pub fn is_dotted_name(text: &str) -> bool {
+    text.split('.').all(|part| {
+        part.chars()
+            .next()
+            .is_some_and(|c| c == '_' || c.is_alphabetic())
+            && part.chars().all(|c| c == '_' || c.is_alphanumeric())
+    })
 }
 
 /// A branch of a decorator expression ([`decorator_uses`]): its dotted name, whether it is
@@ -1372,6 +1400,28 @@ pub fn class_setting(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_field_whose_text_is_another_is_not_asked_for() {
+        for (source, known, asked) in [
+            ("f\"a{b}c\"", ("abc", true), 1),
+            ("f\"a\" \"b{c}\"", ("ab{c}", true), 0),
+            ("f\"a{b!r}c\"", ("a", false), 0),
+            ("f\"a{b:03}c\"", ("a", false), 0),
+            ("f\"a{b=}c\"", ("a", false), 0),
+            ("f\"a{b}{b!s}{b}\"", ("ab", false), 1),
+        ] {
+            let module = parse_module(source).unwrap();
+            let statement = module.suite()[0].as_expr_stmt().unwrap();
+            let fields = std::cell::Cell::new(0);
+            let found = fstring_known(&statement.value, |field| {
+                fields.set(fields.get() + 1);
+                dotted_name(field)
+            });
+            assert_eq!(found, Some((known.0.to_owned(), known.1)), "{source}");
+            assert_eq!(fields.get(), asked, "{source}");
+        }
+    }
 
     #[test]
     fn len_cap_calls_read_the_places_that_type_the_value() {
