@@ -375,11 +375,41 @@ def test_drafts_and_pre_releases_are_no_baseline(tmp_path: Path) -> None:
     releases = [
         released("v0.3.0", prerelease=True, id=3),
         released("v0.1.0", id=1),
-        released("v9.9.9", draft=True, id=9),
+        released("v0.1.1", draft=True, id=9),
     ]
     plan, version = update.plan([merged(5)], releases, declared)
     assert version == (0, 1, 1)
-    assert plan.release_id == 9, "the existing draft is updated and retagged"
+    assert plan.release_id == 9, "the existing draft is updated"
+
+
+BREAKING_BODY = (
+    f"## Breaking Changes\n\n{BREAKING_CONTENT.format(n=5)}\n## Changes\n\n* A change (#5)\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("tag", "body", "content", "expected"),
+    [
+        pytest.param("v0.3.0", "", BREAKING_CONTENT.format(n=5), "v0.3.0", id="found breaking"),
+        pytest.param("v0.3.0", "", "", "v0.3.0", id="not breaking"),
+        pytest.param("v0.3.0", BREAKING_BODY, "", "v0.3.0", id="no longer breaking"),
+        # The version followed from the breaking change alone, which the new analysis takes back.
+        pytest.param("v0.2.0", BREAKING_BODY, "", "v0.1.1", id="the bump is taken back"),
+        pytest.param("v0.1.1", "", BREAKING_CONTENT.format(n=5), "v0.2.0", id="raised"),
+    ],
+)
+def test_a_draft_keeps_a_version_later_than_its_changes_need(
+    tmp_path: Path, tag: str, body: str, content: str, expected: str
+) -> None:
+    """A rerun reads the manifests of its own commit, 0.1.0 here, after a later push set 0.3.0."""
+    releases_path = tmp_path / "releases.jsonl"
+    releases = [released(tag, draft=True, body=body, id=500), released("v0.1.0", id=400)]
+    releases_path.write_text("".join(json.dumps(r) + "\n" for r in releases), encoding="utf-8")
+    root = write_manifests(tmp_path / "root", "0.1.0")
+
+    values = update.plan_draft([merged(5, content=content)], releases_path, root, tmp_path / "plan")
+
+    assert values["tag"] == expected
 
 
 def test_two_version_drafts_stop_the_plan(tmp_path: Path) -> None:
@@ -406,6 +436,7 @@ def run_cli(
     *,
     prs: str | None = None,
     comments: dict[str, list[dict[str, Any]]] | None = None,
+    options: tuple[str, ...] = (),
 ):
     analyses = tmp_path / "analyses"
     analyses.mkdir(exist_ok=True)
@@ -431,6 +462,7 @@ def run_cli(
     output = tmp_path / "output"
     result = run_script(
         "update_release_draft.py",
+        *options,
         "--pr-numbers",
         *numbers,
         "--analyses-dir",
@@ -471,6 +503,7 @@ def test_the_cli_writes_the_planned_requests(tmp_path: Path) -> None:
         "breaking_prs": "31",
         "stale_breaking_prs": "",
         "pr_numbers": "31 32 33",
+        "missing_prs": "",
     }
     release = json.loads((tmp_path / "plan/release.json").read_text(encoding="utf-8"))
     assert release == {
@@ -500,11 +533,6 @@ def test_the_cli_writes_the_planned_requests(tmp_path: Path) -> None:
         (["31", "32"], None, "do not match the resolved pull requests"),
         (["31", "31", "32"], None, "distinct positive"),
         (["31"], '{"number": 31, "title": 7, "labels": []}\n', "Unexpected pull request record"),
-        (
-            ["34"],
-            '{"number": 34, "title": "No analysis", "labels": []}\n',
-            "analysis of pull request #34 is unavailable",
-        ),
     ],
 )
 def test_the_cli_refuses_inconsistent_inputs(
@@ -513,6 +541,149 @@ def test_the_cli_refuses_inconsistent_inputs(
     result, values = run_cli(tmp_path, numbers, [released("v0.1.0")], prs=prs)
     assert result.returncode == 1
     assert message in result.stderr
+    assert values == {}
+    assert not (tmp_path / "plan").exists()
+
+
+def pull_records(*numbers: int, analyzed: tuple[int, ...] = ()) -> str:
+    return "".join(
+        json.dumps(
+            {
+                "number": number,
+                "title": f"Change {number}",
+                "labels": ["breaking-change-analyzed"] if number in analyzed else [],
+            }
+        )
+        + "\n"
+        for number in numbers
+    )
+
+
+def write_analysis(tmp_path: Path, number: int, text: str | None = None) -> None:
+    (tmp_path / "analyses").mkdir(exist_ok=True)
+    analysis = {
+        "has_breaking_changes": True,
+        "breaking_changes_content": (
+            "### Default Rule Changes\n"
+            f"* Rule reports more - Prints `` `f` reads `x{number}` `` (#{number})"
+        ),
+        "experimental_changes_content": "",
+        "reasoning": "Reports such as `` `f` reads `x` `` are new.",
+    }
+    (tmp_path / f"analyses/analysis-{number}.json").write_text(
+        json.dumps(analysis) if text is None else text, encoding="utf-8"
+    )
+
+
+def test_a_rerun_completes_a_draft_that_lacks_an_analysis(tmp_path: Path) -> None:
+    """The first attempt plans what passed; the rerun of the failed job adds only what was missing."""
+    published = released("v0.1.0", id=400)
+    write_analysis(tmp_path, 41)
+    write_analysis(tmp_path, 43)
+
+    result, values = run_cli(
+        tmp_path,
+        ["41", "42", "43"],
+        [published],
+        prs=pull_records(41, 42, 43),
+        options=("--skip-analyzed",),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert (values["pr_numbers"], values["missing_prs"]) == ("41 43", "42")
+    assert values["breaking_prs"] == "41 43"
+    assert not (tmp_path / "plan/comment-42.json").exists()
+    first = json.loads((tmp_path / "plan/release.json").read_text(encoding="utf-8"))["body"]
+    assert "(#42)" not in first
+
+    # Between the attempts the owner edited an item and another run added its pull request.
+    draft = first.replace("Change 41", "Change 41, edited") + "* Change 44 (#44)\n"
+    (tmp_path / "output").unlink()
+    write_analysis(tmp_path, 42)
+    result, values = run_cli(
+        tmp_path,
+        ["41", "42", "43"],
+        [released("v0.2.0", draft=True, body=draft, id=500), published],
+        prs=pull_records(41, 42, 43, analyzed=(41, 43)),
+        options=("--skip-analyzed",),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert values == {
+        "pr_numbers": "42",
+        "missing_prs": "",
+        "release_id": "500",
+        "tag": "v0.2.0",
+        "breaking_prs": "42",
+        "stale_breaking_prs": "",
+    }
+    assert json.loads((tmp_path / "plan/release.json").read_text(encoding="utf-8"))["body"] == (
+        "## Breaking Changes\n\n"
+        "### Default Rule Changes\n"
+        "* Rule reports more - Prints `` `f` reads `x41` `` (#41)\n"
+        "* Rule reports more - Prints `` `f` reads `x43` `` (#43)\n"
+        "* Rule reports more - Prints `` `f` reads `x42` `` (#42)\n\n"
+        "## Changes\n\n"
+        "* Change 41, edited (#41)\n"
+        "* Change 43 (#43)\n"
+        "* Change 44 (#44)\n"
+        "* Change 42 (#42)\n"
+    )
+
+
+def test_a_rerun_after_a_failed_write_repeats_no_item(tmp_path: Path) -> None:
+    """A pull request the first attempt put into the draft without labeling it is planned again."""
+    published = released("v0.1.0", id=400)
+    write_analysis(tmp_path, 41)
+    prs = pull_records(41)
+    run_cli(tmp_path, ["41"], [published], prs=prs, options=("--skip-analyzed",))
+    first = json.loads((tmp_path / "plan/release.json").read_text(encoding="utf-8"))["body"]
+
+    draft = released("v0.2.0", draft=True, body=first, id=500)
+    result, _ = run_cli(tmp_path, ["41"], [draft, published], prs=prs, options=("--skip-analyzed",))
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads((tmp_path / "plan/release.json").read_text(encoding="utf-8"))["body"] == first
+
+
+@pytest.mark.parametrize(
+    ("analyzed", "missing"),
+    [
+        pytest.param((), "41 42", id="every analysis failed"),
+        pytest.param((41,), "42", id="the rerun failed too"),
+        pytest.param((41, 42), "", id="everything is recorded"),
+    ],
+)
+def test_without_an_analysis_to_add_nothing_is_planned(
+    tmp_path: Path, analyzed: tuple[int, ...], missing: str
+) -> None:
+    result, values = run_cli(
+        tmp_path,
+        ["41", "42"],
+        [released("v0.1.0")],
+        prs=pull_records(41, 42, analyzed=analyzed),
+        options=("--skip-analyzed",),
+    )
+    assert result.returncode == 0, result.stderr
+    assert values == {"pr_numbers": "", "missing_prs": missing}
+    assert not (tmp_path / "plan").exists()
+
+
+def test_a_dry_run_plans_a_recorded_pull_request_again(tmp_path: Path) -> None:
+    write_analysis(tmp_path, 41)
+    result, values = run_cli(
+        tmp_path, ["41"], [released("v0.1.0")], prs=pull_records(41, analyzed=(41,))
+    )
+    assert result.returncode == 0, result.stderr
+    assert (values["pr_numbers"], values["missing_prs"]) == ("41", "")
+
+
+@pytest.mark.parametrize("text", ["", "{", "[]", '{"reasoning": "x"}'])
+def test_an_analysis_that_is_there_but_invalid_stops_the_plan(tmp_path: Path, text: str) -> None:
+    write_analysis(tmp_path, 41)
+    write_analysis(tmp_path, 42, text)
+    result, values = run_cli(tmp_path, ["41", "42"], [released("v0.1.0")], prs=pull_records(41, 42))
+    assert result.returncode == 1
     assert values == {}
     assert not (tmp_path / "plan").exists()
 

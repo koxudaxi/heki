@@ -8,7 +8,9 @@ again replace the earlier ones. Other text in the draft is kept.
 
 The next version follows 0.x semantics from the newest published release: a breaking change bumps
 the minor version (0.1.x -> 0.2.0) and anything else the patch. When the manifests already name a
-later version, the draft takes it. The draft's tag is ``v<version>``, and the tag is the release's
+later version, the draft takes it. A draft whose version is already later than its changes need
+keeps it: a later push may have read it from newer manifests than the checkout of a run that is
+rerun has. The draft's tag is ``v<version>``, and the tag is the release's
 version: the release workflow writes it into the manifests before it builds
 (`scripts/set_release_versions.py`).
 
@@ -16,11 +18,18 @@ A pull request analyzed again keeps one analysis comment: the workflow's earlier
 by its first line, is updated instead of a new one being posted. A pull request labeled
 `breaking-change` that the analysis finds not breaking loses the label.
 
+A pull request without an analysis file, because its analysis failed or was refused, stays out of
+the plan and is named in ``missing_prs``. When the failed jobs of the run are run again, this
+script gets the analyses of all its pull requests once more: ``--skip-analyzed`` leaves out those
+labeled `breaking-change-analyzed`, the last thing the workflow writes, whose items the draft (or
+the release published from it) already holds.
+
 The plan directory gets ``release.json`` (the body of the create or update request),
 ``comment-<number>.json`` and ``comment-<number>.id`` (the earlier comment to update, empty for a
 new one) for each pull request, and the step outputs (``release_id``, empty for a new draft;
 ``tag``; ``breaking_prs``; ``stale_breaking_prs``, the pull requests that lose the label;
-``pr_numbers``). The workflow's write steps send them.
+``pr_numbers``, the pull requests of the plan; ``missing_prs``). The workflow's write steps send
+them. Without a pull request to plan for, there are only the last two outputs and no files.
 """
 
 from __future__ import annotations
@@ -29,11 +38,13 @@ import argparse
 import json
 import re
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from release_draft_common import (
+    ANALYZED_LABEL,
     BREAKING_CHANGE_HEADINGS,
     BREAKING_LABEL,
     UNLISTED_LABELS,
@@ -118,6 +129,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--releases-path", required=True, type=Path)
     parser.add_argument("--plan-dir", required=True, type=Path)
+    parser.add_argument(
+        "--skip-analyzed",
+        action="store_true",
+        help=f"leave out the pull requests labeled {ANALYZED_LABEL}",
+    )
     parser.add_argument("--github-output-path", required=True, type=Path)
     parser.add_argument(
         "--root", default=ROOT, type=Path, help="the checkout whose manifests are read"
@@ -246,6 +262,17 @@ def next_version(latest: Version, *, breaking: bool, manifest: Version | None) -
     return max(computed, manifest) if manifest else computed
 
 
+def version_to_keep(tag: str, latest: Version, *, breaking: bool) -> Version | None:
+    """Return the version of an existing draft when it is later than the changes in it need.
+
+    ``breaking`` says whether the draft had breaking changes before this plan. A version that only
+    follows from them is not kept, so that it goes down when an analysis takes the last one back.
+    """
+    drafted = parse_version(tag)
+    needed = next_version(latest, breaking=breaking, manifest=None)
+    return drafted if drafted and drafted > needed else None
+
+
 def manifest_version(declared: dict[str, str]) -> Version | None:
     """Return the version the manifests agree on, or None when they differ or name a pre-release."""
     values = set(declared.values())
@@ -316,11 +343,19 @@ def plan(
     if not (published := published_versions(releases)):
         fail("No release is published, so the draft has no version to follow.")
     existing = draft_release(releases)
-    draft = merge_pull_requests(parse_body((existing or {}).get("body") or ""), pulls)
     latest, _ = published[0]
+    draft = parse_body((existing or {}).get("body") or "")
+    kept = (
+        version_to_keep(existing["tag_name"], latest, breaking=draft.has_breaking_changes())
+        if existing
+        else None
+    )
+    draft = merge_pull_requests(draft, pulls)
     version = next_version(
         latest, breaking=draft.has_breaking_changes(), manifest=manifest_version(declared)
     )
+    if kept:
+        version = max(version, kept)
     tag = f"v{format_version(version)}"
     release: dict[str, Any] = {
         "tag_name": tag,
@@ -379,21 +414,37 @@ def analysis_comment_id(records: list[Any]) -> int | None:
 
 
 def load_pull_requests(
-    numbers: list[int], prs_path: Path, analyses_dir: Path, comments_dir: Path
-) -> list[MergedPullRequest]:
-    """Pair each pull request's title, labels, and earlier comment with its analysis, in merge order."""
+    numbers: list[int],
+    prs_path: Path,
+    analyses_dir: Path,
+    comments_dir: Path,
+    *,
+    skip_analyzed: bool,
+) -> tuple[list[MergedPullRequest], list[int]]:
+    """Pair each pull request's title, labels, and earlier comment with its analysis, in merge order.
+
+    The second list has the pull requests whose analysis is missing.
+    """
     records = json_lines(prs_path.read_text(encoding="utf-8"))
     if [
         record.get("number") if isinstance(record, dict) else None for record in records
     ] != numbers:
         fail("The pull request records do not match the resolved pull requests.")
     pulls = []
+    missing = []
     for record in records:
         match record:
             case {"number": int(number), "title": str(title), "labels": list(labels)} if all(
                 isinstance(label, str) for label in labels
             ):
-                analysis = load_analysis(analyses_dir / f"analysis-{number}.json", number)
+                if skip_analyzed and ANALYZED_LABEL in labels:
+                    print(f"Pull request #{number} is labeled {ANALYZED_LABEL}; skipping it.")
+                    continue
+                analysis_path = analyses_dir / f"analysis-{number}.json"
+                if not analysis_path.exists():
+                    missing.append(number)
+                    continue
+                analysis = load_analysis(analysis_path, number)
                 comments = json_lines(
                     (comments_dir / f"comments-{number}.jsonl").read_text(encoding="utf-8")
                 )
@@ -404,7 +455,7 @@ def load_pull_requests(
                 )
             case _:
                 fail("Unexpected pull request record.")
-    return pulls
+    return pulls, missing
 
 
 def write_plan(plan_dir: Path, result: Plan) -> None:
@@ -423,18 +474,20 @@ def write_plan(plan_dir: Path, result: Plan) -> None:
         )
 
 
-def main(argv: list[str] | None = None) -> None:
-    """Plan the draft update, print it, and write the request bodies and step outputs."""
-    args = _parse_args(argv)
-    if len(set(args.pr_numbers)) != len(args.pr_numbers) or min(args.pr_numbers) < 1:
-        fail("Expected distinct positive pull request numbers.")
-    pulls = load_pull_requests(args.pr_numbers, args.prs_path, args.analyses_dir, args.comments_dir)
+def _numbers_output(numbers: Iterable[int]) -> str:
+    return " ".join(map(str, numbers))
+
+
+def plan_draft(
+    pulls: list[MergedPullRequest], releases_path: Path, root: Path, plan_dir: Path
+) -> dict[str, str]:
+    """Plan the draft update, print it, write the request bodies, and return the outputs that name them."""
     releases = [
         _validated_release(record)
-        for record in json_lines(args.releases_path.read_text(encoding="utf-8"))
+        for record in json_lines(releases_path.read_text(encoding="utf-8"))
     ]
-    result, version = plan(pulls, releases, manifest_versions(args.root))
-    write_plan(args.plan_dir, result)
+    result, version = plan(pulls, releases, manifest_versions(root))
+    write_plan(plan_dir, result)
     action = "create" if result.release_id is None else f"update release {result.release_id} as"
     print(
         f"Draft release: {action} {result.release['tag_name']} (version {format_version(version)})."
@@ -452,12 +505,36 @@ def main(argv: list[str] | None = None) -> None:
         comment_id = result.comment_ids[number]
         action = "new comment" if comment_id is None else f"update of comment {comment_id}"
         print(f"----- comment on #{number} ({action}) -----", body, sep="\n")
+    return {
+        "release_id": "" if result.release_id is None else str(result.release_id),
+        "tag": result.release["tag_name"],
+        "breaking_prs": _numbers_output(result.breaking_prs),
+        "stale_breaking_prs": _numbers_output(result.stale_breaking_prs),
+    }
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Plan the draft for the pull requests with an analysis and write the step outputs."""
+    args = _parse_args(argv)
+    if len(set(args.pr_numbers)) != len(args.pr_numbers) or min(args.pr_numbers) < 1:
+        fail("Expected distinct positive pull request numbers.")
+    pulls, missing = load_pull_requests(
+        args.pr_numbers,
+        args.prs_path,
+        args.analyses_dir,
+        args.comments_dir,
+        skip_analyzed=args.skip_analyzed,
+    )
+    step_outputs = {
+        "pr_numbers": _numbers_output(pull.number for pull in pulls),
+        "missing_prs": _numbers_output(missing),
+    }
+    if pulls:
+        step_outputs |= plan_draft(pulls, args.releases_path, args.root, args.plan_dir)
+    else:
+        print("No analysis to add to the draft release.")
     with args.github_output_path.open("a", encoding="utf-8") as output:
-        output.write(f"release_id={'' if result.release_id is None else result.release_id}\n")
-        output.write(f"tag={result.release['tag_name']}\n")
-        output.write(f"breaking_prs={' '.join(map(str, result.breaking_prs))}\n")
-        output.write(f"stale_breaking_prs={' '.join(map(str, result.stale_breaking_prs))}\n")
-        output.write(f"pr_numbers={' '.join(map(str, args.pr_numbers))}\n")
+        output.writelines(f"{name}={value}\n" for name, value in step_outputs.items())
 
 
 if __name__ == "__main__":
