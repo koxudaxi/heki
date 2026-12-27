@@ -1441,6 +1441,88 @@ fn since_tells_when_a_submodule_changed() {
 }
 
 #[test]
+fn since_takes_a_submodule_that_is_not_checked_out_for_an_empty_directory() {
+    let library = Repo::new("submodule_moved");
+    library
+        .init_git()
+        .write("helpers.py", WAITS)
+        .commit_all("initial");
+    let whole = Repo::new("submodule_checked_out");
+    let source = library.dir.to_str().unwrap();
+    let allow = "protocol.file.allow=always";
+    let vendored = "libs/vendored";
+    whole
+        .init_git()
+        .write("app.py", &calls_helper("libs.vendored.helpers", ""))
+        .write("old.py", &handler(""))
+        .git(&["-c", allow, "submodule", "add", source, vendored]);
+    whole.commit_all("initial");
+    library.write("more.py", "x = 1\n").commit_all("more");
+    whole.git(&["-C", vendored, "pull", "-q", "--ff-only"]);
+    whole.commit_all("moved");
+    // A clone without the submodule, whose index moves it from the commit `HEAD` has.
+    let cloned = |name: &str, options: &[&str]| {
+        let r = Repo {
+            dir: common::fresh_dir(&format!("since_{name}")),
+        };
+        let from = whole.dir.to_str().unwrap();
+        r.git(&[&["clone", "-q"], options, &[from, "."]].concat());
+        r.git(&["reset", "-q", "--soft", "HEAD~1"]);
+        r
+    };
+
+    // A change of the submodule alone changes no file of the project.
+    let r = cloned("submodule_left_out", &[]);
+    let (code, stdout, stderr) = r.since_head(&[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("No changed Python files since HEAD."),
+        "{stderr}"
+    );
+    // Neither side has the module `app.py` imports from it.
+    r.write("app.py", &calls_helper("libs.vendored.helpers", LOG_LINE))
+        .write("old.py", &handler(LOG_LINE))
+        .only_old(1);
+    r.write("new.py", &handler(""))
+        .new_beside_old(&["new.py:5:5: EFF101"], 1);
+    std::fs::remove_file(r.dir.join("new.py")).unwrap();
+    // `HEAD` has nothing where the change adds one.
+    std::fs::create_dir(r.dir.join("added")).unwrap();
+    let commit = library.git(&["rev-parse", "HEAD"]);
+    let entry = format!("160000,{},added", commit.trim());
+    r.git(&["update-index", "--add", "--cacheinfo", &entry]);
+    r.only_old(1);
+
+    // A sparse checkout has not even the directory.
+    let sparse = cloned("submodule_sparse", &["--sparse"]);
+    assert!(!sparse.dir.join("libs").exists());
+    sparse.write("old.py", &handler(LOG_LINE)).only_old(1);
+
+    // Files that something else put there may be others than those of the base, and Git does not
+    // say what one that is gone held, whether the change or a hand removed it.
+    let not_analyzed = || {
+        let (code, stdout, stderr) = r.since_head(&[]);
+        assert_eq!(code, 1, "{stdout}{stderr}");
+        assert!(stdout.contains("old.py:6:5: EFF101"), "{stdout}");
+        assert!(
+            stderr.contains("(the submodule `libs/vendored` changed"),
+            "{stderr}"
+        );
+    };
+    let place = r.dir.join(vendored);
+    r.write("libs/vendored/helpers.py", WAITS);
+    not_analyzed();
+    std::fs::remove_file(place.join("helpers.py")).unwrap();
+    r.only_old(1);
+    std::fs::remove_dir(&place).unwrap();
+    not_analyzed();
+    std::fs::create_dir(&place).unwrap();
+    r.only_old(1);
+    r.git(&["rm", "-q", "-f", vendored]);
+    not_analyzed();
+}
+
+#[test]
 fn since_checks_a_project_below_the_top_of_the_repository() {
     let r = Repo::new("project_below_the_top");
     r.init_git()

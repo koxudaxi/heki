@@ -44,6 +44,7 @@ use heki_ir::{
     BasicBlock, BlockId, BuiltinKind, CompareOpKind, FunctionId, Inst, InstKind, IrFunction,
     LastBindings, ModuleIr, Terminator,
 };
+use heki_semantic::ImportStatement;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -902,17 +903,15 @@ pub(crate) fn module_imports(
     }
     let annotations = AnnotationLoads::of(cx, input.source);
     let placements = Placements::of(input.ir, &annotations);
-    let statements = (input.semantic.imports.iter())
-        .map(|imp| (imp.span, Statement::Import(imp)))
-        .chain((input.semantic.star_imports.iter()).map(|star| (star.span, Statement::Star(star))));
     let reads = OnceCell::new();
     let reads = || reads.get_or_init(|| LoadReads::of(input, cx, calls, &annotations));
-    let mut placed: Vec<(Statement<'_>, ImportSite)> = statements
-        .filter_map(|(span, statement)| {
+    let mut placed: Vec<(ImportStatement<'_>, ImportSite)> = (input.semantic.import_statements())
+        .filter_map(|statement| {
+            let span = statement.span();
             let at = placements.placed.get(&span)?;
             let read = |imp: &heki_semantic::ModuleImport| reads().read_outside_the_body(imp);
-            let mut site = statement_site(input, &placements, span, statement, at, read);
-            if let Statement::Import(imp) = statement
+            let mut site = statement_site(input, &placements, statement, at, read);
+            if let ImportStatement::Import(imp) = statement
                 && site.timing == Answer::Known(Timing::Body)
                 && !site.lazy
             {
@@ -936,7 +935,7 @@ pub(crate) fn module_imports(
     let names_read = if placed.is_empty() {
         SmallMap::new()
     } else {
-        let statements: Vec<(Statement<'_>, &ImportSite)> = (placed.iter())
+        let statements: Vec<(ImportStatement<'_>, &ImportSite)> = (placed.iter())
             .map(|(statement, site)| (*statement, site))
             .collect();
         reads().names_read(input.ir, cx.project, &statements)
@@ -1124,16 +1123,6 @@ fn tests_truth(shape: &FnShape<'_>, b: &BasicBlock) -> bool {
     }
 }
 
-/// The level and the module an import statement names: `a.b` of `import a.b`, and `.a` of `from
-/// .a import b`.
-fn module_part(imp: &heki_semantic::ModuleImport) -> (u32, Option<&str>) {
-    if imp.is_from {
-        (imp.level, imp.module.as_deref())
-    } else {
-        (0, Some(imp.imported_name.as_str()))
-    }
-}
-
 /// The module the import statement `imp` of the module `input` names, made absolute: `a.b` of
 /// `import a.b` and of `from a.b import c`, the package of `from . import c`. `None` for a
 /// relative import climbing past its top-level package, which raises, and for the root package
@@ -1143,7 +1132,7 @@ pub(crate) fn statement_module(
     input: &ModuleInput<'_>,
     imp: &heki_semantic::ModuleImport,
 ) -> Option<String> {
-    let (level, module) = module_part(imp);
+    let (level, module) = ImportStatement::Import(imp).module();
     resolve_relative_module(
         &input.module_name,
         input.is_package,
@@ -1157,42 +1146,33 @@ pub(crate) fn statement_module(
 fn statement_site(
     input: &ModuleInput<'_>,
     placements: &Placements<'_>,
-    span: Span,
-    statement: Statement<'_>,
+    statement: ImportStatement<'_>,
     at: &Placed,
     read_outside_the_body: impl Fn(&heki_semantic::ModuleImport) -> bool,
 ) -> ImportSite {
     let runner = placements.runners[at.runner];
-    let (level, module, form, in_type_checking) = match statement {
-        Statement::Import(imp) => {
-            let (level, module) = module_part(imp);
-            let form = if imp.is_from {
-                ImportForm::From(imp.imported_name.as_str().into())
-            } else {
-                ImportForm::Import
-            };
-            (level, module, form, imp.in_type_checking)
+    let span = statement.span();
+    let (level, module) = statement.module();
+    let form = match statement {
+        ImportStatement::Import(imp) if imp.is_from => {
+            ImportForm::From(imp.imported_name.as_str().into())
         }
-        Statement::Star(star) => (
-            star.level,
-            star.module.as_deref(),
-            ImportForm::Star,
-            star.in_type_checking,
-        ),
+        ImportStatement::Import(_) => ImportForm::Import,
+        ImportStatement::Star(_) => ImportForm::Star,
     };
     let mut unconditional = at.unconditional && !at.in_class;
     let mut around = at.around;
-    let is_lazy = matches!(statement, Statement::Import(imp) if imp.is_lazy);
-    let lazy_allowed = matches!(statement, Statement::Import(imp) if imp.lazy_allowed);
+    let is_lazy = matches!(statement, ImportStatement::Import(imp) if imp.is_lazy);
+    let lazy_allowed = matches!(statement, ImportStatement::Import(imp) if imp.lazy_allowed);
     let timing = match statement {
-        _ if in_type_checking => Answer::Known(Timing::TypeChecking),
+        _ if statement.in_type_checking() => Answer::Known(Timing::TypeChecking),
         _ if !runner.is_module_body => Answer::Known(Timing::Function),
-        Statement::Import(imp) if imp.lazy_open => Answer::Open,
+        ImportStatement::Import(imp) if imp.lazy_open => Answer::Open,
         // A lazy import loads where the module body first reads its binding. Other code that
         // runs while the module loads may read it first and load it there, which heki does
         // not place: a function the module body calls, a comprehension or type-parameter
         // scope ([`LoadReads::read_outside_the_body`]).
-        Statement::Import(imp) if is_lazy => match placements.lazy_loads.get(&span) {
+        ImportStatement::Import(imp) if is_lazy => match placements.lazy_loads.get(&span) {
             Some(load) if load.read => {
                 unconditional = load.unconditional;
                 around = Around {
@@ -1256,13 +1236,6 @@ fn statement_site(
         binds: None,
         read_by_annotations: false,
     }
-}
-
-/// An import statement of the semantic model.
-#[derive(Clone, Copy)]
-enum Statement<'s> {
-    Import(&'s heki_semantic::ModuleImport),
-    Star(&'s heki_semantic::StarImport),
 }
 
 // ------------------------------------------------------------------------------------ graph
@@ -1357,7 +1330,7 @@ pub struct ImportGraph<'i> {
 
 impl<'i> ImportGraph<'i> {
     /// The graph of the project `index` summarizes, with `decls` its declarations. A module
-    /// several files define is the one of its owner (`module_precedence`).
+    /// several files define is the one of its owner (`ModuleNames`).
     pub fn build(index: &'i ProjectIndex, decls: &ProjectDecls) -> Self {
         Self::over(index, Cow::Owned(ProjectModules::of(index)), decls)
     }

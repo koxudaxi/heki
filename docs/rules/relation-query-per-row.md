@@ -37,6 +37,9 @@ It does not report:
 - a relation the function stores or loads into the rows (`prefetch_related_objects`,
   `session.refresh(order, ["items"])`), or the way back to the object the row was read from
   (`item.order` for the items of an order).
+- a loop in migration code, as `EFF103` leaves it out: `upgrade` and `downgrade` functions, and
+  files under `migrations/` or `alembic/`. A caller elsewhere that hands one its rows is not
+  reported for it either.
 - a loop with a number of rounds that the code fixes (`limit(1)`, `rows[:1]`), a generator or a
   coroutine that nothing runs, and a read after which the loop ends
   (`raise`, `return`, `break`).

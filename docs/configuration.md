@@ -134,6 +134,8 @@ are relative to the project root.
 - Other layouts need `src`: a subdirectory application whose directories are imported as
   top-level packages (`backend/config/env.py` imported as `config.env`) takes
   `src = ["backend"]`, and a `lib/` layout (`lib/matplotlib`) takes `src = ["lib"]`.
+- heki takes one file for each module name: see
+  [One module name in several source roots](#one-module-name-in-several-source-roots).
 - Without `src`, `heki check` says so when imports of the project name files of such a directory,
   with the key to add. The text formats write the line on stderr:
 
@@ -195,7 +197,26 @@ heki reads the name from the directory as it is checked out: in a repository who
 is the package, a clone under another name leaves such imports unresolved, as Python does. A
 module named in a string (`importlib.import_module("scripts.a")`) is not looked up by this name.
 
-#### Workspaces and monorepos
+#### One module name in several source roots
+
+With `src = ["a", "b"]`, `a/work.py` and `b/work.py` are both the module `work`. heki takes one of
+them for every import of `work`, whichever file imports it: a package before a module file, then the
+path that sorts last. Python takes the one its import path finds first. So reports on these files,
+and on code that imports them, can be wrong or missing. `heki check` warns about it in every format
+(the `json` format has the warning on stderr), and the language server in its log.
+
+Check one source root at a time: name it in `src`, and leave the others out with `extend-exclude`.
+
+```toml
+# heki-a.toml, for `heki check --config heki-a.toml`
+src = ["a"]
+extend-exclude = ["b"]
+```
+
+The file takes the place of the project's configuration, so the contracts and the lint settings go
+into it too. A directory that `a` imports from stays in the run, and in `src` when it is a source root.
+
+### Workspaces and monorepos
 
 In a workspace, each member is a package of its own, installed from its own directory. Without
 `src`, heki reads the workspace tables of the root's `pyproject.toml` and names each member's

@@ -201,10 +201,10 @@ impl SinceDiff {
     }
 
     /// Whether the run may have a report the base did not have: a Python file, one a link of the
-    /// project leads to, a submodule, an ignore file or a settings file ([`project_wide_files`])
-    /// changed or moved, or any file is gone: only the base knows whether it was, say, the manifest
-    /// of a workspace member. A run also has a report of its own when it compares a snapshot or
-    /// judges the entries of contracts. Says whose settings the run uses
+    /// project leads to, a submodule with files, an ignore file or a settings file
+    /// ([`project_wide_files`]) changed or moved, or any file is gone: only the base knows whether
+    /// it was, say, the manifest of a workspace member. A run also has a report of its own when it
+    /// compares a snapshot or judges the entries of contracts. Says whose settings the run uses
     /// ([`Self::note_settings`]), and reads the contracts of the base. An update of the baseline
     /// records what the code of the base has under the contracts of the run, so it uses no other
     /// settings.
@@ -623,6 +623,9 @@ fn collect(git_ref: &str, base: Base) -> Result<SinceDiff> {
     let mut fields = differing.split_terminator('\0');
     let (mut paths, mut loses_files) = (Vec::new(), false);
     while let (Some(entry), Some(path)) = (fields.next(), fields.next()) {
+        if base::is_empty_submodule(entry, &repo_root.join(path)) {
+            continue;
+        }
         loses_files |= entry.ends_with(['D', 'T']) || entry[1..].starts_with(base::SUBMODULE);
         paths.push(Path::new(path));
     }

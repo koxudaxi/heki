@@ -590,13 +590,11 @@ impl WrittenNames {
             }
         }
         for file in &discovery.project.files {
-            let imports = (file.semantic.imports.iter())
-                .filter(|imp| imp.level == 0)
-                .map(|imp| imp.module.as_deref().unwrap_or(&imp.imported_name));
-            let stars = (file.semantic.star_imports.iter())
-                .filter(|star| star.level == 0)
-                .filter_map(|star| star.module.as_deref());
-            for name in imports.chain(stars) {
+            let named = file
+                .semantic
+                .import_statements()
+                .map(|import| import.module());
+            for name in named.filter_map(|(level, module)| module.filter(|_| level == 0)) {
                 directories.remove(name.split('.').next().unwrap_or(name));
             }
         }
