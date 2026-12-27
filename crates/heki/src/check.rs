@@ -1101,7 +1101,7 @@ fn fixes_to_apply<'d>(
 /// Print the [`unified_diff`] of a file's text and its new text, `path` as the header names it:
 /// as bytes, so that a patch tool reads the lines in the file's own encoding.
 pub(crate) fn print_diff(path: &[u8], old: &str, new: &str, styles: &Stylesheet) -> Result<()> {
-    std::io::stdout().write_all(&unified_diff(path, old, new, styles))?;
+    crate::streams::stdout().write_all(&unified_diff(path, old, new, styles))?;
     Ok(())
 }
 

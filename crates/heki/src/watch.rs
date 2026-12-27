@@ -505,7 +505,7 @@ pub(crate) fn run(args: &CheckArgs, styles: &Stylesheet) -> Result<ExitCode> {
     let mut report = Report::of(ws.as_mut().expect("just loaded"), loaded.errors);
     let mut code = w.show(&mut report, ws.as_ref());
     let mut runs = 0;
-    while max_runs.is_none_or(|m| runs < m) {
+    while max_runs.is_none_or(|m| runs < m) && !crate::streams::stopped() {
         std::thread::sleep(POLL);
         let now_config = stamps_of(&config_files, &config);
         let reconfigured = !unchanged(&config, &now_config);
