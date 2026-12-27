@@ -517,8 +517,12 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         label: RunLabel::Discovery,
     }];
     time("Reading the reports");
-    // The selection of the discovery run withholds no report.
-    let run = discovery.rules_run();
+    // The selection of the discovery run withholds no report. What a suppression hid is judged by
+    // the project's own selection, as the reports on suppressions count for what it shows.
+    let run = RulesRun {
+        selection: &current,
+        ..discovery.rules_run()
+    };
     retain_unsuppressed(&mut diags, &discovery.project.files, &run);
     let files_analyzed = &discovery.project.files;
     let open_premises = premises::open_premises(&diags, shown);

@@ -479,6 +479,161 @@ fn each_form_of_a_mocker_call_has_a_target() {
     assert_eq!(lines, [10, 24]);
 }
 
+const ANY_FORMS: &str = r#"import typing
+from typing import Any
+
+import pytest
+
+
+@pytest.fixture
+def prepared(mocker: Any):
+    mocker.patch("pkg.db.Db.save")
+
+
+def test_any(mocker: Any, monkeypatch: "typing.Any"):
+    mocker.patch("pkg.db.Db.save")
+    monkeypatch.setattr("pkg.db.Db.save", None)
+
+
+def test_object(monkeypatch: object, class_mocker: Any):
+    monkeypatch.setattr("pkg.db.Db.save", None)
+    class_mocker.patch("pkg.db.Db.save")
+
+
+def test_other(monkeypatch: dict, db: Any, mocker: Any = None):
+    monkeypatch.setattr("pkg.db.Db.save", None)
+    db.save()
+    mocker.patch("pkg.db.Db.save")
+
+
+@pytest.mark.parametrize("monkeypatch", [1])
+def test_given(monkeypatch: Any):
+    monkeypatch.setattr("pkg.db.Db.save", None)
+
+
+def helper(monkeypatch: Any):
+    monkeypatch.setattr("pkg.db.Db.save", None)
+"#;
+
+/// pytest reads no annotation: a parameter annotated `Any` or `object` gets the fixture of pytest
+/// or of a declared plugin, where the lookup finds it and no fixture of the project: a fixture may
+/// be requested by a test anywhere, so one of the name anywhere leaves its own parameter alone. A
+/// default, a value of a parametrize mark, and a function that is no test leave the parameter as
+/// annotated, and so does an annotation naming a class.
+#[test]
+fn an_annotation_that_says_nothing_leaves_the_librarys_fixture() {
+    let p = project(
+        "pytest_fixtures_any",
+        "[project]\nname = \"t\"\n\n[dependency-groups]\ndev = [\"pytest-mock>=3\"]\n",
+    );
+    p.write("tests/test_forms.py", ANY_FORMS);
+    let file = "tests/test_forms.py";
+    let (patch, setattr) = (
+        "pytest_mock.MockerFixture.patch",
+        "pytest.MonkeyPatch.setattr",
+    );
+    assert_eq!(
+        reports(&p),
+        [
+            calls(file, 9, "prepared", patch),
+            calls(file, 13, "test_any", patch),
+            calls(file, 14, "test_any", setattr),
+            calls(file, 18, "test_object", setattr),
+            calls(file, 19, "test_object", patch),
+        ]
+    );
+    let mocker = "import pytest\n\n\n@pytest.fixture\ndef mocker():\n    return None\n";
+    p.write("other/conftest.py", mocker);
+    let of_tests = [
+        calls(file, 13, "test_any", patch),
+        calls(file, 14, "test_any", setattr),
+        calls(file, 18, "test_object", setattr),
+        calls(file, 19, "test_object", patch),
+    ];
+    assert_eq!(reports(&p), of_tests);
+    p.write("tests/conftest.py", mocker);
+    assert_eq!(reports(&p), of_tests[1..]);
+}
+
+const NOT_COLLECTED: &str = r#"from typing import Any
+
+
+class TestHelper:
+    __test__ = False
+
+    def test_any(self, monkeypatch: Any):
+        monkeypatch.setattr("pkg.db.Db.save", None)
+
+    def test_plain(self, monkeypatch):
+        monkeypatch.setattr("pkg.db.Db.save", None)
+
+
+class TestBelow(TestHelper):
+    def test_below(self, monkeypatch: Any):
+        monkeypatch.setattr("pkg.db.Db.save", None)
+
+
+class TestAgain(TestHelper):
+    __test__ = True
+
+    def test_again(self, monkeypatch: Any):
+        monkeypatch.setattr("pkg.db.Db.save", None)
+
+
+def test_off(monkeypatch: Any):
+    monkeypatch.setattr("pkg.db.Db.save", None)
+
+
+test_off.__test__ = False
+"#;
+
+/// A `__test__` set false, on the function, its class, a base of the class, or the module, says
+/// that pytest does not collect the test: what its callers pass is not known.
+#[test]
+fn a_test_left_out_of_the_collection_gets_no_fixture() {
+    let p = project("pytest_fixtures_left_out", "[project]\nname = \"t\"\n");
+    let module_off = "__test__ = False\n\n\ndef test_off(monkeypatch):\n    monkeypatch.setattr(\"pkg.db.Db.save\", None)\n";
+    p.write("tests/test_helper.py", NOT_COLLECTED)
+        .write("tests/test_module.py", module_off);
+    let setattr = "pytest.MonkeyPatch.setattr";
+    let again = calls("tests/test_helper.py", 23, "TestAgain.test_again", setattr);
+    assert_eq!(reports(&p), [again]);
+}
+
+/// An annotation heki cannot resolve is no `Any`, and a name the module binds to something else
+/// than a fixture registers none.
+#[test]
+fn an_import_of_the_name_that_is_no_fixture_leaves_the_librarys_fixture() {
+    let p = project("pytest_fixtures_imported_name", "[project]\nname = \"t\"\n");
+    p.write(
+        "tests/test_names.py",
+        "from typing import Any\n\nfrom pkg.db import Other as monkeypatch\n\n\ndef test_import(monkeypatch: Any):\n    monkeypatch.setattr(\"pkg.db.Db.save\", None)\n\n\ndef test_unresolved(monkeypatch: \"(Patch | Fake)\"):\n    monkeypatch.setattr(\"pkg.db.Db.save\", None)\n",
+    );
+    let setattr = "pytest.MonkeyPatch.setattr";
+    let imported = calls("tests/test_names.py", 7, "test_import", setattr);
+    assert_eq!(reports(&p), [imported]);
+}
+
+/// A fixture of a module pytest reads no fixtures from is requested by a test that sees none of
+/// that module's names: its parameter is not typed by a fixture the module imports.
+#[test]
+fn a_fixture_imported_beside_another_is_no_type_of_its_parameter() {
+    let p = project("pytest_fixtures_helper_names", "[project]\nname = \"t\"\n");
+    p.write(
+        "pkg/alternate.py",
+        "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture\ndef alternate() -> Db:\n    return Db()\n",
+    )
+    .write(
+        "pkg/support.py",
+        "from typing import Any\n\nimport pytest\n\nfrom pkg.alternate import alternate as monkeypatch\n\n\n@pytest.fixture\ndef prepared(monkeypatch: Any):\n    monkeypatch.save()\n",
+    )
+    .write(
+        "tests/test_support.py",
+        "from pkg.support import prepared\n\n\ndef test_prepared(prepared):\n    pass\n",
+    );
+    assert_eq!(reports(&p), []);
+}
+
 #[test]
 fn another_fixture_of_the_name_joins_a_fixture_parameter() {
     let p = plugin_project("pytest_fixtures_join", "[project]\nname = \"t\"\n");

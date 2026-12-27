@@ -47,11 +47,30 @@ which is a call (`MUT204`), unless a library object serves it through `__getattr
 A target names a class and an attribute; it covers the class's subclasses too. A private
 attribute (`self.__secret` in class `Vault`) is the member `_Vault__secret`, which a target names
 `Vault.__secret` or `Vault._Vault__secret`, read inside the class as `self.__secret` and outside
-as `vault._Vault__secret`. A container
-entry (`Class.attr["key"]`) and the items of a class (`Class[*]`) are write targets only, and a
-configuration error here: reading an entry of a container an attribute holds reads the attribute,
-so a read target names `Class.attr`; reading an item of an instance itself (`imports["k"]` on an
-`Imports`) reads no attribute, so no read target can name it.
+as `vault._Vault__secret`. The items
+of a class (`Class[*]`) are a write target only, and a configuration error here: reading an item
+of an instance itself (`imports["k"]` on an `Imports`) reads no attribute.
+
+A target can name one entry of the mapping an attribute holds (`Order.meta["key"]`). Each load of
+the attribute is then judged by what the function does with the value it gives, also through a
+local name:
+
+- A lookup of a constant key reads that entry alone: `order.meta["key"]`, `get`, `pop` with its
+  result used, `"key" in order.meta`, `order.meta["key"] += 1`, and `case {"key": v}`. The key is
+  a literal, a string constant, or a parameter typed with a `Literal` of strings. `d.get("other")`
+  is no read of `"key"`.
+- A test whether there is a value reads no entry: `if order.meta:`, `not`, `and`, `or`, `is None`,
+  and `isinstance`. `if order.meta:` tells whether the mapping has any entry, `"key"` or another,
+  and is not reported for a key. A target `Order.meta` reports it.
+- A store or a deletion of an entry reads none: `order.meta["key"] = v`, `del order.meta["key"]`,
+  `update`, `clear`, and `setdefault` with its result unused.
+- Every other use may read any entry and is reported, with "which may read any key" in the
+  message: a computed key, a loop, `len`, `bool`, `items()`, `==`, a copy, the value returned,
+  stored, or handed to a call, and a lookup by a method the class of the value defines itself
+  (`__getitem__`, `get`, `__contains__`, `__missing__`).
+
+A load of an attribute that holds no mapping reads no entry. An entry target beside a target of
+its whole attribute names the reads of its key, and the other target the rest.
 
 The read object's class is the one heki infers for it, with annotations as hints: a
 parameter, local, attribute, or return annotation, including the items of `list[...]`,
@@ -68,6 +87,9 @@ is the receiver's class, and a class method returning `Self`, such as pydantic's
 `Model.model_construct(...)`, gives the class it is called on); an attribute annotated with a
 type parameter of its class (`obj: T` in `class Site(Generic[T])` or `class Site[T]:`) holds
 the argument the instance's annotation gives (`site: Site[Schema]`, also through a type alias);
+an attribute `__init__` binds to an attribute of an object of known class
+(`self.symbols = facts.symbols`, `self.tables.symbols`) holds what that attribute holds, also
+when classes of other modules hand it on, unless other code stores something else in it;
 a name another module binds only under `if TYPE_CHECKING:` (serving it from a module
 `__getattr__`) is the class that import names, also as a base class, and a name a module
 serves only from its `__getattr__` is what the hook returns for it where heki follows the hook

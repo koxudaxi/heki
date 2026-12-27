@@ -70,27 +70,27 @@ impl<'a, F> ModuleNames<'a, F> {
 }
 
 /// Each name that modules of several source roots have among `files`, each with its module: the
-/// file that defines the module here and the first one of another root, `root` being the source
-/// root of a file. Python imports the one whose root its path names first; a stub, which it never
-/// runs, is none of them.
+/// file that defines the module here and the highest ranked one of another root, `root` being the
+/// source root of a file. Python imports the one whose root its path names first; a stub, which it
+/// never runs, is none of them.
 pub fn names_between_roots<'a, R: PartialEq>(
     files: &[(&'a Path, &'a str)],
     root: impl Fn(&Path) -> R,
 ) -> BTreeMap<&'a str, [&'a Path; 2]> {
-    let names = ModuleNames::of(files.iter().map(|&(path, name)| (name, path, path)));
-    let mut between = BTreeMap::new();
-    let runs = |(path, _): &&(&Path, &str)| !is_stub(path);
-    for &(path, name) in files
-        .iter()
-        .filter(runs)
-        .filter(|(_, n)| names.shared.contains(n))
-    {
-        let owner = names.owners[name].0;
-        if root(path) != root(owner) {
-            between.entry(name).or_insert([owner, path]);
-        }
+    let runs = || files.iter().filter(|(path, _)| !is_stub(path));
+    let names = ModuleNames::of(runs().map(|&(path, name)| (name, path, ())));
+    let mut sharing: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for &(path, name) in runs().filter(|(_, name)| names.shared.contains(name)) {
+        sharing.entry(name).or_default().push(path);
     }
-    between
+    let between = sharing.into_iter().filter_map(|(name, mut paths)| {
+        owners_last(&mut paths, |path| path);
+        let (owner, others) = paths.split_last()?;
+        let taken = root(owner);
+        let other = others.iter().rev().find(|other| root(other) != taken)?;
+        Some((name, [*owner, *other]))
+    });
+    between.collect()
 }
 
 impl<'a> ModuleNames<'a, &'a FileSummary> {
@@ -102,7 +102,8 @@ impl<'a> ModuleNames<'a, &'a FileSummary> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ModuleNames, owners_last};
+    use super::{ModuleNames, names_between_roots, owners_last};
+    use std::cell::Cell;
     use std::path::Path;
 
     /// The files of one module name, each defining the module when those after it are gone.
@@ -131,5 +132,27 @@ mod tests {
                 assert!(last.iter().rev().eq(&RANKED[from..]));
             }
         }
+    }
+
+    /// Finding the root of a file reads every source root.
+    #[test]
+    fn the_roots_of_two_files_are_read_for_a_name_of_many_roots() {
+        let path = |i: usize, name: &str| format!("{i:03}/{name}");
+        let modules = (0..200).map(|i| (path(i, "work.py"), "work".to_owned()));
+        let typed = (0..200).flat_map(|i| {
+            [".py", ".pyi"].map(|suffix| (path(i, &format!("own{i}{suffix}")), format!("own{i}")))
+        });
+        let files: Vec<_> = modules.chain(typed).collect();
+        let files: Vec<_> = (files.iter())
+            .map(|(path, name)| (Path::new(path), &**name))
+            .collect();
+        let read = Cell::new(0);
+        let between = names_between_roots(&files, |path| {
+            read.set(read.get() + 1);
+            path.parent().map(Path::to_owned)
+        });
+        let expected = ["199/work.py", "198/work.py"].map(Path::new);
+        assert!(between.into_iter().eq([("work", expected)]));
+        assert_eq!(read.get(), 2);
     }
 }

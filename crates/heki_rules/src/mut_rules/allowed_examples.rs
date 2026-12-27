@@ -8,7 +8,9 @@
 //! names the same ones as `heki check`. They carry no line: a line of another file moves with
 //! every edit above it, which leaves the facts the help names the same.
 
-use super::{Allowance, AllowanceKeys, FunctionMatcher, Named, Overrides, items_target, places};
+use super::{
+    Allowance, AllowanceKeys, FunctionMatcher, Named, Overrides, items_target, named_part, places,
+};
 use crate::allowance_uses::par;
 use crate::{CheckContext, DottedPattern, RuleSelection, last_name};
 use heki_diagnostics::AllowedExample;
@@ -358,7 +360,7 @@ impl ExampleOwners {
                     None => last_name(t),
                 }
             })?,
-            readers: OwnedNames::new(readers, "read-owners.targets", last_name)?,
+            readers: OwnedNames::new(readers, "read-owners.targets", |t| last_name(named_part(t)))?,
             callers: OwnedNames::new(callers, calls, last_name)?,
             allowed_writers: places(&exempt, "invalidation.allowed-writers", Overrides::Off)
                 .ok()?,
@@ -458,6 +460,7 @@ fn digest_of<'a>(
                     &r.class_qualname,
                     &r.attr,
                     r.counts_for_contracts(),
+                    &r.entries,
                 )));
             }
         }

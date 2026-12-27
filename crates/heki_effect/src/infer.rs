@@ -1943,7 +1943,7 @@ const MAPPING_PATTERN_CLASSES: &[&str] = &["builtins.dict", "collections.abc.Map
 
 /// Whether `t` says nothing of a value's class: an instance of `Any` or `object`, as a
 /// declaration of either gives.
-fn names_no_class(t: &Ty) -> bool {
+pub(crate) fn names_no_class(t: &Ty) -> bool {
     let members = t.members();
     !members.is_empty() && members.iter().all(|o| resolver::of_any_class(&o.class))
 }
@@ -2611,11 +2611,10 @@ impl<'e, 'a> Engine<'e, 'a> {
                     }
                     Fact::Known(ty)
                 }),
-                _ => match p
-                    .annotation
-                    .as_deref()
+                _ => match (p.annotation.as_deref())
                     .and_then(|a| cx.declared_param(f, a))
                     .and_then(|t| t.bind_self(self.self_ty.as_ref()))
+                    .map(|t| cx.fixture_under_any(f, i, t))
                 {
                     // `*args: T` is a tuple of `T`, `**kwargs: T` a dict of them.
                     Some(t) => Fact::Known(match t {

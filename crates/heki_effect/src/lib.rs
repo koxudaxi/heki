@@ -82,6 +82,7 @@ mod partial;
 mod patches;
 pub mod positions;
 mod query;
+mod read_sites;
 pub mod readonly;
 pub mod relation_reads;
 mod report;
@@ -133,11 +134,14 @@ pub use module_names::{ModuleNames, names_between_roots, owners_last};
 pub use one_at_a_time::ExclusiveUse;
 pub use ownership::{LocalOrigins, Origins, ResultOf, ReturnOrigins};
 pub use query::{CallerSite, Callers, CallsByCaller, ChangeChain, HandedChange, ParamChange};
+pub use read_sites::{
+    Access, ComputedRead, EntriesRead, ReadKind, TypedFieldReadSite, UnresolvedAccessSite,
+};
+pub use readonly::container_mutator;
 pub use readonly::{
     CachedResult, ContainerFamily, ContainerKind, ContractSharing, FamilyLevel, FamilyRole, Keeper,
     ProtectedReturn, ResultCache, ReturnStep, Shared,
 };
-pub use readonly::{container_call_receiver, container_mutator};
 pub use report::{BoundaryReport, boundary_reports, boundary_reports_in};
 pub use resolver::{
     ATTR_HOOKS, Accessor, Asker, CalledFixture, Callee, CapturedParams, ClassDecl, CollectedTest,
@@ -196,10 +200,13 @@ pub struct AttrKeyPath {
 /// A project-class attribute write a function reaches through any number of calls: the facts
 /// of a typed write site without its position and chain (`EffectSummary::typed_field_writes`).
 /// A caller asks it whether a callee already sees the type of what it writes.
+/// The names are shared, as every caller keeps the facts of its callees.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct TypedFieldWrite {
-    pub class_qualname: String,
-    pub attr: String,
+    #[serde(deserialize_with = "hops::shared_name")]
+    pub class_qualname: Arc<str>,
+    #[serde(deserialize_with = "hops::shared_name")]
+    pub attr: Arc<str>,
     pub kind: WriteKind,
     /// The written object is under construction: `TypedFieldWriteSite::fresh`, or the object
     /// a class's own initialization builds ([`initializes_own_self`]), written by the
@@ -1317,92 +1324,6 @@ pub enum Unresolved {
     AnyModule(Option<String>),
 }
 
-/// A read or a call heki cannot tie to a class (`MUT206`, `MUT207`): an attribute read, or a
-/// method called, on an object of unknown class, named like a target of a `read-owners` or
-/// `call-owners` contract with `unresolved = "report"`. A local fact, never propagated.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct UnresolvedAccessSite {
-    /// The attribute read or the method called.
-    pub name: String,
-    pub access: Access,
-    pub span: Span,
-    /// Parameters of the accessing function the object is on every path (bit 0: `self`).
-    pub obj_params: u64,
-    /// The project protocol the object is typed with although its class is unknown: an
-    /// instance of a protocol whose implementations heki cannot list, or a class object typed
-    /// `type[P]`, whose class may be any implementation's. `allowed-protocols` allows the
-    /// access when it names the protocol and the protocol declares the member.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub protocol: Option<String>,
-}
-
-/// A read under a name heki cannot read (`EFF201` with `unresolved = "report"`):
-/// `getattr(obj, name)`, `hasattr(obj, name)` or `object.__getattribute__(obj, name)` with a
-/// computed name, a key of `obj.__dict__` or `vars(obj)` heki cannot read, or that mapping used
-/// whole (anything but a read or write of a key, an `in` test, or iterating its keys). A local
-/// fact, never propagated.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct ComputedRead {
-    /// A project class (fqn) the object may be an instance of, or the class object of, one read
-    /// per class; `None`: an object of unknown class.
-    pub class: Option<String>,
-    pub kind: ReadKind,
-    pub span: Span,
-    /// Parameters of the reading function the object may be, as itself (bit 0: `self`).
-    pub obj_params: u64,
-}
-
-/// What an [`UnresolvedAccessSite`] does with its name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Access {
-    Read(ReadKind),
-    /// `obj.name(...)`, also through a bound-method alias or `getattr(obj, "name")(...)`.
-    Call,
-}
-
-/// Typed field read site for declarative Read Ownership (`MUT203`). A local fact: it is never
-/// propagated to callers (the rule walks the reverse call graph instead), so every final
-/// summary keeps exactly its own reads.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct TypedFieldReadSite {
-    /// Fully qualified class name of the read object (`pkg.model.Reference`), or of the class a
-    /// class object read through is (`Reference.KIND`, `cls.KIND`).
-    pub class_qualname: String,
-    pub attr: String,
-    pub kind: ReadKind,
-    /// Parameters of the reading function the read object may be, as itself (bit 0: `self`).
-    pub obj_params: u64,
-    pub span: Span,
-    /// The read is one of a class implementing the project protocol the object is typed with,
-    /// which declares the attribute: the read and call contracts judge it by the protocol
-    /// ([`Self::counts_for_contracts`]).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub through_protocol: bool,
-    /// The read is through a class object: it reads the class attribute, never a value an
-    /// instance holds (a `cached_property` gives its descriptor there).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub class_object: bool,
-    /// The class is the protocol `P` a class object read through is typed `type[P]` with
-    /// (`type(h)` of an `h: P`): the object is one of the classes implementing `P`, not `P`
-    /// itself, so the read is one of theirs, as one through an instance of `P` is.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub implementer_class: bool,
-    /// The object is one candidate ([`resolver::Val::Open`]): it may be another one.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub candidate: bool,
-}
-
-impl TypedFieldReadSite {
-    /// Whether the read and call contracts count the read: one through a protocol declaring
-    /// the attribute counts as the read of the protocol, not as one of each implementation (the
-    /// contracts tie that read to a target's class when its family alone implements the
-    /// protocol).
-    pub fn counts_for_contracts(&self) -> bool {
-        !self.through_protocol
-    }
-}
-
 /// A comparison by identity of an attribute of an object of a project class with an `object()`
 /// sentinel (`obj.attr is SENTINEL`, `is not`, on either side): a local fact of the comparing
 /// function ([`EffectSummary::sentinel_tests`]).
@@ -1450,42 +1371,6 @@ pub struct DeepCopySite {
     /// items its type names: the copy copies each item.
     pub items: bool,
     pub span: Span,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReadKind {
-    /// `obj.attr`.
-    DirectAttr,
-    /// `getattr(obj, "attr"[, default])` / `object.__getattribute__(obj, "attr")` /
-    /// `operator.attrgetter("attr")(obj)`.
-    GetAttr,
-    /// `hasattr(obj, "attr")`, which evaluates the attribute.
-    HasAttr,
-    /// `obj.__dict__["attr"]` / `obj.__dict__.get("attr")`.
-    DictDirect,
-}
-
-impl ReadKind {
-    /// The stable machine name, as the serialized form gives it.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::DirectAttr => "direct_attr",
-            Self::GetAttr => "get_attr",
-            Self::HasAttr => "has_attr",
-            Self::DictDirect => "dict_direct",
-        }
-    }
-
-    /// The kind in words, for report messages.
-    pub fn describe(self) -> &'static str {
-        match self {
-            Self::DirectAttr => "by attribute",
-            Self::GetAttr => "with `getattr`",
-            Self::HasAttr => "with `hasattr`",
-            Self::DictDirect => "as a `__dict__` item",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -1619,6 +1504,9 @@ pub struct KeptFacts {
     /// one by its name only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listed_cache: Option<ListedCache>,
+    /// The definition of the `cached_property` whose value a read stores in the instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_value: Option<Span>,
 }
 
 /// What the entry of a cached property in a function's own instance may hold when the function
@@ -1913,7 +1801,8 @@ pub struct EffectSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<Box<KeptFacts>>,
     /// The facts of every typed write the function reaches, through any callee.
-    pub typed_field_writes: SmallSet<TypedFieldWrite>,
+    #[serde(with = "hops::once")]
+    pub typed_field_writes: Arc<SmallSet<TypedFieldWrite>>,
     /// The function's own writes of project-class attributes, the `IndirectHelper` writes of
     /// its own call sites, and the write sites of its private callees ([`delegates_to_callers`]):
     /// a private helper hands its writes to its callers, a public function reports its own
@@ -2665,19 +2554,14 @@ impl EffectSummary {
     }
 
     /// Joins the [`KeptFacts`] of another definition bound to the same name: a call runs one of
-    /// them, so the function reads on every path what both read, and removes what either does.
+    /// them, so it reads on every path what both read, and removes or stores what either does.
     pub(crate) fn merge_kept(&mut self, other: Option<&KeptFacts>) {
-        let mut kept = self.kept.take().unwrap_or_default();
-        kept.must_read_self_attrs = match other {
-            Some(other) => callgraph::must_reads_of_both(
-                &kept.must_read_self_attrs,
-                &other.must_read_self_attrs,
-            ),
-            None => SmallSet::new(),
-        };
-        if let Some(other) = other {
-            kept.removes_kept.join(&other.removes_kept);
-        }
+        let (mut kept, none) = (self.kept.take().unwrap_or_default(), KeptFacts::default());
+        let other = other.unwrap_or(&none);
+        let reads = [&kept.must_read_self_attrs, &other.must_read_self_attrs];
+        kept.must_read_self_attrs = callgraph::must_reads_of_both(reads[0], reads[1]);
+        kept.removes_kept.join(&other.removes_kept);
+        kept.stored_value = kept.stored_value.or(other.stored_value);
         self.kept = (*kept != KeptFacts::default()).then_some(kept);
     }
 
@@ -2913,6 +2797,7 @@ impl EffectSummary {
             });
             Box::new(without.collect())
         });
+        out.kept = out.kept.map(KeptFacts::without_locations);
         out.unmet_invalidation = out
             .unmet_invalidation
             .into_iter()
@@ -2961,6 +2846,7 @@ impl EffectSummary {
             unresolved_write_sites: SmallSet::new(),
             unresolved_access_sites: SmallSet::new(),
             computed_reads: None,
+            kept: s.kept.clone().map(KeptFacts::without_locations),
             dispatch: None,
             drops: s.drops.clone().map(|mut drops| {
                 CallDrop::without_locations(&mut drops);
@@ -3094,36 +2980,6 @@ impl EffectSummary {
         if let Some(i) = &mut self.iterated {
             i.add_site_facts(initializes, Facts::Result, widened);
         }
-    }
-
-    /// Add the facts of this summary's typed write sites to `typed_field_writes`; `initializes`:
-    /// the function is an initializer, whose writes of what may be its `self` are fresh. Then
-    /// join the objects of each write past `WRITTEN_OBJECTS_KEPT_APART`.
-    fn add_site_facts(
-        &mut self,
-        initializes: bool,
-        facts: Facts,
-        widened: Option<&mut callgraph::write_sites::WidenedWriteBuckets>,
-    ) {
-        for s in &self.typed_field_write_sites.own {
-            self.typed_field_writes.insert(TypedFieldWrite {
-                class_qualname: s.class_qualname.clone(),
-                attr: s.attr.clone(),
-                kind: s.kind,
-                fresh: s.fresh_in(initializes),
-                obj_params: s.obj_params,
-            });
-        }
-        for s in &self.typed_field_write_sites.delegated {
-            self.typed_field_writes.insert(TypedFieldWrite {
-                class_qualname: s.class_qualname.clone(),
-                attr: s.attr.clone(),
-                kind: s.kind,
-                fresh: s.fresh_in(initializes),
-                obj_params: s.obj.mask(),
-            });
-        }
-        callgraph::write_sites::join_facts_in(&mut self.typed_field_writes, facts, widened);
     }
 
     /// The ways of [`Self::provided`].

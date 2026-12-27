@@ -312,15 +312,8 @@ fn plan(args: &InitArgs, keeps_configuration: bool) -> Result<Plan> {
     let target_version = ConfigLayout::TopLevel
         .parse(&root.join(CONFIG_FILE), "", &root)?
         .requires_python;
-    // An agent told to finish with `heki check`, or a contract to keep, is worth little when a
-    // `# type: ignore` or a `# noqa` passes it.
-    let asked_to_deny = args.agents_md
-        || !args.skill.is_empty()
-        || args.hook.is_some()
-        || matches!(
-            args.contracts,
-            Some(InitContracts::High | InitContracts::All)
-        );
+    // An agent told to finish with `heki check` silences another tool as readily as heki.
+    let asked_to_deny = gives_agents(args);
     let base = Config {
         layout: ConfigLayout::of(&config_path),
         before: &before,
@@ -394,7 +387,7 @@ fn plan(args: &InitArgs, keeps_configuration: bool) -> Result<Plan> {
     // `heki check` reports with the configuration written, `src` enabled or not. An answer that
     // denies the suppression comments of every tool adds them to those reports. So the baseline
     // is the last question, and says how many reports it records.
-    let denies_comments = asked_to_deny || gives_agents(args) || enabled;
+    let denies_comments = gives_agents(args);
     let reports_change =
         proposed.is_some_and(Proposed::changes_reports) || denies_comments != asked_to_deny;
     if reports_change && records {
@@ -546,7 +539,7 @@ fn write(plan: &Plan, dry_run: bool, color: ColorChoice) -> Result<()> {
         }
         // Last: Git reads the header of a plain diff after a change of a mode as a part of that.
         if let Some(script) = plan.texts.iter().find(is_script) {
-            std::io::stdout().write_all(&stop_hook::script_diff(script, &styles))?;
+            crate::streams::stdout().write_all(&stop_hook::script_diff(script, &styles))?;
         }
         return Ok(());
     }
@@ -879,14 +872,17 @@ impl Asker {
         let choices = if default { "[Y/n]" } else { "[y/N]" };
         loop {
             eprint!("{question} {choices} ");
+            let unanswered = |why: &str| {
+                Problem::new(format!("{why}: nothing was written"))
+                    .help("answer each question, or pass `--yes` to take the default answers")
+                    .docs(Docs::Init)
+            };
+            if crate::streams::unseen() {
+                return Err(unanswered("the question cannot be shown").into());
+            }
             let mut line = String::new();
             if std::io::stdin().lock().read_line(&mut line)? == 0 {
-                return Err(
-                    Problem::new("the input ended before an answer: nothing was written")
-                        .help("answer each question, or pass `--yes` to take the default answers")
-                        .docs(Docs::Init)
-                        .into(),
-                );
+                return Err(unanswered("the input ended before an answer").into());
             }
             match line.trim().to_ascii_lowercase().as_str() {
                 "" => return Ok(default),

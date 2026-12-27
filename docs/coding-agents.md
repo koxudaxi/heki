@@ -491,10 +491,11 @@ Three layers carry the checks, and only the last one is written by hand:
 
 A contract list nobody can review stops protecting anything. Keep a wall when breaking it is a
 decision for the maintainers. `heki init --contracts high` enables at most three contracts the code
-keeps today, [import walls](recommend.md#import-walls) first (and sets
+keeps today, [import walls](recommend.md#import-walls) first, leaving the other
+candidates to `heki recommend --all` (or `--contracts all`). With `--agent`, or an option on what the
+agent gets (`--agents-md`, `--skill`, `--hook`), it also sets
 `inline-suppressions = { deny = "all" }`, so that a new suppression comment of any tool fails
-`heki check`), leaving the other
-candidates to `heki recommend --all` (or `--contracts all`). Look over `heki.toml` before the
+`heki check`. Look over `heki.toml` before the
 commit, and delete a table that guards nothing the maintainers want kept.
 
 ### Draft walls over legacy code
@@ -521,18 +522,17 @@ The old violations go to the baseline file, which `CODEOWNERS` protects, not to 
 An agent copies the suppression comments it sees into new code, and silences a linter or a type
 checker with a `# noqa` or a `# type: ignore` as readily as heki.
 For pull requests without a baseline yet, `heki check --since origin/main` (or the 1-line GitHub
-Action `uses: koxudaxi/heki@v0.41.0`) fails only on reports the base did not have. It also denies
-the inline suppression comments a change adds (`# heki: ignore`, `# noqa`, `# type: ignore`, and
-other tools'). On a line the change edits it leaves the ones for other tools that the base had
-alone, and reports the ones that silence heki. A project that wants only heki's own comments
-checked sets `lint.inline-suppressions = { deny = ["heki"] }`. Add `--locked-config` when an agent may
-edit `heki.toml` or the baseline: the run then uses the settings of the base branch, and nothing the
+Action `uses: koxudaxi/heki@v0.41.0`) fails only on reports the base did not have, and on the
+comments that silence heki on the lines the change adds or edits. A new `# type: ignore` or
+`# noqa: E501` passes it. For work with coding agents, deny those too: set
+`lint.inline-suppressions = { deny = "all" }`, which `heki init --agent` writes. On a line the change
+edits, the ones for other tools that the base had are left alone. Add `--locked-config` when an
+agent may edit `heki.toml` or the baseline: the run then uses the settings of the base branch, and nothing the
 change does to them loosens its check
 ([A change that edits its own check](adoption.md#a-change-that-edits-its-own-check)).
-For whole-repository enforcement,
 [`lint.inline-suppressions`](configuration.md#denying-inline-suppressions) written as a table
-reports every suppression comment, heki's and other tools', except where an `allow` table in
-`heki.toml` allows it.
+holds for whole-repository runs too: every suppression comment, heki's and other tools', is a report,
+except where an `allow` table in `heki.toml` allows it.
 `heki check --report-suppressed <PATH>` lists the heki reports such comments hide
 ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)).
 

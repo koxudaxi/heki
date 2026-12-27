@@ -28,7 +28,7 @@ use crate::one_at_a_time;
 use crate::order_flow;
 use crate::ownership::{self, LocalOrigins, Origins, ParamRole, ReturnOrigins, Source};
 use crate::partial::Partial;
-use crate::patches::{self, Holder, ItemContainer, Name, Named, PatchWrite};
+use crate::patches::{self, Holder, Name, Named, PatchWrite};
 use crate::raises;
 use crate::readonly::{
     self, ContainerKind, ContractSharing, Derivation, ItemFlow, ProtectedReturn, ResultCache,
@@ -51,13 +51,13 @@ use crate::witness;
 use crate::{
     Access, ArgBinding, ArgOrigin, ArgTargets, AttrKeyPath, BoundCallee, CallHop, CallSite,
     CallTarget, CallTests, CallbackBinding, ComputedRead, ContainerParams, ContractClass,
-    Contracts, Dispatch, EffectSummary, EntryKey, ExitTests, FileSummary, FuncKey, GuardSubject,
-    GuardTest, HandedBy, HandedCallable, HandedOn, HandedState, HeldClasses, Implementers,
-    InputGuard, Items, KeptFacts, ListedCache, MayGiven, ModuleInput, MustExec, NameEnds, NewArg,
-    NewFrom, NewKind, OnEveryReturn, OptInFacts, OverrideRoles, ParamCall, PerItem, ProjectDecls,
-    RareOrigin, ReadKind, ReturnsNew, Runner, SharedHop, SharedLine, SharedStateFacts, SiteRole,
-    Slot, TypedFieldReadSite, TypedFieldWriteSite, UnawaitedHandoff, Unresolved,
-    UnresolvedAccessSite, UnresolvedWriteSite, WriteKind,
+    Contracts, Dispatch, EffectSummary, EntriesRead, EntryKey, ExitTests, FileSummary, FuncKey,
+    GuardSubject, GuardTest, HandedBy, HandedCallable, HandedOn, HandedState, HeldClasses,
+    Implementers, InputGuard, Items, KeptFacts, ListedCache, MayGiven, ModuleInput, MustExec,
+    NameEnds, NewArg, NewFrom, NewKind, OnEveryReturn, OptInFacts, OverrideRoles, ParamCall,
+    PerItem, ProjectDecls, RareOrigin, ReadKind, ReturnsNew, Runner, SharedHop, SharedLine,
+    SharedStateFacts, SiteRole, Slot, TypedFieldWriteSite, UnawaitedHandoff, Unresolved,
+    UnresolvedWriteSite, WriteKind,
 };
 use crate::{ClassObjectOf, ClassOwner, ConstArg, PassedFunctions, attempts};
 use heki_ast::{Place, Span, is_dotted_name};
@@ -80,6 +80,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod accesses;
+mod attribute_reads;
 mod beside;
 mod calls;
 mod computed_names;
@@ -89,6 +90,7 @@ mod imports;
 mod keywords;
 mod later_runs;
 mod library_calls;
+mod module_reads;
 mod object_steps;
 mod objects;
 mod patch_undos;
@@ -99,13 +101,14 @@ mod result_caches;
 mod sentinels;
 mod shared_state;
 pub(crate) mod statements;
+mod stored_values;
 mod unwritten_calls;
 mod validators;
 
 use computed_names::{Adds, ComputedName};
 use keywords::KwArg;
 use later_runs::Kept;
-use library_calls::{LibraryCall, MadeBy, passed_on};
+use library_calls::{ChangeBy, LibraryCall, MadeBy, passed_on};
 use object_steps::{ObjectAt, PutsIn};
 use shared_state::{Reached, Root};
 use validators::Construction;
@@ -549,6 +552,7 @@ fn extract_module(
         // A definition under `if TYPE_CHECKING:` is never bound when the code runs: no call runs
         // it, so it adds no flow to the definitions a call may run.
         let runs = !input.semantic.in_type_checking(f.span.start);
+        stored_values::keep_stored_value(&cx, (f, runs), &types, &mut summary);
         let cached = (runs
             .then(|| cache_flow::cache_flow(&shape, &key, &sites, &cx, &types, kept)))
         .flatten();
@@ -1642,7 +1646,7 @@ fn prepare_binding_tests(
         AttrStore::Established(t) | AttrStore::Of(t) => {
             known_classes(t.val()).is_some_and(|classes| classes.len() > 1)
         }
-        AttrStore::Open => false,
+        AttrStore::Reads(_) | AttrStore::Open => false,
     };
     let united: FxHashSet<&str> = (cx.module.classes.values())
         .flat_map(|c| c.attr_stores.iter())
@@ -1976,6 +1980,8 @@ struct Extractor<'a> {
     outer_budget: Budget,
     /// One allowance for expanding held getter names and keys at all their uses.
     getter_budget: OnceCell<Budget>,
+    /// The budget of the walks over the uses of the attributes read ([`Self::entries_read`]).
+    entry_reads: OnceCell<Budget>,
     /// Bytes of parameter paths copied out of the shared walk into receiver origins.
     receiver_paths: OnceCell<Budget>,
     /// Each resolved itemgetter call's result and the variable it subscripts.
@@ -2586,6 +2592,7 @@ impl<'a> Extractor<'a> {
             walk_budget: Budget::of_function("summary::walks", f),
             outer_budget: Budget::of_function("summary::outer_state", f),
             getter_budget: OnceCell::new(),
+            entry_reads: OnceCell::new(),
             receiver_paths: OnceCell::new(),
             getter_items: FxHashMap::default(),
             rebound: OnceCell::new(),
@@ -3114,8 +3121,8 @@ impl<'a> Extractor<'a> {
                         lhs,
                         in_place: true,
                         ..
-                    } => self
-                        .has_in_place_operator(*lhs, *op)
+                    } => (self.cx)
+                        .operator_changes(self.val(*lhs), *op)
                         .then_some((*dst, *lhs)),
                     kind @ (InstKind::Call {
                         dst,
@@ -6433,45 +6440,6 @@ impl<'a> Extractor<'a> {
         }
     }
 
-    /// Record `inst` when its value is a project module it reaches without importing it
-    /// ([`AccessKind::ModuleRead`]): an attribute (`pkg._impl`, `pkg.helpers.impl` holding
-    /// it), a subscript, or a call giving the module (`getattr(pkg, "_impl")`), and an import
-    /// of a name holding another module than the one it names (`from pkg.helpers import
-    /// impl`). `sys.modules["m"]` reaches any module heki can name. A call importing a module
-    /// by name is an import ([`Self::import_by_name`]), and a load of a name or a copy reaches
-    /// nothing: the import or the read binding it does.
-    fn module_read(&mut self, inst: &InstKind, span: Span) {
-        let held = |v: VarId| self.val(v).map(Val::closed);
-        let Some(Val::Ref(module)) = inst.dst().and_then(held) else {
-            return;
-        };
-        let project = self.cx.project;
-        let of_project = || matches!(project.symbol(module), resolver::Symbol::Module);
-        let reached = match inst {
-            InstKind::SubscriptLoad { obj, .. } if matches!(held(*obj), Some(Val::Ref(h)) if h == "sys.modules") => {
-                true
-            }
-            InstKind::Import { .. } => {
-                self.cx
-                    .import_target(span)
-                    .is_some_and(|named| named != module)
-                    && of_project()
-            }
-            InstKind::AttrLoad { .. } | InstKind::SubscriptLoad { .. } => of_project(),
-            // A call that recorded an import site of its own (`Self::import_by_name`) is that
-            // import, which its report already counts.
-            InstKind::Call { .. } | InstKind::MethodCall { .. } => {
-                self.imports.sites.last().map(|site| site.span) != Some(span) && of_project()
-            }
-            _ => false,
-        };
-        if reached {
-            let timing = AccessKind::ModuleRead(self.timing_at(span));
-            let read = ExternalAccess::new(timing, module.clone(), span);
-            self.external.push(read);
-        }
-    }
-
     /// Record the access `kind` of `name` of the project module `module`'s namespace when a
     /// contract names it ([`AccessKind::NamespaceRead`], [`AccessKind::NamespaceWrite`]).
     fn namespace_access(&mut self, module: &str, name: &str, kind: AccessKind, span: Span) {
@@ -8427,7 +8395,7 @@ impl<'a> Extractor<'a> {
                     self.record_self_read(*dst, attr);
                 }
                 let owner = self.owner_of(*obj);
-                self.typed_read(owner, attr, ReadKind::DirectAttr, span);
+                self.typed_read(owner, attr, ReadKind::DirectAttr, Some(*dst), span);
                 // A returned attribute that `readonly-returns` names (`Class.attr`).
                 if self.may_return(*dst)
                     && let Some(Val::Inst(class, _)) = self.val(*obj)
@@ -8461,7 +8429,9 @@ impl<'a> Extractor<'a> {
                 // `obj.__dict__["attr"]`, `obj.__dict__[KEY]`, or a key heki cannot read.
                 if let Some(owner) = self.dict_of.get(obj).cloned() {
                     match self.key_of(key_const.as_deref(), *index) {
-                        Some(k) => self.typed_read(owner, &k, ReadKind::DictDirect, span),
+                        Some(k) => {
+                            self.typed_read(owner, &k, ReadKind::DictDirect, Some(*dst), span)
+                        }
                         None => self.computed_read(&owner, ReadKind::DictDirect, span),
                     }
                 }
@@ -8494,7 +8464,8 @@ impl<'a> Extractor<'a> {
                 ..
             } if self.dict_of.contains_key(lhs) => {
                 let method = BinOpKind::BitOr.in_place_method();
-                self.container_method(*lhs, method, (std::slice::from_ref(rhs), &[]), true, span);
+                let args = (std::slice::from_ref(rhs), [].as_slice());
+                self.container_method(*lhs, method, args, true, ChangeBy::Syntax, span);
             }
             InstKind::BinOp {
                 dst,
@@ -8502,10 +8473,10 @@ impl<'a> Extractor<'a> {
                 lhs,
                 in_place: true,
                 ..
-            } if self.has_in_place_operator(*lhs, *op) => {
+            } if self.cx.operator_changes(self.val(*lhs), *op) => {
                 let (method, key) = (op.in_place_method(), (None, EntryKey::Written));
                 if self.changes_in_place(*dst, *lhs, *op) {
-                    self.container_mut(*lhs, method, false, None, key, span);
+                    self.container_mut(*lhs, method, ChangeBy::Syntax, None, key, span);
                 } else {
                     // `self.imports |= other` stores the instance back to the attribute, whose
                     // store is the attribute's write, after changing its items.
@@ -8522,8 +8493,8 @@ impl<'a> Extractor<'a> {
                 in_place: true,
                 ..
             } if self.outside_holder(*lhs).is_some() => {
-                let key = (None, EntryKey::Written);
-                self.container_mut(*lhs, op.in_place_method(), false, None, key, span);
+                let (method, key) = (op.in_place_method(), (None, EntryKey::Written));
+                self.container_mut(*lhs, method, ChangeBy::Syntax, None, key, span);
             }
             // A value stored in a module global or a closure variable outlives the call.
             InstKind::StoreGlobal { name, value } => {
@@ -8566,7 +8537,8 @@ impl<'a> Extractor<'a> {
                 value,
                 ..
             } => {
-                self.subscript_write(*obj, key_const.as_deref(), *index, false, span);
+                let (key, by) = (key_const.as_deref(), ChangeBy::Syntax);
+                self.subscript_write(*obj, key, *index, false, by, span);
                 // A store under a key the container holds changes no iterator's step.
                 if !self.key_present(bb, index_in_block, *obj, *index) {
                     self.container_change(*obj, ContainerChange::StoresItems, span);
@@ -8578,7 +8550,8 @@ impl<'a> Extractor<'a> {
                 index,
                 key_const,
             } => {
-                self.subscript_write(*obj, key_const.as_deref(), *index, true, span);
+                let (key, by) = (key_const.as_deref(), ChangeBy::Syntax);
+                self.subscript_write(*obj, key, *index, true, by, span);
                 self.container_change(*obj, ContainerChange::Resizes, span);
             }
             InstKind::MethodCall {
@@ -8612,7 +8585,8 @@ impl<'a> Extractor<'a> {
                     && container_mutator(method)
                 {
                     let listed = star_from.is_none();
-                    self.container_method(obj, method, (obj_args, kwargs), listed, span);
+                    let args = (obj_args, kwargs.as_slice());
+                    self.container_method(obj, method, args, listed, ChangeBy::Name, span);
                     for a in obj_args {
                         if matches!(method.as_str(), "append" | "insert" | "add" | "setdefault") {
                             self.note_escape(*a);
@@ -8642,7 +8616,9 @@ impl<'a> Extractor<'a> {
                         _ => obj_args.first().and_then(|a| self.resolved_str(*a)),
                     };
                     match key {
-                        Some(k) => self.typed_read(owner, &k, ReadKind::DictDirect, span),
+                        Some(k) => {
+                            self.typed_read(owner, &k, ReadKind::DictDirect, Some(*dst), span)
+                        }
                         None => self.computed_read(&owner, ReadKind::DictDirect, span),
                     }
                 }
@@ -10077,69 +10053,6 @@ impl<'a> Extractor<'a> {
         self.summary.typed_field_write_sites.own.insert(site);
     }
 
-    /// Read of attribute `attr` on the object `owner`, when it has a project class or is the
-    /// class object of one (`Model.KIND`, `cls.KIND`, `kind.KIND` of a `kind: type[Model]`).
-    fn typed_read(&mut self, owner: Owner, attr: &str, kind: ReadKind, span: Span) {
-        let project = self.cx.project;
-        self.keep_access(self.reads_guarded(attr), span, owner.var);
-        // A read through classes heki guessed is one of those that may have the name; when none
-        // can, heki cannot tell the object's class. A declared class keeps the read: the
-        // declaration states what the object is.
-        let guessed = owner.guessed && !owner.typed_classes.is_empty();
-        let typed_classes: Vec<String> = (owner.typed_classes.into_iter())
-            .filter(|c| !guessed || project.may_have_attr(c, attr))
-            .collect();
-        let no_candidate = guessed && typed_classes.is_empty();
-        if no_candidate
-            || owner
-                .var
-                .map_or(owner.unknown_class, |v| self.unknown_class(v))
-        {
-            self.unresolved_access_site(attr, Access::Read(kind), owner.var, span);
-        }
-        if let Some(var) = owner.var
-            && let Some((module, true)) = self.named_holder(var)
-        {
-            let module = module.to_owned();
-            self.namespace_access(&module, attr, AccessKind::NamespaceRead(Some(kind)), span);
-        }
-        // A read through a protocol declaring the attribute is one of every class implementing
-        // it; the read contracts judge it by the protocol, the type the code reads it through.
-        let protocol = match owner.value.as_deref() {
-            Some(Val::Inst(c, _)) => project.is_protocol(c).then(|| c.clone()),
-            _ => owner.var.and_then(|v| self.typed_protocol(v)),
-        }
-        .filter(|p| project.protocol_declares(p, attr));
-        let held = (owner.var.and_then(|v| self.val(v))).or(owner.value.as_deref());
-        let candidate = matches!(held, Some(Val::Open(_)));
-        let class_object = held
-            .and_then(|v| v.closed().class_object(project))
-            .map(str::to_owned);
-        // A class object typed `type[P]` reads the attribute of the class implementing `P` it
-        // is, judged by `P` as a read through an instance of `P` is (an instance's classes
-        // hold `P` already).
-        let implemented = (protocol.clone()).filter(|_| class_object.is_some());
-        let classes = typed_classes.into_iter().map(|c| (c, false));
-        let class_objects = class_object.into_iter().chain(implemented.clone());
-        for (class, class_object) in classes.chain(class_objects.map(|c| (c, true))) {
-            let through_protocol = protocol.as_ref().is_some_and(|p| *p != class);
-            let implementer_class = implemented.as_ref() == Some(&class);
-            self.summary
-                .typed_field_read_sites
-                .insert(TypedFieldReadSite {
-                    class_qualname: class,
-                    attr: attr.to_owned(),
-                    kind,
-                    obj_params: owner.may_params,
-                    span,
-                    through_protocol,
-                    class_object,
-                    implementer_class,
-                    candidate,
-                });
-        }
-    }
-
     /// Record a read under a name heki cannot read on `owner`'s object ([`ComputedRead`]), when
     /// an effect boundary judges such reads: one per project class it may be an instance or the
     /// class object of, and one for an object of unknown class. An object of another known class
@@ -10292,43 +10205,12 @@ impl<'a> Extractor<'a> {
     /// only when it is one on every path.
     fn unresolved_access(&mut self, name: &str, access: Access, obj: VarId, span: Span) {
         if self.unknown_class(obj) {
-            self.unresolved_access_site(name, access, Some(obj), span);
+            self.unresolved_access_site((name, access), Some(obj), EntriesRead::Any, span);
         }
-    }
-
-    /// [`Self::unresolved_access`] on an object heki cannot tie to a class.
-    fn unresolved_access_site(
-        &mut self,
-        name: &str,
-        access: Access,
-        obj: Option<VarId>,
-        span: Span,
-    ) {
-        let Some(c) = self.contracts else {
-            return;
-        };
-        let named = match access {
-            Access::Read(_) => c.unresolved_read(name),
-            Access::Call => c.unresolved_call(name),
-        };
-        if !named {
-            return;
-        }
-        let obj_params = obj.map_or(0, |o| self.exact_param(o));
-        let protocol = obj.and_then(|o| self.unknown_protocol(o));
-        self.summary
-            .unresolved_access_sites
-            .insert(UnresolvedAccessSite {
-                name: name.to_owned(),
-                access,
-                span,
-                obj_params,
-                protocol,
-            });
     }
 
     /// The project protocol `var`'s object is typed with although heki cannot tie it to a class
-    /// ([`UnresolvedAccessSite::protocol`]): an instance of a protocol whose implementations
+    /// ([`crate::UnresolvedAccessSite::protocol`]): an instance of a protocol whose implementations
     /// heki cannot list, or a class object typed `type[P]`: `type(v)` of an instance of `P`
     /// ([`Self::protocol_type_of`]), or a place annotated so ([`ProjectDecls::protocol_class`]).
     fn unknown_protocol(&self, var: VarId) -> Option<String> {
@@ -10574,7 +10456,7 @@ impl<'a> Extractor<'a> {
             matches!(u, InstKind::SubscriptStore { value, .. } if *value == dst)
                 || matches!(u, InstKind::AttrStore { obj, attr, value } if *value == dst && !self.refuses_store(*obj, attr))
         });
-        !stored && self.has_in_place_operator(lhs, op)
+        !stored && self.cx.operator_changes(self.val(lhs), op)
     }
 
     /// Whether `value` is what `lhs op= ...` gives where `lhs` may hold a container the operator
@@ -10593,19 +10475,7 @@ impl<'a> Extractor<'a> {
         };
         let changes = |c: &String| self.cx.project.operator_changes_in_place(c, *op);
         matches!(self.val(*lhs), Some(Val::Union(cs)) if cs.iter().any(changes))
-            && !self.has_in_place_operator(*lhs, *op)
-    }
-
-    /// Whether `lhs op= ...` changes the built-in container `lhs` holds in place, whatever the
-    /// result is stored to: each class `lhs` may be does (`list[int] | deque[int]`), but `None`,
-    /// on which the operator raises.
-    fn has_in_place_operator(&self, lhs: VarId, op: BinOpKind) -> bool {
-        let changes = |c: &String| self.cx.project.operator_changes_in_place(c, op);
-        match self.val(lhs).map(Val::closed) {
-            Some(Val::Inst(class, _)) => changes(class),
-            Some(Val::Union(cs)) => (cs.iter().filter(|c| *c != "builtins.NoneType")).all(changes),
-            _ => false,
-        }
+            && !self.cx.operator_changes(self.val(*lhs), *op)
     }
 
     /// Whether the checked container of `self` that `obj` holds has the key `key` at instruction
@@ -10966,18 +10836,19 @@ impl<'a> Extractor<'a> {
     }
 
     /// In-place mutation of the container held in `var` (mutator method or subscript write) by
-    /// `method` (`append`, `__setitem__`, `__iadd__`, ...), looked up `by_name` (a method call)
-    /// or called implicitly (an item store, an augmented assignment): `const_key` is a literal
-    /// key (`self.<attr>` keys), `item_key` the key of the changed entry ([`Self::entry_key`]).
+    /// `method` (`append`, `__setitem__`, `__iadd__`, ...), called as `by` says: `const_key` is a
+    /// literal key (`self.<attr>` keys), `item_key` the key of the changed entry
+    /// ([`Self::entry_key`]).
     fn container_mut(
         &mut self,
         var: VarId,
         method: &str,
-        by_name: bool,
+        by: ChangeBy,
         const_key: Option<&str>,
         item_key: (Option<String>, EntryKey),
         span: Span,
     ) {
+        let by_name = by != ChangeBy::Syntax;
         self.change_object(var, span);
         // `os.environ.update(d)`, `sys.modules[name] = m`: the entries of a container outside
         // the project, of the changed entry's key when the change names one.
@@ -10994,7 +10865,7 @@ impl<'a> Extractor<'a> {
         }
         match self.param_alias.get(&var).cloned() {
             Some((i, None)) => {
-                if self.builtin_change(var, method, by_name) {
+                if by != ChangeBy::Indirect && self.builtin_change(var, method, by_name) {
                     self.summary
                         .param_inplace_sites
                         .entry(i)
@@ -11153,6 +11024,7 @@ impl<'a> Extractor<'a> {
         key_const: Option<&str>,
         index: VarId,
         is_delete: bool,
+        by: ChangeBy,
         span: Span,
     ) {
         if let Some(owner) = self.dict_of.get(&obj).cloned() {
@@ -11184,17 +11056,18 @@ impl<'a> Extractor<'a> {
                 span,
             );
         }
-        self.container_mut(obj, method, false, key_const, item_key, span);
+        self.container_mut(obj, method, by, key_const, item_key, span);
     }
 
     /// A call of the container method `method` on `recv` with the positional and keyword
-    /// arguments `args` (`listed`: and no `*` argument).
+    /// arguments `args` (`listed`: and no `*` argument), or what does as such a call (`by`).
     fn container_method(
         &mut self,
         recv: VarId,
         method: &str,
         (args, kwargs): (&[VarId], &[(Option<String>, VarId)]),
         listed: bool,
+        by: ChangeBy,
         span: Span,
     ) {
         if let Some(owner) = self.dict_of.get(&recv).cloned() {
@@ -11245,7 +11118,7 @@ impl<'a> Extractor<'a> {
             _ => (None, EntryKey::Written),
         };
         let const_key = cache_flow::setdefault_key(self.shape, method, args, listed);
-        self.container_mut(recv, method, true, const_key, item_key, span);
+        self.container_mut(recv, method, by, const_key, item_key, span);
     }
 
     /// Whether code in block `bb` at `span` is cleanup code: in an `except` handler (the block
@@ -13676,7 +13549,7 @@ impl<'a> Extractor<'a> {
             if let Some(keys) = keys {
                 for key in keys {
                     if let heki_kb::LiteralValue::Str(name) = key {
-                        self.typed_read(owner.clone(), name, ReadKind::DictDirect, span);
+                        self.typed_read(owner.clone(), name, ReadKind::DictDirect, None, span);
                     }
                 }
             } else {
@@ -13772,7 +13645,7 @@ impl<'a> Extractor<'a> {
             let mut stored = true;
             for (index, name) in path.iter().enumerate() {
                 let owner = self.read_owner(&on);
-                self.typed_read(owner, name, ReadKind::GetAttr, span);
+                self.typed_read(owner, name, ReadKind::GetAttr, None, span);
                 let (callee, ty) = match &on {
                     ReadOn::Var(v) => (
                         self.cx.resolve_attr_load(self.val(*v), name),
@@ -14360,10 +14233,7 @@ impl<'a> Extractor<'a> {
                         }
                     }
                 }
-                let never_returns = f.blocks.first().is_some_and(|entry| {
-                    paths.on_every_return((entry.id, 0), Progress::Called)
-                        == Answer::Known(Must::NeverCompletes)
-                });
+                let never_returns = stored_values::never_returns(paths, f);
                 let mut must_reads = SmallSet::new();
                 for (attr, points) in &read_points {
                     let read = |at: &[Position]| {
@@ -14993,7 +14863,7 @@ impl<'a> Extractor<'a> {
                         self.unresolved(Unresolved::Items(None), Some(obj), kind, span);
                     }
                     let key = (None, EntryKey::Written);
-                    self.container_mut(obj, "update", true, None, key, span);
+                    self.container_mut(obj, "update", ChangeBy::Name, None, key, span);
                 }
             },
             PatchWrite::Items { holder, name, .. } => {
@@ -15280,44 +15150,8 @@ impl<'a> Extractor<'a> {
         // What the default rules read of a call (a write by name, a patch, a wait) is the API's
         // when one makes it.
         let written = by != MadeBy::Api;
-        if let Some(patch) = self.cx.kb.patch(&symbol).filter(|_| written) {
-            // A patcher used as a decorator replaces its target in the function it decorates.
-            if !(patch.patcher && self.decorates(span)) {
-                let kwargs: Vec<(Option<&str>, VarId)> = (passed.kwargs.iter())
-                    .map(|(k, v)| (k.as_deref(), *v))
-                    .collect();
-                let string = |v: VarId| match self.resolved_str(v) {
-                    Some(text) => Some(Some(text)),
-                    None => matches!(self.val(v), Some(Val::Inst(c, _)) if c == "builtins.str")
-                        .then_some(None),
-                };
-                let site = self.patch_undo_site(&symbol, patch, (args, &kwargs), string, span);
-                let writes = patches::patch_writes(patch, args, &kwargs, string);
-                if let Some(site) = site {
-                    (self.summary.patch_undos.get_or_insert_with(Box::default)).insert(site);
-                }
-                for write in writes {
-                    self.patch_write(write, patch.deletes, span);
-                }
-                if let Some((container, key)) = patches::patch_item(patch, args, &kwargs) {
-                    let key_const = self.resolved_str(key);
-                    match container {
-                        ItemContainer::Arg(container) => {
-                            let deletes = patch.deletes;
-                            self.subscript_write(
-                                container,
-                                key_const.as_deref(),
-                                key,
-                                deletes,
-                                span,
-                            );
-                        }
-                        ItemContainer::Library(container) => {
-                            self.external_write(container, key_const, WriteKind::ContainerMut, span)
-                        }
-                    }
-                }
-            }
+        if written {
+            self.patch_call(&symbol, &passed, span);
         }
         if written && (symbol == "builtins.setattr" || symbol == "builtins.object.__setattr__") {
             let Some(obj) = args.first() else { return };
@@ -15363,7 +15197,7 @@ impl<'a> Extractor<'a> {
         if let (Some(kind), Some(obj)) = (read_kind.filter(|_| written), args.first()) {
             let owner = self.owner_of(*obj);
             match args.get(1).and_then(|a| self.resolved_str(*a)) {
-                Some(attr) => self.typed_read(owner, &attr, kind, span),
+                Some(attr) => self.typed_read(owner, &attr, kind, self.result_of_own(own), span),
                 None => self.computed_read(&owner, kind, span),
             }
             return;
