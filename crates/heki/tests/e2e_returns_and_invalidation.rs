@@ -4758,3 +4758,32 @@ fn a_changed_shared_result_names_the_contracts_that_forbid_it() {
         "{stdout}"
     );
 }
+
+/// A table with a name in braces gives one contract for each value, and the message names those
+/// the change breaks.
+#[test]
+fn a_changed_shared_result_names_each_value_of_a_table_that_forbids_it() {
+    let p = Project::new("ro_message_names_values");
+    p.write(
+        "heki.toml",
+        "[[readonly-returns]]\nname = \"shared\"\nproducers = [\"org.{domain}.load\"]\n",
+    )
+    .write("org/__init__.py", "")
+    .write("app.py", "from org import a, b\n\n\ndef either(billing: bool) -> None:\n    d = b.load() if billing else a.load()\n    d[\"x\"] = 1\n\n\ndef one() -> None:\n    b.load()[\"x\"] = 1\n");
+    for module in ["org/a.py", "org/b.py", "org/c.py"] {
+        p.write(
+            module,
+            "_KEPT = {}\n\n\ndef load() -> dict[str, int]:\n    return _KEPT\n",
+        );
+    }
+    let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    for (line, forbidden) in [
+        (6, "contracts `shared[a]` and `shared[b]` forbid"),
+        (10, "contract `shared[b]` forbids"),
+    ] {
+        let report = (stdout.lines()).find(|l| l.starts_with(&format!("app.py:{line}:")));
+        let ending = format!(", which `readonly-returns` {forbidden}");
+        assert!(report.is_some_and(|r| r.ends_with(&ending)), "{stdout}");
+    }
+}

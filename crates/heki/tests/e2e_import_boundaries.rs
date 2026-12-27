@@ -3293,8 +3293,9 @@ forbid-imports = ["pkg.sub.deep", "pkg.lex"]
     );
 }
 
-/// A library the catalog knows is no misspelled module of the project, though its name is like
-/// one's and no file imports it. A name of no such library is one.
+/// A library the catalog knows, by its own name or by that of the distribution installing it, is
+/// no misspelled module of the project, though its name is like one's and no file imports it. A
+/// name of no such library is one.
 #[test]
 fn a_known_library_is_no_misspelled_project_module() {
     let warned = |name: &str, entry: &str| {
@@ -3306,11 +3307,14 @@ fn a_known_library_is_no_misspelled_project_module() {
         );
         p.write("app/__init__.py", "import json\n")
             .write("tests/__init__.py", "")
-            .write("tests/test_app.py", "import app\n");
+            .write("tests/test_app.py", "import app\n")
+            .write("aerial.py", "");
         p.check(&[])
             .2
-            .contains("names no module in the analyzed files; `tests.*` exists")
+            .contains("names no module in the analyzed files")
     };
     assert!(!warned("imp_known_library", "requests.*"));
+    assert!(!warned("imp_known_distribution", "serial.*"));
+    assert!(warned("imp_unknown_distribution", "aerials.*"));
     assert!(warned("imp_unknown_library", "testss.*"));
 }

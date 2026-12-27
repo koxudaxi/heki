@@ -26,7 +26,9 @@ pub(super) fn misspelled<'a>(
     entry: &str,
 ) -> Result<Option<Missing>, RuleConfigError> {
     let first = first_name(entry);
-    let known = names.is_known_outside(first) || cx.kb.is_opaque_to_layer3(first);
+    let known = names.is_known_outside(first)
+        || cx.kb.is_opaque_to_layer3(first)
+        || cx.kb.distributions_providing(entry).next().is_some();
     if !JUDGED_BY_FIRST_NAME.contains(&context) || first == entry || known {
         return Ok(None);
     }

@@ -1033,7 +1033,10 @@ fn star_definition(project: &ProjectDecls, m: &FunctionMatcher) -> Option<String
         return None;
     }
     let definition = project.object_named(&member, Asker::Tests);
-    let found = definition != member && project.parameter_names(&definition).is_some();
+    let (home, defined) = split_last_dot(&definition)?;
+    let deleted = (project.module(home))
+        .is_some_and(|home| defined == name && home.deleted_names.contains(name));
+    let found = definition != member && !deleted && project.parameter_names(&definition).is_some();
     found.then_some(definition)
 }
 

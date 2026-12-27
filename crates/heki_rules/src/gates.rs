@@ -286,7 +286,7 @@ fn add_facts_of(config: &HekiConfig, kind: &str, d: &mut Diagnostic, in_test_cod
     d.fails_run_by_config |= contracts().any(|c| c.fails());
     d.baseline_never = contracts().any(|c| c.baseline() == BaselineMode::Never);
     if kind == "readonly-returns" {
-        name_contracts(config, kind, d, &tables);
+        name_contracts(config, kind, d);
     }
     let for_tests = |&c: &usize| written_table(config, kind, c)?.test_message();
     if in_test_code && let Some(help) = tables.iter().find_map(for_tests) {
@@ -297,15 +297,15 @@ fn add_facts_of(config: &HekiConfig, kind: &str, d: &mut Diagnostic, in_test_cod
     d.contract_locations = contract_locations(config, kind, d);
 }
 
-/// Let the message of `d` end in the names of its contracts, at `tables`: the reports are folded,
-/// so it names every contract the change breaks.
-fn name_contracts(config: &HekiConfig, kind: &str, d: &mut Diagnostic, tables: &[usize]) {
-    let labels: Vec<String> = (tables.iter())
-        .filter_map(|&c| Some(config.sources.label(kind, c, name_of(config, kind, c)?)))
+/// Let the message of `d` end in the names of its contracts, each with its value of a table that
+/// gives several (`shared[a]`): the reports are folded, so it names every contract the change
+/// breaks.
+fn name_contracts(config: &HekiConfig, kind: &str, d: &mut Diagnostic) {
+    let labels: Vec<String> = (d.contracts.iter().map(|&c| c as usize))
+        .filter_map(|c| Some(config.sources.label(kind, c, name_of(config, kind, c)?)))
         .collect();
-    let (contracts, forbid) = match labels.len() {
-        0 => return,
-        1 => ("contract", "forbids"),
+    let (contracts, forbid) = match labels.as_slice() {
+        [_] => ("contract", "forbids"),
         _ => ("contracts", "forbid"),
     };
     let names = labels.join(" and ");
