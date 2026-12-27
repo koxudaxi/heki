@@ -1303,6 +1303,10 @@ async def constructed() -> Order:
     return NAME(Order).get(pk=1)
 
 
+async def by_class(rows: NAME[Order]) -> Order:
+    return NAME.get(rows, pk=1)
+
+
 def in_a_loop(rows: NAME[Order], ids: list[int]) -> None:
     for i in ids:
         rows.get(pk=i)
@@ -1314,15 +1318,32 @@ def builds(rows: NAME[Order], ids: list[int]) -> None:
         rows.filter(pk=i)
 "#;
 
-/// The reports of [`QUERY_SETS`] beside `models`, with the class bound by `import`.
+/// The reports of [`QUERY_SETS`] beside `models`, with the class bound by `import`, each with
+/// the method alone as its target.
 fn query_sets(name: &str, import: &str, models: &str) -> Vec<(u64, String, String, String)> {
     let p = Project::new(name);
     p.write("models.py", models);
     let (line, class) = import.split_once(" -> ").unwrap();
     let app = QUERY_SETS.replace("IMPORT", line).replace("NAME", class);
     p.write("app.py", &app);
-    check_in(&p, "app.py", "EFF101,EFF103")
+    let mut found = check_in(&p, "app.py", "EFF101,EFF103");
+    for (.., target) in &mut found {
+        let class = format!(
+            "{}.",
+            if target.contains(".query.") {
+                LISTED
+            } else {
+                PUBLIC
+            }
+        );
+        *target = target.strip_prefix(&class).unwrap().to_owned();
+    }
+    found
 }
+
+/// The name of the class the catalog lists it by, and the one Django documents.
+const LISTED: &str = "django.db.models.query.QuerySet";
+const PUBLIC: &str = "django.db.models.QuerySet";
 
 /// A `QuerySet` has the same reports, as certain, by the name Django documents and by the name of
 /// the module defining it, which the catalog lists it by: where nothing replaces what a method
@@ -1337,12 +1358,7 @@ fn a_query_set_has_the_same_reports_by_each_of_its_names() {
             "EFF101"
         };
         let rule = format!("{rule}{}", if certain { "" } else { " [heuristic]" });
-        d(
-            line,
-            &rule,
-            qualname,
-            &format!("django.db.models.query.QuerySet.{method}"),
-        )
+        d(line, &rule, qualname, method)
     };
     let expected = |fetches, create| {
         vec![
@@ -1354,8 +1370,9 @@ fn a_query_set_has_the_same_reports_by_each_of_its_names() {
             q(34, true, "of_local", "update"),
             q(38, false, "of_union", "count"),
             q(42, fetches, "constructed", "get"),
-            q(47, fetches, "in_a_loop", "get"),
-            q(48, false, "in_a_loop", "exists"),
+            q(46, fetches, "by_class", "get"),
+            q(51, fetches, "in_a_loop", "get"),
+            q(52, false, "in_a_loop", "exists"),
         ]
     };
     let fetching = format!(
@@ -1384,6 +1401,99 @@ fn a_query_set_has_the_same_reports_by_each_of_its_names() {
     }
 }
 
+const JUDGED: &str = r#"from IMPORT import QuerySet
+
+
+class Model:
+    def __init__(self) -> None:
+        self.state = 0
+
+
+def changes(rows: QuerySet) -> None:
+    row = rows.get(pk=1)
+    row["paid"] = True
+
+
+def announces(model: Model, rows: QuerySet) -> None:
+    model.state = 1
+    rows.update(paid=True)
+
+
+def removes(rows: QuerySet) -> None:
+    rows.delete()
+"#;
+
+const JUDGING: &str = r#"[[tool.heki.readonly-returns]]
+producers = ["CLASS.get"]
+
+[[tool.heki.invalidation]]
+name = "state"
+targets = ["Model.state"]
+invalidators = ["CLASS.update"]
+
+[[tool.heki.call-owners]]
+targets = ["CLASS.get"]
+forbidden-callers = ["app.*"]
+
+[[tool.heki.effect-boundaries]]
+name = "rows"
+scopes = ["app"]
+forbid = []
+forbid-calls = ["CLASS.delete"]
+"#;
+
+/// A contract names the calls on a class by the name the code gives it, also with a glob in the
+/// class name. A `call-owners` target and `forbid-calls` name them by the other name too, a
+/// producer and an invalidator by the one written alone.
+#[test]
+fn a_contract_names_a_query_set_as_the_code_writes_it() {
+    for (case, module, class, expected) in [
+        (
+            "public",
+            PUBLIC,
+            PUBLIC,
+            &["MUT204", "MUT202", "EFF201"][..],
+        ),
+        (
+            "public_glob",
+            PUBLIC,
+            "django.db.models.Query*",
+            &["MUT204", "MUT202", "EFF201"],
+        ),
+        ("listed", LISTED, LISTED, &["MUT204", "MUT202", "EFF201"]),
+        (
+            "listed_glob",
+            LISTED,
+            "django.db.models.query.Query*",
+            &["MUT204", "MUT202", "EFF201"],
+        ),
+        (
+            "public_other",
+            PUBLIC,
+            LISTED,
+            &["MUT204", "MUT208", "EFF201"],
+        ),
+        (
+            "listed_other",
+            LISTED,
+            PUBLIC,
+            &["MUT204", "MUT208", "EFF201"],
+        ),
+    ] {
+        let found = check_configured(
+            &format!("catalog_contract_{case}"),
+            &JUDGING.replace("CLASS", class),
+            "app.py",
+            &JUDGED.replace("IMPORT", module.strip_suffix(".QuerySet").unwrap()),
+            "MUT202,MUT204,MUT208,EFF201",
+        );
+        let rules: Vec<&str> = (found.iter())
+            .map(|(_, rule, ..)| rule.split(' ').next().unwrap())
+            .collect();
+        assert_eq!(rules, expected, "{case}: {found:?}");
+    }
+}
+
 const MANAGER: &str = r#"from django.db.models.manager import Manager
 
 
@@ -1396,7 +1506,8 @@ async def first(rows: Manager) -> int:
 "#;
 
 /// A row the configuration writes under the name of the annotation answers for its method, and
-/// the class of a project module that has the library's name is the project's.
+/// the class of a project module that has one of the library's names is the project's: it is not
+/// what the other name means.
 #[test]
 fn a_configured_method_and_a_project_class_keep_the_name_as_written() {
     let configured = "[[tool.heki.ecosystem]]\nsymbol = \"django.db.models.manager.Manager.first_page\"\neffects = [\"blocking_db\"]\n";
@@ -1409,7 +1520,7 @@ fn a_configured_method_and_a_project_class_keep_the_name_as_written() {
                 "total",
                 "django.db.models.manager.Manager.first_page"
             ),
-            d(9, "EFF101", "first", "django.db.models.Manager.get"),
+            d(9, "EFF101", "first", "django.db.models.manager.Manager.get"),
         ]
     );
     let p = Project::new("catalog_own_manager");
@@ -1421,6 +1532,16 @@ fn a_configured_method_and_a_project_class_keep_the_name_as_written() {
         "class Manager:\n    def get(self, pk: int) -> int:\n        return pk\n",
     )
     .write("app.py", MANAGER);
+    assert_eq!(check_in(&p, "app.py", "EFF101"), vec![]);
+    let p = Project::new("catalog_own_query_set");
+    p.write(
+        "django/db/models/query.py",
+        "import time\n\n\nclass QuerySet:\n    def filter(self, **kwargs):\n        time.sleep(1)\n",
+    )
+    .write(
+        "app.py",
+        "from django.db.models import QuerySet\n\n\nasync def some(rows: QuerySet) -> None:\n    rows.filter(pk=1)\n",
+    );
     assert_eq!(check_in(&p, "app.py", "EFF101"), vec![]);
 }
 
