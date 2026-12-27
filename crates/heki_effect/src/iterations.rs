@@ -13,6 +13,7 @@
 //! the helpers it hands a container to (`callgraph`).
 
 use crate::consumption::{Consumption, IterFlow, resolve_inst};
+use crate::patches::in_place_operator;
 use crate::readonly::resizing_mutator;
 use crate::resolver::{Callee, TypeCtx, Val};
 use crate::{BoundCallee, CallSite, EffectSummary, Facts, FuncKey, ProjectIndex};
@@ -257,7 +258,8 @@ pub(crate) fn method_change(method: &str) -> Option<ContainerChange> {
     match method {
         "__setitem__" => Some(ContainerChange::StoresItems),
         "__delitem__" => Some(ContainerChange::Resizes),
-        _ => resizing_mutator(method).then_some(ContainerChange::Resizes),
+        _ => (resizing_mutator(method) || in_place_operator(method).is_some())
+            .then_some(ContainerChange::Resizes),
     }
 }
 

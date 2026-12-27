@@ -14,12 +14,12 @@ use crate::eff_rules::{
 use crate::gates::tables_of;
 use crate::inspect::ContractRole;
 use crate::mut_rules::{
-    Allowance, AllowanceKeys, ContractClasses, ContractTarget, EXTERNAL, FunctionMatcher,
-    FunctionMatchers, MemberPattern, Overrides, ReadOnlyProducers, References, UnresolvedMode,
-    call_owner_targets, entry_matchers, named_part, namespace_form, overrides_in,
-    parse_read_targets, parse_targets, patterns, places, project_classes, split_item,
-    summary_call_target,
+    Allowance, AllowanceKeys, ContractClasses, ContractTarget, FunctionMatcher, FunctionMatchers,
+    MemberPattern, Overrides, ReadOnlyProducers, References, UnresolvedMode, call_owner_targets,
+    entry_matchers, named_part, namespace_form, overrides_in, parse_read_targets, parse_targets,
+    patterns, places, project_classes, split_item, summary_call_target,
 };
+use crate::outside_names::EXTERNAL;
 use crate::{
     CheckContext, DottedPattern, NamePart, RuleConfigError, RuleSelection, last_name,
     qualname_spellings, split_last_dot,
@@ -264,6 +264,8 @@ struct ExternalNames {
     /// The `forbid-calls` entries of the boundaries, and the `call-owners` targets (`None`: too
     /// many globs).
     calls: Option<FunctionMatchers>,
+    /// The `allow-calls` entries of the boundaries (`None`: too many globs).
+    allowed_calls: Option<FunctionMatchers>,
     /// The `forbid-reads` entries of the boundaries, and the `read-owners` targets (`None`: too
     /// many globs).
     reads: Option<FunctionMatchers>,
@@ -282,8 +284,9 @@ struct ExternalNames {
     /// `global-state`.
     process_state: FxHashSet<String>,
     probes: bool,
-    /// [`Contracts::reads_modules`].
-    module_reads: bool,
+    /// The `forbid-imports` entries of the import boundaries that count what is read of modules
+    /// ([`Contracts::reads_modules`], [`Contracts::may_forbid_name`]).
+    module_reads: Option<crate::patterns::PartIndex>,
 }
 
 impl ExternalNames {
@@ -363,6 +366,12 @@ impl ExternalNames {
                 .collect(),
                 "effect-boundaries.forbid-calls",
             ),
+            allowed_calls: matchers(
+                (config.effect_boundaries.iter())
+                    .flat_map(|b| b.allow_calls.iter().filter_map(FunctionEntry::pattern))
+                    .collect(),
+                "effect-boundaries.allow-calls",
+            ),
             reads: matchers(read_names, "effect-boundaries.forbid-reads"),
             writes: matchers(
                 write_owners.iter().map(String::as_str).collect(),
@@ -373,8 +382,7 @@ impl ExternalNames {
             nondeterminism,
             process_state,
             probes: forbidding(CatalogToken::ImportProbes),
-            module_reads: (config.import_boundaries.iter())
-                .any(|b| b.module_reads.as_deref() == Some("report")),
+            module_reads: crate::imp_rules::forbidden_names(config),
         }
     }
 
@@ -399,7 +407,7 @@ impl ExternalNames {
             && self.nondeterminism.is_empty()
             && self.process_state.is_empty()
             && !self.probes
-            && !self.module_reads
+            && self.module_reads.is_none()
     }
 }
 
@@ -795,6 +803,11 @@ impl Contracts for ConfigContracts {
             || names(&self.external.reads)
     }
 
+    fn allowed_call(&self, symbol: &str) -> bool {
+        (self.external.allowed_calls.as_ref())
+            .is_some_and(|m| !m.naming_external(symbol).is_empty())
+    }
+
     fn reads_external(&self) -> bool {
         self.external.reads.as_ref().is_some_and(|m| !m.is_empty())
             || self
@@ -850,7 +863,15 @@ impl Contracts for ConfigContracts {
     }
 
     fn reads_modules(&self) -> bool {
-        self.external.module_reads
+        self.external.module_reads.is_some()
+    }
+
+    fn may_forbid_name(&self, module: &str, name: &str) -> bool {
+        let mut entries = Vec::new();
+        if let Some(index) = &self.external.module_reads {
+            index.find(&format!("{module}.{name}"), &mut entries);
+        }
+        !entries.is_empty()
     }
 
     fn references(&self) -> bool {

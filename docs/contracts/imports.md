@@ -51,7 +51,7 @@ keeps `heki check` from
 | `type-checking` | `"ignore"` | `"ignore"` or `"report"`: whether the imports under `if TYPE_CHECKING:`, which never run, count. |
 | `reach` | `"statement"` | `"statement"`: each import of an importer is judged. `"import-time"`: every module loading an importer loads while it loads. `"all"`: every module a chain of imports that run leads to. |
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the imports whose module heki cannot name are reported under [`IMP202`](../rules/unresolved-guarded-import.md): a name the code does not fix, a call that may be `importlib.import_module` or `__import__` (a method of that name on an object of unknown class, a name bound to one on some path), and a relative import that climbs past the top-level package. |
-| `module-reads` | `"ignore"` | `"ignore"` or `"report"`: whether a module an importer reaches by value, without importing it, counts as an import of it ([Modules reached by value](#modules-reached-by-value)). |
+| `module-reads` | `"ignore"` | `"ignore"` or `"report"`: whether a module an importer reaches by value, without importing it, counts as an import of it, and a name it reads of a module (`m._f()`) as an import of the name ([Modules reached by value](#modules-reached-by-value)). |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
@@ -106,8 +106,10 @@ module body of the importer that runs it.
 These are not seen by default:
 
 - the imports under `if TYPE_CHECKING:`. `type-checking = "report"` counts them.
-- a module the importer reaches by value without importing it (`pkg._impl.helper()`).
-  `module-reads = "report"` counts it ([Modules reached by value](#modules-reached-by-value)).
+- a module the importer reaches by value without importing it (`pkg._impl.helper()`), and a name it
+  reads of a module it imported (`m._f()` after `import pkg.m as m`, where `from pkg.m import _f`
+  is an import of the name). `module-reads = "report"` counts both
+  ([Modules reached by value](#modules-reached-by-value)).
 - the modules an allowed import loads in turn. `reach = "import-time"` or `"all"` follows them.
 - an import whose module heki cannot name (`importlib.import_module(name)`).
   `unresolved = "report"` reports it under `IMP202`.
@@ -248,6 +250,23 @@ it counts only with `type-checking = "report"` (`` reads `pkg._impl` by value un
 of a name bound to the module (`impl.helper()` after `impl = pkg._impl`) is no further read. `sys.modules["m"]` is taken to hold the module `m`: a module
 that puts another object there is not modelled.
 
+A name read of a project module through the module object counts as `from module import name` does,
+and an entry of `forbid-imports` that names it forbids it. `forbid-imports = ["pkg.*._[!_]*"]`
+reports `m._helper()` after `import pkg.mod as m` (`` `f` reads `pkg.mod._helper` by value ``), and
+also `getattr(m, "_helper")` and `vars(m)["_helper"]`:
+
+- The module is the one the value is, whatever name it has in the importer. The name is the one read:
+  a name that `pkg.api` imports from `pkg.mod` is `pkg.api.name` when read there.
+- An entry that names the module too (`app.billing.*`, `app.billing`) is reported at the import of the
+  module, and the names read of it give no further reports. A contract that only lists
+  `allow-imports` allows an allowed module with all its names.
+- `allow-imports = ["pkg.mod._helper"]` allows the name to every importer, and an import pair of
+  `exclude` to one.
+- Setting or deleting a name (`m._limit = 1`) reads nothing. `m._items.append(1)` reads `_items`.
+- A name of a module outside the project (`yaml.load(text)`) is not counted. Name the function in a
+  [`call-owners`](ownership.md#call-owners) contract or in the `forbid-calls` of an
+  [effect boundary](effects.md#effect-boundaries).
+
 ### Packages entered through their `__init__`
 
 `entry-packages` lists packages that the rest of the project enters only through their own
@@ -320,9 +339,9 @@ allow-imports = ["app.billing.Invoice", "app.billing.charge"]
 ```
 
 `from app.billing import refund` is reported, and `from app.billing import Invoice` is not.
-`app.billing.*` names the package too, so `import app.billing` is reported as well: a name taken
-through the module (`billing.refund()` after `import app.billing as billing`) is no import of a
-name, and the contract stops it at the import.
+`app.billing.*` names the package too, so `import app.billing` is reported as well: the contract
+stops a name taken through the module (`billing.refund()` after `import app.billing as billing`) at
+the import.
 
 ### Private modules
 
@@ -372,7 +391,10 @@ with one.
 name = "private-names"
 importers = ["pkg.*"]
 forbid-imports = ["pkg._[!_]*", "pkg.*._[!_]*", "pkg.__*[!_]", "pkg.*.__*[!_]"]
+module-reads = "report"
 ```
+
+With `module-reads = "report"` the contract also reports `mod._helper()` after `from pkg import mod`.
 
 ### Relative imports only
 

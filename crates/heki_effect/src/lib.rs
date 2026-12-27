@@ -137,11 +137,11 @@ pub use query::{CallerSite, Callers, CallsByCaller, ChangeChain, HandedChange, P
 pub use read_sites::{
     Access, ComputedRead, EntriesRead, ReadKind, TypedFieldReadSite, UnresolvedAccessSite,
 };
+pub use readonly::container_mutator;
 pub use readonly::{
     CachedResult, ContainerFamily, ContainerKind, ContractSharing, FamilyLevel, FamilyRole, Keeper,
     ProtectedReturn, ResultCache, ReturnStep, Shared,
 };
-pub use readonly::{container_call_receiver, container_mutator};
 pub use report::{BoundaryReport, boundary_reports, boundary_reports_in};
 pub use resolver::{
     ATTR_HOOKS, Accessor, Asker, CalledFixture, Callee, CapturedParams, ClassDecl, CollectedTest,
@@ -200,10 +200,13 @@ pub struct AttrKeyPath {
 /// A project-class attribute write a function reaches through any number of calls: the facts
 /// of a typed write site without its position and chain (`EffectSummary::typed_field_writes`).
 /// A caller asks it whether a callee already sees the type of what it writes.
+/// The names are shared, as every caller keeps the facts of its callees.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct TypedFieldWrite {
-    pub class_qualname: String,
-    pub attr: String,
+    #[serde(deserialize_with = "hops::shared_name")]
+    pub class_qualname: Arc<str>,
+    #[serde(deserialize_with = "hops::shared_name")]
+    pub attr: Arc<str>,
     pub kind: WriteKind,
     /// The written object is under construction: `TypedFieldWriteSite::fresh`, or the object
     /// a class's own initialization builds ([`initializes_own_self`]), written by the
@@ -1501,6 +1504,9 @@ pub struct KeptFacts {
     /// one by its name only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listed_cache: Option<ListedCache>,
+    /// The definition of the `cached_property` whose value a read stores in the instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_value: Option<Span>,
 }
 
 /// What the entry of a cached property in a function's own instance may hold when the function
@@ -1795,7 +1801,8 @@ pub struct EffectSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<Box<KeptFacts>>,
     /// The facts of every typed write the function reaches, through any callee.
-    pub typed_field_writes: SmallSet<TypedFieldWrite>,
+    #[serde(with = "hops::once")]
+    pub typed_field_writes: Arc<SmallSet<TypedFieldWrite>>,
     /// The function's own writes of project-class attributes, the `IndirectHelper` writes of
     /// its own call sites, and the write sites of its private callees ([`delegates_to_callers`]):
     /// a private helper hands its writes to its callers, a public function reports its own
@@ -2547,19 +2554,14 @@ impl EffectSummary {
     }
 
     /// Joins the [`KeptFacts`] of another definition bound to the same name: a call runs one of
-    /// them, so the function reads on every path what both read, and removes what either does.
+    /// them, so it reads on every path what both read, and removes or stores what either does.
     pub(crate) fn merge_kept(&mut self, other: Option<&KeptFacts>) {
-        let mut kept = self.kept.take().unwrap_or_default();
-        kept.must_read_self_attrs = match other {
-            Some(other) => callgraph::must_reads_of_both(
-                &kept.must_read_self_attrs,
-                &other.must_read_self_attrs,
-            ),
-            None => SmallSet::new(),
-        };
-        if let Some(other) = other {
-            kept.removes_kept.join(&other.removes_kept);
-        }
+        let (mut kept, none) = (self.kept.take().unwrap_or_default(), KeptFacts::default());
+        let other = other.unwrap_or(&none);
+        let reads = [&kept.must_read_self_attrs, &other.must_read_self_attrs];
+        kept.must_read_self_attrs = callgraph::must_reads_of_both(reads[0], reads[1]);
+        kept.removes_kept.join(&other.removes_kept);
+        kept.stored_value = kept.stored_value.or(other.stored_value);
         self.kept = (*kept != KeptFacts::default()).then_some(kept);
     }
 
@@ -2795,6 +2797,7 @@ impl EffectSummary {
             });
             Box::new(without.collect())
         });
+        out.kept = out.kept.map(KeptFacts::without_locations);
         out.unmet_invalidation = out
             .unmet_invalidation
             .into_iter()
@@ -2843,6 +2846,7 @@ impl EffectSummary {
             unresolved_write_sites: SmallSet::new(),
             unresolved_access_sites: SmallSet::new(),
             computed_reads: None,
+            kept: s.kept.clone().map(KeptFacts::without_locations),
             dispatch: None,
             drops: s.drops.clone().map(|mut drops| {
                 CallDrop::without_locations(&mut drops);
@@ -2976,36 +2980,6 @@ impl EffectSummary {
         if let Some(i) = &mut self.iterated {
             i.add_site_facts(initializes, Facts::Result, widened);
         }
-    }
-
-    /// Add the facts of this summary's typed write sites to `typed_field_writes`; `initializes`:
-    /// the function is an initializer, whose writes of what may be its `self` are fresh. Then
-    /// join the objects of each write past `WRITTEN_OBJECTS_KEPT_APART`.
-    fn add_site_facts(
-        &mut self,
-        initializes: bool,
-        facts: Facts,
-        widened: Option<&mut callgraph::write_sites::WidenedWriteBuckets>,
-    ) {
-        for s in &self.typed_field_write_sites.own {
-            self.typed_field_writes.insert(TypedFieldWrite {
-                class_qualname: s.class_qualname.clone(),
-                attr: s.attr.clone(),
-                kind: s.kind,
-                fresh: s.fresh_in(initializes),
-                obj_params: s.obj_params,
-            });
-        }
-        for s in &self.typed_field_write_sites.delegated {
-            self.typed_field_writes.insert(TypedFieldWrite {
-                class_qualname: s.class_qualname.clone(),
-                attr: s.attr.clone(),
-                kind: s.kind,
-                fresh: s.fresh_in(initializes),
-                obj_params: s.obj.mask(),
-            });
-        }
-        callgraph::write_sites::join_facts_in(&mut self.typed_field_writes, facts, widened);
     }
 
     /// The ways of [`Self::provided`].

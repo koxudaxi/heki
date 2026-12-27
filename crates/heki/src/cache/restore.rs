@@ -317,14 +317,21 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Wa
         library,
     } = state;
 
+    let patching_unread: FxHashSet<&Path> = (sources.errors.iter())
+        .filter(|e| e.may_patch_builtins())
+        .map(|e| e.path.as_path())
+        .collect();
     // What changed since: the files whose text is not the one the entry was made of or that
-    // heki can read no longer, the new files, and the files gone.
+    // heki can read no longer, the new files, and the files gone. A file heki could not read
+    // then and cannot now has no digest: what counts of it is whether it may patch `builtins`.
     let mut queued: Vec<PathBuf> = Vec::new();
     let mut stored_paths: FxHashSet<&Path> = FxHashSet::default();
     for (_, entry) in &entries {
         let path: &Path = &entry.summary.path;
         stored_paths.insert(path);
-        if !unchanged(path, entry.digest.as_deref(), &digests, &unread_now) {
+        let patches_as_before =
+            entry.digest.is_some() || entry.patches_builtins == patching_unread.contains(path);
+        if !(unchanged(path, entry.digest.as_deref(), &digests, &unread_now) && patches_as_before) {
             queued.push(path.to_path_buf());
         }
     }
@@ -449,7 +456,12 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Wa
     // whole project. The run's own read gave its report.
     let source_of = |path: &Path| match texts.get(path) {
         Some(text) => Source::Text((*text).to_owned()),
-        None if unread_now.contains(path) => Source::Unreadable(std::io::Error::other("unread")),
+        None if patching_unread.contains(path) => {
+            Source::Unreadable(std::io::Error::other("unread"))
+        }
+        None if unread_now.contains(path) => {
+            Source::Unreadable(std::io::ErrorKind::InvalidData.into())
+        }
         None => Source::Gone,
     };
     let outcomes = ws.refresh_all(queued, &source_of, &run_texts);
