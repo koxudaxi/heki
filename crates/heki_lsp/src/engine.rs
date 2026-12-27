@@ -439,8 +439,9 @@ pub struct Workspace {
     /// What the latest check of each file read of the declarations (what its summary read is
     /// in its `FileSummary`).
     check_reads: CheckReads,
-    /// The indexed files that may patch `builtins` (they import it or touch `__builtins__`):
-    /// while there is one, no module trusts builtin names (Assumption A1(b)).
+    /// The indexed files that may patch `builtins` (they import it or touch `__builtins__`, or
+    /// heki cannot read them): while there is one, no module trusts builtin names (Assumption
+    /// A1(b)).
     patching_builtins: FxHashSet<PathBuf>,
     /// The comparisons with `object()` sentinels in the functions of each file, as of the file's
     /// latest analysis; kept while `MUT118` is selected: the files with deep copies need a new
@@ -551,7 +552,7 @@ pub struct RestoredFile {
     /// The text the summary was made of; `None` when that is not known (the file changed since)
     /// or for a module heki could not read or parse.
     pub text: Option<String>,
-    /// Whether it may patch `builtins` ([`ParsedFile::patches_builtins`]).
+    /// Whether it may patch `builtins` ([`Project::patching_builtins`]).
     pub patches_builtins: bool,
     /// The digest of its shown places in the text its summary was made of
     /// ([`shown_places_digest`], [`Workspace::shown_places`]); `None` when it was not kept, and
@@ -606,12 +607,7 @@ impl Workspace {
             ..*opts
         };
         let project = Project::load(opts).map_err(EngineError::Project)?;
-        let patching_builtins = project
-            .files
-            .iter()
-            .filter(|f| f.patches_builtins())
-            .map(|f| f.path.clone())
-            .collect();
+        let patching_builtins = project.patching_builtins().map(Path::to_path_buf).collect();
         let (mut project, parsed) = project.split_parses();
         let selection = (project.env.select(selectors)).map_err(EngineError::Selection)?;
         let env_cfg = &project.env.cfg;

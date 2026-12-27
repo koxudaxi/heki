@@ -787,7 +787,8 @@ oldest version `requires-python` admits.
 heki reads the encoding a PEP 263 declaration names: UTF-8 (with or without a BOM), Latin-1, and
 ASCII. A file declaring any other encoding is reported as an error and not checked. Unlike a file
 that does not parse, such a file runs: what it defines and does stays unknown to the analysis of
-the other files.
+the other files, and it may patch `builtins`, as may a file heki cannot open. Until heki reads it, no
+fix in the project trusts a builtin name ([What a fix must prove](fixes.md#what-a-fix-must-prove)).
 
 ### Sizes known only at run time
 

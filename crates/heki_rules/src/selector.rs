@@ -796,7 +796,7 @@ pub(crate) fn selected_functions(
     nested: bool,
 ) -> Result<Arc<FxHashSet<FuncKey>>, RuleConfigError> {
     let kept = || {
-        let tables = cx.table_selections.0.lock();
+        let tables = cx.own.selections.0.lock();
         tables.unwrap_or_else(PoisonError::into_inner)
     };
     // The text of a table has the keys of the tables in its `exclude` too.

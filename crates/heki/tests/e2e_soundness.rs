@@ -1272,6 +1272,176 @@ print(drain(3), __all__)
     assert_eq!(p.read("cases.py"), source);
 }
 
+const FRONT_INSERTS: &str = "\
+def fill(items):
+    q = []
+    for _ in items:
+        q.insert(0, 1)
+    total = 0
+    for one in q:
+        total += one
+    return total
+
+
+print(fill([\"a\"]))
+";
+
+/// `run` lists the names its frame holds with `LISTED`, next to a set built in every iteration.
+const SET_REBUILT_BESIDE_A_LISTING: &str = "\
+def run(items):
+    allowed = [\"a\", \"b\"]
+    for _ in items:
+        allowed.append(\"c\")
+    hits = 0
+    for x in items:
+        if x in set(allowed):
+            hits += 1
+    return hits, sorted(LISTED)
+
+
+print(run([\"a\", \"z\"]))
+";
+
+/// What `--fix` leaves of `source` with `other` beside it, and what both print.
+fn rewritten(source: &str, other: &str) -> (String, String, String) {
+    rewritten_by(&["--select", SIZE_DEPENDENT_RULES], source, other)
+}
+
+fn rewritten_by(options: &[&str], source: &str, other: &str) -> (String, String, String) {
+    let p = Project::new("sound_names_listed");
+    p.write("cases.py", source).write("other.py", other);
+    let before = run_python(&p.dir, "cases.py");
+    p.check(&[options, &["--fix"]].concat());
+    (p.read("cases.py"), before, run_python(&p.dir, "cases.py"))
+}
+
+/// `list` is another class once `REPLACES` has run: its `+` prints, its `append` does not.
+const LIST_REPLACED: &str = "\
+import sys
+
+
+class Loud(list):
+    def __add__(self, other):
+        print(\"add\", other)
+        return Loud(super().__add__(other))
+
+
+REPLACES
+
+
+def grow(n):
+    out = list()
+    for i in range(n):
+        out = out + [i]
+    return out
+
+
+print(grow(2))
+";
+
+#[test]
+fn a_default_rewrite_trusts_no_list_the_module_may_replace() {
+    for replaces in [
+        "globals()[\"list\"] = Loud",
+        "from other import namespace as globals\nglobals()[\"list\"] = Loud",
+        "namespace = globals\nnamespace()[\"list\"] = Loud",
+        "setattr(sys.modules[__name__], \"list\", Loud)",
+        "this = sys.modules[__name__]\nthis.list = Loud",
+        "vars(sys.modules[__name__])[\"list\"] = Loud",
+    ] {
+        let source = LIST_REPLACED.replace("REPLACES", replaces);
+        let (fixed, before, after) = rewritten_by(&[], &source, "namespace = globals\n");
+        assert_eq!(fixed, source);
+        assert_eq!(before, after);
+    }
+    // An object put in the place of the module leaves its globals as they are.
+    let put = "old = sys.modules.get(\"old\")\nsys.modules[__name__] = sys";
+    let (fixed, before, after) = rewritten_by(&[], &LIST_REPLACED.replace("REPLACES", put), "");
+    assert!(fixed.contains("out.append(i)"), "{fixed}");
+    assert_eq!(before, after);
+}
+
+/// That heki cannot establish the builtin behind `dir` (another file touches `builtins`, the module
+/// may rebind the name) is no proof that the call lists nothing.
+#[test]
+fn a_rewrite_binds_no_name_where_the_names_may_be_listed() {
+    const LISTED: &str = "print([n for n in LISTED if not n.startswith('__')])\n";
+    const MAY_REBIND: &str = "import sys\n\nif sys.argv[9:]:\n    dir = list\n\n\n";
+    let new_import = |before: &str, call: &str| {
+        format!("{before}{FRONT_INSERTS}{}", LISTED.replace("LISTED", call))
+    };
+    let hoisted = |before: &str, call: &str| {
+        before.to_owned() + &SET_REBUILT_BESIDE_A_LISTING.replace("LISTED", call)
+    };
+    let touches_builtins = "import builtins\n";
+    let import_lister = "from other import lister\n\n\n";
+    for (source, other) in [
+        (new_import("", "dir()"), ""),
+        (new_import("", "dir()"), touches_builtins),
+        (new_import(MAY_REBIND, "dir()"), ""),
+        (new_import("lister = dir\n\n\n", "lister()"), ""),
+        (new_import("lister = globals\n\n\n", "list(lister())"), ""),
+        (
+            new_import("import sys\n\n\n", "dir(sys.modules[__name__])"),
+            "",
+        ),
+        (
+            new_import(import_lister, "[dir() for dir in (lister,)][0]"),
+            "lister = dir\n",
+        ),
+        (new_import("import builtins\n\n\n", "builtins.dir()"), ""),
+        (
+            new_import("from builtins import dir as lister\n\n\n", "lister()"),
+            "",
+        ),
+        (hoisted("", "dir()"), ""),
+        (hoisted(MAY_REBIND, "dir()"), ""),
+        (hoisted("lister = dir\n\n\n", "lister()"), ""),
+        (
+            hoisted("lister = dir if __name__ else list\n\n\n", "lister()"),
+            "",
+        ),
+        (hoisted("def give():\n    return dir\n\n\n", "give()()"), ""),
+    ] {
+        let (fixed, before, after) = rewritten(&source, other);
+        assert_eq!(fixed, source);
+        assert_eq!(before, after);
+    }
+}
+
+/// `dir(obj)` lists the attributes of `obj`, and `dir()` the names of its own scope alone.
+#[test]
+fn a_rewrite_binds_a_name_no_listing_shows() {
+    let lists_itself = "def names():\n    return dir()\n\n\nprint(names())\n";
+    let lists_the_module = "print([n for n in dir() if not n.startswith('__')])\n";
+    for (source, other, bound) in [
+        (
+            FRONT_INSERTS.to_owned(),
+            "import builtins\n",
+            "import deque as _deque",
+        ),
+        (
+            format!("{FRONT_INSERTS}print(len(dir([])) > 0)\n"),
+            "",
+            "import deque as _deque",
+        ),
+        (
+            format!("{FRONT_INSERTS}{lists_itself}"),
+            "",
+            "import deque as _deque",
+        ),
+        (
+            SET_REBUILT_BESIDE_A_LISTING.replace("LISTED", "dir([])") + lists_the_module,
+            "",
+            "    allowed_set = set(allowed)\n",
+        ),
+    ] {
+        let (fixed, before, after) = rewritten(&source, other);
+        assert!(fixed.contains(bound), "{fixed}");
+        assert_eq!(before, after);
+    }
+}
+
 #[test]
 fn deque_rules() {
     check_fixture(
@@ -1722,7 +1892,7 @@ const COUNTEREXAMPLES: &[Expect] = &[
         "cx_hoisted_name_listed",
         &[(
             "OPT110",
-            V::Blocked("SideEffectFree(name): `dir()` lists the function's local names"),
+            V::Blocked("SideEffectFree(name): `dir()` may list the function's local names"),
         )],
     ),
 ];
@@ -1874,21 +2044,21 @@ const DRAIN: &str = "def drain(n):\n    q = [1, 2, 3, *range(n)]\n    out = []\n
 
 const MEMBERSHIP: &str = "def member(n):\n    allowed = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]\n    return [p for p in [3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39, 42, 45, 48, 51] if p in allowed]\n\n\ndef dedup(n):\n    seen = []\n    for v in [1, 2, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 5, 6, 6]:\n        if v not in seen:\n            seen.append(v)\n    return seen\n\n\ndef drain_list(n):\n    q = list([1, 2, 3])\n    out = []\n    while q:\n        out.append(q.pop(0))\n    return out\n";
 
-const SET_REBOUND_110: &[(&str, V)] = &[(
-    "OPT110",
-    V::Blocked("SideEffectFree(set): `set` is rebound in this module"),
-)];
+const SET_REBOUND: V = V::Blocked("SideEffectFree(set): `set` is rebound in this module");
 
-const SET_REBOUND_111: &[(&str, V)] = &[(
-    "OPT111",
-    V::Blocked("SideEffectFree(set): `set` is rebound in this module"),
-)];
+const SET_MAY_BE_REBOUND: V = V::Blocked(
+    "SideEffectFree(set): a star import, `exec`, `globals()`, or `sys.modules[__name__]` may rebind `set` in this module",
+);
+
+const SET_MAY_BE_PATCHED: V = V::Blocked(
+    "SideEffectFree(set): heki cannot establish that `set` is the builtin: a file of the project uses the `builtins` module or cannot be read",
+);
 
 #[test]
 fn dynamic_module_namespaces_distrust_builtins_and_imports() {
     let expect: &[Expect] = &[
-        ("member", SET_REBOUND_110),
-        ("dedup", SET_REBOUND_111),
+        ("member", &[("OPT110", SET_MAY_BE_REBOUND)]),
+        ("dedup", &[("OPT111", SET_MAY_BE_REBOUND)]),
         // `list` is not trusted either: `list([...])` is not a list heki knows.
         ("drain_list", &[]),
         // `range` may name something else by the time the function runs, so the kinds of the
@@ -1900,6 +2070,8 @@ fn dynamic_module_namespaces_distrust_builtins_and_imports() {
         "import collections\n\nexec(\"collections = None\")\n",
         "from collections import deque\nfrom helpers import *\n",
         "import collections\n\n\ndef rebind():\n    globals()[\"collections\"] = None\n",
+        "import collections\n\nnamespace = globals\nnamespace()[\"collections\"] = None\n",
+        "import collections\nimport sys\n\nsys.modules[__name__].collections = None\n",
     ]
     .into_iter()
     .enumerate()
@@ -1919,8 +2091,8 @@ fn dynamic_module_namespaces_distrust_builtins_and_imports() {
 #[test]
 fn a_module_importing_builtins_shadows_them_project_wide() {
     let expect: &[Expect] = &[
-        ("member", SET_REBOUND_110),
-        ("dedup", SET_REBOUND_111),
+        ("member", &[("OPT110", SET_MAY_BE_PATCHED)]),
+        ("dedup", &[("OPT111", SET_MAY_BE_PATCHED)]),
         ("drain_list", &[]),
     ];
     check_module(
@@ -1933,6 +2105,16 @@ fn a_module_importing_builtins_shadows_them_project_wide() {
             ),
         ],
         expect,
+        false,
+    );
+    check_module(
+        "sound_rebound_set",
+        &[("cases.py", &format!("{MEMBERSHIP}\n\nset = frozenset\n"))],
+        &[
+            ("member", &[("OPT110", SET_REBOUND)]),
+            ("dedup", &[("OPT111", SET_REBOUND)]),
+            ("drain_list", &[]),
+        ],
         false,
     );
 }
