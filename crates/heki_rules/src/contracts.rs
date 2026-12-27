@@ -282,8 +282,9 @@ struct ExternalNames {
     /// `global-state`.
     process_state: FxHashSet<String>,
     probes: bool,
-    /// [`Contracts::reads_modules`].
-    module_reads: bool,
+    /// The `forbid-imports` entries of the import boundaries that count what is read of modules
+    /// ([`Contracts::reads_modules`], [`Contracts::may_forbid_name`]).
+    module_reads: Option<crate::patterns::PartIndex>,
 }
 
 impl ExternalNames {
@@ -379,8 +380,7 @@ impl ExternalNames {
             nondeterminism,
             process_state,
             probes: forbidding(CatalogToken::ImportProbes),
-            module_reads: (config.import_boundaries.iter())
-                .any(|b| b.module_reads.as_deref() == Some("report")),
+            module_reads: crate::imp_rules::forbidden_names(config),
         }
     }
 
@@ -405,7 +405,7 @@ impl ExternalNames {
             && self.nondeterminism.is_empty()
             && self.process_state.is_empty()
             && !self.probes
-            && !self.module_reads
+            && self.module_reads.is_none()
     }
 }
 
@@ -838,7 +838,15 @@ impl Contracts for ConfigContracts {
     }
 
     fn reads_modules(&self) -> bool {
-        self.external.module_reads
+        self.external.module_reads.is_some()
+    }
+
+    fn may_forbid_name(&self, module: &str, name: &str) -> bool {
+        let mut entries = Vec::new();
+        if let Some(index) = &self.external.module_reads {
+            index.find(&format!("{module}.{name}"), &mut entries);
+        }
+        !entries.is_empty()
     }
 
     fn references(&self) -> bool {

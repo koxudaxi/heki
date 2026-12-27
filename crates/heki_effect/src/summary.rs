@@ -89,6 +89,7 @@ mod imports;
 mod keywords;
 mod later_runs;
 mod library_calls;
+mod module_reads;
 mod object_steps;
 mod objects;
 mod patch_undos;
@@ -6431,45 +6432,6 @@ impl<'a> Extractor<'a> {
         if (self.contracts).is_some_and(|c| c.names_own_global(&module.module_name, name)) {
             let named = format!("{}:{name}", module.module_name);
             let read = ExternalAccess::new(AccessKind::OwnGlobalRead, named, span);
-            self.external.push(read);
-        }
-    }
-
-    /// Record `inst` when its value is a project module it reaches without importing it
-    /// ([`AccessKind::ModuleRead`]): an attribute (`pkg._impl`, `pkg.helpers.impl` holding
-    /// it), a subscript, or a call giving the module (`getattr(pkg, "_impl")`), and an import
-    /// of a name holding another module than the one it names (`from pkg.helpers import
-    /// impl`). `sys.modules["m"]` reaches any module heki can name. A call importing a module
-    /// by name is an import ([`Self::import_by_name`]), and a load of a name or a copy reaches
-    /// nothing: the import or the read binding it does.
-    fn module_read(&mut self, inst: &InstKind, span: Span) {
-        let held = |v: VarId| self.val(v).map(Val::closed);
-        let Some(Val::Ref(module)) = inst.dst().and_then(held) else {
-            return;
-        };
-        let project = self.cx.project;
-        let of_project = || matches!(project.symbol(module), resolver::Symbol::Module);
-        let reached = match inst {
-            InstKind::SubscriptLoad { obj, .. } if matches!(held(*obj), Some(Val::Ref(h)) if h == "sys.modules") => {
-                true
-            }
-            InstKind::Import { .. } => {
-                self.cx
-                    .import_target(span)
-                    .is_some_and(|named| named != module)
-                    && of_project()
-            }
-            InstKind::AttrLoad { .. } | InstKind::SubscriptLoad { .. } => of_project(),
-            // A call that recorded an import site of its own (`Self::import_by_name`) is that
-            // import, which its report already counts.
-            InstKind::Call { .. } | InstKind::MethodCall { .. } => {
-                self.imports.sites.last().map(|site| site.span) != Some(span) && of_project()
-            }
-            _ => false,
-        };
-        if reached {
-            let timing = AccessKind::ModuleRead(self.timing_at(span));
-            let read = ExternalAccess::new(timing, module.clone(), span);
             self.external.push(read);
         }
     }

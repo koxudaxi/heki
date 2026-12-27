@@ -24,7 +24,7 @@ gives every key with its default and the cases it covers.
 | `relative-imports` | `import-boundaries` | `[]` | Modules the importers may import only through a relative import ([Relative imports only](imports.md#relative-imports-only)). |
 | `reach` | `import-boundaries` | `"statement"` | `"import-time"` judges every module that loading an importer loads, and `"all"` every module a chain of imports leads to, also through imports inside functions ([`import-boundaries`](imports.md#import-boundaries)). |
 | `type-checking` | `import-boundaries` | `"ignore"` | `"report"` also counts the imports under `if TYPE_CHECKING:` ([`import-boundaries`](imports.md#import-boundaries)). |
-| `module-reads` | `import-boundaries` | `"ignore"` | `"report"` also counts a module an importer reaches by value without importing it ([Modules reached by value](imports.md#modules-reached-by-value)). |
+| `module-reads` | `import-boundaries` | `"ignore"` | `"report"` also counts a module an importer reaches by value without importing it, and a name it reads of a module (`m._f()`) as an import of the name ([Modules reached by value](imports.md#modules-reached-by-value)). |
 | `unused-allowances` | all but `readonly-returns` | `"ignore"` | `"warning"` or `"error"` reports each entry of the contract's allowances (its lists of allowed functions, protocols, callees, writes, reads, or imports) that allowed nothing, in a run over the whole project ([Unused allowances](governance.md#unused-allowances)). |
 
 "Owners" are `write-owners`, `read-owners`, and `call-owners`. Lists of code (`allowed-writers`,
