@@ -151,7 +151,7 @@ fn walked(cx: &CheckContext<'_>) -> Option<ContractWalks> {
     let mut run = Run {
         cx,
         contracts: &contracts,
-        graph: &project_graph(cx),
+        graph: &project_graph(cx).with_left_out(),
         out: &mut Vec::new(),
     };
     Some(ContractWalks::of(&mut run, true))

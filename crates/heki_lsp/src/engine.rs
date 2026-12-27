@@ -8,8 +8,8 @@ use heki_diagnostics::{Diagnostic, RatchetBaseline};
 use heki_effect::positions::Relocation;
 use heki_effect::resolver::{AccessorWrites, DerivedPasses};
 use heki_effect::{
-    DeclKeys, DeclPasses, FileSummary, FuncKey, ProjectIndex, ProjectTree, UnreadModule,
-    summarize_project_with_reads,
+    DeclKeys, DeclPasses, FileSummary, FuncKey, ModuleFound, ProjectIndex, ProjectTree,
+    UnreadModule, summarize_project_with_reads,
 };
 pub use heki_rules::Selectors;
 use heki_rules::project::{
@@ -585,6 +585,8 @@ pub struct Restored {
     /// The indexes both passes of the declarations derive from their modules
     /// ([`DeclPasses::of_passes_derived`]).
     pub derived: DerivedPasses,
+    /// The facts about files of the run that restores ([`data_directories`]).
+    pub data_directories: BTreeMap<String, ModuleFound>,
 }
 
 impl Workspace {
@@ -682,13 +684,9 @@ impl Workspace {
             })
             .chain(unread)
             .collect();
-        decls.set_data_directories(data_directories(
-            &project.env.root,
-            &selection,
-            snapshot.as_ref(),
-            modules_of(&files),
-            opts.tree.unwrap_or(ProjectTree::disk()),
-        ));
+        let (modules, tree) = (modules_of(&files), opts.tree.unwrap_or(ProjectTree::disk()));
+        let found = data_directories(&project.env, &selection, snapshot.as_ref(), modules, tree);
+        decls.set_data_directories(found);
         let example_owners = ExampleOwners::new(env_cfg, &selection);
         // Every file's text goes before propagation: only the index stays.
         let Project {
@@ -798,6 +796,7 @@ impl Workspace {
             pass1,
             shared,
             derived,
+            data_directories,
         } = restored;
         let exclude = exclude_set(&env.cfg).map_err(EngineError::Project)?;
         let IndexFacts {
@@ -836,10 +835,11 @@ impl Workspace {
             heki_effect::module_precedence(&a.path).cmp(&heki_effect::module_precedence(&b.path))
         });
         let modules: Vec<_> = summaries.iter().map(|f| f.decls.clone()).collect();
-        let (decls, index) = rayon::join(
+        let (mut decls, index) = rayon::join(
             || DeclPasses::of_passes_derived(modules, &pass1, derived),
             || ProjectIndex::of_propagated(summaries, contracts, typed_writes, opt_in),
         );
+        decls.set_data_directories(data_directories);
         let example_owners = ExampleOwners::new(&env.cfg, &selection);
         let completed = decls.completed();
         let tables = SideTables::of(&env, &selection, snapshot.as_ref(), &index, completed)?;
@@ -875,7 +875,6 @@ impl Workspace {
             stats: EngineStats::default(),
         };
         ws.stats.indexed_files = ws.index.files().len();
-        ws.note_data_directories(ProjectTree::disk());
         let extras = ws.check_extras(texts);
         let (env, index, selection) = (&ws.env, &ws.index, &ws.selection);
         let state = ProjectShared::default();
@@ -1405,17 +1404,6 @@ impl Workspace {
             .collect()
     }
 
-    /// Look again for the directories that `IMP107` may read as namespace packages
-    /// ([`data_directories`], with `tree`); returns the files whose checks that affects. A change
-    /// of files that are no modules, or the deletion of a module, can change them.
-    pub fn note_data_directories(&mut self, tree: &ProjectTree) -> Vec<PathBuf> {
-        let (selection, snapshot) = (&self.selection, self.snapshot.as_ref());
-        let files = modules_of(&self.files);
-        let held = data_directories(&self.env.root, selection, snapshot, files, tree);
-        let change = self.decls.set_data_directories(held);
-        self.check_reads.reading(&change).cloned().collect()
-    }
-
     /// The directories of the modules the summary snapshot records and the project no longer
     /// has, and of the names it records that their package no longer binds: a file that appears in
     /// one, or the last one to go, changes a report ([`Self::note_data_directories`]).
@@ -1706,6 +1694,7 @@ mod tests {
             pass1: ws.decls.pass1_differing().into_iter().collect(),
             shared,
             derived: ws.decls.derived(),
+            data_directories: BTreeMap::new(),
         };
         tamper(&mut restored);
         let paths = [folder.0.clone()];

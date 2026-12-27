@@ -1087,6 +1087,24 @@ fn a_crossed_private_wall_is_not_proposed() {
     let mut tree = private(5);
     tree.module("app.examples.e", &["app.core._impl".to_owned()]);
     assert_eq!(tree.walls("walls_private_sample"), []);
+    // So does the import of a private module that the run leaves out, once it is there.
+    let p = private(5).write("walls_private_left_out");
+    p.write("app/core/__init__.py", "")
+        .write("app/cli/run.py", "from app.core import _hidden\n")
+        .write(".hekiignore", "_hidden.py\n");
+    let cache = p.dir.join(".heki_cache");
+    let recommend = ["recommend", "--output-format", "json"];
+    let proposed = || {
+        let ((_, out, err), _) = p.heki_incrementally(&cache, &recommend);
+        let advice: serde_json::Value = serde_json::from_str(&out).expect(&err);
+        advice["import_walls"]["walls"].as_array().unwrap().len()
+    };
+    assert_eq!(proposed(), 1);
+    p.write("app/core/_hidden.py", "");
+    assert_eq!(proposed(), 0);
+    let (code, _, err) = p.heki(&["init", "--yes", "--contracts", "high"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(concise(&p), (0, String::new()));
     // The private modules of the top package are the whole project's.
     let mut tree = Tree::default();
     for name in names("app.p", 9) {

@@ -888,7 +888,7 @@ fn a_name_that_is_no_module_is_in_no_layer() {
 }
 
 /// A module that no analyzed file defines is in the layer, or in the independent entry, its name
-/// says where a statement names it whole. In `from pkg import api` it may be a name of the package.
+/// says.
 #[test]
 fn a_module_left_out_is_in_the_layer_of_its_name() {
     let p = layered(
@@ -913,7 +913,8 @@ fn a_module_left_out_is_in_the_layer_of_its_name() {
         for (import, found) in [
             ("import pkg.api", Some("low.py:1 pkg.api")),
             ("from pkg.api import load", Some("low.py:1 pkg.api.load")),
-            ("from pkg import api", None),
+            ("from pkg import api", Some("low.py:1 pkg.api")),
+            ("from pkg import gone", None),
         ] {
             p.write("low.py", &format!("{import}\n"));
             let found = found.map(str::to_owned).into_iter().collect();

@@ -688,6 +688,27 @@ fn watch_says_what_is_left_unchecked_after_each_change() {
     }
 }
 
+/// A walk of an import contract judges the module of a file left out that was created since, once
+/// an analyzed file changes.
+#[test]
+fn watch_judges_the_import_of_a_file_left_out_since() {
+    let p = Project::new("watch_left_out_import");
+    p.write("pkg/__init__.py", "")
+        .write(".hekiignore", "sub.py\n")
+        .write("app.py", "from pkg import sub\n")
+        .write("other.py", "")
+        .write(
+            "heki.toml",
+            "[[import-boundaries]]\nname = \"w\"\nlayers = [\"*.sub\", \"app\"]\nreach = \"all\"\n",
+        );
+    let (child, rx) = spawn_watch(&p, &[], "1");
+    wait_for(&rx, "[heki watch] 0 diagnostic(s)");
+    p.write("pkg/sub.py", "");
+    p.write("other.py", "x = 1\n");
+    wait_for(&rx, "[heki watch] 1 diagnostic(s)");
+    assert_eq!(child.wait_with_output().unwrap().status.code(), Some(1));
+}
+
 /// An error that keeps the watch from starting is one line too, with the object `heki check`
 /// writes for it.
 #[test]

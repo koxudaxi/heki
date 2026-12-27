@@ -422,6 +422,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Wa
         pass1,
         shared,
         derived,
+        data_directories: sources.data_directories.clone(),
     };
     let mut ws = Workspace::restore(
         env,

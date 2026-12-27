@@ -15,6 +15,7 @@ mod distributions;
 mod established;
 mod handlers;
 mod imported;
+mod left_out;
 mod loadable;
 mod loading;
 mod modules;
@@ -31,6 +32,7 @@ pub(crate) use handlers::{Around, ByNameCalls, ImportHandlers, LOOKS};
 pub use imported::{ImportedModule, ImportedModules, ImportedName, MAX_IMPORTED, STATEMENT};
 use loading::{AnnotationLoads, LoadReads, read_by_annotations};
 pub use modules::ProjectModules;
+use targets::Resolved;
 pub use targets::{ImportTargets, Sites};
 
 use crate::resolver::{FromImport, ProjectDecls, loaded_module, resolve_relative_module};
@@ -1270,6 +1272,9 @@ enum Statement<'s> {
 pub enum ModuleRef {
     Project(u32),
     External(u32),
+    /// A module of the project in a file that the run leaves out, whose own imports heki does not
+    /// know. Only a graph [`ImportGraph::with_left_out`] has them.
+    LeftOut(u32),
 }
 
 /// What one import site loads ([`ImportGraph::target`]).
@@ -1297,12 +1302,15 @@ pub enum Target {
     Open,
 }
 
+/// The module and the place of an import, and what it loads for certain.
+type ImportPlace = (u32, Span, Option<ModuleRef>);
+
 impl ModuleRef {
-    /// The id of a project module, `None` for a module outside the project.
+    /// The id of an analyzed module of the project, `None` for any other.
     pub fn project(self) -> Option<u32> {
         match self {
             Self::Project(m) => Some(m),
-            Self::External(_) => None,
+            Self::External(_) | Self::LeftOut(_) => None,
         }
     }
 }
@@ -1336,11 +1344,12 @@ pub struct ImportGraph<'i> {
     modules: Cow<'i, ProjectModules>,
     /// What each site loads, of the modules whose sites are resolved.
     targets: Cow<'i, ImportTargets>,
+    /// Whether the modules that the run leaves out are in it ([`Self::with_left_out`]).
+    left_out: bool,
     /// The import facts of the project modules asked for so far ([`Self::imported`]).
     imported: RefCell<FxHashMap<u32, Option<&'i ModuleImports>>>,
-    /// The answers of [`Self::unproved`] so far, by module and place: an import is a step of many
-    /// chains.
-    unproved: RefCell<FxHashMap<(u32, Span), Option<Unproved>>>,
+    /// The answers of [`Self::unproved`] so far: an import is a step of many chains.
+    unproved: RefCell<FxHashMap<ImportPlace, Option<Unproved>>>,
     /// Of the project modules asked for so far, whether one defines its `__getattr__` before its
     /// body can load a module of the project ([`ModuleImports::hook_comes_first`]).
     hook_first: RefCell<FxHashMap<u32, bool>>,
@@ -1398,6 +1407,7 @@ impl<'i> ImportGraph<'i> {
             index,
             modules: Cow::Borrowed(modules),
             targets: Cow::Borrowed(targets),
+            left_out: false,
             imported: RefCell::default(),
             unproved: RefCell::default(),
             hook_first: RefCell::default(),
@@ -1416,6 +1426,7 @@ impl<'i> ImportGraph<'i> {
             index,
             modules,
             targets: Cow::Owned(targets),
+            left_out: false,
             imported: RefCell::default(),
             unproved: RefCell::default(),
             hook_first: RefCell::default(),
@@ -1445,7 +1456,12 @@ impl<'i> ImportGraph<'i> {
                 self.with_parents(m, &mut later);
             }
         }
-        (self.targets.to_mut()).insert(m, targets, loads.into_iter().collect());
+        let resolved = Resolved {
+            with_left_out: self.finding_left_out(&targets, decls),
+            targets,
+            loads: loads.into_iter().collect(),
+        };
+        self.targets.to_mut().insert(m, resolved);
     }
 
     /// What `site` loads: the modules it names resolved against the project, a `from` import
@@ -1592,36 +1608,19 @@ impl<'i> ImportGraph<'i> {
         for (i, _) in name.match_indices('.') {
             let parent = &name[..i];
             match m {
-                ModuleRef::Project(_) => {
-                    out.extend(self.module(parent).map(ModuleRef::Project));
-                }
                 ModuleRef::External(_) => {
                     out.insert(ModuleRef::External(self.external(parent)));
                 }
+                _ => out.extend(self.module(parent).map(ModuleRef::Project)),
             }
         }
         out.insert(m);
     }
 
-    /// The parent packages importing the module `m` of a site loads first, outermost first:
-    /// those of the project's that the project has, and every one outside it.
-    pub fn parents(&self, m: ModuleRef) -> Vec<ModuleRef> {
-        let name = self.name(m);
-        let prefixes = name.match_indices('.').map(|(i, _)| &name[..i]);
-        match m {
-            ModuleRef::Project(_) => (prefixes.filter_map(|p| self.module(p)))
-                .map(ModuleRef::Project)
-                .collect(),
-            ModuleRef::External(_) => (prefixes.filter_map(|p| self.targets.external_id(p)))
-                .map(ModuleRef::External)
-                .collect(),
-        }
-    }
-
     /// Whether `package` is the project module `m` or a package holding it: Python loads it
     /// before `m` runs, so no import in `m` loads it anew.
     pub fn holds(&self, package: ModuleRef, m: u32) -> bool {
-        matches!(package, ModuleRef::Project(_))
+        !matches!(package, ModuleRef::External(_))
             && (self.modules.names()[m as usize].strip_prefix(self.name(package)))
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
     }
@@ -1717,7 +1716,7 @@ impl<'i> ImportGraph<'i> {
     pub fn name(&self, m: ModuleRef) -> &str {
         match m {
             ModuleRef::Project(i) => &self.modules.names()[i as usize],
-            ModuleRef::External(i) => self.targets.external_name(i),
+            ModuleRef::External(i) | ModuleRef::LeftOut(i) => self.targets.external_name(i),
         }
     }
 
@@ -1841,14 +1840,14 @@ impl<'i> ImportGraph<'i> {
     /// The sites of the project module `m` and what each loads (`None`: heki has no import
     /// facts of it).
     pub fn sites(&self, m: u32) -> Option<Sites<'_, 'i>> {
-        let targets = self.targets.of(m)?;
+        let targets = self.targets.of(m, self.left_out)?;
         let sites = &self.imported(m)?.sites;
         Some(Sites { sites, targets })
     }
 
     /// The import facts of the project module `m`, whose sites [`Self::sites`] resolves.
     pub fn facts(&self, m: u32) -> Option<&'i ModuleImports> {
-        self.targets.of(m).and_then(|_| self.imported(m))
+        self.targets.of(m, false).and_then(|_| self.imported(m))
     }
 
     /// The import facts of the project module `m`, whether its sites are resolved or not.
@@ -1974,7 +1973,7 @@ impl<'i> ImportGraph<'i> {
         let next = |m: u32, out: &mut Vec<u32>| {
             out.extend(self.loads(m).iter().filter_map(|load| match load {
                 ModuleRef::Project(p) => Some(*p),
-                ModuleRef::External(_) => None,
+                _ => None,
             }));
         };
         let externals = (0..self.module_count())

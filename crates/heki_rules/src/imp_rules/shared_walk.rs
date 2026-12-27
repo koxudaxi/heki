@@ -63,7 +63,7 @@ impl TargetCuts {
 /// The modules holding every importer of a contract ([`Holders`]), which its walks do not enter:
 /// packages around them all, or the one importer.
 #[derive(Clone)]
-struct AroundAll(Vec<u32>);
+struct AroundAll(Vec<ModuleRef>);
 
 impl AroundAll {
     fn of(graph: &ImportGraph<'_>, importers: &[u32]) -> Self {
@@ -73,7 +73,7 @@ impl AroundAll {
     }
 
     fn holds(&self, k: ModuleRef) -> bool {
-        k.project().is_some_and(|k| self.0.contains(&k))
+        self.0.contains(&k)
     }
 }
 
@@ -413,12 +413,10 @@ impl SharedWalk {
             let node = self.node_of.get(&package);
             node.is_some_and(|&k| self.toward[k as usize].iter().any(|t| t.distance > 0))
         };
-        let mut packages = held.0.keys().filter(|&&h| importers != [h]);
+        let alone = |h: ModuleRef| h.project().is_some_and(|h| importers == [h]);
+        let mut packages = held.0.keys().filter(|&&h| !alone(h));
         self.complete
-            && packages.all(|&h| {
-                let h = ModuleRef::Project(h);
-                !held.of_every(h) || self.around.holds(h) || !leads_on(h)
-            })
+            && packages.all(|&h| !held.of_every(h) || self.around.holds(h) || !leads_on(h))
     }
 
     /// What node `k` knows of target `t`, when it leads there.
@@ -1018,7 +1016,7 @@ pub(crate) fn unjudged_importers(
         return Ok(Vec::new());
     }
     let contracts = ImportContracts::new(cx.config, None, Some(cx.decls))?;
-    let graph = ImportGraph::build(cx.index, cx.decls);
+    let graph = ImportGraph::build(cx.index, cx.decls).with_left_out();
     let mut run = Run {
         cx,
         contracts: &contracts,
@@ -1071,7 +1069,7 @@ pub(crate) fn judged(run: &Indexed) -> Result<Vec<Judged>, RuleConfigError> {
     let (cfg, kb, soundness) = (&env.cfg, &env.kb, &env.soundness_kb);
     let cx = CheckContext::of_declarations(cfg, kb, soundness, index, &run.decls, &run.selection);
     let contracts = ImportContracts::new(cfg, None, Some(&run.decls))?;
-    let graph = ImportGraph::build(index, &run.decls);
+    let graph = ImportGraph::build(index, &run.decls).with_left_out();
     let importers = contracts.importers_in(&graph);
     let hidden: Vec<Option<String>> = (0..graph.module_count())
         .map(|m| rel_posix(graph.path(m), &env.root))

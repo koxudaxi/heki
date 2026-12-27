@@ -1,6 +1,6 @@
 //! The modules of a project by name, and what stands below each package.
 
-use super::{ModuleDecls, ProjectDecls, tables};
+use super::{ModuleDecls, ModuleFound, ProjectDecls, Search, tables};
 use heki_ir::walk::{Metered, Tallied};
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
@@ -95,6 +95,15 @@ impl ProjectDecls {
         // The key this notes changes with both ([`Self::module_found`]).
         self.module(name).is_some() || self.modules.any_below(name)
     }
+
+    /// Whether importing `name` loads a module of the project from a file that the run leaves out
+    /// ([`Self::set_data_directories`]), a package above analyzed modules included.
+    pub fn is_left_out(&self, name: &str) -> bool {
+        let package = name.rsplit_once('.').map_or("", |(package, _)| package);
+        self.module(name).is_none()
+            && self.data_directories.get(name) == Some(&ModuleFound::LeftOut)
+            && self.search_under(package) != Search::Anywhere
+    }
 }
 
 /// `a`, `a.b`, and `a.b.c` of `a.b.c`.
@@ -103,7 +112,7 @@ pub(crate) fn dotted_prefixes(name: &str) -> impl Iterator<Item = &str> {
 }
 
 /// `a` and `a.b` of `a.b.c`.
-fn packages_above(name: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn packages_above(name: &str) -> impl Iterator<Item = &str> {
     name.match_indices('.').map(|(dot, _)| &name[..dot])
 }
 

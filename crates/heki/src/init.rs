@@ -1331,6 +1331,7 @@ impl Analysis {
             "Analyzing {}",
             counted(project.files.len(), "file")
         ));
+        project.note_left_out();
         let selection = project.env.select(&Selectors::default())?;
         let (found, selection, mut diags) = if advises {
             let discovery = Discovery::discover(project, &selection, None)?;

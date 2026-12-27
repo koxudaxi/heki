@@ -448,10 +448,10 @@ fn modules_gone(
         let recorded = format!("the public module `{module}`, which the summary snapshot records,");
         let open = match cx.decls.module_found(module) {
             // The import still works, and the module had no name to lose.
-            ModuleFound::File | ModuleFound::Namespace if names.is_empty() => continue,
-            ModuleFound::File | ModuleFound::Namespace => Some(&premises::STILL_FOUND),
             ModuleFound::Open => Some(&premises::MAY_BE_FOUND),
             ModuleFound::Nothing => placed(module, true).then_some(&premises::MAY_BE_FOUND),
+            _ if names.is_empty() => continue,
+            _ => Some(&premises::STILL_FOUND),
         };
         let message = match open {
             None => format!("{recorded} is gone"),

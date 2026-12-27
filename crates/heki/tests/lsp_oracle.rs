@@ -21513,6 +21513,11 @@ fn steps_left_out_import() -> Vec<Step> {
             "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"left\"\nimporters = [\"pkg.left_core\"]\nforbid-imports = [\"{forbidden}\"]\nreach = \"{reach}\"\n"
         )
     };
+    let layered = |reach: &str| {
+        format!(
+            "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"left\"\nlayers = [\"pkg.left_pkg.hidden\", \"pkg.left_core\"]\nreach = \"{reach}\"\n"
+        )
+    };
     let core: &[(&str, &str)] = &[("pkg/left_core.py", "IMP201")];
     vec![
         Step::new(
@@ -21620,6 +21625,38 @@ fn steps_left_out_import() -> Vec<Step> {
         Step::new(
             "it imports nothing",
             vec![save("pkg/left_pkg/__init__.py", "")],
+        )
+        .absent(core),
+        Step::new(
+            "a `from` import takes a name the package does not bind",
+            vec![
+                Action::Write(".hekiignore", "left_web.py\nhidden.py\n".to_owned()),
+                Action::Configure(layered("all")),
+                save("pkg/left_core.py", "from pkg.left_pkg import hidden\n"),
+            ],
+        )
+        .absent(core),
+        Step::new(
+            "the submodule of the name is created, and an ignore file leaves it out",
+            vec![Action::Create("pkg/left_pkg/hidden.py", String::new())],
+        )
+        .present(core),
+        Step::new(
+            "the submodule is gone",
+            vec![Action::Delete("pkg/left_pkg/hidden.py")],
+        )
+        .absent(core),
+        Step::new(
+            "a contract on statements has the submodule back",
+            vec![
+                Action::Configure(layered("statement")),
+                Action::Create("pkg/left_pkg/hidden.py", String::new()),
+            ],
+        )
+        .present(core),
+        Step::new(
+            "it is gone again",
+            vec![Action::Delete("pkg/left_pkg/hidden.py")],
         )
         .absent(core),
         Step::new(
@@ -29484,6 +29521,49 @@ fn lsp_diagnostics_equal_a_full_check_for_special_methods_across_modules() {
         .absent(&[("pkg/site.py", "EFF201")]),
     ];
     run_steps(s, &steps);
+}
+
+/// A walk of an import contract passes a module of a file left out. The server walked when it
+/// loaded the project: the file that appears before the first document opens is in no check's
+/// record, and yet the walks are of it.
+#[test]
+fn a_module_left_out_that_appears_before_a_document_opens_is_walked() {
+    let p = Project::new("oracle_left_out_before_open");
+    let app = "import bridge\n";
+    p.write(
+        "heki.toml",
+        "[[import-boundaries]]\nname = \"w\"\nlayers = [\"*.sub\", \"app\"]\nreach = \"all\"\n",
+    )
+    .write(".hekiignore", "sub.py\n")
+    .write("pkg/__init__.py", "")
+    .write("way.py", "from pkg import sub\n")
+    .write("bridge.py", "import way\n")
+    .write("app.py", app);
+    let root = format!("{}/", uri(&p.dir));
+    let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({
+            "processId": null,
+            "rootUri": uri(&p.dir),
+            "capabilities": {"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}},
+        }),
+    );
+    lsp.notify("initialized", json!({}));
+    lsp.ready();
+    p.write("pkg/sub.py", "");
+    let created = json!({"changes": [{"uri": format!("{root}pkg/sub.py"), "type": 1}]});
+    lsp.notify("workspace/didChangeWatchedFiles", created);
+    lsp.settle();
+    lsp.open(&format!("{root}app.py"), app);
+    lsp.settle();
+    let reference = cli(&p);
+    assert_eq!(reference["app.py"].len(), 1, "{reference:#?}");
+    assert_eq!(
+        differences(&published(&lsp, &root), &reference),
+        Vec::<String>::new()
+    );
+    lsp.stop(true);
 }
 
 /// The workspace folders of one session, each a project with its own configuration: `a` keeps

@@ -4987,17 +4987,17 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// [`TypeCtx::own_name`]): the import protocol keeps each module loaded under its name
     /// there.
     fn loaded_entry(&self, obj: Option<&Ty>, index: VarId) -> Option<Ty> {
-        let Some(Ty::Ref(holder)) = obj else {
-            return None;
-        };
-        if holder != "sys.modules" {
-            return None;
-        }
+        obj.filter(|ty| matches!(ty, Ty::Ref(holder) if holder == "sys.modules"))?;
         let name = match (self.cx).own_name(self.shape.inst(index)) {
             Some(own) => own.to_owned(),
             None => (self.cx).str_constant_in(self.shape, index, &FxHashMap::default())?,
         };
         let project = &self.cx.project;
+        // The package may bind the name to an object of the module: `from .run import run`.
+        let (package, member) = name.rsplit_once('.').unwrap_or_default();
+        if project.from_import(package, member) == resolver::FromImport::Attribute {
+            return Some(Ty::Ref(name));
+        }
         project.names_module(&name).then(|| self.cx.named(&name))
     }
 

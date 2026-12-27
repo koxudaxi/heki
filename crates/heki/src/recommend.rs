@@ -49,6 +49,7 @@ pub(crate) fn run(args: &RecommendArgs) -> Result<ExitCode> {
     // The advice runs every rule, whatever the configuration selects.
     let env = &mut sources.env;
     env.cfg.read_uv_lock(&env.root);
+    sources.note_left_out();
     let path = baseline_path(&args.analysis, &sources.env);
     let read = path.as_deref().map(ReadBaseline::of).transpose()?;
     let (baseline, digest) = read.map(|read| (read.entries, read.digest)).unzip();

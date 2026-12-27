@@ -246,9 +246,13 @@ fn an_import_wall_judges_the_import_of_a_file_left_out() {
         ("pkg/core.py:8:12:".to_owned(), "IMP201".to_owned()),
     ];
     assert_eq!(found("forbid-imports = [\"pkg.web.*\"]"), all);
-    // A walk reports a module once for each importer, and the package it loads first.
+    // A walk reports a module once for each importer, the package it loads first, and the name
+    // that the importer takes of the module.
     let walked = found("forbid-imports = [\"pkg.web.*\"]\nreach = \"all\"");
-    assert_eq!(walked, [&all[0], &all[0], &all[2]].map(Clone::clone));
+    assert_eq!(
+        walked,
+        [&all[0], &all[0], &all[1], &all[2]].map(Clone::clone)
+    );
     // Neither what the contract does not name nor what it does not list as allowed is a claim
     // about a module heki does not see.
     for keys in [
@@ -429,6 +433,423 @@ fn a_walk_reports_a_file_left_out_once() {
             found.sort_unstable();
             assert_eq!(found, lines, "{keys}\n{app}");
         }
+    }
+}
+
+/// The `IMP201` reports of the contract `keys` over `files`, the same while the files that begin
+/// with `path` are analyzed and while an ignore file, `extend-exclude`, or PATHS leaves them out.
+fn reported(path: &str, files: &[(&str, &str)], keys: &str) -> Vec<serde_json::Value> {
+    let p = Project::new("left_out_judged");
+    // A directory among PATHS: the run analyzes what they name alone.
+    p.write("other/__init__.py", "");
+    for (path, text) in files {
+        p.write(path, text);
+    }
+    let contract = format!("[[import-boundaries]]\nname = \"w\"\n{keys}\n");
+    let reports = |ignored: &str, setting: &str, paths: &[&str]| {
+        p.write(".hekiignore", ignored)
+            .write("heki.toml", &format!("{setting}{contract}"));
+        let check = ["check", "--select", "IMP201", "--output-format", "json"];
+        let (code, out, err) = p.heki(&[&check[..], paths].concat());
+        let mut records: Vec<serde_json::Value> = serde_json::from_str(&out).expect(&err);
+        let error = |r: &serde_json::Value| r["severity"] == "error";
+        assert_eq!(code, i32::from(records.iter().any(error)), "{err}");
+        // The others are of entries that name no analyzed module.
+        records.retain(|r| r["rule_code"] == "IMP201");
+        let exact = records.iter().any(|r| r["certainty"] == "exact");
+        for record in &mut records {
+            for key in ["certainty", "premises"] {
+                record.as_object_mut().unwrap().remove(key);
+            }
+        }
+        (records, exact)
+    };
+    let excluding = |path: &str| format!("extend-exclude = [\"{path}\"]\n");
+    let (analyzed, _) = reports("", &excluding("none"), &[]);
+    let kept = files.iter().map(|&(path, _)| path);
+    let kept: Vec<&str> = (["other"].into_iter())
+        .chain(kept.filter(|kept| !kept.starts_with(path)))
+        .collect();
+    for (way, (found, exact)) in [
+        (
+            "an ignore file",
+            reports(&format!("/{path}*\n"), &excluding("none"), &[]),
+        ),
+        (
+            "`extend-exclude`",
+            reports("", &excluding(&format!("{path}*")), &[]),
+        ),
+        ("PATHS", reports("", &excluding("none"), &kept)),
+    ] {
+        assert_eq!(found, analyzed, "{way}\n{keys}\n{files:?}");
+        // No code of a file left out proves what the import loads.
+        assert!(!exact, "{way}\n{keys}\n{files:?}");
+    }
+    analyzed
+}
+
+/// The messages of [`reported`] without the files below `pkg/sub`.
+fn judged(files: &[(&str, &str)], keys: &str) -> Vec<String> {
+    (reported("pkg/sub", files, keys).iter())
+        .map(|r| r["message"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// `from pkg import sub` loads the module `pkg.sub` for every part of a contract, whether or not
+/// the run analyzes it.
+#[test]
+fn every_part_of_a_contract_judges_a_from_import_of_a_module_left_out() {
+    let importing = |init| {
+        [
+            ("web.py", ""),
+            ("pkg/__init__.py", init),
+            ("pkg/sub.py", "x = 1\n"),
+            ("app.py", "from pkg import sub\n"),
+        ]
+    };
+    let own = "`<module>` imports `pkg.sub` while `app` loads";
+    let forbidden = &format!("{own}, a forbidden import of `w`");
+    let through = &format!("{own}, and `web` through it, a forbidden import of `w`");
+    let above = &format!("{own}, in the layer `*.sub` above `app`, a forbidden import of `w`");
+    let apart =
+        &format!("{own}, in `pkg.*`, which is independent of `app`, a forbidden import of `w`");
+    let inside = &format!(
+        "{own}, inside `pkg`, which is entered through `pkg` only, a forbidden import of `w`"
+    );
+    let app = |keys: &str| format!("importers = [\"app\"]\n{keys}");
+    let walked = "import web\nfrom . import sub\n";
+    for (init, keys, message) in [
+        ("", app("forbid-imports = [\"pkg.sub\"]"), Some(forbidden)),
+        (
+            "from . import sub\n",
+            app("forbid-imports = [\"pkg.sub\"]"),
+            Some(forbidden),
+        ),
+        // An import pair accepts the module as it accepts an analyzed one.
+        (
+            "",
+            app(
+                "forbid-imports = [\"pkg.*\"]\nexclude = [{ importer = \"app\", imported = \"pkg.sub\" }]",
+            ),
+            None,
+        ),
+        // An allowed module does not stop a walk through the package that loads before it.
+        (
+            walked,
+            app("forbid-imports = [\"web\"]\nallow-imports = [\"pkg.sub\"]"),
+            None,
+        ),
+        ("", "layers = [\"*.sub\", \"app\"]".to_owned(), Some(above)),
+        (
+            "",
+            "independent = [\"pkg.*\", \"app\"]".to_owned(),
+            Some(apart),
+        ),
+        ("", "entry-packages = [\"pkg\"]".to_owned(), Some(inside)),
+    ] {
+        for reach in ["statement", "import-time", "all"] {
+            let walks = init == walked && reach != "statement";
+            let found = judged(&importing(init), &format!("{keys}\nreach = \"{reach}\""));
+            let message = if walks { Some(through) } else { message };
+            // Entered from `app`, the package itself is a module of the other entry.
+            let of_sub = found
+                .iter()
+                .filter(|m| !keys.contains("independent") || *m == apart);
+            assert_eq!(
+                of_sub.collect::<Vec<_>>(),
+                Vec::from_iter(message),
+                "{keys}"
+            );
+        }
+    }
+}
+
+/// An import of `pkg.sub.deep` loads `pkg.sub` first, which a walk judges by its own name: not as
+/// one the import spells, and not past a pair that accepts the import.
+#[test]
+fn a_walk_judges_a_package_left_out_above_the_module_imported() {
+    let files = |app| {
+        [
+            ("pkg/__init__.py", ""),
+            ("pkg/sub/__init__.py", ""),
+            ("pkg/sub/deep.py", "x = 1\n"),
+            ("app.py", app),
+            ("way.py", "import pkg.sub.deep\n"),
+        ]
+    };
+    let forbidden = "importers = [\"app\"]\nforbid-imports = [\"pkg.sub\"]\nreach = \"all\"";
+    for (app, message) in [
+        (
+            "import pkg.sub.deep\n",
+            "imports `pkg.sub` while `app` loads",
+        ),
+        (
+            "from pkg.sub.deep import x\n",
+            "imports `pkg.sub` while `app` loads",
+        ),
+        (
+            "import way\n",
+            "imports `way` while `app` loads, and `pkg.sub` through it",
+        ),
+    ] {
+        // Also while the package alone is left out, above a module that is analyzed. A pair that
+        // accepts the package is not one of the import, which names the module.
+        let unused = "exclude = [{ importer = \"*\", imported = \"pkg.sub\" }]";
+        for path in ["pkg/sub", "pkg/sub/__init__.py"] {
+            for keys in [forbidden, &format!("{forbidden}\n{unused}")] {
+                let found = reported(path, &files(app), keys);
+                let told = found[0]["message"].as_str().unwrap();
+                assert!(found.len() == 1 && told.contains(message), "{found:?}");
+            }
+        }
+    }
+    let statement = "importers = [\"app\"]\nforbid-imports = [\"pkg.sub\"]";
+    let accepted =
+        format!("{forbidden}\nexclude = [{{ importer = \"app\", imported = \"pkg.sub.deep\" }}]");
+    for keys in [statement, &accepted] {
+        assert!(
+            judged(&files("import pkg.sub.deep\n"), keys).is_empty(),
+            "{keys}"
+        );
+    }
+    let relative = "importers = [\"app\"]\nforbid-imports = [\"web\"]\nrelative-imports = [\"pkg.sub\"]\nreach = \"all\"";
+    assert!(judged(&files("import pkg.sub.deep\n"), relative).is_empty());
+}
+
+/// A step that only may take a module left out does not repeat the report of the importer's own
+/// import of it.
+#[test]
+fn a_module_left_out_that_a_step_may_take_is_told_once() {
+    let files = [
+        ("pkg/__init__.py", "from . import sub\nfrom .sub import *\n"),
+        ("pkg/sub.py", "x = 1\n"),
+        ("app.py", "from pkg.sub import x\n"),
+    ];
+    let keys = "importers = [\"app\"]\nforbid-imports = [\"pkg.sub.*\"]\nreach = \"all\"";
+    let told = "`<module>` imports `pkg.sub.x` while `app` loads, a forbidden import of `w`";
+    assert_eq!(judged(&files, keys), [told]);
+}
+
+/// The name that a package binds is what `from pkg import sub` takes, whatever file beside it the
+/// run leaves out: the contract judges the import as without the file.
+#[test]
+fn a_name_the_package_binds_is_no_module_left_out() {
+    for binding in ["sub = 1\n", "from other import sub\n"] {
+        for (keys, reported) in [
+            ("forbid-imports = [\"pkg.sub\"]", 1),
+            (
+                "forbid-imports = [\"pkg\"]\nallow-imports = [\"pkg.sub\"]",
+                0,
+            ),
+        ] {
+            for reach in ["statement", "all"] {
+                let p = Project::new("left_out_bound");
+                p.write("pkg/__init__.py", binding)
+                    .write("other.py", "sub = 1\n")
+                    .write("app.py", "from pkg import sub\n")
+                    .write(".hekiignore", "/pkg/sub.py\n")
+                    .write(
+                        "heki.toml",
+                        &format!("[[import-boundaries]]\nname = \"w\"\nimporters = [\"app\"]\n{keys}\nreach = \"{reach}\"\n"),
+                    );
+                let reports = || p.heki(&["check", "--output-format", "concise"]).1;
+                let without = reports();
+                assert_eq!(without.matches("IMP201").count(), reported, "{without}");
+                p.write("pkg/sub.py", "");
+                assert_eq!(reports(), without, "{binding}{keys}");
+            }
+        }
+    }
+}
+
+/// Only a file that an import finds is a module: no source of an extension module, and none in a
+/// package that looks elsewhere. A package that adds a directory to its path looks in its own
+/// first. A snapshot that records the module, which `IMP107` compares with, changes nothing.
+#[test]
+fn a_module_left_out_is_a_file_an_import_finds() {
+    let added = "from pkgutil import extend_path\n\n__path__ = extend_path(__path__, __name__)\n";
+    for (package, file, found) in [
+        ("", "sub.py", true),
+        ("", "sub/__init__.py", true),
+        ("", "sub.cpython-315-x86_64-linux-gnu.so", true),
+        ("", "sub.cp315-win_amd64.pyd", true),
+        ("", "sub.pyx", false),
+        ("", "sub.cpp", false),
+        (added, "sub.py", true),
+        ("__path__ = [\"elsewhere\"]\n", "sub.py", false),
+    ] {
+        let p = Project::new("left_out_kinds");
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"pkg\"\n\n[tool.heki.lint]\nextend-select = [\"IMP107\"]\n\n[[tool.heki.import-boundaries]]\nname = \"w\"\nlayers = [\"*.sub\", \"app\"]\n",
+        )
+        .write("pkg/__init__.py", package)
+        .write("pkg/sub.py", "x = 1\n")
+        .write("app.py", "from pkg import sub\n");
+        assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+        std::fs::remove_file(p.dir.join("pkg/sub.py")).unwrap();
+        p.write(".hekiignore", "/pkg/sub*\n")
+            .write(&format!("pkg/{file}"), "");
+        let judged = || {
+            let (_, out, _) = p.heki(&["check", "--output-format", "concise"]);
+            out.contains("IMP201")
+        };
+        assert_eq!(judged(), found, "{package}{file} with the snapshot");
+        std::fs::remove_file(p.dir.join(".heki-summary-snapshot.json")).unwrap();
+        assert_eq!(judged(), found, "{package}{file}");
+    }
+}
+
+/// heki does not know the names of a module left out. A walk reports a forbidden one once, and a
+/// name that a step takes only where the contract forbids that name alone. The report of the
+/// importer's own import shows the first name it takes.
+#[test]
+fn a_walk_reports_no_name_taken_of_a_forbidden_module_left_out() {
+    let p = Project::new("left_out_names");
+    p.write(".hekiignore", "/pkg/sub.py\n")
+        .write("pkg/__init__.py", "")
+        .write("pkg/sub.py", "x = 1\ny = 2\n")
+        .write("via.py", "from pkg.sub import x, y\n");
+    let through = |name: &str| {
+        format!(
+            "`<module>` imports `via` while `app` loads, and `{name}` through it, a forbidden import of `w`"
+        )
+    };
+    let own = |name: &str| {
+        format!("`<module>` imports `{name}` while `app` loads, a forbidden import of `w`")
+    };
+    for (forbidden, app, told) in [
+        ("pkg.sub.*", "import via\n", vec![through("pkg.sub")]),
+        ("pkg.sub.y", "import via\n", vec![through("pkg.sub.y")]),
+        (
+            "pkg.sub.*",
+            "import via\nfrom pkg.sub import x, y\n",
+            vec![own("pkg.sub.x")],
+        ),
+        (
+            "pkg.sub.*",
+            "import pkg.sub.deep\nfrom pkg.sub import x, y\n",
+            vec![own("pkg.sub"), own("pkg.sub.deep"), own("pkg.sub.x")],
+        ),
+    ] {
+        p.write("app.py", app).write(
+            "heki.toml",
+            &format!("[[import-boundaries]]\nname = \"w\"\nimporters = [\"app\"]\nforbid-imports = [\"{forbidden}\"]\nreach = \"all\"\n"),
+        );
+        let (_, out, err) = p.heki(&["check", "--output-format", "json"]);
+        let records: Vec<serde_json::Value> = serde_json::from_str(&out).expect(&err);
+        let found: Vec<&str> = (records.iter().map(|r| r["message"].as_str().unwrap())).collect();
+        assert_eq!(found, told, "{forbidden}\n{app}");
+    }
+}
+
+/// Each module that an import by name may take is one the import names, also a package above
+/// another of them.
+#[test]
+fn each_module_an_import_by_name_may_take_is_judged() {
+    let files = [
+        ("pkg/__init__.py", ""),
+        ("pkg/sub/__init__.py", ""),
+        ("pkg/sub/deep.py", ""),
+        (
+            "app.py",
+            "import sys\nfrom importlib import import_module\n\nimport_module(\"pkg.sub\" if sys.argv else \"pkg.sub.deep\")\n",
+        ),
+    ];
+    let message = "`<module>` imports `pkg.sub` or `pkg.sub.deep` by name while `app` loads, which `w` allows only through a relative import";
+    for reach in ["statement", "all"] {
+        for (relative, told) in [("pkg.sub.*", vec![message]), ("pkg.sub.deep", vec![])] {
+            let keys = format!(
+                "importers = [\"app\"]\nrelative-imports = [\"{relative}\"]\nallow-imports = [\"<stdlib>\", \"pkg.sub\"]\nreach = \"{reach}\""
+            );
+            assert_eq!(judged(&files, &keys), told, "{keys}");
+        }
+    }
+}
+
+/// The steps of a chain name the module left out that an import loads, not its package, and so
+/// does the help on where to cut the chain.
+#[test]
+fn a_chain_names_the_module_left_out_it_passes() {
+    let files = [
+        ("web.py", ""),
+        ("wide.py", "import web\n"),
+        ("pkg/__init__.py", "import web\nimport wide\n"),
+        ("pkg/sub.py", ""),
+        ("via.py", "from pkg import sub\n"),
+        ("app.py", "import via\n"),
+    ];
+    let keys = "importers = [\"app\"]\nforbid-imports = [\"web\"]\nreach = \"import-time\"";
+    let found = reported("pkg/sub", &files, keys);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0]["related"][0]["message"],
+        "`via` imports `pkg.sub` while it loads, which loads its package `pkg` first"
+    );
+    assert_eq!(
+        found[0]["help"],
+        "every chain of imports from `app` to `web` goes through the import of `pkg.sub` in `via`: move it into the functions of `via` that use it"
+    );
+}
+
+/// Nothing is claimed of a name that the package binds to something else, that its
+/// `__getattr__` gives, or that no file has.
+#[test]
+fn a_name_that_is_no_module_left_out_breaks_no_layer() {
+    let p = Project::new("left_out_no_module");
+    p.write("app.py", "from pkg import sub\n")
+        .write(".hekiignore", "sub.py\n")
+        .write(
+            "heki.toml",
+            "[[import-boundaries]]\nname = \"w\"\nlayers = [\"*.sub\", \"app\"]\n",
+        );
+    let hook = "def __getattr__(name: str) -> object:\n    if name == \"sub\":\n        return 1\n    raise AttributeError(name)\n";
+    for (init, file, breaks) in [
+        ("", false, false),
+        ("", true, true),
+        ("sub = 1\n", true, false),
+        ("def sub() -> None: ...\n", true, false),
+        ("from .sub import sub\n", true, false),
+        (hook, true, false),
+    ] {
+        p.write("pkg/__init__.py", init);
+        if file {
+            p.write("pkg/sub.py", "def sub() -> None: ...\n");
+        }
+        let (code, out, err) = p.heki(&["check", "--output-format", "concise"]);
+        assert_eq!(code, i32::from(breaks), "{init}: {out}{err}");
+        assert_eq!(
+            out.contains("IMP201 [error, heuristic]"),
+            breaks,
+            "{init}: {out}"
+        );
+    }
+}
+
+/// `sys.modules["pkg.sub"]` is the module of that name, whatever object of it the package binds the
+/// name to.
+#[test]
+fn a_read_of_sys_modules_names_the_module_of_its_key() {
+    let files = [
+        ("pkg/__init__.py", "from pkg.sub import sub\n"),
+        ("pkg/sub.py", "def sub() -> None: ...\n"),
+        (
+            "app.py",
+            "import sys\n\n\ndef f() -> object:\n    return sys.modules[\"pkg.sub\"]\n",
+        ),
+    ];
+    let above = ", in the layer `pkg.sub` above `app`";
+    for (keys, why) in [
+        ("importers = [\"app\"]\nforbid-imports = [\"pkg.*\"]", ""),
+        (
+            "importers = [\"app\"]\nforbid-imports = [\"<project>\"]",
+            "",
+        ),
+        ("layers = [\"pkg.sub\", \"app\"]", above),
+    ] {
+        let found = judged(&files, &format!("{keys}\nmodule-reads = \"report\""));
+        let read = format!("`f` reads `pkg.sub` by value{why}, a forbidden import of `w`");
+        assert_eq!(found, [read], "{keys}");
     }
 }
 

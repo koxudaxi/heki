@@ -3,15 +3,70 @@
 
 use super::places::RulesRead;
 use super::{
-    ExcludeSet, Project, ProjectEnv, ProjectError, display_path, exclude_set, is_excluded,
-    module_of, rel_posix, relative_path, walk_project,
+    ExcludeSet, Project, ProjectEnv, ProjectError, canonical_allowing_missing, display_path,
+    exclude_set, is_excluded, module_of, rel_posix, relative_path, walk_project,
 };
-use heki_effect::{ProjectTree, is_stub};
+use heki_effect::{ModuleFound, ProjectTree, is_stub};
 use heki_ir::walk::Budget;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::PoisonError;
+
+/// The module an import finds in the file `name`, or in the extension module a build makes of it.
+pub(super) fn module_in(name: &str) -> Option<&str> {
+    let (module, suffixes) = name.split_once('.')?;
+    let source = ["py", "pyc", "pyx", "c", "cc", "cpp", "cxx"].contains(&suffixes);
+    // `fast.so`, `fast.abi3.so`, `fast.cp312-win_amd64.pyd`.
+    let built = [".so", ".pyd"].iter().any(|s| name.ends_with(s));
+    (source || built).then_some(module)
+}
+
+/// The modules in the directories of the packages among `files` (module names and paths) that no
+/// file of them defines, whatever leaves them out: an import finds them there. The source of an
+/// extension module is none until it is built.
+pub(super) fn modules_beside(
+    files: &[(&str, &Path)],
+    tree: &ProjectTree,
+) -> Vec<(String, ModuleFound)> {
+    let analyzed: FxHashSet<&str> = files.iter().map(|&(module, _)| module).collect();
+    let mut found = Vec::new();
+    let packages = (files.iter()).filter(|(_, file)| file.ends_with("__init__.py"));
+    for (package, file) in packages {
+        let dir = Path::new(".").join(file.parent().unwrap_or(file));
+        let entries = canonical_allowing_missing(&dir).map(|dir| tree.entries(&dir));
+        for path in entries.unwrap_or_default() {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let importable = |_: &&str| [".py", ".so", ".pyd"].iter().any(|s| name.ends_with(s));
+            let (module, file) = match module_in(&name).filter(importable) {
+                Some(module) => (module, path.clone()),
+                None => (&*name, path.join("__init__.py")),
+            };
+            let named = !module.contains('.') && module != "__init__";
+            let module = format!("{package}.{module}");
+            if named && !analyzed.contains(module.as_str()) && tree.is_file(&file) {
+                found.push((module, ModuleFound::LeftOut));
+            }
+        }
+    }
+    found
+}
+
+impl<T, C> Project<T, C> {
+    /// Its modules and their files, those heki could not read among them.
+    pub(super) fn modules(&self) -> impl Iterator<Item = (&str, &Path)> {
+        let files = (self.files.iter()).map(|f| (f.module_name.as_str(), f.path.as_path()));
+        let unread = (self.unread.iter()).map(|m| (m.module_name.as_str(), m.path.as_path()));
+        files.chain(unread)
+    }
+
+    /// Note the modules that the run leaves out, for a run that tries import contracts the
+    /// configuration does not declare.
+    pub fn note_left_out(&mut self) {
+        let found = modules_beside(&self.modules().collect::<Vec<_>>(), ProjectTree::disk());
+        self.data_directories.extend(found);
+    }
+}
 
 /// The Python files below `root` that [`collect_files`] over it finds and `analyzed` does not
 /// hold (by project-relative path), in the order of a walk sorted by name: at most `limit` of
