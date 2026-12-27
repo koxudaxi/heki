@@ -999,8 +999,13 @@ cannot read the configuration of `<ref>`, every finding of a contract is shown, 
 With a baseline configured, a finding fails the run only when neither the
 baseline nor `<ref>` has it. When heki cannot tell what the base was, it reports every finding of
 the project, and the note says why: Git cannot read a file the analysis needs (a partial clone
-without its remote), a submodule with analyzed files changed or is gone, or a symbolic link to a
-Python file changed.
+without its remote), a symbolic link to a Python file changed, a submodule is gone, or one that is
+checked out moved to another commit and has analyzed files.
+
+A submodule that is not checked out, which is what `actions/checkout` does by default, is an empty
+directory for heki. A change that moves it to another commit changes no file of the project, so the
+findings `<ref>` had stay old ones. heki checks the code in a submodule only when it is checked out,
+with and without `--since`.
 
 `--since` also denies the suppression comments of every tool on added and modified lines, as
 [`lint.inline-suppressions = { deny = "all" }`](configuration.md#denying-inline-suppressions) does,

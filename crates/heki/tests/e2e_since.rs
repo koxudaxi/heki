@@ -1441,6 +1441,70 @@ fn since_tells_when_a_submodule_changed() {
 }
 
 #[test]
+fn since_takes_a_submodule_that_is_not_checked_out_for_an_empty_directory() {
+    let library = Repo::new("submodule_moved");
+    library
+        .init_git()
+        .write("helpers.py", WAITS)
+        .commit_all("initial");
+    let whole = Repo::new("submodule_checked_out");
+    let source = library.dir.to_str().unwrap();
+    let allow = "protocol.file.allow=always";
+    whole
+        .init_git()
+        .write("app.py", &calls_helper("vendored.helpers", ""))
+        .write("old.py", &handler(""))
+        .git(&["-c", allow, "submodule", "add", source, "vendored"]);
+    whole.commit_all("initial");
+    let r = Repo {
+        dir: common::fresh_dir("since_submodule_left_out"),
+    };
+    r.git(&["clone", "-q", whole.dir.to_str().unwrap(), "."]);
+    let move_to = |digit: &str, path: &str| {
+        let entry = format!("160000,{},{path}", digit.repeat(40));
+        r.git(&["update-index", "--add", "--cacheinfo", &entry]);
+    };
+
+    // A change of the submodule alone changes no file of the project.
+    move_to("1", "vendored");
+    let (code, stdout, stderr) = r.since_head(&[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("No changed Python files since HEAD."),
+        "{stderr}"
+    );
+    // Neither side has the module `app.py` imports from it.
+    r.write("app.py", &calls_helper("vendored.helpers", LOG_LINE))
+        .write("old.py", &handler(LOG_LINE))
+        .only_old(1);
+    r.write("new.py", &handler(""))
+        .new_beside_old(&["new.py:5:5: EFF101"], 1);
+    std::fs::remove_file(r.dir.join("new.py")).unwrap();
+    // `HEAD` has nothing where the change adds one.
+    std::fs::create_dir(r.dir.join("added")).unwrap();
+    move_to("2", "added");
+    r.only_old(1);
+
+    // Files that something else put there may be others than those of the base, and Git does not
+    // say what one that is gone held.
+    let not_analyzed = || {
+        let (code, stdout, stderr) = r.since_head(&[]);
+        assert_eq!(code, 1, "{stdout}{stderr}");
+        assert!(stdout.contains("old.py:6:5: EFF101"), "{stdout}");
+        assert!(
+            stderr.contains("(the submodule `vendored` changed"),
+            "{stderr}"
+        );
+    };
+    r.write("vendored/helpers.py", WAITS);
+    not_analyzed();
+    std::fs::remove_file(r.dir.join("vendored/helpers.py")).unwrap();
+    r.only_old(1);
+    r.git(&["rm", "-q", "-f", "vendored"]);
+    not_analyzed();
+}
+
+#[test]
 fn since_checks_a_project_below_the_top_of_the_repository() {
     let r = Repo::new("project_below_the_top");
     r.init_git()
