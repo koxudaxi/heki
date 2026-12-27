@@ -21,7 +21,7 @@ mod walk;
 
 pub use fingerprint::semantic_fingerprint;
 pub use guards::{DeadClause, Guard, GuardKind};
-use guards::{is_main_guard, sorted_guards};
+use guards::{GuardBinding, is_main_guard, sorted_guards};
 pub use hazards::{FunctionHazards, Hazards, ModuleHazardFlags, ModuleHazards};
 pub use load_hints::{HintText, LoadHint, LoadKind};
 pub use module_loads::{ImportStatement, LoadTarget, ModuleLoad, absolute_module_name};
@@ -475,15 +475,6 @@ impl ScopeBuilder {
         }
         (effective_bindings, effective_comp_locals)
     }
-}
-
-/// What a module-scope binding makes a name, for `TYPE_CHECKING` guards.
-enum GuardBinding {
-    /// `typing.TYPE_CHECKING` itself, or `False`.
-    TypeChecking,
-    /// Any other imported name (a module whose `TYPE_CHECKING` attribute a guard may read).
-    Import,
-    Other,
 }
 
 struct Analyzer<'a> {

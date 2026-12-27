@@ -1,12 +1,13 @@
 //! Which imports under `if TYPE_CHECKING:` a module needs for nothing but plain annotations.
 
 use crate::walk::{Below, FunctionBodies};
-use crate::{NameResolution, ScopeId, ScopeKind, SemanticModel};
+use crate::{ModuleImport, NameResolution, ScopeId, ScopeKind, SemanticModel};
 use heki_ast::raw_ast::visitor::{self, Visitor};
-use heki_ast::raw_ast::{Expr, FStringPartRef, InterpolatedStringElement, Stmt};
+use heki_ast::raw_ast::{Expr, FStringPartRef, InterpolatedStringElement, Operator, Stmt};
 use heki_ast::{ParsedModule, Ranged, Span};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 /// A name an import under `if TYPE_CHECKING:` binds for type checkers
 /// ([`SemanticModel::type_checking_bindings`]).
@@ -23,12 +24,14 @@ pub struct TypeCheckingBinding {
     /// annotations`, so that an annotation is a text, and the name stands only in annotations of
     /// parameters and returns of plain functions: none with a decorator, none in a class body or
     /// inside a function with a decorator, and none that the module hands on instead of calling it
-    /// (`f = route(f)` does what `@route` does). No code of the module evaluates annotations or
+    /// (`f = route(f)` does what `@route` does, and so does `Annotated[int, Depends(f)]`). No code of the module evaluates annotations or
     /// reads its own namespace (`__annotations__`, `get_type_hints`, `annotationlib`, `eval`,
     /// `globals()`, `sys.modules`). The module has no `__getattr__`, which could load the name when
     /// another module asks for it, no string outside docstrings and those annotations holds the
     /// name (`__all__`, a table of names to load, `TypeVar(bound="B")`), and at least one of the
-    /// annotations uses it: a name that the module does not use is there for others.
+    /// annotations uses it as a name, in a quoted type or not: a name that the module does not use
+    /// is there for others. No function or class around the import gives `TYPE_CHECKING`, or
+    /// another name the module imports, a value of its own, so the clause never runs.
     ///
     /// It does not prove that nobody evaluates the annotations. Another module that takes the
     /// function and does (`get_type_hints(m.f)`, `inspect.signature(m.f, eval_str=True)`) finds the
@@ -66,49 +69,95 @@ impl SemanticModel {
     /// module when it has such an import. `from m import *` there binds no name heki knows: it is
     /// not listed, and never can be left out.
     pub fn type_checking_bindings(&self, module: &ParsedModule) -> Vec<TypeCheckingBinding> {
-        let imports = || self.imports.iter().filter(|import| import.in_type_checking);
+        let guarded = || self.imports.iter().filter(|import| import.in_type_checking);
+        if guarded().next().is_none() {
+            return Vec::new();
+        }
+        let named = |name: &'static str| {
+            (self.imports.iter())
+                .filter(move |import| import.module.is_some() && import.imported_name == name)
+                .map(move |import| (import.bound_name.as_str(), name))
+        };
         let mut uses = Uses {
             model: self,
-            bodies: FunctionBodies::default(),
-            imported: imports().map(|import| import.bound_name.as_str()).collect(),
+            bodies: FunctionBodies::of(self, module.suite()),
+            imported: guarded().map(|import| &*import.bound_name).collect(),
             sys: (self.imports.iter())
                 .filter(|import| import.module.is_none() && import.imported_name == "sys")
                 .map(|import| import.bound_name.as_str())
                 .collect(),
+            renamed: named("Annotated").chain(named("Literal")).collect(),
             around: Around::Plain,
-            evaluates: self.names_evaluator(),
+            hides: self.names_evaluator(),
             elsewhere: FxHashSet::default(),
+            functions: Vec::new(),
             noted: Vec::new(),
             handed: FxHashSet::default(),
         };
-        if !uses.imported.is_empty() {
-            uses.bodies = FunctionBodies::of(self, module.suite());
-            uses.visit_body(module.suite());
-        }
-        let gives_names = (self.scopes.iter().take(1))
-            .flat_map(|scope| &scope.bindings)
-            .any(|binding| binding.name == "__getattr__");
-        let closed = self.has_future_annotations && !gives_names && !uses.evaluates;
+        uses.visit_body(module.suite());
+        // By a function of the module that declares it `global`, too.
+        let gives_names = self.scopes.iter().any(|scope| {
+            let of_module = scope.id == ScopeId(0);
+            let bound = of_module && scope.bindings.iter().any(|b| b.name == "__getattr__");
+            bound || scope.global_decls.iter().any(|name| name == "__getattr__")
+        });
+        let closed = self.has_future_annotations && !gives_names && !uses.hides;
+        let handed: Vec<bool> = (uses.functions.iter())
+            .map(|function| uses.handed.contains(*function))
+            .collect();
         // Per name and the scope an annotation reads it from, whether all such annotations are of
-        // functions that are only called.
-        let mut plain: FxHashMap<(ScopeId, &str), bool> = FxHashMap::default();
-        for (name, scope, function) in &uses.noted {
-            *plain.entry((*scope, name)).or_insert(true) &= !uses.handed.contains(function);
+        // functions that are only called, and whether one uses the name.
+        let mut plain: FxHashMap<(ScopeId, &str), (bool, bool)> = FxHashMap::default();
+        for note in &uses.noted {
+            let (called, used) = plain
+                .entry((note.scope, note.name))
+                .or_insert((true, false));
+            *called &= handed.get(note.function) == Some(&false);
+            *used |= note.used;
         }
         let read = self.read_names();
+        let runs = self.guards_that_may_run();
         let can_prune = |name: &str, scope: ScopeId| {
             closed
                 && !uses.elsewhere.contains(name)
                 && !read.contains(&(name, scope == ScopeId(0)))
-                && plain.get(&(scope, name)) == Some(&true)
+                && !runs.contains(&scope)
+                && plain.get(&(scope, name)) == Some(&(true, true))
         };
-        imports()
+        guarded()
             .map(|import| TypeCheckingBinding {
                 name: import.bound_name.clone(),
                 span: import.span,
                 can_prune_type_checking_binding: can_prune(&import.bound_name, import.scope),
             })
             .collect()
+    }
+
+    /// The functions and classes where a name that a guard may read is another one than the
+    /// module's (`def f(TYPE_CHECKING=True)`), and those inside them.
+    fn guards_that_may_run(&self) -> FxHashSet<ScopeId> {
+        let of_guard = |import: &&ModuleImport| {
+            import.in_type_checking
+                || import.module.is_none()
+                || import.imported_name == "TYPE_CHECKING"
+        };
+        let same: FxHashSet<(ScopeId, &str)> = (self.imports.iter().filter(of_guard))
+            .map(|import| (import.scope, &*import.bound_name))
+            .collect();
+        let of_module = self.imports.iter().filter(|i| i.scope == ScopeId(0));
+        let mut names: FxHashSet<&str> = of_module.map(|import| &*import.bound_name).collect();
+        names.insert("TYPE_CHECKING");
+        let mut found = FxHashSet::default();
+        // A scope is numbered after the one around it.
+        for scope in self.scopes.iter().skip(1) {
+            let mut bound = scope.bindings.iter().map(|binding| &*binding.name);
+            if scope.parent.is_some_and(|parent| found.contains(&parent))
+                || bound.any(|name| names.contains(name) && !same.contains(&(scope.id, name)))
+            {
+                found.insert(scope.id);
+            }
+        }
+        found
     }
 
     /// Whether an import names one of [`EVALUATORS`], or a module that is one, or `sys.modules`.
@@ -127,29 +176,46 @@ impl SemanticModel {
 
     /// The names code reads outside annotations, which are texts: with `true` those that a read
     /// can find in the module's namespace, as every read of a class body can, with `false` all of
-    /// them.
+    /// them. A name that a comprehension binds counts as read: what the scope lists does not tell
+    /// whether every read is inside of it (`[B for B in x], [B for _ in x]`).
     fn read_names(&self) -> FxHashSet<(&str, bool)> {
         let reads = (self.scopes.iter())
             .flat_map(|scope| scope.reads.iter().map(move |read| (scope.kind, read)));
+        let inlined = (self.scopes.iter())
+            .flat_map(|scope| scope.bindings.iter().filter(|b| b.in_comprehension))
+            .flat_map(|binding| [(&*binding.name, false), (&*binding.name, true)]);
         reads
             .flat_map(|(kind, (name, resolution))| {
                 let of_module = *resolution == NameResolution::Global || kind == ScopeKind::Class;
                 [Some((&**name, false)), of_module.then_some((&**name, true))]
             })
             .flatten()
+            .chain(inlined)
             .collect()
     }
 }
 
 /// What is around a definition or an annotation.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Around<'a> {
+enum Around {
     /// The module, or functions without decorators.
     Plain,
     /// A class body, or a function with a decorator.
     Other,
-    /// The signature of this function, which has no decorator and is in [`Self::Plain`].
-    Signature(&'a str, ScopeId),
+    /// The signature of this function (an index into [`Uses::functions`]), which has no decorator
+    /// and is in [`Self::Plain`], with the scope of its body.
+    Signature(usize, ScopeId),
+}
+
+/// One of [`Uses::imported`] in an annotation of a plain function.
+struct Note<'a> {
+    name: &'a str,
+    /// The scope that binds it there.
+    scope: ScopeId,
+    /// An index into [`Uses::functions`].
+    function: usize,
+    /// It is a name in the annotation, not a word in a string that is no type.
+    used: bool,
 }
 
 struct Uses<'a> {
@@ -159,72 +225,121 @@ struct Uses<'a> {
     imported: FxHashSet<&'a str>,
     /// The names of the module `sys`.
     sys: FxHashSet<&'a str>,
-    around: Around<'a>,
-    /// Whether the module names one of [`EVALUATORS`].
-    evaluates: bool,
+    /// The names that `Annotated` and `Literal` are imported under.
+    renamed: FxHashMap<&'a str, &'static str>,
+    around: Around,
+    /// Whether the module names one of [`EVALUATORS`], or adds up strings (`'B' + 'ar'`), which may
+    /// make any name.
+    hides: bool,
     /// Those of `imported` in another annotation or in a string.
     elsewhere: FxHashSet<&'a str>,
-    /// Those of `imported` in the annotations of plain functions, with the scope that binds them
-    /// there and the name of the function.
-    noted: Vec<(&'a str, ScopeId, &'a str)>,
-    /// The names that are read other than to call them.
-    handed: FxHashSet<&'a str>,
-}
-
-/// How an expression stands in the code around it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Stands {
-    InAnnotation,
-    AsCallee,
-    Otherwise,
+    /// The names of the functions of [`Around::Signature`].
+    functions: Vec<&'a str>,
+    noted: Vec<Note<'a>>,
+    /// The names that are read other than to call them, those in annotations among them: what
+    /// evaluates `Annotated[int, Depends(f)]` hands `f` on.
+    handed: FxHashSet<Cow<'a, str>>,
 }
 
 impl<'a> Uses<'a> {
-    fn look(&mut self, expr: &'a Expr, stands: Stands) {
-        let mut below = Below::new(expr, stands);
-        while let Some((expr, stands)) = below.next() {
-            below.at = match stands {
-                Stands::AsCallee => Stands::Otherwise,
-                stands => stands,
-            };
+    /// An expression outside annotations.
+    fn look(&mut self, expr: &'a Expr, called: bool) {
+        let mut below = Below::new(expr, called);
+        while let Some((expr, called)) = below.next() {
+            below.at = false;
+            self.hides |= self.is_evaluator(expr);
             match expr {
-                Expr::Name(name) => {
-                    let name = name.id.as_str();
-                    self.evaluates |= EVALUATORS.contains(&name);
-                    match stands {
-                        Stands::InAnnotation => self.note(name),
-                        Stands::Otherwise => {
-                            self.handed.insert(name);
-                        }
-                        Stands::AsCallee => {}
+                Expr::Name(name) if !called => {
+                    self.handed.insert(Cow::Borrowed(name.id.as_str()));
+                }
+                Expr::StringLiteral(_) | Expr::FString(_) | Expr::TString(_) => {
+                    for word in self.words(expr) {
+                        self.elsewhere.insert(word);
                     }
                 }
-                Expr::Attribute(attribute) => {
-                    let name = attribute.attr.as_str();
-                    self.evaluates |= EVALUATORS.contains(&name)
-                        || name == "modules" && self.is_sys(&attribute.value);
-                }
-                Expr::StringLiteral(string) => self.text(string.value.to_str(), stands),
-                Expr::FString(_) | Expr::TString(_) => {
-                    let texts = joined_texts(expr);
-                    texts.iter().for_each(|text| self.text(text, stands));
+                Expr::BinOp(sum) if sum.op == Operator::Add => {
+                    self.hides |= is_text(&sum.left) && is_text(&sum.right);
                 }
                 Expr::Call(call) => {
-                    let mut names = call
-                        .arguments
-                        .keywords
-                        .iter()
-                        .filter_map(|k| k.arg.as_ref());
-                    self.evaluates |= names.any(|name| EVALUATORS.contains(&name.as_str()));
-                    if stands != Stands::InAnnotation {
-                        below.add(&call.func, Stands::AsCallee);
-                        below.visit_arguments(&call.arguments);
-                        continue;
-                    }
+                    below.add(&call.func, true);
+                    below.visit_arguments(&call.arguments);
+                    continue;
                 }
                 _ => {}
             }
             visitor::walk_expr(&mut below, expr);
+        }
+    }
+
+    /// An annotation, with the types it quotes: `list["B"]` uses `B` as `list[B]` does, but
+    /// `Literal["B"]` does not, nor does `Annotated[int, "B"]`.
+    fn annotation(&mut self, annotation: &Expr) {
+        let mut quoted = Vec::new();
+        self.annotation_part(annotation, &mut quoted);
+        while let Some(text) = quoted.pop() {
+            if let Some(expr) = heki_ast::parse_expression(text.trim()) {
+                self.annotation_part(&expr, &mut quoted);
+            }
+        }
+    }
+
+    /// Adds the strings that stand for types to `quoted`.
+    fn annotation_part(&mut self, annotation: &Expr, quoted: &mut Vec<String>) {
+        let mut below = Below::new(annotation, true);
+        while let Some((expr, is_type)) = below.next() {
+            below.at = is_type;
+            self.hides |= self.is_evaluator(expr);
+            match expr {
+                Expr::Name(name) => {
+                    let name = name.id.as_str();
+                    self.note(name, true);
+                    if !self.handed.contains(name) {
+                        self.handed.insert(Cow::Owned(name.to_owned()));
+                    }
+                }
+                Expr::StringLiteral(_) | Expr::FString(_) | Expr::TString(_) => {
+                    for word in self.words(expr) {
+                        self.note(word, false);
+                    }
+                    if let Some(string) = expr.as_string_literal_expr().filter(|_| is_type) {
+                        quoted.push(string.value.to_str().to_owned());
+                    }
+                    below.at = false;
+                }
+                Expr::Call(_) => below.at = false,
+                Expr::Subscript(item) => {
+                    let data = self.is_named(&item.value, "Literal");
+                    below.add(&item.value, is_type);
+                    match &*item.slice {
+                        Expr::Tuple(parts) if self.is_named(&item.value, "Annotated") => {
+                            for (i, part) in parts.elts.iter().enumerate() {
+                                below.add(part, is_type && i == 0);
+                            }
+                        }
+                        slice => below.add(slice, is_type && !data),
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            visitor::walk_expr(&mut below, expr);
+        }
+    }
+
+    /// Whether `expr` itself names one of [`EVALUATORS`] or `sys.modules`.
+    fn is_evaluator(&self, expr: &Expr) -> bool {
+        let known = |name: &str| EVALUATORS.contains(&name);
+        match expr {
+            Expr::Name(name) => known(&name.id),
+            Expr::Attribute(attribute) => {
+                let name = attribute.attr.as_str();
+                known(name) || name == "modules" && self.is_sys(&attribute.value)
+            }
+            Expr::StringLiteral(string) => known(string.value.to_str()),
+            Expr::Call(call) => (call.arguments.keywords.iter())
+                .filter_map(|keyword| keyword.arg.as_ref())
+                .any(|name| known(name)),
+            _ => false,
         }
     }
 
@@ -236,39 +351,63 @@ impl<'a> Uses<'a> {
         }
     }
 
-    /// A string: the names in it count where it stands, as in a quoted annotation.
-    fn text(&mut self, text: &str, stands: Stands) {
-        self.evaluates |= EVALUATORS.contains(&text);
-        let words = text.split(|c: char| c.is_ascii() && !c.is_ascii_alphanumeric() && c != '_');
-        // Some characters outside ASCII that are no letters can stand in a name (`l·l`).
-        let narrower = (!text.is_ascii())
-            .then(|| text.split(|c: char| !c.is_alphanumeric() && c != '_'))
-            .into_iter()
-            .flatten();
-        for word in words.chain(narrower) {
-            match (self.imported.get(word).copied(), stands) {
-                (Some(name), Stands::InAnnotation) => self.note(name),
-                (Some(name), _) => {
-                    self.elsewhere.insert(name);
-                }
-                (None, _) => {}
+    /// Whether `expr` is `name` of `typing`, under whatever name it is imported.
+    fn is_named(&self, expr: &Expr, name: &str) -> bool {
+        match expr {
+            Expr::Name(read) => {
+                read.id.as_str() == name || self.renamed.get(read.id.as_str()) == Some(&name)
             }
+            Expr::Attribute(attribute) => attribute.attr.as_str() == name,
+            _ => false,
         }
     }
 
-    /// A name in an annotation.
-    fn note(&mut self, name: &'a str) {
-        if !self.imported.contains(name) {
-            return;
+    /// Those of `imported` that the text of a string holds as a word.
+    fn words(&self, string: &Expr) -> Vec<&'a str> {
+        let texts = match string {
+            Expr::StringLiteral(string) => vec![Cow::Borrowed(string.value.to_str())],
+            _ => joined_texts(string).into_iter().map(Cow::Owned).collect(),
+        };
+        let mut found = Vec::new();
+        for text in &texts {
+            let words =
+                text.split(|c: char| c.is_ascii() && !c.is_ascii_alphanumeric() && c != '_');
+            // Some characters outside ASCII that are no letters can stand in a name (`l·l`).
+            let narrower = (!text.is_ascii())
+                .then(|| text.split(|c: char| !c.is_alphanumeric() && c != '_'))
+                .into_iter()
+                .flatten();
+            found.extend(
+                words
+                    .chain(narrower)
+                    .filter_map(|word| self.imported.get(word)),
+            );
         }
+        found
+    }
+
+    /// A name in an annotation, or a word in a string there.
+    fn note(&mut self, name: &str, used: bool) {
+        let Some(name) = self.imported.get(name).copied() else {
+            return;
+        };
         if let Around::Signature(function, body) = self.around {
             let binder = self.model.annotation_binder(body, name);
             let scope = binder.map_or(ScopeId(0), |scope| scope.id);
-            self.noted.push((name, scope, function));
+            self.noted.push(Note {
+                name,
+                scope,
+                function,
+                used,
+            });
         } else {
             self.elsewhere.insert(name);
         }
     }
+}
+
+fn is_text(expr: &Expr) -> bool {
+    matches!(expr, Expr::StringLiteral(_) | Expr::FString(_))
 }
 
 /// The texts of an f-string or a t-string between what it interpolates: `f'{x}B' 'ar'` holds `Bar`.
@@ -310,9 +449,9 @@ impl<'a> Visitor<'a> for Uses<'a> {
                 def.type_params
                     .iter()
                     .for_each(|params| self.visit_type_params(params));
-                self.around = body.map_or(Around::Other, |body| {
-                    Around::Signature(def.name.as_str(), body)
-                });
+                self.functions.push(def.name.as_str());
+                let function = self.functions.len() - 1;
+                self.around = body.map_or(Around::Other, |body| Around::Signature(function, body));
                 self.visit_parameters(&def.parameters);
                 def.returns
                     .iter()
@@ -337,11 +476,11 @@ impl<'a> Visitor<'a> for Uses<'a> {
     }
 
     fn visit_expr(&mut self, expr: &'a Expr) {
-        self.look(expr, Stands::Otherwise);
+        self.look(expr, false);
     }
 
     fn visit_annotation(&mut self, annotation: &'a Expr) {
-        self.look(annotation, Stands::InAnnotation);
+        self.annotation(annotation);
     }
 }
 
@@ -386,6 +525,9 @@ if TYPE_CHECKING:
             "def f(x: B): ...\ndef g(B): return B\n",
             "def f(x: B): ...\ndef g():\n    B = 1\n    return lambda: B\n",
             "def f(x: B): ...\ndef g():\n    from inspect import signature\n    return signature(x)\n",
+            "def f(x: ' list[a.B, \"B\"]'): ...\n",
+            "def f(x: B, y: Literal['B'], z: Annotated[int, 'B', g]): ...\ndef g(): ...\n",
+            "def f(x: B): ...\ndef g(tc=1):\n    if tc: return ['a' + g(), 1 + 2]\n",
         ] {
             assert_eq!(prunes(source), [true], "{source}");
         }
@@ -467,6 +609,23 @@ if TYPE_CHECKING:
             "def f(x: B): ...\nroutes = {'/': f}\n",
             "def f():\n    def g(x: B): ...\n    return g\n",
             "def f(x: B): ...\nf.kind = 1\n",
+            "def f(x: B): ...\n@route\ndef g(x: Annotated[int, Depends(f)]): ...\n",
+            "def f(x: B): ...\n@route\ndef g(x: 'Annotated[int, Depends(f)]'): ...\n",
+            "def f(x: B): ...\nclass C: x: Annotated[int, f]\n",
+            "def f(x: B, y: Lazy['B']): ...\nroute(f)\n",
+            // No annotation uses the name.
+            "def f(x: 'other.B'): ...\n",
+            "def f(x: Literal['B']): ...\n",
+            "def f(x: 'Literal[\"B\"]'): ...\n",
+            "from typing import Literal as L, Annotated as A\ndef f(x: L['B'], y: A[int, 'B']): ...\n",
+            "def f(x: Annotated[int, 'B']): ...\n",
+            "def f(x: g('B')): ...\n",
+            "def f(x: 'B is what it takes'): ...\n",
+            "def f(x: f'{y}B'): ...\n",
+            // A name that nobody can see.
+            "def f(x: B): ...\n__all__ = ['f'] + ['B' + '']\n",
+            "def f(x: B): ...\ndef load():\n    global __getattr__\n    def __getattr__(name): ...\n",
+            "def f(x: B): return [B for B in x], [B for _ in x]\n",
             // The annotation is of the type parameter.
             "def f[B](x: B): ...\n",
         ] {
@@ -496,7 +655,38 @@ if TYPE_CHECKING:
             assert_eq!(found[0].name, name);
             assert_eq!(found[0].can_prune_type_checking_binding, prune, "{source}");
         }
-        assert_eq!(prunes("def f(x: f'{y}B'): ...\n"), [true]);
+    }
+
+    /// Where another value of the guard's name may run the import.
+    #[test]
+    fn a_guard_that_may_run_keeps_its_import() {
+        for (head, prune) in [
+            ("def g(tc=True):\n    if tc:", false),
+            ("def g(typing):\n    if typing.TYPE_CHECKING:", false),
+            (
+                "def g():\n    tc = 1\n    def h():\n        ...\n    if tc:",
+                false,
+            ),
+            ("def g():\n    from b import on as tc\n    if tc:", false),
+            (
+                "def g(a):\n    from typing import TYPE_CHECKING as tc\n    if tc:",
+                true,
+            ),
+            (
+                "def g(a):\n    import typing\n    if typing.TYPE_CHECKING:",
+                true,
+            ),
+            ("def g(a):\n    if not tc: b = 1\n    else:", true),
+        ] {
+            let source = format!(
+                "from __future__ import annotations\nimport typing\n\
+                 from typing import TYPE_CHECKING as tc\n{head}\n        \
+                 from a import B\n    def f(x: B): ...\n    f(1)\n"
+            );
+            let found = bindings(&source);
+            assert_eq!(found.len(), 1, "{source}");
+            assert_eq!(found[0].can_prune_type_checking_binding, prune, "{source}");
+        }
     }
 
     #[test]
