@@ -50,6 +50,9 @@ fn cause_of(
     let f = tcx.ir().function(origin.function);
     let inst = &f.block(block).insts[index as usize];
     let types = tcx.infer_at(f, inst);
+    // Unmetered: a call has as many operands as the source writes. Counted for `--walk-steps`,
+    // since a function is asked once for each generator expression in it.
+    Budget::unmetered("heki_rules::eff_rules::round_trips::types").take(types.len());
     if let Some(Val::Ref(class)) = types.get(&inst.kind.dst()?) {
         let class = tcx.project.canonical(class);
         return (tcx.project.is_enumeration(&class)).then_some(&premises::ROUND_TRIPS_FIXED);
