@@ -30053,7 +30053,6 @@ fn what_a_caller_reads_of_a_parsed_tree_takes_linear_time() {
     assert!(took < limit, "{took:?}, {parsed:?} to parse");
 }
 
-
 /// What a module may do is asked of one with `n` names made from one another and read in as many
 /// calls, a lambda with `n` parameters that reads each, `n` names only a star import can bind and as
 /// many such imports, and `n` targets given a name with `n` attributes.
