@@ -7,7 +7,7 @@ use super::{
     DerivedPasses, KeyKind, ModuleDecls, ModuleFound, ProjectDecls, complete_decls,
     dotted_prefixes, fields, names_in_one, structural_decls,
 };
-use crate::{DeclKeys, ModuleInput, positions};
+use crate::{DeclKeys, ModuleInput, owners_last, positions};
 use heki_kb::EffectiveEcosystemKb;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -517,13 +517,9 @@ pub(crate) fn project_decls_for(
     others: Option<Vec<(PathBuf, Arc<ModuleDecls>)>>,
     track: bool,
 ) -> (DeclPasses, Vec<(Arc<ModuleDecls>, DeclKeys)>) {
-    // The owner of a module name several files share comes last, so its declarations win
-    // (`crate::module_precedence`).
-    let order = |items: Vec<(PathBuf, Arc<ModuleDecls>)>| {
-        let mut items = items;
-        items.sort_by(|(a, _), (b, _)| {
-            crate::module_precedence(a).cmp(&crate::module_precedence(b))
-        });
+    // The declarations of the file that defines a module win.
+    let order = |mut items: Vec<(PathBuf, Arc<ModuleDecls>)>| {
+        owners_last(&mut items, |(path, _)| path);
         items.into_iter().map(|(_, d)| d)
     };
     // A module's structural declarations depend on it and the catalog only (indexed collect:

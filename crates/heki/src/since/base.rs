@@ -193,10 +193,13 @@ impl Base {
         // `:<mode of the base> <mode now> <blob of the base> <blob now> <status>`, then the path.
         let mut fields = differing.split_terminator('\0');
         while let (Some(entry), Some(path)) = (fields.next(), fields.next()) {
+            let place = self.repo_root.join(path);
+            if is_empty_submodule(entry, &place) {
+                continue;
+            }
             let mut parts = entry.split([':', ' ']).skip(1);
             let mut part = || parts.next().unwrap_or_default();
             let (old, now, blob) = (part(), part(), part());
-            let place = self.repo_root.join(path);
             let python = super::is_python_path(&place);
             if old == SUBMODULE {
                 // Its texts are in a repository of its own: one the analysis needs ends it.
@@ -262,6 +265,19 @@ impl Base {
 const ABSENT: &str = "000000";
 pub(super) const LINK: &str = "120000";
 pub(super) const SUBMODULE: &str = "160000";
+
+/// Whether `entry` of `git diff --raw` is a submodule of both sides that is not checked out at
+/// `place`. Git leaves an empty directory there whatever commit it names, and none in a sparse
+/// checkout without it, so the change moves no file of the project. One with files may have held
+/// others at the base, and so may one whose directory is deleted, which has no mode now.
+pub(super) fn is_empty_submodule(entry: &str, place: &Path) -> bool {
+    let mut modes = entry.trim_start_matches(':').split(' ').take(2);
+    modes.all(|mode| mode == SUBMODULE)
+        && match place.read_dir() {
+            Ok(mut files) => files.next().is_none(),
+            Err(e) => e.kind() == ErrorKind::NotFound,
+        }
+}
 
 /// What the files of the base and their modules are called now: a file keeps its reports when it
 /// moves, and so does code that names something in it. One that leaves the test code does not: a

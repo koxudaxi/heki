@@ -131,26 +131,24 @@ pub fn imports_report(indexed: &Indexed, query: &str) -> Result<ImportsReport, I
     let by_path: FxHashMap<&Path, &ParsedFile> = (indexed.project.files.iter())
         .map(|f| (f.path.as_path(), f))
         .collect();
-    let mut wanted: Vec<(&heki_effect::FileSummary, u32)> = (index.files().values())
+    let mut wanted: Vec<u32> = (index.files().values())
         .filter(|f| pattern.matches_whole(&f.module_name))
-        .filter_map(|f| Some((f, graph.module(&f.module_name)?)))
+        .filter_map(|f| graph.module(&f.module_name))
         .collect();
     if wanted.is_empty() {
         return Err(ImportsFailure::Unknown(query.to_owned()));
     }
     // A module several files define is reported once, from the file that defines it.
-    wanted.sort_by(|a, b| {
-        let precedence = heki_effect::module_precedence;
-        (a.1, precedence(&b.0.path)).cmp(&(b.1, precedence(&a.0.path)))
-    });
-    wanted.dedup_by_key(|(_, id)| *id);
+    wanted.sort_unstable();
+    wanted.dedup();
     let budget = graph.budget("import_graph");
     let import_time = graph.import_time(&budget);
     let modules = wanted
         .into_iter()
-        .map(|(file, id)| {
-            let parsed = by_path.get(file.path.as_path());
-            let rel = parsed.map_or_else(|| rel_posix(&file.path, &env.root), |p| p.rel.clone());
+        .map(|id| {
+            let (module, path) = (graph.name(ModuleRef::Project(id)), graph.path(id));
+            let parsed = by_path.get(path);
+            let rel = parsed.map_or_else(|| rel_posix(path, &env.root), |p| p.rel.clone());
             let lines = parsed.map(|p| heki_ast::LineIndex::from_source(&p.source));
             let imports = graph.sites(id).zip(lines.as_ref()).map(|(sites, lines)| {
                 (sites.into_iter())
@@ -170,8 +168,8 @@ pub fn imports_report(indexed: &Indexed, query: &str) -> Result<ImportsReport, I
                 Answer::Open => None,
             };
             ModuleReport {
-                module: file.module_name.clone(),
-                kind: code_kind(&rel, &file.module_name, &env.layout, &env.cfg, &decls),
+                module: module.to_owned(),
+                kind: code_kind(&rel, module, &env.layout, &env.cfg, &decls),
                 path: rel,
                 imports,
                 loads,
