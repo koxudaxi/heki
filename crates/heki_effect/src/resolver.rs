@@ -179,7 +179,7 @@ pub use fields::{
     BoundObjects, Changeable, FieldDefault, FieldValues, Generated, InitField, InitFields,
 };
 pub use forwarded::{ForwardedReturn, ForwardingCall};
-pub use handed::{CalledItem, CalledMember, HandingCall};
+pub use handed::{CalledItem, CalledMember, CalledPart, HandingCall};
 pub(crate) use handed::{own_params, sole_param};
 pub(crate) use models::MODEL_BASES;
 use models::{

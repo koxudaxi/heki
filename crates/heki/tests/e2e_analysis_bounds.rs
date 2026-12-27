@@ -29795,3 +29795,46 @@ fn a_fingerprint_reads_strings_with_other_line_ends_in_linear_time() {
     };
     assert_eq!(of(&source), of(&source.replace('\n', "\r\n")));
 }
+
+/// A scope handing a module on through a helper that calls `n` of its functions, calls another
+/// helper calling them all twelve times, and calls `n / 8` methods calling one each: what the
+/// first lists is looked up by name, once for each function below.
+#[test]
+fn the_members_two_helpers_call_are_compared_once() {
+    let timed = |n: usize| {
+        let calls = (0..n)
+            .map(|i| format!("    core.f{i}()\n"))
+            .collect::<String>();
+        let mut uses = "    inner(core)\n".repeat(12);
+        let mut each = "class Each:\n".to_owned();
+        for i in 0..n / 8 {
+            each.push_str(&format!(
+                "    def m{i}(self, core):\n        core.f{i}()\n\n"
+            ));
+            uses.push_str(&format!("    Each().m{i}(core)\n"));
+        }
+        let p = Project::new(&format!("bounds_members_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
+             [[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"m.scope\"]\n\
+             forbid = [\"pure\"]\nunresolved = \"report\"\n",
+        )
+        .write(
+            "core.py",
+            &(0..n)
+                .map(|i| format!("def f{i}() -> None:\n    pass\n\n\n"))
+                .collect::<String>(),
+        )
+        .write(
+            "m.py",
+            &format!(
+                "import core as module\n\n\n{each}\ndef inner(core):\n{calls}\n\ndef outer(core):\n{uses}\n\n\
+                 def scope():\n    outer(module)\n"
+            ),
+        );
+        let ((_, stdout, _), took) = common::timed(|| p.check(&["--output-format", "json"]));
+        (stdout.trim() == "[]", took)
+    };
+    assert_eq!(timed_linear(800, 8_000, timed), (true, true));
+}
