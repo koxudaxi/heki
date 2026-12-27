@@ -1294,7 +1294,7 @@ struct Boundary {
     functions: RefCell<FxHashMap<EntryPlace, bool>>,
     accessor_writes: AccessorWrites,
     /// The answers of [`Self::keeps_to_its_object`] so far.
-    keep_to_object: RefCell<FxHashMap<(FuncKey, [bool; 2]), bool>>,
+    keep_to_object: RefCell<FxHashMap<(FuncKey, outside::ReadsNew), bool>>,
     /// Where the entries that stop a forbidden effect are marked (`unused-allowances`).
     marks: EffectMarks,
     /// With marks on, the contract with its allowing keys empty: what a search past an allowed
@@ -4753,7 +4753,7 @@ impl<'a> Reach<'a> {
     /// [`Handed`] for every parameter whose object the function of a node running its body
     /// (`bodies`) writes, a write constructing it when it is new (`NewArg::Param`): the
     /// writes heki ties to no class, the typed writes `collect_writes` judges, and those of a
-    /// getter it reads ([`Self::accesses_new`]). Also the nodes it asks for either of the last two.
+    /// getter it reads ([`Self::reads_new`]). Also the nodes it asks for either of the last two.
     fn param_routes(
         &self,
         cx: &CheckContext<'_>,
@@ -5734,8 +5734,8 @@ impl<'a> Reach<'a> {
             let (name, reason, values) = match &call.blind {
                 heki_effect::Blind::Uncatalogued { .. } => continue,
                 heki_effect::Blind::Access { attr, runs } => {
-                    let new = self.accesses_new(cx, b, (i, call));
-                    let judged = |f: &FuncKey| b.keeps_to_its_object(cx, sites, (f, new));
+                    let read = self.reads_new(cx, b, (i, call));
+                    let judged = |f: &FuncKey| b.keeps_to_its_object(cx, sites, (f, read));
                     self.collect_access(cx, b, (i, func), (call.span, attr, runs), judged);
                     continue;
                 }

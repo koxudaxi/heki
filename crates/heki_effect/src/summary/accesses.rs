@@ -18,10 +18,11 @@ impl Extractor<'_> {
         {
             let i = self.blind.len();
             self.note_runs(attr, runs, span);
-            if i < self.blind.len()
-                && let Some(query) = self.ask(obj, None)
-            {
-                self.pending_receivers.push((i, query));
+            if let Some(noted) = self.blind.get_mut(i) {
+                noted.never_read = access != AttrAccess::Read;
+                if let Some(query) = self.ask(obj, None) {
+                    self.pending_receivers.push((i, query));
+                }
             }
         }
     }

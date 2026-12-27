@@ -7053,8 +7053,8 @@ These are not seen by default:
 - an access of an attribute that runs code no call shows: a property with a setter or a deleter
   (`order.status = "paid"`), a class with `__getattr__` or `__setattr__`, a descriptor.
   `unresolved = "report"` reports it, and so does `pure`, but for a property whose functions only
-  read and store an attribute of the object, none that `forbid-reads` names, nor one that
-  `forbid-writes` names in the getter.
+  read and store an attribute of the object: where the access reads the property, none that
+  `forbid-reads` names, nor one that `forbid-writes` names in the getter.
 - a call of a function outside the project that the ecosystem catalog says nothing of, as in a
   library heki does not know. The token `unknown` reports it, alone or as a part of `pure`.
   `io` and `net` do not: under them, such a call passes without a word.

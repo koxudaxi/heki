@@ -140,18 +140,21 @@ fn allows(
     })
 }
 
+/// What [`Reach::reads_new`] says of an access.
+pub(super) type ReadsNew = Option<[bool; 2]>;
+
 impl Boundary {
     /// Whether the accessors of the property `property`, whose facts share one summary, only
     /// read and store attributes of their object, the stores in the setter or the deleter: the
-    /// assignment is the change of the object, and a read makes none. `new` as
-    /// [`Reach::accesses_new`] gives it.
+    /// assignment is the change of the object, and a read makes none. `read` as
+    /// [`Reach::reads_new`] gives it.
     pub(super) fn keeps_to_its_object(
         &self,
         cx: &CheckContext<'_>,
         sites: &SharedSites<'_>,
-        (property, new): (&FuncKey, [bool; 2]),
+        (property, read): (&FuncKey, ReadsNew),
     ) -> bool {
-        let asked = (property.clone(), new);
+        let asked = (property.clone(), read);
         if let Some(known) = self.keep_to_object.borrow().get(&asked) {
             return *known;
         }
@@ -161,7 +164,7 @@ impl Boundary {
         };
         let marked = marks_made();
         let keeps =
-            sites.followed(property).iter().all(quiet) && self.only_stores(cx, property, new);
+            sites.followed(property).iter().all(quiet) && self.only_stores(cx, property, read);
         // An allowance deciding it is used by every function that reads the property.
         if marks_made() == marked {
             (self.keep_to_object.borrow_mut()).insert(asked, keeps);
@@ -172,7 +175,7 @@ impl Boundary {
     /// [`Self::keeps_to_its_object`] of a property whose accessors make no call the boundary
     /// follows, by the facts its own tokens and lists read: a summary also holds those another
     /// boundary asks for.
-    fn only_stores(&self, cx: &CheckContext<'_>, property: &FuncKey, new: [bool; 2]) -> bool {
+    fn only_stores(&self, cx: &CheckContext<'_>, property: &FuncKey, read: ReadsNew) -> bool {
         let of_object = |state: &SharedState| matches!(state, SharedState::Param { param: 0, .. });
         let keeps_state = |s: &EffectSummary| {
             let stores: BTreeSet<Span> = (s.typed_field_write_sites.own.iter())
@@ -192,7 +195,7 @@ impl Boundary {
                 && cx.index.blind_spots_of(property).is_empty()
                 && !(cx.external_accesses(property)).any(|(_, a)| self.forbids_access(cx, a))
                 && (!self.forbidden.changes_handed() || keeps_state(s))
-                && !self.may_use_forbidden(cx, (property, new), s)
+                && !read.is_some_and(|new| self.may_use_forbidden(cx, (property, new), s))
         })
     }
 
@@ -455,21 +458,22 @@ impl<'a> Reach<'a> {
         }
     }
 
-    /// Whether the object `access` of node `i` reads or writes an attribute of is new, on every
-    /// followed call, for a write rebinding one of its attributes and for a change in place of
-    /// what one holds: such a write is part of constructing it.
-    pub(super) fn accesses_new(
+    /// Whether the object `access` of node `i` reads an attribute of is new, on every followed
+    /// call, for a write rebinding one of its attributes and for a change in place of what one
+    /// holds: such a write is part of constructing it. `None` where the access runs no getter.
+    pub(super) fn reads_new(
         &self,
         cx: &CheckContext<'_>,
         b: &Boundary,
         (i, access): (usize, &BlindCall),
-    ) -> [bool; 2] {
+    ) -> ReadsNew {
         let object = cx.index.accessed(access);
-        [WriteKind::DirectAttr, WriteKind::ContainerMut].map(|kind| {
+        let new = [WriteKind::DirectAttr, WriteKind::ContainerMut].map(|kind| {
             b.allow_fresh
                 && (object.clone().of_write(kind).is_new()
                     || matches!(self.handed(i, &object, kind), Some(Handed::NoWitness)))
-        })
+        });
+        (!access.never_read).then_some(new)
     }
 
     /// The access of `attr` at `span` in node `i`'s own body, which runs one of the functions
