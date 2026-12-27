@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -10,21 +11,22 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from helpers import ROOT, FakeGitHub, Repository
+from helpers import ROOT, FakeGitHub, Repository, outputs
 from release_draft_common import ANALYZED_LABEL, BREAKING_LABEL
 
 yaml = pytest.importorskip("yaml")
 
 WORKFLOW_PATH = ROOT / ".github/workflows/release-draft.yml"
 WRITE_GUARD = "github.ref == 'refs/heads/main' && !inputs.dry_run"
+PLANNED = f"{WRITE_GUARD} && steps.plan.outputs.pr_numbers != ''"
 WRITE_CONDITIONS = {
-    "Create or update the draft release": WRITE_GUARD,
+    "Create or update the draft release": PLANNED,
     "Label breaking pull requests": f"{WRITE_GUARD} && steps.plan.outputs.breaking_prs != ''",
     "Unlabel pull requests found not breaking": (
         f"{WRITE_GUARD} && steps.plan.outputs.stale_breaking_prs != ''"
     ),
-    "Comment the analysis on each pull request": WRITE_GUARD,
-    "Mark the pull requests analyzed": WRITE_GUARD,
+    "Comment the analysis on each pull request": PLANNED,
+    "Mark the pull requests analyzed": PLANNED,
 }
 """The exact condition of every step that writes: a clause appended with `||` would bypass the guard."""
 PINNED = re.compile(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}")
@@ -84,6 +86,107 @@ def test_only_the_update_job_may_write(workflow: dict[str, Any]) -> None:
         "analyze": {"contents": "read", "pull-requests": "read"},
         "update-draft": {"contents": "write", "pull-requests": "write"},
     }
+
+
+def test_a_failed_analysis_stops_neither_the_others_nor_the_draft(
+    workflow: dict[str, Any],
+) -> None:
+    jobs = workflow["jobs"]
+    assert jobs["analyze"]["strategy"]["fail-fast"] is False
+    assert "continue-on-error" not in WORKFLOW_PATH.read_text(encoding="utf-8")
+    # Without a status function in the condition, GitHub skips the job after a failed analysis.
+    assert jobs["update-draft"]["if"] == (
+        "${{ !cancelled() && needs.resolve-pr.result == 'success' "
+        "&& needs.resolve-pr.outputs.pr_numbers != '' }}"
+    )
+    # Only a validated analysis is uploaded: no step of the job runs after a failure but the report.
+    conditions = {step.get("name"): step.get("if", "") for step in jobs["analyze"]["steps"]}
+    assert [name for name, condition in conditions.items() if "failure()" in condition] == [
+        "Report Claude failure category"
+    ]
+    assert not re.search(r"always\(\)|cancelled\(\)", " ".join(conditions.values()))
+
+
+@pytest.mark.parametrize(
+    ("dry_run", "missing", "names"),
+    [
+        ("", "5", "The analysis of #5 failed or was refused, so the draft"),
+        ("false", "5 12 7", "The analysis of #5, #12, #7 failed or was refused, so the draft"),
+        ("true", "5", "The analysis of #5 failed or was refused, so this dry run"),
+    ],
+)
+def test_the_last_step_fails_and_names_the_missing_pull_requests(
+    workflow: dict[str, Any], dry_run: str, missing: str, names: str
+) -> None:
+    last = workflow["jobs"]["update-draft"]["steps"][-1]
+    assert last["if"] == "${{ !cancelled() && steps.plan.outputs.missing_prs != '' }}"
+    assert last["env"] == {
+        "MISSING_PRS": "${{ steps.plan.outputs.missing_prs }}",
+        "DRY_RUN": "${{ inputs.dry_run }}",
+    }
+
+    result = subprocess.run(
+        ["bash", "-c", last["run"]],
+        env={**os.environ, "MISSING_PRS": missing, "DRY_RUN": dry_run},
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+    assert result.returncode == 1
+    assert result.stdout.startswith("::error title=Release Draft::")
+    assert names in result.stdout
+    # A dry run may analyze a pull request that the draft or a release holds: it claims neither.
+    assert ("the draft release" in result.stdout and "Rerun" in result.stdout) == (dry_run != "true")
+
+
+@pytest.mark.parametrize(
+    ("dry_run", "planned"),
+    [("", "6"), ("false", "6"), ("true", "5 6")],
+    ids=["push", "replay", "dry run"],
+)
+def test_the_plan_leaves_out_recorded_pull_requests_except_in_a_dry_run(
+    workflow: dict[str, Any], tmp_path: Path, dry_run: str, planned: str
+) -> None:
+    github = FakeGitHub(tmp_path / "fake-gh")
+    analyses = tmp_path / "release-draft-analyses"
+    analyses.mkdir()
+    for number, labels in ((5, [ANALYZED_LABEL]), (6, []), (7, [])):
+        github.respond(
+            f"/repos/o/r/pulls/{number}", {"number": number, "title": "A change", "labels": labels}
+        )
+        github.respond(f"/repos/o/r/issues/{number}/comments?per_page=100", [])
+    for number in (5, 6):
+        analysis = {
+            "has_breaking_changes": False,
+            "breaking_changes_content": "",
+            "experimental_changes_content": "",
+            "reasoning": "Nothing changes.",
+        }
+        (analyses / f"analysis-{number}.json").write_text(json.dumps(analysis), encoding="utf-8")
+    release = {"id": 1, "tag_name": "v0.1.0", "draft": False, "prerelease": False, "body": ""}
+    github.respond("/repos/o/r/releases?per_page=100", [release])
+    output = tmp_path / "output"
+
+    result = subprocess.run(
+        ["bash", "-c", step(workflow, "Plan the draft release")["run"]],
+        cwd=ROOT,
+        env={
+            **github.environment(),
+            "GITHUB_REPOSITORY": "o/r",
+            "GITHUB_OUTPUT": str(output),
+            "RUNNER_TEMP": str(tmp_path),
+            "PR_NUMBERS": "5 6 7",
+            "DRY_RUN": dry_run,
+        },
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    values = outputs(output)
+    assert (values["pr_numbers"], values["missing_prs"]) == (planned, "7")
 
 
 def test_labels_match_the_scripts(workflow: dict[str, Any]) -> None:
