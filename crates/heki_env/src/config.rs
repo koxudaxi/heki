@@ -9,7 +9,7 @@ use crate::{
     PythonVersion, ReadOnlyReturnRule, ReadOwnerRule, Reasons, RequiresPython, RuntimeProfile,
     Setting, TestFiles, UnmatchedEntries, WalkMirrorRule, WorkspaceMembers, WriteOwnerRule, empty,
     environment, flags, fold, inline_suppressions, layers, modes, problem,
-    requires_python_lower_bound, ruff, schema, segments, settings_files,
+    requires_python_lower_bound, ruff, schema, segments, settings_files, source_root,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -86,8 +86,9 @@ pub struct LintConfig {
     #[schemars(extend("default" = false))]
     pub require_suppression_codes: Option<bool>,
     /// Which inline suppression comments are reported: `"allow"` (the default) none, `"report"`
-    /// those that suppress heki rules, and a table the comments of the tools its `deny` names,
-    /// heki's and other tools', except where an `allow` table allows them.
+    /// those that suppress heki rules (a bare `# noqa` where it hides a report of heki), and a
+    /// table the comments of the tools its `deny` names, heki's and other tools', except where an
+    /// `allow` table allows them. With `heki check --since`, unset is `"report"`.
     #[schemars(extend("default" = InlineSuppressions::default()))]
     pub inline_suppressions: Option<InlineSuppressions>,
     /// What `heki check` does with a path it is given to report on (`--touched`, a file among
@@ -775,32 +776,6 @@ impl Explain for ConfigError {
                 .locate(Some(path)),
         }
     }
-}
-
-/// The project-relative POSIX form of a `src` entry (`./lib/` -> `lib`; `.`, the project root
-/// itself, -> the empty string), or why it names no directory of the project: it must be
-/// relative to the project root, stay inside it, and name directories, not globs.
-pub fn source_root(entry: &str) -> Result<String, &'static str> {
-    let mut parts: Vec<&str> = Vec::new();
-    for c in Path::new(entry).components() {
-        match c {
-            std::path::Component::Normal(part) => {
-                let part = part.to_str().ok_or("the path is not valid UTF-8")?;
-                if part.contains(['*', '?', '[', ']', '{', '}']) {
-                    return Err("globs are not accepted yet: list the directories");
-                }
-                parts.push(part);
-            }
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                return Err("the directory is outside the project root");
-            }
-            std::path::Component::RootDir | std::path::Component::Prefix(_) => {
-                return Err("the path must be relative to the project root");
-            }
-        }
-    }
-    Ok(parts.join("/"))
 }
 
 /// Which tables of a configuration file hold the settings, by the file's name (as Ruff reads

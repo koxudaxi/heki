@@ -4,7 +4,7 @@
 use super::*;
 use ExecEffectKind::*;
 use heki_ast::parse_module;
-use heki_env::{PythonVersion, RuntimeProfile};
+use heki_env::{PythonVersion, RuntimeProfile, project_layout::standard_source_roots};
 use heki_ir::build_module_ir;
 use heki_kb::EffectiveEcosystemKb;
 use heki_semantic::analyze_module;
@@ -54,7 +54,7 @@ pub(crate) fn kb() -> EffectiveEcosystemKb {
     EffectiveEcosystemKb::load_builtin(&[]).unwrap()
 }
 
-fn project(files: &[(&str, &str)]) -> ProjectIndex {
+pub(crate) fn project(files: &[(&str, &str)]) -> ProjectIndex {
     let built: Vec<Built> = files.iter().map(|(rel, src)| build(rel, src)).collect();
     let inputs: Vec<ModuleInput<'_>> = built.iter().map(input).collect();
     analyze_project(&inputs, &kb())
@@ -532,7 +532,7 @@ fn private_callees_hand_write_sites_to_callers_public_ones_keep_them() {
     // The facts of both writes reach `top` all the same.
     let top = summary(&index, "hands", "top");
     assert_eq!(top.typed_field_writes.len(), 1);
-    assert!(top.typed_field_writes.iter().all(|t| t.attr == "fields"));
+    assert!(top.typed_field_writes.iter().all(|t| &*t.attr == "fields"));
     // An untyped helper's change is the caller's `IndirectHelper` write; a caller above it
     // knows the field is written (no second `IndirectHelper`) but gets no site from a public
     // callee.
@@ -1223,7 +1223,7 @@ fn typed_field_write_kinds() {
         writes
             .typed_field_writes
             .iter()
-            .any(|t| t.kind == WriteKind::SetAttr && t.class_qualname == "state.Model")
+            .any(|t| t.kind == WriteKind::SetAttr && &*t.class_qualname == "state.Model")
     );
 }
 
@@ -1449,7 +1449,7 @@ fn module_names_and_relative_imports() {
 #[test]
 fn source_root_detection() {
     let root = std::env::temp_dir().join(format!("heki_effect_src_layout_{}", std::process::id()));
-    let detected = |name: Option<&str>| detect_source_roots(&root, name);
+    let detected = |name: Option<&str>| standard_source_roots(&root, name, ProjectTree::disk());
     let python_file = |rel: &str| {
         let path = root.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

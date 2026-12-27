@@ -14,14 +14,14 @@ The split:
 - Every other test goes to the shard whose number is the length of the test's name modulo the
   number of shards. The names of the fast tests are spread evenly by their length, and a test the
   table does not list yet (a new one) is run by exactly one shard.
-- A binary the run leaves out (`--skip-binary`) takes no part in the split, so the shards of the
-  tests that do run stay balanced.
+- A binary the run leaves out (`--skip-binary`, one or more comma-separated binary ids) takes no
+  part in the split, so the shards of the tests that do run stay balanced.
 
 A table is a measurement and not an input of correctness: a stale one only unbalances the shards.
 `durations --table NAME` writes it again from the logs of runs of that configuration (the
 `nextest run` output of its shards; `gh api repos/OWNER/REPO/actions/jobs/ID/logs` fetches one).
 
-    ci_test_shards.py plan --table NAME --shard K --shards N [--skip-binary BINARY_ID] --out nextest.toml
+    ci_test_shards.py plan --table NAME --shard K --shards N [--skip-binary BINARY_ID[,...]] --out nextest.toml
     ci_test_shards.py durations --table NAME LOG,LOG,... [LOG,LOG,...]
 """
 
@@ -91,12 +91,14 @@ def shard_filter(tests: list[SlowTest], shard: int, shards: int) -> str:
 
 
 def plan(tests: list[SlowTest], shard: int, shards: int, skipped_binary: str) -> str:
-    if skipped_binary:
-        assert NAME.fullmatch(skipped_binary), skipped_binary
-        tests = [t for t in tests if t[1] != skipped_binary]
+    skipped = [name for name in skipped_binary.split(",") if name]
+    for binary in skipped:
+        assert NAME.fullmatch(binary), binary
+    if skipped:
+        tests = [t for t in tests if t[1] not in skipped]
     expression = shard_filter(tests, shard, shards)
-    if skipped_binary:
-        expression = f"({expression}) & not binary_id(={skipped_binary})"
+    for binary in skipped:
+        expression = f"({expression}) & not binary_id(={binary})"
     lines = ["[profile.default]", f"default-filter = '{expression}'"]
     longest = max((t[0] for t in tests), default=1.0)
     for test in assign(tests, shards)[shard - 1]:
@@ -147,7 +149,9 @@ def main() -> int:
     plan_parser.add_argument("--shard", type=int, required=True)
     plan_parser.add_argument("--shards", type=int, required=True)
     plan_parser.add_argument(
-        "--skip-binary", default="", help="a binary id this run leaves out"
+        "--skip-binary",
+        default="",
+        help="comma-separated binary ids this run leaves out",
     )
     plan_parser.add_argument("--out", type=Path, required=True)
     durations_parser = commands.add_parser("durations")

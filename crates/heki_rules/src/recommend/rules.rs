@@ -7,11 +7,13 @@
 use super::commands::{check_command, option_arg};
 use super::{Analyzed, BaselineSplit, printed};
 use crate::experimental::experimental_rule;
+use crate::inline_policy::{BareNoqa, BareNoqas};
 use crate::precision::{self, PublishedMeasurement};
 use crate::project::{ParsedFile, baseline_key};
 use crate::selection::RuleSelection;
 use crate::{Activation, CORE_RULES, Certainty, Consequence, RuleMeta};
 use heki_diagnostics::{Diagnostic, RatchetBaseline, Stylesheet};
+use rustc_hash::FxHashSet;
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::fmt::Write as _;
@@ -163,6 +165,16 @@ pub struct RuleAdvice {
     /// Why the rule is in the block or not.
     pub reason: String,
     pub caveats: Vec<String>,
+    #[serde(skip)]
+    comments: BroughtComments,
+}
+
+/// The reports on bare `# noqa` comments among those a rule's advice counts. Another rule may
+/// count the same comment, or one of the same baseline entry.
+#[derive(Debug, Clone, Default)]
+struct BroughtComments {
+    reports: Vec<Diagnostic>,
+    regressions: usize,
 }
 
 impl RuleAdvice {
@@ -192,6 +204,10 @@ pub(super) struct Inputs<'a> {
     pub files: &'a [ParsedFile],
     /// The discovery run's reports, after inline suppressions.
     pub discovery: &'a [Diagnostic],
+    /// The bare `# noqa` comments among the reports, with what they hide.
+    pub comments: &'a BareNoqas,
+    /// The reports on such comments that `heki check` shows now.
+    pub comments_now: &'a [Diagnostic],
     pub snapshot_state: SnapshotState<'a>,
 }
 
@@ -234,10 +250,12 @@ pub(super) fn recount(rules: &mut [RuleAdvice], inputs: &Inputs<'_>) {
             advice.exact = verified.exact;
             advice.heuristic = verified.heuristic;
             advice.baseline = verified.baseline;
+            advice.comments = verified.comments;
         } else {
             // The rule runs already, and with the block it withholds nothing to name it for.
             (advice.reports, advice.exact, advice.heuristic) = (Some(0), 0, 0);
             advice.baseline = (inputs.baseline).map(|b| split(b, inputs.files, &[], &[]));
+            advice.comments = BroughtComments::default();
             (advice.in_block, advice.reason) = (false, NO_REPORTS.to_owned());
         }
     }
@@ -252,7 +270,6 @@ fn advice(inputs: &Inputs<'_>, rule: &'static RuleMeta) -> Option<RuleAdvice> {
     if policy == RulePolicy::Contract || (enabled_now && shows_all) {
         return None;
     }
-    let of_rule = |d: &&Diagnostic| d.rule_code == rule.code;
     let mut advice = RuleAdvice {
         code: rule.code.to_owned(),
         slug: rule.slug.to_owned(),
@@ -269,30 +286,41 @@ fn advice(inputs: &Inputs<'_>, rule: &'static RuleMeta) -> Option<RuleAdvice> {
         in_block: false,
         reason: String::new(),
         caveats: Vec::new(),
+        comments: BroughtComments::default(),
     };
-    // What naming the rule adds: all its reports, or the heuristic ones it withholds now.
-    let (shown, added): (Vec<&Diagnostic>, Vec<&Diagnostic>) = inputs
-        .discovery
-        .iter()
-        .filter(of_rule)
+    // What naming the rule adds: all its reports, or the heuristic ones it withholds now, and
+    // those on the bare `# noqa` comments that hide one of them and are not reported now.
+    let (shown, added): (Vec<&Diagnostic>, Vec<&Diagnostic>) = (inputs.discovery.iter())
+        .filter(|d| d.rule_code == rule.code)
         .partition(|d| enabled_now && d.certainty == Certainty::Exact);
-    if enabled_now && added.is_empty() {
+    let brings = |c: &BareNoqa| !c.reported_now && c.hides.contains(rule.code);
+    let comments: Vec<&Diagnostic> = (inputs.discovery.iter())
+        .filter(|d| inputs.comments.of_report(d).is_some_and(brings))
+        .collect();
+    if enabled_now && added.is_empty() && comments.is_empty() {
         return None;
     }
     if policy == RulePolicy::Snapshot {
         advice.reason = snapshot_reason(current, rule.code, inputs.snapshot_state);
         return Some(advice);
     }
-    let added_printed = printed(added.iter().map(|d| (*d).clone()));
+    let added_printed = printed(added.iter().chain(&comments).map(|d| (*d).clone()));
     advice.exact = added_printed
         .iter()
         .filter(|d| d.certainty == Certainty::Exact)
         .count();
     advice.heuristic = added_printed.len() - advice.exact;
     advice.reports = Some(added_printed.len());
-    advice.baseline = inputs
-        .baseline
-        .map(|baseline| split(baseline, inputs.files, &shown, &added));
+    if let Some(baseline) = inputs.baseline {
+        let own = split(baseline, inputs.files, &shown, &added);
+        let of_comments = split_comments(baseline, inputs.files, inputs.comments_now, &comments);
+        advice.comments.regressions = of_comments.regressions;
+        advice.baseline = Some(BaselineSplit {
+            allowed: own.allowed + of_comments.allowed,
+            regressions: own.regressions + of_comments.regressions,
+        });
+    }
+    advice.comments.reports = comments.into_iter().cloned().collect();
     (advice.in_block, advice.reason) = decide(current, rule, policy, &advice);
     if advice.in_block && advice.measurement.is_none() {
         advice.caveats.push("not measured".to_owned());
@@ -366,6 +394,46 @@ fn split(
     }
 }
 
+/// [`split`] of the reports on bare `# noqa` comments: `added` to `now`.
+fn split_comments(
+    baseline: &RatchetBaseline,
+    files: &[ParsedFile],
+    now: &[Diagnostic],
+    added: &[&Diagnostic],
+) -> BaselineSplit {
+    // Most rules bring none, and a project may have many.
+    let now: Vec<&Diagnostic> = now.iter().filter(|_| !added.is_empty()).collect();
+    split(baseline, files, &now, added)
+}
+
+/// What the command of [`shown_by_check`] adds to what `heki check` prints: the reports, and the
+/// regressions among them. The comments the rules bring are one set, compared with the baseline
+/// once.
+pub(super) fn counts_together(
+    rules: &[RuleAdvice],
+    baseline: Option<&RatchetBaseline>,
+    files: &[ParsedFile],
+    comments_now: &[Diagnostic],
+) -> (usize, usize) {
+    let (mut reports, mut regressions) = (0, 0);
+    let (mut comments, mut seen) = (Vec::new(), FxHashSet::default());
+    for rule in rules.iter().filter(|r| r.can_be_shown()) {
+        let brought = &rule.comments;
+        reports += rule.reports.unwrap_or_default() - brought.reports.len();
+        regressions += (rule.baseline.as_ref()).map_or(0, |b| b.regressions - brought.regressions);
+        for d in &brought.reports {
+            if seen.insert((&d.path, d.span.start)) {
+                comments.push(d);
+            }
+        }
+    }
+    let of_comments = baseline.map(|b| split_comments(b, files, comments_now, &comments));
+    (
+        reports + comments.len(),
+        regressions + of_comments.map_or(0, |split| split.regressions),
+    )
+}
+
 /// Whether the block enables the rule, and why.
 fn decide(
     current: &RuleSelection,
@@ -415,8 +483,12 @@ struct ShownByCheck {
 /// The command naming in `extend-select` every rule with reports here, in the order the section
 /// lists them, but those the configuration ignores and those it does not suggest; `None` when
 /// there is none. A rule's reports do not depend on the other rules selected, so its count holds
-/// among the others.
-fn shown_by_check(rules: &[RuleAdvice], analyzed: &Analyzed) -> Option<ShownByCheck> {
+/// among the others, and a bare `# noqa` that hides reports of several is one report.
+fn shown_by_check(
+    rules: &[RuleAdvice],
+    (reports, regressions): (usize, usize),
+    analyzed: &Analyzed,
+) -> Option<ShownByCheck> {
     let mut named: Vec<&RuleAdvice> = rules.iter().filter(|r| r.can_be_shown()).collect();
     named.sort_by_key(|r| r.experimental);
     if named.is_empty() {
@@ -425,11 +497,8 @@ fn shown_by_check(rules: &[RuleAdvice], analyzed: &Analyzed) -> Option<ShownByCh
     let codes: Vec<&str> = named.iter().map(|r| r.code.as_str()).collect();
     Some(ShownByCheck {
         command: check_command(analyzed, &codes),
-        reports: named.iter().map(|r| r.reports.unwrap_or_default()).sum(),
-        regressions: (named.iter())
-            .filter_map(|r| r.baseline.as_ref())
-            .map(|b| b.regressions)
-            .sum(),
+        reports,
+        regressions,
     })
 }
 
@@ -460,7 +529,7 @@ fn measured(measurement: Option<&PublishedMeasurement>) -> (String, String) {
 /// reports counted names.
 pub(super) fn render(
     out: &mut String,
-    rules: &[RuleAdvice],
+    (rules, together): (&[RuleAdvice], (usize, usize)),
     baseline: bool,
     analyzed: &Analyzed,
     styles: &Stylesheet,
@@ -514,7 +583,7 @@ pub(super) fn render(
             row(out, r);
         }
     }
-    if let Some(shown) = shown_by_check(rules, analyzed) {
+    if let Some(shown) = shown_by_check(rules, together, analyzed) {
         let regressions = if baseline {
             format!(", {} regression(s) among them", shown.regressions)
         } else {
@@ -645,6 +714,7 @@ mod tests {
             in_block: false,
             reason: String::new(),
             caveats: Vec::new(),
+            comments: BroughtComments::default(),
         };
         let rows = [
             row("MUT101", Certainty::Exact, false),

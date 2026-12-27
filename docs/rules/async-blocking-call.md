@@ -228,7 +228,10 @@ Each step of the chain is established, not assumed:
   attribute another method, a helper or a `mock.patch.object` binds) counts as one heki cannot type,
   also in a store through an attribute or a global holding an instance of a project class. A call
   through such a receiver, or through what is read from or returned by it in turn
-  (`self.client.session.send()`), keeps the class the stores bind as one candidate only. Where such
+  (`self.client.session.send()`), keeps the class the stores bind as one candidate only. So
+  does one through an attribute `__init__` binds to such an attribute
+  (`self.client = holder.client`), or to an attribute of anything but a parameter
+  (`self.holder.client`). Where such
   a value reaches the call another way first (returned from a function, unpacked from a tuple,
   stored under another attribute, joined with another value where branches meet, iterated over,
   captured by a closure, awaited, entered by `with`, or bound by `functools.partial`), a call on it

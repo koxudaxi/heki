@@ -2884,3 +2884,24 @@ fn the_cached_report_follows_the_narrowing_options() {
     assert_eq!(run(&["--only-path", "pkg/_impl"]), 4);
     assert_eq!(run(&["--only-path", "pkg/core.py"]), 2);
 }
+
+/// The trial of the annotations reads a bare `# noqa` as the discovery run does: one that hides a
+/// report of a rule left off changes nothing between the two, and withholds no suggestion.
+#[test]
+fn a_bare_noqa_over_a_rule_left_off_withholds_no_suggestion() {
+    let p = Project::new("recommend_types_bare_noqa");
+    let source = "def front(n: int) -> list[int]:\n    out: list[int] = []\n    for i in range(n):\n        out.insert(0, i)  # noqa\n    return out\n\n\ndef total(rows: list[int]) -> int:\n    return sum(rows)\n";
+    p.write("app.py", source);
+    let diff = || {
+        let (code, out, err) = p.heki(&["recommend", "--focus", "types", "--diff"]);
+        assert_eq!(code, 0, "{err}");
+        out
+    };
+    let without = diff();
+    assert!(
+        without.contains("+def total(rows: Sequence[int]) -> int:\n"),
+        "{without}"
+    );
+    p.write("heki.toml", "[lint]\ninline-suppressions = \"report\"\n");
+    assert_eq!(diff(), without);
+}

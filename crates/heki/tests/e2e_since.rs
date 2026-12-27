@@ -157,6 +157,10 @@ fn since_blocks_new_inline_suppressions_on_diff_lines_while_legacy_stay_clean() 
     let r = Repo::new("inline_suppressions");
     r.init_git()
         .write(
+            "heki.toml",
+            "[lint]\ninline-suppressions = { deny = \"all\" }\n",
+        )
+        .write(
             "app/legacy.py",
             "x = 1  # type: ignore\ny = 2  # noqa: F401\n",
         )
@@ -198,15 +202,17 @@ fn since_blocks_new_inline_suppressions_on_diff_lines_while_legacy_stay_clean() 
     assert!(!stdout.contains("app/legacy.py"), "{stdout}");
     assert!(!stdout.contains("app/work.py:4:"), "{stdout}");
 
-    // `"allow"` and a table decide which added comments are denied, and `"report"` does not.
+    // Without a setting, only a comment that silences heki is denied, and a table decides by
+    // itself.
     r.write(
         "app/work.py",
         "def f(a):\n    old = a  # type: ignore\n    typed = a  # type: ignore[arg-type]\n    width = a  # noqa: E501\n    mine = a  # heki: ignore[EFF101]\n    return old\n",
     );
     for (setting, denied) in [
-        (None, &[3, 4, 5][..]),
-        (Some("\"report\""), &[3, 4, 5]),
+        (None, &[5][..]),
+        (Some("\"report\""), &[5]),
         (Some("\"allow\""), &[]),
+        (Some("{ deny = \"all\" }"), &[3, 4, 5]),
         (Some("{ deny = [\"heki\"] }"), &[5]),
         (Some("{ deny = [\"type-checkers\"] }"), &[3]),
     ] {
@@ -243,8 +249,11 @@ fn since_checks_untracked_files_and_supports_fix_and_diff_and_baseline() {
         "--update-baseline",
     ]);
     assert_eq!(code, 0, "{stderr}");
-    r.write("heki.toml", "baseline = \"heki-baseline.toml\"\n")
-        .commit_all("add baseline");
+    r.write(
+        "heki.toml",
+        "baseline = \"heki-baseline.toml\"\n\n[lint]\ninline-suppressions = { deny = \"all\" }\n",
+    )
+    .commit_all("add baseline");
 
     // Untracked file with both a fixable OPT101 and a new `# type: ignore`.
     r.write(
@@ -567,7 +576,7 @@ fn since_handles_spaces_deletions_interhunk_binary_and_multiline_fix_remap() {
         )
         .write(
             "app/interhunk.py",
-            "a = 1\nlegacy = 2  # type: ignore\nc = 3\n",
+            "a = 1\nlegacy = 2  # heki: ignore\nc = 3\n",
         )
         .write("app/remap.py", "def f(items):\n    return items\n\nx = 1\n")
         .write("app/triple_plus.py", "a = 1\nb = 2\nc = 3\nd = 4\n")
@@ -578,7 +587,7 @@ fn since_handles_spaces_deletions_interhunk_binary_and_multiline_fix_remap() {
     assert_eq!(code, 2, "{stderr}");
 
     // 1. Tracked file with spaces in its path is detected.
-    r.write("has spaces/mod.py", "x = 1  # type: ignore\n");
+    r.write("has spaces/mod.py", "x = 1  # heki: ignore\n");
     // 2. Deletion-only change removing early `return` exposes EFF101.
     r.write(
         "app/delete_only.py",
@@ -588,12 +597,12 @@ fn since_handles_spaces_deletions_interhunk_binary_and_multiline_fix_remap() {
     r.git(&["config", "diff.interHunkContext", "3"]);
     r.write(
         "app/interhunk.py",
-        "a = 10\nlegacy = 2  # type: ignore\nc = 30\n",
+        "a = 10\nlegacy = 2  # heki: ignore\nc = 30\n",
     );
     // 4. Added `++ value` line (`+++ value` in diff) must not drop subsequent hunks.
     r.write(
         "app/triple_plus.py",
-        "a = 1\nb = ++ 2\nc = 3\nd = 4  # type: ignore\n",
+        "a = 1\nb = ++ 2\nc = 3\nd = 4  # heki: ignore\n",
     );
     // 5. Staged NUL-byte Python file (classified binary by git) is still reported as invalid-syntax.
     std::fs::write(r.dir.join("app/zero_byte.py"), b"x = 1\0\n").unwrap();
@@ -617,7 +626,7 @@ fn since_handles_spaces_deletions_interhunk_binary_and_multiline_fix_remap() {
     assert!(stdout.contains("app/zero_byte.py:1:"), "{stdout}");
 
     // 6. Multiline OPT101 fix (the rule is opt-in: the run names it) shifting line numbers still
-    // reports a newly added `# type: ignore` and never rewrites an untouched following function
+    // reports a newly added `# heki: ignore` and never rewrites an untouched following function
     // that shifts onto the old edited line.
     let r2 = Repo::new("multiline_fix_remap");
     r2.init_git()
@@ -629,7 +638,7 @@ fn since_handles_spaces_deletions_interhunk_binary_and_multiline_fix_remap() {
     // Write a multiline list concat in `f` and add a suppression below it.
     r2.write(
         "app/m.py",
-        "def f(items):\n    out = []\n    for i in items:\n        out = out + [\n            i + 1\n        ]\n    z = 1  # type: ignore\n    return out\n\ndef untouched(items):\n    xs = []\n    for j in items:\n        xs = xs + [j]\n    return xs\n",
+        "def f(items):\n    out = []\n    for i in items:\n        out = out + [\n            i + 1\n        ]\n    z = 1  # heki: ignore\n    return out\n\ndef untouched(items):\n    xs = []\n    for j in items:\n        xs = xs + [j]\n    return xs\n",
     );
     let (code, stdout, stderr) = r2.check(&[
         "--since",
@@ -653,7 +662,7 @@ fn since_handles_spaces_deletions_interhunk_binary_and_multiline_fix_remap() {
         .write("app/a.py", "x = 1\n")
         .commit_all("initial");
     r3.git(&["config", "diff.external", "true"]);
-    r3.write("app/a.py", "x = 1  # noqa: F401\n");
+    r3.write("app/a.py", "x = 1  # heki: ignore\n");
     let (code, stdout, stderr) = r3.check(&["--since", "HEAD", "--output-format", "concise"]);
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(stdout.contains("inline-suppression"), "{stdout}");

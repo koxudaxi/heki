@@ -117,7 +117,29 @@ pub(crate) struct MethodsRun {
 }
 
 impl MethodsRun {
-    pub(crate) fn of(decls: &ProjectDecls, kb: &EffectiveEcosystemKb, class: &str) -> Self {
+    fn of(decls: &ProjectDecls, kb: &EffectiveEcosystemKb, class: &str) -> Self {
+        Self::among(decls, kb, class, |c| decls.methods_of(c))
+    }
+
+    /// The part that tells of `method`, by its name alone: asked of many classes about one method,
+    /// it does not read every method of each.
+    pub(crate) fn of_method(
+        decls: &ProjectDecls,
+        kb: &EffectiveEcosystemKb,
+        class: &str,
+        method: &FuncKey,
+    ) -> Self {
+        let name = mangling::member_name(&method.qualname);
+        Self::among(decls, kb, class, |c| decls.methods_held_as(c, &name))
+    }
+
+    /// `methods`: the methods of a class along the MRO to tell of.
+    fn among(
+        decls: &ProjectDecls,
+        kb: &EffectiveEcosystemKb,
+        class: &str,
+        methods: impl Fn(&str) -> Vec<FuncKey>,
+    ) -> Self {
         let mut defs: FxHashMap<String, Vec<FuncKey>> = FxHashMap::default();
         let mut chains_to_next = FxHashSet::default();
         let mut behind_library = FxHashSet::default();
@@ -127,7 +149,7 @@ impl MethodsRun {
         // Only a name with a method in this MRO needs a cut in the chain.
         let mut classes = Vec::new();
         for c in decls.mro_of(class) {
-            let methods = decls.methods_of(&c);
+            let methods = methods(&c);
             for key in &methods {
                 defs.entry(mangling::member_name(&key.qualname).into_owned())
                     .or_default();
@@ -293,7 +315,7 @@ pub(super) fn classes_running(
     class
         .into_iter()
         .flat_map(|class| std::iter::once(class.clone()).chain(decls.subclasses_of(&class, asker)))
-        .filter(|c| MethodsRun::of(decls, kb, c).runs_stale(index, writer, prop))
+        .filter(|c| MethodsRun::of_method(decls, kb, c, writer).runs_stale(index, writer, prop))
         .collect()
 }
 

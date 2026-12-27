@@ -9,20 +9,39 @@ use heki_env::RuntimeProfile;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
+mod executable;
+mod exports;
 mod fingerprint;
 mod guards;
+mod hazards;
+mod lazy_modules;
 mod load_hints;
 pub mod mangling;
 mod module_loads;
+mod name_uses;
+mod pytest;
 mod top_level;
+mod type_checking;
+mod walk;
 
-pub use fingerprint::semantic_fingerprint;
+pub use executable::{BranchPoint, BranchTarget, ExecutableCode, ExecutableStmt};
+pub use exports::{Exports, Reexport};
+pub use fingerprint::{
+    FunctionFingerprint, InitEdge, InitUse, ModuleFingerprints, module_fingerprints,
+    semantic_fingerprint,
+};
 pub use guards::{DeadClause, Guard, GuardKind};
-use guards::{is_main_guard, sorted_guards};
+use guards::{GuardBinding, is_main_guard, sorted_guards};
+pub use hazards::{FunctionHazards, Hazards, ModuleHazardFlags, ModuleHazards};
+use lazy_modules::{LAZY_MODULES, LazyNames, lazy_string, string_keyed_entries, string_literals};
 pub use load_hints::{HintText, LoadHint, LoadKind};
 pub use module_loads::{ImportStatement, LoadTarget, ModuleLoad, absolute_module_name};
+pub use pytest::{
+    PytestConventions, PytestFilterExpr, PytestFixture, PytestModule, PytestTestItem, ThreeValued,
+};
 pub use top_level::TopLevel;
 use top_level::unconditional_bindings;
+pub use type_checking::TypeCheckingBinding;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ScopeId(pub u32);
@@ -69,6 +88,10 @@ pub struct Binding {
     pub is_parameter: bool,
     /// True when bound by Python 3.15 PEP 810 `lazy import` / `lazy from ... import ...`.
     pub is_lazy_import: bool,
+    /// Bound by comprehensions alone that PEP 709 inlines into the scope: a local of it for CPython's
+    /// `symtable`, which code outside them does not see.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_comprehension: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,7 +304,7 @@ impl SemanticModel {
                 sees_class &= s.kind == ScopeKind::TypeParameters;
                 seen
             })
-            .find(|s| s.bindings.iter().any(|b| b.name == name))
+            .find(|s| (s.bindings.binary_search_by(|b| b.name.as_str().cmp(name))).is_ok())
     }
 }
 
@@ -390,6 +413,7 @@ impl ScopeBuilder {
                 span,
                 is_parameter,
                 is_lazy_import,
+                in_comprehension: false,
             });
         }
     }
@@ -460,19 +484,11 @@ impl ScopeBuilder {
                 span: *cspan,
                 is_parameter: false,
                 is_lazy_import: false,
+                in_comprehension: true,
             });
         }
         (effective_bindings, effective_comp_locals)
     }
-}
-
-/// What a module-scope binding makes a name, for `TYPE_CHECKING` guards.
-enum GuardBinding {
-    /// `typing.TYPE_CHECKING` itself, or `False`.
-    TypeChecking,
-    /// Any other imported name (a module whose `TYPE_CHECKING` attribute a guard may read).
-    Import,
-    Other,
 }
 
 struct Analyzer<'a> {
@@ -1390,12 +1406,7 @@ impl<'a> Analyzer<'a> {
     }
 
     fn visit_param_defaults(&mut self, params: &ast::Parameters) {
-        for p in params
-            .posonlyargs
-            .iter()
-            .chain(params.args.iter())
-            .chain(params.kwonlyargs.iter())
-        {
+        for p in params.iter_non_variadic_params() {
             if let Some(def) = &p.default {
                 self.visit_expr(def);
             }
@@ -1403,34 +1414,10 @@ impl<'a> Analyzer<'a> {
     }
 
     fn bind_parameters(&mut self, params: &ast::Parameters) {
-        for p in params
-            .posonlyargs
-            .iter()
-            .chain(params.args.iter())
-            .chain(params.kwonlyargs.iter())
-        {
-            self.cur_scope_mut().add_binding(
-                p.parameter.name.as_str(),
-                Span::from(p.parameter.name.range),
-                true,
-                false,
-            );
-        }
-        if let Some(v) = &params.vararg {
-            self.cur_scope_mut().add_binding(
-                v.name.as_str(),
-                Span::from(v.name.range),
-                true,
-                false,
-            );
-        }
-        if let Some(k) = &params.kwarg {
-            self.cur_scope_mut().add_binding(
-                k.name.as_str(),
-                Span::from(k.name.range),
-                true,
-                false,
-            );
+        for p in params.iter() {
+            let name = p.name();
+            self.cur_scope_mut()
+                .add_binding(name.as_str(), Span::from(name.range), true, false);
         }
     }
 
@@ -1887,11 +1874,7 @@ impl Resolver<'_> {
             let p = self.scope(pid);
             // A target of an inlined comprehension of `p` around `child` is that
             // comprehension's cell, whatever kind of scope `p` is.
-            if child
-                .enclosing_comp_regions
-                .iter()
-                .any(|r| self.comp_regions[*r].contains(name))
-            {
+            if (child.enclosing_comp_regions.iter()).any(|r| self.comp_regions[*r].contains(name)) {
                 return NameResolution::Enclosing;
             }
             match p.kind {
@@ -2051,8 +2034,7 @@ pub fn analyze_module(
     analyze_module_as(module, source, profile, None)
 }
 
-/// Where a module sits in its project: what relative imports and the module's own
-/// `__name__` / `__package__` resolve to.
+/// Where a module sits in its project: what its relative imports, `__name__` and `__package__` give.
 #[derive(Debug, Clone, Copy)]
 pub struct ModuleIdentity<'a> {
     pub name: &'a str,
@@ -2126,9 +2108,8 @@ impl RootPackage {
 }
 
 fn listed(sorted: &[String], name: &str) -> bool {
-    sorted
-        .binary_search_by(|listed| listed.as_str().cmp(name))
-        .is_ok()
+    let place = sorted.binary_search_by(|listed| listed.as_str().cmp(name));
+    place.is_ok()
 }
 
 /// Resolve the module part of `from <level dots><module> import ...` inside `current`.
@@ -2214,81 +2195,6 @@ pub fn imported_name(
     } else {
         format!("{base}.{name}")
     })
-}
-
-/// The module global listing the modules whose imports are lazy (PEP 810).
-const LAZY_MODULES: &str = "__lazy_modules__";
-
-/// The entries of a dict display whose every key is a string literal, by key.
-fn string_keyed_entries(value: &Expr) -> Option<Vec<(&str, &Expr)>> {
-    let Expr::Dict(d) = value else {
-        return None;
-    };
-    (d.items.iter())
-        .map(|item| match &item.key {
-            Some(Expr::StringLiteral(k)) => Some((k.value.to_str(), &item.value)),
-            _ => None,
-        })
-        .collect()
-}
-
-/// What the module's own name globals hold when it is imported, and whether the builtin
-/// constructors are the builtins, for reading a `__lazy_modules__` value.
-struct LazyNames {
-    /// `__spec__.parent` and `__package__`: `""` for a top-level module.
-    package: Option<String>,
-    /// `__name__`.
-    name: Option<String>,
-    /// `frozenset`, `set`, `tuple` and `list` are not rebound by the module.
-    builtins: bool,
-}
-
-/// The strings of a list, tuple, or set display, or of a `frozenset` / `set` / `tuple` /
-/// `list` call on one, whose elements are string expressions ([`lazy_string`]).
-fn string_literals(value: &Expr, names: &LazyNames) -> Option<Vec<String>> {
-    let elts = match value {
-        Expr::List(l) => &l.elts,
-        Expr::Tuple(t) => &t.elts,
-        Expr::Set(s) => &s.elts,
-        Expr::Call(c) if names.builtins && c.arguments.keywords.is_empty() => {
-            let Expr::Name(f) = &*c.func else {
-                return None;
-            };
-            if !matches!(f.id.as_str(), "frozenset" | "set" | "tuple" | "list") {
-                return None;
-            }
-            return match &*c.arguments.args {
-                [] => Some(Vec::new()),
-                [one] if !matches!(one, Expr::Call(_)) => string_literals(one, names),
-                _ => None,
-            };
-        }
-        _ => return None,
-    };
-    elts.iter().map(|e| lazy_string(e, names)).collect()
-}
-
-/// The value of a string expression a module can know when it is imported: literals, the
-/// module's name globals, f-strings of those, and `+` of them.
-fn lazy_string(expr: &Expr, names: &LazyNames) -> Option<String> {
-    match expr {
-        Expr::StringLiteral(s) => Some(s.value.to_str().to_owned()),
-        Expr::Name(n) => match n.id.as_str() {
-            "__name__" => names.name.clone(),
-            "__package__" => names.package.clone(),
-            _ => None,
-        },
-        Expr::Attribute(a) if a.attr.as_str() == "parent" => {
-            matches!(&*a.value, Expr::Name(n) if n.id.as_str() == "__spec__")
-                .then(|| names.package.clone())?
-        }
-        Expr::BinOp(b) if b.op == ast::Operator::Add => {
-            Some(lazy_string(&b.left, names)? + &lazy_string(&b.right, names)?)
-        }
-        Expr::FString(_) => heki_ast::fstring_known(expr, |field| lazy_string(field, names))
-            .and_then(|(text, whole)| whole.then_some(text)),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

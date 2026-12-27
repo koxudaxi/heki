@@ -29,9 +29,10 @@ pub mod types;
 pub use commands::{option_arg, recommend_command};
 pub use narrowing::{NarrowedOut, Narrowing};
 
+use crate::inline_policy::BareNoqas;
 use crate::project::{
-    Facts, Indexed, ParsedFile, Project, ProjectError, RulesRun, baseline_key, paths_leave_out,
-    retain_unsuppressed,
+    Facts, INLINE_SUPPRESSION, Indexed, ParsedFile, Project, ProjectError, RulesRun, baseline_key,
+    paths_leave_out, retain_unsuppressed, retain_unsuppressed_recording,
 };
 use crate::selection::{RuleSelection, SelectionError, not_failing_note};
 use crate::{CORE_RULES, Certainty, RuleConfigError, SummarySnapshot, fold_root_causes};
@@ -281,6 +282,9 @@ pub struct RecommendReport {
     /// Every rule the configuration does not run in full: the rules it leaves off, and the exact
     /// rules whose heuristic reports it withholds. The block's rules come first.
     pub rules: Vec<rules::RuleAdvice>,
+    /// [`rules::counts_together`] of them.
+    #[serde(skip)]
+    rules_together: (usize, usize),
     /// The contracts the code keeps, as the blocks the configuration block declares: candidates
     /// the contract trial kept, merged where their entries differ only in their targets or
     /// scopes, then applied with the whole block by the verification run. By kind, then by rank
@@ -517,10 +521,18 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         label: RunLabel::Discovery,
     }];
     time("Reading the reports");
-    // The selection of the discovery run withholds no report.
-    let run = discovery.rules_run();
-    retain_unsuppressed(&mut diags, &discovery.project.files, &run);
+    // The selection of the discovery run withholds no report, and the trials judge a bare `# noqa`
+    // by the same selection. The counts judge it by the current one (`comments`).
     let files_analyzed = &discovery.project.files;
+    let mut hidden = Vec::new();
+    let run = discovery.rules_run();
+    retain_unsuppressed_recording(&mut diags, files_analyzed, &run, Some(&mut hidden));
+    let mut hidden: Vec<Diagnostic> = hidden.into_iter().map(|h| h.report).collect();
+    let comments = BareNoqas::of(files_analyzed, &hidden, &current);
+    let reported_now = |d: &&Diagnostic| comments.of_report(d).is_some_and(|c| c.reported_now);
+    let comments_now: Vec<Diagnostic> = diags.iter().filter(reported_now).cloned().collect();
+    // What the count of the verification run needs of them.
+    hidden.retain(|d| current.shows(d));
     let open_premises = premises::open_premises(&diags, shown);
     let mut discovered = blind_spots::Discovered::of(
         &discovery.index,
@@ -545,10 +557,18 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         baseline: baseline.as_ref(),
         files: files_analyzed,
         discovery: &diags,
+        comments: &comments,
+        comments_now: &comments_now,
         snapshot_state,
     });
     let fail_on = discovery.project.env.cfg.lint.fail_on_severity();
-    let reports_now = reports_now(&current, baseline.as_ref(), files_analyzed, &diags, fail_on);
+    let reports_now = reports_now(
+        &current,
+        baseline.as_ref(),
+        files_analyzed,
+        (&diags, &comments),
+        fail_on,
+    );
     let env = &discovery.project.env;
     let (index, completed) = (&discovery.index, &discovery.decls);
     let unmatched_entries = crate::unmatched_entries(env, index, completed, &current)?;
@@ -709,12 +729,14 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         for rule in section.rules() {
             rules_run.push(rule);
         }
-        let (analyzed, kept, _) = match &mut contract_runs {
+        let (analyzed, kept, suppressed) = match &mut contract_runs {
             Some(runs) => runs.run_declaring(project, applied, &rules_run, |_| Ok(()))?,
             None => analyze(project, applied, &rules_run, &decls)?,
         };
         project = analyzed;
         section.judge_verified(&tried, &kept, shown);
+        // The run runs none of the current rules, whose reports come from the discovery run.
+        let hidden = hidden.iter().chain(&suppressed);
         rules::recount(
             &mut rules,
             &rules::Inputs {
@@ -722,6 +744,8 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
                 baseline: baseline.as_ref(),
                 files: &project.files,
                 discovery: &kept,
+                comments: &BareNoqas::of(&project.files, hidden, &current),
+                comments_now: &comments_now,
                 snapshot_state,
             },
         );
@@ -731,6 +755,8 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
             label: RunLabel::Verification,
         });
     }
+    let rules_together =
+        rules::counts_together(&rules, baseline.as_ref(), &project.files, &comments_now);
     // The index of the last run goes before the report is written.
     drop(contract_runs);
     // A name written under the source roots does not name the module without them.
@@ -807,6 +833,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         open_premises,
         blind_spots,
         rules,
+        rules_together,
         contracts: section.advice(),
         contracts_not_shown: section.not_shown,
         other_tool: (walls.as_ref().ok()).and_then(|walls| walls.other_tool.clone()),
@@ -975,15 +1002,16 @@ fn reports_now(
     current: &RuleSelection,
     baseline: Option<&RatchetBaseline>,
     files: &[ParsedFile],
-    diags: &[Diagnostic],
+    (diags, comments): (&[Diagnostic], &BareNoqas),
     fail_on: Severity,
 ) -> ReportsNow {
     let mut now: Vec<Diagnostic> = diags
         .iter()
         .filter(|d| {
             current.is_enabled(&d.rule_code)
-                || (d.rule_code == crate::project::INLINE_SUPPRESSION
-                    && current.inline_policy().denies_any())
+                || (d.rule_code == INLINE_SUPPRESSION
+                    && current.inline_policy().denies_any()
+                    && comments.of_report(d).is_none_or(|c| c.reported_now))
         })
         .cloned()
         .collect();
@@ -1227,7 +1255,7 @@ pub fn render_text(report: &RecommendReport, text: TextOptions, styles: &Stylesh
     );
     rules::render(
         &mut out,
-        &report.rules,
+        (&report.rules, report.rules_together),
         now.baseline.is_some(),
         &report.analyzed,
         styles,

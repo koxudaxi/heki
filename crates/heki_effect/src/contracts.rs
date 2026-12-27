@@ -129,6 +129,11 @@ pub trait Contracts: Debug + Send + Sync {
     /// (`guarded::GuardFacts::accesses`).
     fn guarded_read(&self, name: &str) -> bool;
 
+    /// Whether a read contract names an entry of an attribute named `attr`
+    /// (`Class.attr["key"]`, or an `exclude` entry with a key): the summaries then keep the
+    /// entries each read of it may read ([`crate::EntriesRead`]).
+    fn keyed_read(&self, attr: &str) -> bool;
+
     /// Whether `guarded-by` of a `write-owners` or `read-owners` contract names the attribute
     /// `attr` of class `classes[0]` or of one of its bases (`classes` as for
     /// [`Self::target_of`]): a value read from it is a lock where heki does not know its type
@@ -183,6 +188,10 @@ pub trait Contracts: Debug + Send + Sync {
     /// kept (`FileSummary::external_accesses`).
     fn external_call(&self, symbol: &str) -> bool;
 
+    /// Whether a boundary's `allow-calls` names `symbol`, a function outside the project: its
+    /// calls that change an argument are kept beside those of [`Self::external_call`].
+    fn allowed_call(&self, symbol: &str) -> bool;
+
     /// Whether some contract names reads of module attributes outside the project: without
     /// one, no read is looked at.
     fn reads_external(&self) -> bool;
@@ -225,6 +234,10 @@ pub trait Contracts: Debug + Send + Sync {
     /// Whether an `import-boundaries` contract counts the modules an importer reaches by value
     /// (`module-reads = "report"`): they are kept (`AccessKind::ModuleRead`).
     fn reads_modules(&self) -> bool;
+
+    /// Whether an entry of `forbid-imports` of such a contract may forbid importing `name` from
+    /// the project module `module`: its reads through the module are kept too.
+    fn may_forbid_name(&self, module: &str, name: &str) -> bool;
 
     /// Whether a `call-owners` contract allows the calls through the receiver of the method
     /// making them (`own-receiver = "allow"`): the call sites then keep the parameters their

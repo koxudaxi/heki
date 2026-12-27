@@ -384,11 +384,17 @@ def test_sccache_never_wraps_an_incremental_build(workflow: dict[str, Any]) -> N
         steps = job["steps"]
         incremental = [s for s in steps if str(s.get("env", {}).get("CARGO_INCREMENTAL")) == "1"]
         wrapped = [s for s in steps if "RUSTC_WORKSPACE_WRAPPER" in s.get("env", {})]
+        enabled = [s for s in steps if s.get("env", {}).get("SCCACHE_GHA_ENABLED") == "true"]
         has_sccache = any(uses(s, "mozilla-actions/sccache-action") for s in steps)
-        assert not (incremental and (wrapped or has_sccache)), name
-        assert bool(wrapped) == has_sccache, name
+        assert not (incremental and (wrapped or enabled or has_sccache)), name
+        assert bool(enabled) == has_sccache, name
+        for step in enabled:
+            if "RUSTC_WORKSPACE_WRAPPER" in step["env"]:
+                assert step["env"]["RUSTC_WORKSPACE_WRAPPER"] == "${{ env.SCCACHE_PATH }}", name
+            else:
+                assert ". scripts/ci_test_wrapper.sh\n" in step.get("run", ""), name
         for step in wrapped:
-            assert step["env"]["RUSTC_WORKSPACE_WRAPPER"] == "${{ env.SCCACHE_PATH }}", name
+            assert step in enabled, name
 
 
 def cache_key_files(step: dict[str, Any]) -> list[str]:
@@ -678,6 +684,21 @@ def test_the_wrapper_lowers_only_the_harnesses(
         arg.replace("opt-level=1", "opt-level=0") if lowered else arg for arg in given
     ]
     assert out == expected
+
+    sccache = tmp_path / "sccache"
+    sccache.write_text('#!/bin/sh\nprintf "sccache\\n"\nprintf "%s\\n" "$@"\n', encoding="utf-8")
+    sccache.chmod(0o755)
+    with_sccache = subprocess.run(
+        [str(wrapper), str(rustc), *given],
+        check=True,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "SCCACHE_GHA_ENABLED": "true", "SCCACHE_PATH": str(sccache)},
+    ).stdout.split()
+    if lowered:
+        assert with_sccache == expected
+    else:
+        assert with_sccache == ["sccache", str(rustc), *expected]
 
 
 @pytest.mark.skipif(shutil.which("rustc") is None, reason="needs rustc")

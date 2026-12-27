@@ -89,6 +89,11 @@ impl SemanticModel {
         self.in_guard(GuardKind::MainGuard, at)
     }
 
+    /// Whether the import of the module can run the code at offset `at`, which is in no guard.
+    pub(crate) fn runs_on_import(&self, at: u32) -> bool {
+        !self.in_type_checking(at) && !self.in_main_guard(at)
+    }
+
     pub(crate) fn in_guard(&self, kind: GuardKind, at: u32) -> bool {
         let from = self.guards.partition_point(|g| g.kind < kind);
         let to = self.guards.partition_point(|g| g.kind <= kind);
@@ -154,6 +159,15 @@ fn if_clauses(stmt: &ast::StmtIf) -> impl Iterator<Item = (TextRange, &[Stmt])> 
 pub(crate) fn sorted_guards(mut guards: Vec<Guard>) -> Vec<Guard> {
     guards.sort_by_key(|g| (g.kind, g.span.start));
     guards
+}
+
+/// What a module-scope binding makes a name, for `TYPE_CHECKING` guards.
+pub(crate) enum GuardBinding {
+    /// `typing.TYPE_CHECKING` itself, or `False`.
+    TypeChecking,
+    /// Any other imported name (a module whose `TYPE_CHECKING` attribute a guard may read).
+    Import,
+    Other,
 }
 
 /// `__name__ == "__main__"`, either way round: true only when the module runs as a script.

@@ -20,7 +20,7 @@ boundary your project declares. It is written in Rust, never runs your code, and
 100,000-line project in about a second.
 
 `uvx heki check` needs no configuration. `heki check --since origin/main` fails a pull request only
-on what it adds: a new bug across files, a crossed boundary, or a new `# type: ignore` or `# noqa`.
+on what it adds: a new bug across files, a crossed boundary, or a comment that silences heki.
 
 <p><a class="md-button md-button--primary" href="getting-started/">Quickstart</a> <a class="md-button" href="rules/">Rules</a> <a class="md-button" href="contracts/">Contracts</a> <a class="md-button" href="coding-agents/">Coding Agents</a></p>
 
@@ -101,10 +101,14 @@ app/checkout.py:6:21: EFF101 (async-blocking-call) [error] `app.rates.exchange_r
 
 ### A pull request that crosses a boundary and silences the type checker
 
-This project keeps its domain package free of the web layer:
+This project keeps its domain package free of the web layer, and denies the suppression comments of
+every tool:
 
 ```toml
 # heki.toml
+[lint]
+inline-suppressions = { deny = "all" }
+
 [[import-boundaries]]
 name = "domain without web"
 importers = ["app.domain.*"]
@@ -170,13 +174,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: koxudaxi/heki@v0.41.0
+      - uses: koxudaxi/heki@v0.42.0
 ```
 
 It needs no baseline and no configuration. heki compares the project with the base of the pull
 request and fails on what is new: a bug across files, also in a file the change did not touch, and a
-new `# type: ignore`, `# noqa` or other suppression comment. Old problems do not fail it.
-`uvx heki check --since origin/main` runs the same check on your machine.
+comment that silences heki, such as `# heki: ignore`. Old problems do not fail it.
+`uvx heki check --since origin/main` runs the same check on your machine. To fail on a new
+`# type: ignore` or `# noqa: F401` too, set
+[`inline-suppressions = { deny = "all" }`](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions).
 
 ### Check the whole repository
 
@@ -187,13 +193,14 @@ $ uvx heki check
 
 `heki init` writes a short `heki.toml` with at most three contracts the code already keeps: import
 [walls](https://heki.koxudaxi.dev/#walls-from-the-code) first, and with fewer than three of them, one on who writes a shared
-attribute. It denies suppression comments and records today's reports and comments in a
-Ratchet baseline. From then on `heki check` fails on a new bug across files, a broken contract, and a
-new `# type: ignore` or `# noqa`. Look over `heki.toml` before you commit it. Each contract is a
-decision once you keep it.
+attribute. It records today's reports in a Ratchet baseline. From then on `heki check` fails on a new
+bug across files, a broken contract, and a new comment that silences heki. Look over `heki.toml`
+before you commit it. Each contract is a decision once you keep it.
 
 For a coding agent, this command also writes the heki section of `AGENTS.md` and installs the
-[Agent Skill](https://heki.koxudaxi.dev/coding-agents/#agent-skill-experimental) (experimental):
+[Agent Skill](https://heki.koxudaxi.dev/coding-agents/#agent-skill-experimental) (experimental). It
+denies the suppression comments of every tool, so that a new `# type: ignore` or `# noqa` fails
+`heki check` too:
 
 ```console
 $ uvx heki init --yes --contracts high --agents-md --skill claude-code
@@ -227,7 +234,7 @@ contracts the code keeps today, with the evidence for each. Give `heki.toml` an 
 
 ## In CI, pre-commit, and coding agents
 
-heki is pre-release, so pin the version: `uvx heki==0.41.0 check`, the tag of the action, and `rev`
+heki is pre-release, so pin the version: `uvx heki==0.42.0 check`, the tag of the action, and `rev`
 in the pre-commit hook. `uv tool install heki`, `pipx install heki`, or `pip install heki` installs
 it, and the prebuilt wheels for Linux, macOS, and Windows need no Rust toolchain
 ([Installation](https://heki.koxudaxi.dev/installation/)).
@@ -236,12 +243,12 @@ it, and the prebuilt wheels for Linux, macOS, and Windows need no Rust toolchain
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.41.0
+    rev: v0.42.0
     hooks:
       - id: heki
 ```
 
-- In [CI](https://heki.koxudaxi.dev/adoption/#continuous-integration), `uses: koxudaxi/heki@v0.41.0` runs `heki check --since` on a pull request, which needs no baseline. A project with a baseline runs `uvx heki==0.41.0 check` to check the whole repository.
+- In [CI](https://heki.koxudaxi.dev/adoption/#continuous-integration), `uses: koxudaxi/heki@v0.42.0` runs `heki check --since` on a pull request, which needs no baseline. A project with a baseline runs `uvx heki==0.42.0 check` to check the whole repository.
 - The [pre-commit hook](https://heki.koxudaxi.dev/adoption/#pre-commit) fails a commit on the reports in the staged files and on those whose call chain reaches them.
 - A coding agent runs `heki check` once before it ends its turn, through a [Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code) or the lines `heki init --agents-md` writes, and reads the help of a report as the fix to make. [Coding agents](https://heki.koxudaxi.dev/coding-agents/#the-whole-setup-end-to-end) shows the whole setup.
 - Editors show the reports through heki's [language server](https://heki.koxudaxi.dev/lsp/), and programs read them as JSON (`--output-format json`).
@@ -492,13 +499,13 @@ want, and move a kept one only in a reviewed change.
 when that takes more than a second), and writes:
 
 - `heki.toml`, or a `[tool.heki]` table at the end of `pyproject.toml`, with `target-version`
-  from `requires-python` and `[lint]` setting `inline-suppressions`. When the run enables contracts
-  or sets up coding agents (`--contracts high` or `all`, `--agents-md`, `--skill`, `--hook`, or yes to
-  one of those questions), that is `{ deny = "all" }`: a new suppression comment of any tool fails
-  `heki check`, a `# type: ignore` or a `# noqa: E501` as well as a `# heki: ignore[...]`
+  from `requires-python` and `[lint]` setting `inline-suppressions`. When the run sets up coding
+  agents (`--agent`, `--agents-md`, `--skill`, `--hook`, or yes to one of those questions), that is
+  `{ deny = "all" }`: a new suppression comment of any tool fails `heki check`, a `# type: ignore` or
+  a `# noqa: E501` as well as a `# heki: ignore[...]`
   ([Denying inline suppressions](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions)). Otherwise it is
   `"report"`, which looks only at the comments that suppress heki rules (`# heki: ignore[...]`, a
-  bare `# noqa`, a `# noqa` list naming a heki rule).
+  `# noqa` list naming a heki rule, and a bare `# noqa` that hides a report of heki).
 - With `--contracts high` (experimental), the [import walls](https://heki.koxudaxi.dev/recommend/#import-walls) of the
   package structure that no import crosses, enabled with their `message`: at most three contracts
   in all. A wall
@@ -513,7 +520,7 @@ when that takes more than a second), and writes:
   When an enabled contract needs the source roots `heki recommend` proposes, `src` is enabled with
   them. Otherwise `src`
   stays commented out with the other keys. The baseline holds what `heki check` reports with the
-  configuration written, the suppression comments the code has now included.
+  configuration written, the comments it denies that the code has now included.
 - The other coarse keys `heki recommend` proposes (experimental), commented out, with up to three
   `effect-boundaries` candidates: those commented keys change nothing until you remove their `#`.
   (The `inline-suppressions` key above is active immediately.)
@@ -826,6 +833,11 @@ on, and a pipe gets the text alone.
 | `1` | an error found, or any report with `--fail-on warning` (`lint.fail-on = "warning"`), among the Ratchet regressions when a baseline is used. Also when `--update-baseline` refuses a grown entry, a baseline entry matched nothing with [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions), or `--diff` would change files. A file that does not parse or decode is such an error: an `invalid-syntax` report of its own, as in Ruff, which a baseline records and `extend-exclude` leaves out |
 | `2` | configuration error, unknown rule, or a file that cannot be read. With files given (`heki check src/app.py`, `--touched`), only one of those files fails the run, and the others are named in a note |
 
+The exit code is the same whoever reads the output: `heki check | head` prints the first lines,
+ends without a message about the closed pipe, and fails when the check found an error. `--watch`
+ends at the next report it cannot print. Output that cannot be written (a full disk) is an error
+with exit code `2`.
+
 
 ---
 
@@ -839,10 +851,8 @@ commands, run in the project root, then show today's findings, record them and a
 ([Set up a repository](https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init)):
 
 1. `uvx heki check` runs the default rules, with no configuration.
-2. `uvx heki init --contracts high` writes `heki.toml` with
-   `inline-suppressions = { deny = "all" }` (so a new `# noqa`, `# type: ignore`, or
-   `# heki: ignore[...]` fails the run while existing ones enter the baseline) and at most three
-   contracts the code keeps today, [import walls](https://heki.koxudaxi.dev/recommend/#import-walls) first, plus a
+2. `uvx heki init --contracts high` writes `heki.toml` with at most three contracts the code
+   keeps today, [import walls](https://heki.koxudaxi.dev/recommend/#import-walls) first, plus a
    [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) of today's findings, so that heki fails only on new ones.
    Run `heki recommend --all` to inspect the other candidates (or pass `--contracts all` to
    enable the ready ones too).
@@ -876,7 +886,7 @@ To keep the walls the code has today too, run `heki init`, which writes the work
 (`--ci github`). Its baseline of today's findings lets the pre-commit hook pass on them:
 
 ```console
-$ uvx heki==0.41.0 init --contracts high --ci github
+$ uvx heki==0.42.0 init --contracts high --ci github
 ```
 
 Look over `heki.toml`, then commit the files `heki init` wrote with the hook:
@@ -885,7 +895,7 @@ Look over `heki.toml`, then commit the files `heki init` wrote with the hook:
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.41.0
+    rev: v0.42.0
     hooks:
       - id: heki   # heki check --touched on the staged files
 ```
@@ -993,9 +1003,10 @@ contracts too ([From import-linter](https://heki.koxudaxi.dev/contracts/migratin
 [From tach](https://heki.koxudaxi.dev/contracts/migrating/#from-tach)). With fewer than three walls and converted contracts
 that hold, it adds one contract that keeps the writes of a shared public attribute in the module that
 writes it today. Declare the rest of the architecture as contracts, whose reports fail the run, and
-give the file an owner, so that a wall moves only in a reviewed change. To give the denied comments a
-message of your own, replace the `inline-suppressions` line that `heki init` wrote under `[lint]`
-with `[lint.inline-suppressions]` (keeping both is a duplicate TOML key):
+give the file an owner, so that a wall moves only in a reviewed change. To fail on a new suppression
+comment of any tool, as `heki init` sets it up for a coding agent, replace the `inline-suppressions`
+line that it wrote under `[lint]` with `[lint.inline-suppressions]` (keeping both is a duplicate TOML
+key), where the reports can have a message of your own:
 
 ```toml
 # heki.toml
@@ -1034,13 +1045,13 @@ forbid-imports = ["app.web.*"]
 - A contract's reports fail the run unless it sets `fail = false`, and leave every other warning
   and heuristic report advisory. `fail-on = "warning"` would fail on all of them, which a project
   that wants that can still set. Record today's findings in the baseline once the walls are in
-  (`uvx heki==0.41.0 check --update-baseline`, after `heki init --no-baseline`), so that only new
+  (`uvx heki==0.42.0 check --update-baseline`, after `heki init --no-baseline`), so that only new
   ones fail. A baseline refuses new findings once it exists: a wall added later records its old
   violations with `--record-contract` and its name, as [Ratchet baselines](https://heki.koxudaxi.dev/adoption/#ratchet-baselines)
   shows.
 - The `message` is the help of every report of the contract: write it as an instruction.
 - A baseline does not stop a new `# heki: ignore[...]`, `# noqa`, or `# type: ignore` from hiding
-  a report. The `lint.inline-suppressions` table makes a new suppression comment fail the run, a
+  a report. The `lint.inline-suppressions` table above makes a new suppression comment fail the run, a
   linter's, a type checker's, or coverage's as well as heki's, except where its `allow` tables
   allow it ([Denying inline suppressions](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions)). The
   baseline records the comments the code has today, by their text and scope, so a comment that
@@ -1075,7 +1086,7 @@ message = "call app.users.get_user instead, and datetime.now(timezone.utc) for t
 ```
 
 ```console
-$ uvx heki==0.41.0 check --update-baseline   # record the calls that exist today
+$ uvx heki==0.42.0 check --update-baseline   # record the calls that exist today
 ```
 
 - Without `allowed-callers`, no function may call the targets. A target can be a function of the
@@ -1232,7 +1243,10 @@ shown, and a baseline records every report of what a run covers.
 
 A run that leaves a rule off (not selected, `per-file-ignores`) updates only the entries of the rules it ran:
 `heki check --select OPT101 --update-baseline` keeps the `EFF101` entries as they are, and updates
-those of the declared contracts, which `--select` does not turn off. Of an entry
+those of the declared contracts, which `--select` does not turn off. It also keeps the entries of
+bare `# noqa` comments that count only where they hide a report
+([`inline-suppressions`](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions)): such an entry does not name
+the rule, so only a run with every rule of the configuration updates it. Of an entry
 of the other code of a family, it keeps what the reports of the run did not take.
 [`--fix` and `--diff`](https://heki.koxudaxi.dev/fixes/#fix-commands) rewrite only what a check shows: a report the
 baseline holds is not fixed.
@@ -1264,7 +1278,8 @@ entry, are an error, because the upgrade would stamp the new release on entries 
 So is a rule selection that leaves out the rule of an entry: `--select`, `--ignore` or
 `--no-heuristic` that runs fewer rules than the configuration does is an error that names the
 entries, because the upgrade would remove them as matching no report. A `--select` that keeps
-every rule the entries name, or `--extend-select`, upgrades. An entry of a rule the
+every rule the entries name, or `--extend-select`, upgrades. An entry of a bare `# noqa` that counts
+only where it hides a report names no rule and needs them all. An entry of a rule the
 configuration itself turns off (`select`, `per-file-ignores`, `lint.heuristic`), and one of a
 rule heki no longer has, are removed as before.
 For the same reason, an entry that holds reports of a file that does not parse or decode is an error: an entry
@@ -1562,7 +1577,7 @@ file is left, and the run says how many were.
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.41.0
+    rev: v0.42.0
     hooks:
       - id: heki
 ```
@@ -1583,7 +1598,7 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
         hooks:
           - id: heki
             name: heki
-            entry: uvx heki==0.41.0 check --touched
+            entry: uvx heki==0.42.0 check --touched
             language: system   # needs uv on PATH
             types_or: [python, pyi, toml]
             files: '\.(py|pyi|toml)$'
@@ -1603,7 +1618,7 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
             name: heki
             entry: heki check --touched
             language: python
-            additional_dependencies: [heki==0.41.0]
+            additional_dependencies: [heki==0.42.0]
             types_or: [python, pyi, toml]
             files: '\.(py|pyi|toml)$'
             pass_filenames: true
@@ -1651,7 +1666,7 @@ Start with this workflow. It fails a pull request only on what it adds, so it ne
         runs-on: ubuntu-latest
         steps:
           - uses: actions/checkout@v7
-          - uses: koxudaxi/heki@v0.41.0
+          - uses: koxudaxi/heki@v0.42.0
     ```
 
     The action fetches the base commit and runs the heki release its tag names (`with: version:` sets
@@ -1671,8 +1686,8 @@ Start with this workflow. It fails a pull request only on what it adds, so it ne
         runs-on: ubuntu-latest
         steps:
           - uses: actions/checkout@v7
-          - uses: koxudaxi/heki@v0.41.0   # what the pull request adds
-          - uses: koxudaxi/heki@v0.41.0   # the whole project, with its baseline
+          - uses: koxudaxi/heki@v0.42.0   # what the pull request adds
+          - uses: koxudaxi/heki@v0.42.0   # the whole project, with its baseline
             with:
               since: none
     ```
@@ -1690,7 +1705,7 @@ Start with this workflow. It fails a pull request only on what it adds, so it ne
             with:
               fetch-depth: 0   # for the base branch
           - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-          - run: uvx heki==0.41.0 check --since "origin/${BASE}"
+          - run: uvx heki==0.42.0 check --since "origin/${BASE}"
             env:
               BASE: ${{ github.base_ref }}
     ```
@@ -1703,7 +1718,7 @@ same form to that file: `heki init` writes over a workflow that differs only wit
 
 The other setups:
 
-- `uvx heki==0.41.0 check`, the whole project, with a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines): take it
+- `uvx heki==0.42.0 check`, the whole project, with a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines): take it
   when the old reports should be on record, with reasons, and go down over time.
 - [`--touched`](https://heki.koxudaxi.dev/adoption/#a-list-of-changed-files): take it when another tool gives you the changed files, as
   pre-commit does.
@@ -1747,7 +1762,7 @@ For code scanning, write SARIF:
 
 ```yaml
 # The job needs `permissions: security-events: write`.
-- run: uvx heki==0.41.0 check --output-format sarif > heki.sarif
+- run: uvx heki==0.42.0 check --output-format sarif > heki.sarif
 - uses: github/codeql-action/upload-sarif@v4
   if: always()
   with:
@@ -1840,22 +1855,23 @@ directory for heki, or none in a sparse checkout. A change that moves it to anot
 no file of the project, so the findings `<ref>` had stay old ones. heki checks the code in a
 submodule only when it is checked out, with and without `--since`.
 
-`--since` also denies the suppression comments of every tool on added and modified lines, as
-[`lint.inline-suppressions = { deny = "all" }`](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions) does,
-so a new `# type: ignore`, `# noqa: E501`, or `# heki: ignore` in a pull request fails the run. A
-comment on a line the change leaves alone is not reported. One that silences heki (`# heki: ignore`,
-a bare `# noqa`, a `# noqa` that names a heki rule) is reported on every added and modified line,
-also when the code had it at `<ref>`, as it can hide a new heki report there. A comment for other
-tools that the code had at `<ref>` is not reported again when its line moves within the function or
-is reformatted, or when the code beside it changes. heki compares the text of these comments and
+`--since` also denies the comments that silence heki on added and modified lines, as
+[`lint.inline-suppressions = "report"`](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions) does: a
+`# heki: ignore`, a `# noqa` that names a heki rule, and a bare `# noqa` that hides a report heki
+would show there. Each is reported also when the code had it at `<ref>`, as it can hide a new report.
+A comment on a line the change leaves alone is not reported. A new `# type: ignore` or `# noqa: E501`
+hides no heki report, so it passes.
+
+To fail on the new suppression comments of every tool, for example where coding agents write code,
+set `lint.inline-suppressions = { deny = "all" }`, which `heki init --agent` writes. A comment for
+other tools that the code had at `<ref>` is not reported again when its line moves within the
+function or is reformatted, or when the code beside it changes. heki compares the text of these comments and
 counts them in each function, and for the code outside functions in each class body and file. So one
 more comment of the same text in a function is new, and so is one with another code in its list, one
 that went to another function, or a comment that now holds for the whole file or the lines below it.
 Of `# noqa: BLE001  # nosec B110`, only `# nosec B110` is new when the line had the first. A comment
 for other tools that takes the place of a removed one with the same text in the same function is not
-reported, whatever it silences. A project that wants only heki's own comments checked sets
-`lint.inline-suppressions = { deny = ["heki"] }`, and with `lint.inline-suppressions = "allow"` no
-comment is reported.
+reported, whatever it silences. With `lint.inline-suppressions = "allow"` no comment is reported.
 
 On a project with no heki configuration, run without a baseline, the line
 `Not shown: N heuristic report(s)` counts the heuristic reports `<ref>` did not have. With `--since`
@@ -1946,7 +1962,7 @@ other. A person reviews the edit, and then the check runs without the option. Th
 `--touched` filters by explicit paths. After a checkout with `fetch-depth: 0`:
 
 ```yaml
-- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.41.0 check --touched
+- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.42.0 check --touched
   env:
     BASE: ${{ github.base_ref }}
 ```
@@ -1964,7 +1980,7 @@ excluded, or it has none) is named and stopped the same way.
 
 A deleted path has nothing to touch: `--touched` names it in a warning and shows nothing for it,
 though deleting a configuration file, a stub, or a module can change reports elsewhere. A pull
-request that deletes one should run the whole project (`uvx heki==0.41.0 check`). With
+request that deletes one should run the whole project (`uvx heki==0.42.0 check`). With
 `--no-renames`, a renamed file counts as the deletion of its old path, and the list is kept in a
 variable before it is tested, so the test holds under `set -o pipefail` too:
 
@@ -1972,9 +1988,9 @@ variable before it is tested, so the test holds under `set -o pipefail` too:
 - run: |
     deleted=$(git diff --name-only --no-renames --diff-filter=D "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore')
     if [ -n "$deleted" ]; then
-      uvx heki==0.41.0 check
+      uvx heki==0.42.0 check
     else
-      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.41.0 check --touched
+      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.42.0 check --touched
     fi
   env:
     BASE: ${{ github.base_ref }}
@@ -1985,8 +2001,8 @@ variable before it is tested, so the test holds under `set -o pipefail` too:
 A baseline, `report-unused-suppressions`, and `require-suppression-codes` do not stop a new
 `# heki: ignore[EFF101]`, `# noqa: EFF101`, or bare `# noqa` from hiding a report, and the run
 still exits 0. [`inline-suppressions = "report"`](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions)
-makes each such comment a report of its own, for a project that keeps every exception in the
-baseline. Its table form, with `deny`, makes a new suppression comment fail the run, other tools'
+makes each such comment a report of its own (a bare `# noqa` where it hides a report), for a project
+that keeps every exception in the baseline. Its table form, with `deny`, makes a new suppression comment fail the run, other tools'
 comments included, where no `allow` table allows it. A baseline that records the comments keeps
 one entry per text and scope, so a comment that replaces a recorded one with the same text in the
 same function, on another call, does not fail: the heki reports the comments hide tell it. What
@@ -3105,10 +3121,11 @@ Three layers carry the checks, and only the last one is written by hand:
 
 A contract list nobody can review stops protecting anything. Keep a wall when breaking it is a
 decision for the maintainers. `heki init --contracts high` enables at most three contracts the code
-keeps today, [import walls](https://heki.koxudaxi.dev/recommend/#import-walls) first (and sets
+keeps today, [import walls](https://heki.koxudaxi.dev/recommend/#import-walls) first, leaving the other
+candidates to `heki recommend --all` (or `--contracts all`). With `--agent`, or an option on what the
+agent gets (`--agents-md`, `--skill`, `--hook`), it also sets
 `inline-suppressions = { deny = "all" }`, so that a new suppression comment of any tool fails
-`heki check`), leaving the other
-candidates to `heki recommend --all` (or `--contracts all`). Look over `heki.toml` before the
+`heki check`. Look over `heki.toml` before the
 commit, and delete a table that guards nothing the maintainers want kept.
 
 ### Draft walls over legacy code
@@ -3135,18 +3152,17 @@ The old violations go to the baseline file, which `CODEOWNERS` protects, not to 
 An agent copies the suppression comments it sees into new code, and silences a linter or a type
 checker with a `# noqa` or a `# type: ignore` as readily as heki.
 For pull requests without a baseline yet, `heki check --since origin/main` (or the 1-line GitHub
-Action `uses: koxudaxi/heki@v0.41.0`) fails only on reports the base did not have. It also denies
-the inline suppression comments a change adds (`# heki: ignore`, `# noqa`, `# type: ignore`, and
-other tools'). On a line the change edits it leaves the ones for other tools that the base had
-alone, and reports the ones that silence heki. A project that wants only heki's own comments
-checked sets `lint.inline-suppressions = { deny = ["heki"] }`. Add `--locked-config` when an agent may
-edit `heki.toml` or the baseline: the run then uses the settings of the base branch, and nothing the
+Action `uses: koxudaxi/heki@v0.42.0`) fails only on reports the base did not have, and on the
+comments that silence heki on the lines the change adds or edits. A new `# type: ignore` or
+`# noqa: E501` passes it. For work with coding agents, deny those too: set
+`lint.inline-suppressions = { deny = "all" }`, which `heki init --agent` writes. On a line the change
+edits, the ones for other tools that the base had are left alone. Add `--locked-config` when an
+agent may edit `heki.toml` or the baseline: the run then uses the settings of the base branch, and nothing the
 change does to them loosens its check
 ([A change that edits its own check](https://heki.koxudaxi.dev/adoption/#a-change-that-edits-its-own-check)).
-For whole-repository enforcement,
 [`lint.inline-suppressions`](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions) written as a table
-reports every suppression comment, heki's and other tools', except where an `allow` table in
-`heki.toml` allows it.
+holds for whole-repository runs too: every suppression comment, heki's and other tools', is a report,
+except where an `allow` table in `heki.toml` allows it.
 `heki check --report-suppressed <PATH>` lists the heki reports such comments hide
 ([Auditing inline suppressions](https://heki.koxudaxi.dev/adoption/#auditing-inline-suppressions)).
 
@@ -3240,7 +3256,7 @@ esac
 if command -v heki >/dev/null 2>&1; then
   set -- heki "$@"
 elif command -v uvx >/dev/null 2>&1; then
-  set -- uvx heki==0.41.0 "$@"
+  set -- uvx heki==0.42.0 "$@"
 else
   echo "heki checked nothing: neither heki nor uvx is on the path" >&2
   exit 1   # shown to you, and the turn ends
@@ -3366,11 +3382,11 @@ with the walls the code keeps today, and writes a
               fetch-depth: 0   # the base branch is compared below
           - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
           - name: Walls
-            run: uvx heki==0.41.0 check
+            run: uvx heki==0.42.0 check
           - name: The change under the settings of the base branch
             env:
               BASE: ${{ github.base_ref }}
-            run: uvx heki==0.41.0 check --since "origin/$BASE" --locked-config
+            run: uvx heki==0.42.0 check --since "origin/$BASE" --locked-config
           - name: Compare with the base branch
             shell: bash
             env:
@@ -3388,14 +3404,14 @@ with the walls the code keeps today, and writes a
                   | @tsv
                 ' "$1" | sort
               }
-              uvx heki==0.41.0 check --report-suppressed "$RUNNER_TEMP/head.json" > /dev/null || test "$?" -eq 1
-              (cd ../base && uvx heki==0.41.0 check --report-suppressed "$RUNNER_TEMP/base.json" > /dev/null || test "$?" -eq 1)
+              uvx heki==0.42.0 check --report-suppressed "$RUNNER_TEMP/head.json" > /dev/null || test "$?" -eq 1
+              (cd ../base && uvx heki==0.42.0 check --report-suppressed "$RUNNER_TEMP/base.json" > /dev/null || test "$?" -eq 1)
               keys "$RUNNER_TEMP/base.json" > "$RUNNER_TEMP/base.keys"
               keys "$RUNNER_TEMP/head.json" > "$RUNNER_TEMP/head.keys"
               new=$(diff "$RUNNER_TEMP/base.keys" "$RUNNER_TEMP/head.keys" | grep '^>' || true)
               test -z "$new" || { echo "New inline suppressions:"; echo "$new"; exit 1; }
-              (cd ../base && uvx heki==0.41.0 snapshot --config "$GITHUB_WORKSPACE/heki.toml" --target-version "$TARGET" > "$RUNNER_TEMP/base-summary.json")
-              uvx heki==0.41.0 check --select MUT103 --no-baseline --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
+              (cd ../base && uvx heki==0.42.0 snapshot --config "$GITHUB_WORKSPACE/heki.toml" --target-version "$TARGET" > "$RUNNER_TEMP/base-summary.json")
+              uvx heki==0.42.0 check --select MUT103 --no-baseline --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
                 --report-suppressed "$RUNNER_TEMP/mut103.json" --output-format github > "$RUNNER_TEMP/mut103.txt" || test "$?" -eq 1
               if grep "title=heki MUT103" "$RUNNER_TEMP/mut103.txt"; then exit 1; fi
               keys "$RUNNER_TEMP/mut103.json" > "$RUNNER_TEMP/mut103.keys"
@@ -3799,7 +3815,7 @@ A `call-owners` target may also name a class outside the project. With `referenc
 
 A `write-owners` target can also name the items of a project class that derives from a builtin `dict`, `list`, or `set`: `Imports[*]` names every item of its instances and `Imports["typing"]` one entry. An item store or deletion, a mutating method or in-place operator the class inherits (`imports |= other`), and a change in place of an item are writes of them, also through an attribute that holds the instance and through a helper it is handed to ([Items of a container class](https://heki.koxudaxi.dev/contracts/ownership/#items-of-a-container-class), `MUT201`, heuristic, contract).
 
-A container that two attributes hold is written through either of them. A class whose `__init__` binds an attribute to a parameter as passed (`self.abbrs = abbrs`) holds the container a construction hands it from a typed attribute (`AbbrProcessor(self.abbrs)`), so `self.abbrs[k] = v` in the processor writes a target on `AbbrExtension.abbrs`, also for the `forbid-writes` of an effect boundary, and the report names the attribute written through. Instances of one class that share a container change it for each other, and their own initialization, `own-receiver = "allow"`, and `fresh-objects = "allow"` do not allow that change ([`MUT201`](https://heki.koxudaxi.dev/rules/write-owner-violation/), heuristic, contract).
+A container that two attributes hold is written through either of them. A class whose `__init__` binds an attribute to a parameter as passed (`self.abbrs = abbrs`) holds the container a construction hands it from a typed attribute (`AbbrProcessor(self.abbrs)`), so `self.abbrs[k] = v` in the processor writes a target on `AbbrExtension.abbrs`, also for the `forbid-writes` of an effect boundary, and the report names the attribute written through. An attribute `__init__` binds to an attribute of an object of known class (`self.symbols = facts.symbols`) has the type of that attribute, so a read or a write through an item of it (`self.symbols[name].kind`) names the class of the item. Instances of one class that share a container change it for each other, and their own initialization, `own-receiver = "allow"`, and `fresh-objects = "allow"` do not allow that change ([`MUT201`](https://heki.koxudaxi.dev/rules/write-owner-violation/), heuristic, contract).
 
 A `write-owners` or `read-owners` target can also name a name of a module's namespace: `app.api.run` is the `run` that `app.api` binds, and `app.api.*` every name it binds and the modules below it. An assignment, `del`, `setattr`, or `delattr` through the module object, a change in place of the container it holds through the module object (`api.HANDLERS.append(f)`), and a store in a function that declares the name `global`, write it. `app.api.LIMIT`, `getattr(api, "LIMIT")`, and an import of the name with each use of what it binds read it ([Names of a module's namespace](https://heki.koxudaxi.dev/contracts/ownership/#names-of-a-modules-namespace), `MUT201`, `MUT203`, heuristic, contract). A `write-owners` target also names an attribute of a module or class outside the project by its full name, such as `sys.stdin`, `pathlib.Path.*`, or the entries `sys.modules["app.*"]`, so one contract keeps tests from patching them ([Symbols outside the project](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project)). A target without a key, such as `os.environ`, counts every change of the mapping in place: item stores and `del`, `os.environ.update(...)`, `pop`, `setdefault`, `clear`, and `popitem`, so `targets = ["os.environ"]` with `allowed-writers = ["app.cli.main"]` names the one function that sets environment variables. A patch call writes what it replaces, as the assignment it stands for: `monkeypatch.setattr(api, "run", f)`, `monkeypatch.setattr("pkg.api.run", f)`, `mock.patch("pkg.api.run")` in a `with` or as a decorator, `mocker.patch.object(api.Client, "send")`, `monkeypatch.setitem(sys.modules, "pkg.api", m)`, `monkeypatch.setenv("DEBUG", "1")` (writes `os.environ["DEBUG"]`) ([Patch calls](https://heki.koxudaxi.dev/contracts/ownership/#patch-calls), `MUT201`, heuristic, contract). A store or deletion through a project class object writes the class attribute the same way: `Client.send = f`, `setattr(Client, "send", f)`, `del Client.send`, and `delattr(Client, "send")`, through an import or a local, and also through a class object that is the class or a subclass, such as `cls.send = f` in a class method, a parameter typed `type[Client]`, `type(client).send = f`, or `client.__class__.send = f` (`MUT201`, heuristic, contract).
 
@@ -4240,7 +4256,7 @@ The same holds for the subclasses of a project class. A call through a class may
 
 A class the module defines in more than one `class` statement it runs (both branches of an `if`, an `ImportError` fallback, also with the same bases) is the class the statement that ran made, with that statement's body, and heki reads the body of the last statement only. A method call, a property read, a property's value, a call of the class, and what a method returns on an instance of it, or of a class deriving from it, are followed only where every MRO the class may have finds the name in the same class defined once, as for a subclass that defines the method itself. An instance of a base may be the class another statement derives from it. A statement under `if TYPE_CHECKING:` never runs, but heki reads its body as well, so after a statement that runs the class counts as defined twice. Tier: heuristic for the calls and reads that are not followed.
 
-A call through an attribute read on an instance (`self.client.send()`) runs what the project's stores into the instances bind only where nothing else can reach the read. Where a class body of the instance's family binds the name to a call or a function (`client = Quiet()`), a binding on the class object after its body or `__getattr__` gives a value for it, or a module stores the name through a receiver heki cannot type or through an instance of a library class that an instance of the family may be (one a class of the family derives from; a builtin type, a metaclass, a protocol, an ABC, a class the stubs do not hold, or a standard-library proxy such as `weakref.proxy`; not `threading.local()` or `argparse.Namespace` for a class deriving from neither), or through a receiver read from an attribute without an annotation that more than the constructor of one class stores, or from a global another module stores into, or from either where a store binds it to more than an object made there, an annotated parameter or a literal (`self.target.client = v` where a helper does `h.target = s`, or where `self.target` is `other.target`), an instance holding no value of its own (one whose `__init__` stores it on some paths only, one after a `del`, one `__new__` made alone) reads something else. Such a call, and one through what is read from or returned by the value in turn, is a heuristic report. The value keeps its class for everything else, such as locks, queues and contracts. Tier: heuristic ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/)).
+A call through an attribute read on an instance (`self.client.send()`) runs what the project's stores into the instances bind only where nothing else can reach the read. Where a class body of the instance's family binds the name to a call or a function (`client = Quiet()`), a binding on the class object after its body or `__getattr__` gives a value for it, or a module stores the name through a receiver heki cannot type or through an instance of a library class that an instance of the family may be (one a class of the family derives from; a builtin type, a metaclass, a protocol, an ABC, a class the stubs do not hold, or a standard-library proxy such as `weakref.proxy`; not `threading.local()` or `argparse.Namespace` for a class deriving from neither), or through a receiver read from an attribute without an annotation that more than the constructor of one class stores, or from a global another module stores into, or from either where a store binds it to more than an object made there, an annotated parameter or a literal (`self.target.client = v` where a helper does `h.target = s`, or where `self.target` is `other.target`), an instance holding no value of its own (one whose `__init__` stores it on some paths only, one after a `del`, one `__new__` made alone) reads something else. Such a call, and one through what is read from or returned by the value in turn, is a heuristic report. An attribute `__init__` binds to an attribute of a parameter (`self.client = holder.client`) holds what that attribute holds, also where another module defines the class of the parameter, and a call through it is as certain as one through `holder.client`; bound to an attribute of anything else (`self.holder.client`), it is a heuristic report. The value keeps its class for everything else, such as locks, queues and contracts. Tier: heuristic ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/)).
 
 A loop that calls a method on each of its items (the target, or a part of it the target unpacks: `for _, hook in hooks.items()`) runs on each iteration the implementation of that item's class. A heuristic `EFF102` or `EFF103` report through such a call needs the implementation of the class the item is typed with to make the client or send the query, or every override of it in a subclass to. A list of capabilities of which one subclass writes to a database is not reported as writing on every iteration. A call on an object that stays the same across the loop keeps counting one override that leads on. Tier: unchanged, only which heuristic reports exist changes.
 
@@ -4293,7 +4309,10 @@ followed too: a helper that calls a member of a parameter with no annotation or 
 passes a project module, also one that a function returns on every path. A tuple display handed
 to a helper that calls an item of its parameter at a constant position (`checks[0](https://heki.koxudaxi.dev/node)`, or
 `first(node)` after `first, second = checks`), or hands it on as itself to a function that does,
-runs the element at that position, when no `*` element comes before it. Where the helper calls
+runs the element at that position, when no `*` element comes before it. Where the helper hands
+the module or the tuple on to a function heki does not follow it into (a method of another
+object), an effect boundary with `unresolved = "report"` reports a call of a member or an item
+there that the helper itself does not call. Where the helper calls
 its parameter itself, or hands it on as itself to project functions, the function runs on the helper's paths of that call, and through a hand-on on
 the second helper's paths, mapped across the call handing it on: a call whose arguments fail the
 helper's test around it (`maybe(fetch, False)` with `if enabled: return fn()`, or
@@ -4777,7 +4796,7 @@ The full format adds the source line and a `help`. When one import is on every c
 
 heki names an import only after one search of the import graph without it finds the cycle gone, and only a change that takes it out of what the rule counts: `lazy` from Python 3.15 on, where Python allows the keyword, and neither change for a class of imports `cycle-edges` counts. It names no import whose name code running while its module loads may read: the module body with its class bodies, decorators, defaults, bases, and the annotations the target version evaluates in place or a decorator or base class reads as it defines the class or function (`@dataclass`, `NamedTuple` as a base the class names itself, `TypedDict`, the `register` of a `singledispatch` function: one its `def` makes, not one an assignment binds, such as `show = singledispatch(f)`; a decorator called on a module global that holds an instance of a library class, as `@web.get("/")` after `web = FastAPI()`, is that class's method unless a function around the decorator binds the name itself, and one the catalog says reads the annotations only when the registered function is used, as Typer's `@app.command()`, reads them, and only may, where such code calls the object the decorator was called on, also through a module global bound to it, or hands it to a call, as `typer.main.get_command(app)` or `app.add_typer(users)`), the annotations of a function of the module such code hands first to a library function the catalog says reads the annotations of what it is passed, as `typer.run(main)`, `typing.get_type_hints(main)` or `inspect.signature(main)`, which may read them, the module's functions these call or apply as decorators, and its `__all__`. Moved into a function, such an import leaves that read unbound, and made `lazy`, it loads at the read, still while the module loads. Nor is the move offered for an import whose name an annotation outside the module's functions names (a parameter or return of a function or method, a class field, a module variable, also in a string or under `from __future__ import annotations`): something may evaluate such an annotation from the module's globals at any time, after the module has loaded too, as `typing.get_type_hints` does or a Typer application running a command, so moved into the function, the import leaves it unbound, while made `lazy`, it loads there. The annotations of a function nested in another one see that function's names and hold nothing back. Nor does it name one whose name another project module takes while that module loads: by `from m import name`, a star import of the module (for a public name), an attribute read off the module object (`import m`, then `m.name`), or the module object passed anywhere else (for any name, private ones too), also through a package that re-exports the name. A later statement of the module rebinding the name takes the import out of this only when no code runs between them (no other import, no call), so that no other module can see the import's binding. Moved, the import leaves the module without the name, so the move is offered only while no other module reads it at all. A read in a function leaves `lazy`, which loads at that read. Otherwise the help names the general ways out: import the name inside the function that uses it, import the module and read the name where it is used, or bind the name before the import of the cycle. `IMP302` names the one import every chain from the package to the reported module goes through, and `IMP201` with `reach = "import-time"` the one every chain to the forbidden module goes through, each checked the same way.
 
-A report claims the failure only from premises heki can establish, and `heki dump-open-premises --select IMP102` lists the ones a report leaves open ([`IMP102`](https://heki.koxudaxi.dev/rules/circular-import-failure/) lists them all). What the report rests on depends on the project. In a distribution (a `pyproject.toml` with a `[build-system]` or `[project]` table, a `setup.py`, or a `setup.cfg` that configures setuptools), every module the report names is package code, and so is every module on the way to the failure, also from an entry whose chain the report does not show: there heki's module names are the ones an installation gives, and the check for dynamic loading starts from the package's modules. A module outside the package, or one the build leaves out, leaves "Installed names" open (`not-package-code`). A project without packaging metadata is an application, and its own imports give the names. An absolute import of a module of a top-level package somewhere in the project's files (`from app.models import User`, also in a script, a test, or a function) works only when the directory heki derives the name from is on `sys.path`, so the modules of that package have heki's names. A module no such import fixes, or one another import of the project reaches under a second name (`import utils` in a script inside `app/`, beside `app/utils.py`), leaves "Spelled names" open (`not-spelled`), and so does a test module (`test-module`), which a test runner may import under a name of its own. The check for dynamic loading then starts from the modules those imports fix, since a script nothing imports runs only when it is run itself. In both kinds of project, a report is exact only when every module that runs before the failing import does nothing at its imports but load the module each names. A star import, an import by name, a `__getattr__` or a compiled module on the way leaves "Plain run" open (`run-not-plain`), whether or not it touches the cycle. A name taken from a package (`from app import db`, which `app/__init__.py` binds) leaves "Not a submodule" open (`may-be-directory`), since Python takes a directory `app/db` as a module too and heki does not look for one. In both, a report without an open premise is exact and fails the run, and one with an open premise is heuristic, which `--heuristic` shows.
+A report claims the failure only from premises heki can establish, and `heki dump-open-premises --select IMP102` lists the ones a report leaves open ([`IMP102`](https://heki.koxudaxi.dev/rules/circular-import-failure/) lists them all). What the report rests on depends on the project. In a distribution (a `pyproject.toml` with a `[build-system]` or `[project]` table, a `setup.py`, or a `setup.cfg` that configures setuptools), every module the report names is package code, and so is every module on the way to the failure, also from an entry whose chain the report does not show: there heki's module names are the ones an installation gives, and the check for dynamic loading starts from the package's modules. A module outside the package, or one the build leaves out, leaves "Installed names" open (`not-package-code`). A project without packaging metadata is an application, and its own imports give the names. An absolute import of a module of a top-level package somewhere in the project's files (`from app.models import User`, also in a script, a test, or a function) works only when the directory heki derives the name from is on `sys.path`, so the modules of that package have heki's names. A module no such import fixes, or one another import of the project reaches under a second name (`import utils` in a script inside `app/`, beside `app/utils.py`), leaves "Spelled names" open (`not-spelled`), and so does a test module (`test-module`), which a test runner may import under a name of its own. The check for dynamic loading then starts from the modules those imports fix, since a script nothing imports runs only when it is run itself. In both kinds of project, a report is exact only when every module that runs before the failing import does nothing at its imports but load the module each names. A star import, an import by name, a `__getattr__` or a compiled module on the way leaves "Plain run" open (`run-not-plain`), whether or not it touches the cycle. A module on the way whose name files of several source roots have leaves it open too (`shared-module-name`): Python takes the file its import path finds first. A name taken from a package (`from app import db`, which `app/__init__.py` binds) leaves "Not a submodule" open (`may-be-directory`), since Python takes a directory `app/db` as a module too and heki does not look for one. In both, a report without an open premise is exact and fails the run, and one with an open premise is heuristic, which `--heuristic` shows.
 
 ## 📦 What package code loads while it loads
 
@@ -4871,7 +4890,7 @@ Found 1 error(s) in 5 file(s).
 
 The run exits with code 1. A report is exact when an `import` or `from` statement at the top level of a module or function body loads one file of the project. A report of a call that imports by name, of a module outside the project, of a submodule whose package may give the name another value, or of an import inside an `if`, `try`, loop, or `with` statement is labeled `heuristic`; it fails the run too ([the rule's page](https://heki.koxudaxi.dev/rules/import-boundary-violation/#what-a-report-states) has the conditions). A table can also list `allow-imports` (with `<stdlib>` for the standard library) so that everything else is forbidden. With `unresolved = "report"` (`heki check` warns when `IMP202` does not run), an import whose module heki cannot name is reported as `IMP202`. A by-name import of an item of a module's table of module names (`importlib.import_module(_LOADERS[kind])`), or of a parameter annotated with a `Literal` of them, names those modules.
 
-With `module-reads = "report"`, a contract also counts a module that the importer reaches by value without importing it: a submodule read through its package (`pkg._impl.helper()`, `register(pkg._impl)`), `getattr(pkg, "_impl")`, `sys.modules["pkg._impl"]`, or a call returning the module. Each is reported under `IMP201` as a read (`` `f` reads `pkg._impl` by value ``), with the module as its target, so an import and a read of it in one function share one baseline entry. A read keeps the timing an import in its place has: under `if TYPE_CHECKING:` it counts only with `type-checking = "report"`, and `reach = "import-time"` counts only the reads of the module body. Tier: heuristic, contract ([Modules reached by value](https://heki.koxudaxi.dev/contracts/imports/#modules-reached-by-value)).
+With `module-reads = "report"`, a contract also counts a module that the importer reaches by value without importing it: a submodule read through its package (`pkg._impl.helper()`, `register(pkg._impl)`), `getattr(pkg, "_impl")`, `sys.modules["pkg._impl"]`, or a call returning the module. A name read of a module it imported (`m._f()`, `getattr(m, "_f")`) counts as `from m import _f` does, where an entry of `forbid-imports` names it (`"pkg.*._[!_]*"`). Each is reported under `IMP201` as a read (`` `f` reads `pkg._impl` by value ``), with the module or the name as its target, so an import and a read of it in one function share one baseline entry. A read keeps the timing an import in its place has: under `if TYPE_CHECKING:` it counts only with `type-checking = "report"`, and `reach = "import-time"` counts only the reads of the module body. Tier: heuristic, contract ([Modules reached by value](https://heki.koxudaxi.dev/contracts/imports/#modules-reached-by-value)).
 
 An `allow-imports` or `exclude` entry can say why it is there: list it in a [group with a `reason`](https://heki.koxudaxi.dev/contracts/governance/#reasons-for-allowances). With [`unused-allowances = "warning"` or `"error"`](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances) (opt-in, default `"ignore"`), `heki check` over the whole project reports each of these entries that allowed no import the contract would report without them and, for an import pair of `exclude`, stopped no step of a `reach` walk. A named `allow-imports` entry that stops a `reach` walk counts as used only when following past it would break the contract; see [Unused allowances](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances).
 
@@ -5432,7 +5451,9 @@ count as writes:
 - an assignment, an augmented assignment, or a `del` of the attribute, and `setattr` or `delattr`
   with a constant name.
 - a change in place of what the attribute holds (`order.tags.append(t)`,
-  `order.meta["k"] = v`, `order.meta |= other`), also through a local alias.
+  `order.meta["k"] = v`, `order.meta |= other`), also through a local alias, or by a function of
+  the standard library that changes its argument (`random.shuffle(order.tags)`,
+  `heapq.heappush(order.queue, t)`).
 - a change that a helper with an unannotated parameter makes to the typed object its caller
   hands it, reported at the call (`set_status(order)` with `def set_status(x): x.status = "paid"`).
 - a test's patch of the attribute (`monkeypatch.setattr(order, "status", v)`,
@@ -5454,6 +5475,8 @@ count as writes:
   initialization, `own-receiver = "allow"`, and `fresh-objects` allow none of these changes. A
   change in the initialization of the object handing the container on, through its own `self`,
   comes before it hands it on and writes its own attribute alone.
+- the value a `cached_property` keeps, for a target that names attributes by a wildcard
+  ([below](https://heki.koxudaxi.dev/contracts/ownership/#every-attribute-of-a-class)).
 
 These are allowed without an entry:
 
@@ -5534,6 +5557,8 @@ removed form and key.
   the `writes.attrs` of its record from `heki inspect --project`. A test that imports the classes
   reads what each class and its subclasses declare (`__annotations__`, `vars(cls)`), a
   `functools.cached_property` or the cached property decorator the project uses among them.
+  A target over [every attribute of a class](https://heki.koxudaxi.dev/contracts/ownership/#every-attribute-of-a-class) reports the writes of
+  the cached properties and `__dict__` keys no contract lists without a test.
 
 ## Locks
 
@@ -5640,6 +5665,8 @@ allowed-readers = ["Cache.snapshot"]     # one builtin copy, `dict(self._entries
 - A private helper's read is reported at the calls of the first non-private functions above it,
   as without a lock; it holds the lock when one of the calls between that function and the
   helper holds it.
+- The targets name whole attributes. One entry (`Cache._entries["key"]`), also in `exclude` or as
+  the `key` of an attribute table, is a configuration error.
 - A read in a generator holds the locks held where it is iterated, as a write does.
 - A read in a lambda, nested function, comprehension, or generator expression runs when that
   scope is called, not where it is written: a lambda made inside `with self._lock:` holds no lock
@@ -5653,6 +5680,41 @@ allowed-readers = ["Cache.snapshot"]     # one builtin copy, `dict(self._entries
   `pkg.cache.Cache._lock`, the lock of `cache-entries-reads``, with the help "hold
   `pkg.cache.Cache._lock`" or the contract's `message`.
 - What counts as not holding the lock (Open) is as for writes.
+
+## Every attribute of a class
+
+A wildcard names the attributes a class has and those code adds to it later:
+
+```toml
+[[tool.heki.write-owners]]
+name = "graph"
+targets = [{ classes = { subclasses-of = ["pkg.graph.Node"] }, attributes = "*", exclude = ["pkg.graph.Node.label"] }]
+allowed-writers = ["pkg.graph.Store.*"]
+unresolved = "report"
+```
+
+- A `cached_property` stores the value its getter returns in the instance's `__dict__`, so its
+  getter writes the attribute of that name. The report is at the definition of the property. To
+  allow it, name the property in the target's `exclude`, or its getter in `allowed-writers`
+  (`pkg.graph.Node.*` allows those of the class, as its other methods). The getters of
+  `functools`, Django, Werkzeug and every other decorator named `cached_property` count, also
+  under another name in the module (`from functools import cached_property as kept`). The getter
+  is judged by itself, private or not, and is allowed when only allowed code reads the property.
+  A target that writes the name out (`pkg.graph.Node.order`) does not count it: such a contract is
+  about who replaces or drops the value. Neither does one with `guarded-by`, for which
+  `heki inspect --contracts` still counts the property as a place it checks. heki does not see a
+  read through `hasattr` or `object.__getattribute__`, an `abstractmethod` imported under another
+  name, or that a class has no place for the value (`__slots__ = ()`), and of two definitions in
+  the branches of a condition it reports the first.
+- With `unresolved = "report"`, a constant key written in the `__dict__` of an object of unknown
+  class (`node.__dict__["cache"] = v`, `vars(node)["cache"] = v`, `node.__dict__.update(cache=v)`,
+  `del node.__dict__["cache"]`) is `MUT205` when the wildcard matches the key, also when no class
+  has an attribute of that name. To allow it, name the function in `allowed-writers`, or the key in
+  the target's `exclude` as an attribute of a class the target selects (`pkg.graph.Node.cache`):
+  that says which class has it. An assignment of such a name (`node.cache = v`) is not reported:
+  it is what any object gets ([below](https://heki.koxudaxi.dev/contracts/ownership/#globs-on-objects-of-unknown-class)).
+- What a class statement binds is a definition, no write: a subclass that defines a method, a
+  property or a class attribute of the same name is not reported.
 
 ## Items of a container class
 
@@ -5720,7 +5782,8 @@ of a base class.
 With `unresolved = "report"`, `MUT205` reports:
 
 - an attribute named like a target, written on an object of unknown class (for a glob target, a
-  name its classes have, [below](https://heki.koxudaxi.dev/contracts/ownership/#globs-on-objects-of-unknown-class)).
+  name its classes have, [below](https://heki.koxudaxi.dev/contracts/ownership/#globs-on-objects-of-unknown-class), or any constant key of the
+  object's `__dict__`, [above](https://heki.koxudaxi.dev/contracts/ownership/#every-attribute-of-a-class)).
 - a computed attribute name (`setattr(obj, name, v)`, `obj.__dict__[name] = v`,
   `obj.__dict__.update(other)`, `vars(obj) |= other`, `obj.__dict__.clear()`) written on an
   instance of a target class, on the class itself with `setattr` or `delattr`
@@ -5827,7 +5890,7 @@ typed with it included (see [How contracts report](https://heki.koxudaxi.dev/con
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | its first target | The contract's name in reports ([Naming a contract](https://heki.koxudaxi.dev/contracts/#naming-a-contract)). |
-| `targets` | `[]` | `Class.attr` attributes. A container entry (`Class.attr["key"]`) and the items of a class (`Class[*]`) are write targets only, and a configuration error here. An entry can also name the names of a module's namespace (`pkg.api.LIMIT`, [below](https://heki.koxudaxi.dev/contracts/ownership/#names-of-a-modules-namespace)) and attributes of modules outside the project ([below](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project)). [Attribute tables](https://heki.koxudaxi.dev/contracts/advanced/#attribute-tables) are taken as for `write-owners`, without `key`. |
+| `targets` | `[]` | `Class.attr` attributes, or `Class.attr["key"]` for the reads of one entry of the mapping an attribute holds ([below](https://heki.koxudaxi.dev/contracts/ownership/#reads-of-one-entry)). The items of a class (`Class[*]`) are a write target only, and a configuration error here. An entry can also name the names of a module's namespace (`pkg.api.LIMIT`, [below](https://heki.koxudaxi.dev/contracts/ownership/#names-of-a-modules-namespace)) and attributes of modules outside the project ([below](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project)). [Attribute tables](https://heki.koxudaxi.dev/contracts/advanced/#attribute-tables) are taken as for `write-owners`. |
 | `allowed-readers` | `[]` | Functions allowed to read the targets. With `guarded-by`, the functions that may read without the lock: an empty list then allows every read that holds it. |
 | `guarded-by` | none | The thread lock every read of the targets holds, named as in `write-owners`. A read holding it is allowed, and `allowed-readers` names the functions that may read without it. See [Reads under a lock](https://heki.koxudaxi.dev/contracts/ownership/#reads-under-a-lock). |
 | `forbidden-readers` | `[]` | When set, only reads by these functions are reported. |
@@ -5879,6 +5942,37 @@ by a name computed at run time (`getattr(obj, name)`) is outside it, with these:
 These are not seen by default:
 
 - a name loaded only to be called (`api.run()`). That is a call, which `call-owners` judges.
+- for an entry target, the key a caller hands to a helper that looks it up
+  (`def look(order, key): return order.meta[key]`): the read in the helper may read any key,
+  whatever constants its callers pass.
+
+### Reads of one entry
+
+```toml
+[[tool.heki.read-owners]]
+name = "discount"
+targets = ['shop.model.Order.meta["discount"]']
+allowed-readers = ["shop.pricing.*"]
+```
+
+`Class.attr["key"]` names the reads of one constant key of the mapping the attribute holds:
+
+```python
+order.meta["discount"]          # reported
+order.meta.get("discount", 0)   # reported
+"discount" in order.meta        # reported
+order.meta["currency"]          # another key: not reported
+order.meta["discount"] = 5      # a write: not reported
+if order.meta: ...              # whether there is any entry: not reported
+order.meta[name]                # reported: it may read any key
+dict(order.meta)                # reported: it may read any key
+```
+
+A read that may read any key says so in its message. Each load of the attribute is judged by
+itself, by what the function does with the value it gives ([`MUT203`](https://heki.koxudaxi.dev/rules/read-owner-violation/)
+lists the uses). In an [attribute table](https://heki.koxudaxi.dev/contracts/advanced/#attribute-tables), `key` names the entry of
+every member the table selects, and an `exclude` entry with a key leaves out the reads of that
+key alone. A contract with [`guarded-by`](https://heki.koxudaxi.dev/contracts/ownership/#reads-under-a-lock) takes no key.
 
 ## `call-owners`
 
@@ -6126,7 +6220,9 @@ def test_other(run): ...
   (`"requests.sessions.Session.request"`).
 - `mocker` is typed where the project declares the `pytest-mock` distribution (or annotates the
   parameter `pytest_mock.MockerFixture`). Without either, `mocker.patch.object(obj, "name")`
-  has no known receiver and writes nothing.
+  has no known receiver and writes nothing. A parameter annotated `Any` or `object`
+  (`mocker: Any`, `monkeypatch: Any`) is typed as an unannotated one, where pytest's lookup gives
+  it this fixture and none of the project.
 - A patcher of `unittest.mock` used in a `with` writes where the `with` runs. One used as a
   decorator writes in the function it decorates. `mocker.patch*` writes where it is called.
 - A patch heki cannot tie to a target (an object of unknown class, a computed name, a string
@@ -6164,6 +6260,11 @@ forbidden-readers = ["pkg.parser.*"]
   (`*._getframe`), or a module part names project code only. A leading glob names project
   definitions by their qualified names (`*.split` names `pkg.refs.split` and
   `pkg.refs.Cutter.split`).
+- A `call-owners` target that starts with a module outside the project (`resource.*`, a module of
+  the standard library or one an analyzed `.py` file imports) names the members of that module
+  only. A method `Planner.resource` is none, nor is a function `resource` or what is nested in it:
+  name them as `Planner.resource` or `resource`. When the project has a class or a top-level
+  module of the name, the target names its code too.
 - A library class an import gives more than one name is one class under each of them: the name
   its package exports and that of the module defining it. `json.decoder.JSONDecoder.decode` also
   names the calls through `json.JSONDecoder`, `openpyxl.Workbook.s*` those on a parameter annotated
@@ -6181,8 +6282,8 @@ forbidden-readers = ["pkg.parser.*"]
   `"pytest_mock.MockerFixture._Patcher.*"`, and `"pytest_mock.MockerFixture.spy"`, and for
   `unittest.mock`, `"unittest.mock.patch"` and `"unittest.mock.patch.*"`. The fixtures
   `class_mocker`, `module_mocker`, `package_mocker`, and `session_mocker` have the same class. As in
-  [Patch calls](https://heki.koxudaxi.dev/contracts/ownership/#patch-calls), an unannotated `mocker` has it where the project declares the
-  `pytest-mock` distribution.
+  [Patch calls](https://heki.koxudaxi.dev/contracts/ownership/#patch-calls), a `mocker` that is unannotated or annotated `Any` has it where the project
+  declares the `pytest-mock` distribution.
 - `<external>.<name>` names the members of every module and class outside the project whose last
   name `<name>` matches: `<external>._*` the private ones. A glob there leaves out the names that
   are public API although they start with an underscore: dunder (`__name__`) and sunder
@@ -6257,6 +6358,8 @@ is that base's API, which any object may have: with `targets = ["Context._*"]` a
 - `_*` matches the dunder names a class has too (`__iter__`, `__len__`), which any object may
   have. `_[!_]*` names only the private ones, an `_` and a character other than `_` first: a name
   written `__name` in a class body is held as `_Class__name`, which it matches.
+- A constant key written in the object's `__dict__` (`obj.__dict__["_zzz"] = 1`) is one of a
+  `write-owners` glob that matches it, whatever names the classes have, unless `exclude` names it.
 - A glob naming no holder (`_*` among the `call-owners` targets) matches the names of every
   project class. One naming only modules (`pkg.util.*`) or symbols outside the project matches
   none: no object of unknown class has them as members.
@@ -6880,7 +6983,7 @@ forbid = ["reads-environment", "import-probes"]
 | `forbid-calls` | `[]` | Functions, methods, or classes the scope functions must not call, matched as the `targets` of `call-owners`. Building a dataclass runs the `__post_init__` its generated `__init__` calls, and `User.model_validate_json(text)` an `__init__` the model defines. A pydantic validator runs where a call validates the input of its model (`User(...)`, `User.model_validate(...)`), also a call that a library makes of what it is handed (`pool.submit(User, row)`): the effects, writes and calls in it count there, for the first 64 validators of a model. An entry naming the validator itself matches only the code that names it. An entry can also name a function or class outside the project by its full name (`os.getenv`, `platform.*`, below). |
 | `allow-writes` | `[]` | `Class.attr` writes (and `Class[*]` items) or attribute tables the boundary allows of those `forbid-writes` names. Needs `forbid-writes`. |
 | `allow-reads` | `[]` | `Class.attr` reads, attribute tables, names of a project module, or attributes of a module outside the project, the boundary allows of those `forbid-reads` names. Needs `forbid-reads`. |
-| `allow-calls` | `[]` | Functions, classes, modules, or ecosystem symbols whose effects are allowed: paths through them are not followed, and calls of them are no `forbid-calls` violation. A [function table](https://heki.koxudaxi.dev/contracts/advanced/#function-tables) names a method and its overrides in the project subclasses of a class (`{ subclasses-of = ["pkg.Base"], methods = "run" }`). A method of a protocol or of a base class allows the calls through a value typed with it ([Calls through a protocol or a base class](https://heki.koxudaxi.dev/contracts/effects/#calls-through-a-protocol-or-a-base-class)). |
+| `allow-calls` | `[]` | Functions, classes, modules, or ecosystem symbols whose effects are allowed: paths through them are not followed, calls of them are no `forbid-calls` violation, and what a function of the standard library changes of its argument (`random.shuffle(order.tags)`) is no violation where the entry names it. A [function table](https://heki.koxudaxi.dev/contracts/advanced/#function-tables) names a method and its overrides in the project subclasses of a class (`{ subclasses-of = ["pkg.Base"], methods = "run" }`). A method of a protocol or of a base class allows the calls through a value typed with it ([Calls through a protocol or a base class](https://heki.koxudaxi.dev/contracts/effects/#calls-through-a-protocol-or-a-base-class)). |
 | `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes (as in `write-owners`) counts as a write of the boundary, and for `mutates-params` whether an initializer filling its own `self` changes a parameter. |
 | `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"all"`, as for `call-owners`: whether a reference handing a `forbid-calls` entry on (and a class statement naming one among its bases, and any other use of its value) counts as a call of it. |
 | `unresolved` | `"ignore"`, with `pure` in `forbid` `"report"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function (also a function a worker or a builtin is handed to run), a function it does not model (`eval`, a body too large) or whose body only a stub declares, a call of an abstract method no project class implements, a write of an attribute `forbid-writes` names on an object of unknown class or under a name computed at run time, and a read of one `forbid-reads` names on an object of unknown class, or under a name computed at run time (`getattr(x, name)`, a `__dict__` key heki cannot read, the `__dict__` used whole) on an object that may be of one of their classes. On an object of unknown class an entry ending in a glob (`Live._*`) matches only the names its classes have from project code, as an ownership target does ([Globs on objects of unknown class](https://heki.koxudaxi.dev/contracts/ownership/#globs-on-objects-of-unknown-class)). An access that `allow-writes` or `allow-reads` names for every class it may be of is allowed (`*.updated_at`), and a name computed at run time written in a project module's namespace (`vars(api).clear()`, `setattr(api, name, v)`) when an `allow-writes` entry names every name of that module (`pkg.api.*`). A call that may run more functions than heki follows (eight) is judged when `allow-calls` names every one of them. Each kind is one report per scope function, at the first one with its chain. The JSON output lists every site of a call or write report ([Output Formats](https://heki.koxudaxi.dev/output-formats/#what-an-effect-boundary-cannot-judge)). |
@@ -6950,7 +7053,8 @@ These are not seen by default:
 - an access of an attribute that runs code no call shows: a property with a setter or a deleter
   (`order.status = "paid"`), a class with `__getattr__` or `__setattr__`, a descriptor.
   `unresolved = "report"` reports it, and so does `pure`, but for a property whose functions only
-  read and store an attribute of the object.
+  read and store an attribute of the object: where the access reads the property, none that
+  `forbid-reads` names, nor one that `forbid-writes` names in the getter.
 - a call of a function outside the project that the ecosystem catalog says nothing of, as in a
   library heki does not know. The token `unknown` reports it, alone or as a part of `pure`.
   `io` and `net` do not: under them, such a call passes without a word.
@@ -7182,6 +7286,9 @@ their full dotted name, starting with the top-level module: `os.getenv` matches 
 `sys.platform` a read of `sys.platform` (also `from sys import platform`, or `import sys as s`
 and `s.platform`). A dotted suffix (`getenv`) or a leading glob (`*.getenv`) never
 names a symbol outside the project, so an entry for project functions keeps its meaning.
+An entry of `forbid-calls` or `allow-calls` that starts with a module outside the project names
+its members only (`resource.*` is no method `Planner.resource`, and `time.*` is not the class
+`datetime.time`, [as in the owner contracts](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project)).
 `forbid-reads = ["sys.*"]` with `allow-reads = ["sys.platform"]` reports every read of an
 attribute of `sys` but `sys.platform`, each under the name read (`b:reads:sys.maxsize`). The
 module itself (`import sys`, `sys` in `sys.maxsize`) is no attribute of it.
@@ -7644,7 +7751,7 @@ keeps `heki check` from
 | `type-checking` | `"ignore"` | `"ignore"` or `"report"`: whether the imports under `if TYPE_CHECKING:`, which never run, count. |
 | `reach` | `"statement"` | `"statement"`: each import of an importer is judged. `"import-time"`: every module loading an importer loads while it loads. `"all"`: every module a chain of imports that run leads to. |
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the imports whose module heki cannot name are reported under [`IMP202`](https://heki.koxudaxi.dev/rules/unresolved-guarded-import/): a name the code does not fix, a call that may be `importlib.import_module` or `__import__` (a method of that name on an object of unknown class, a name bound to one on some path), and a relative import that climbs past the top-level package. |
-| `module-reads` | `"ignore"` | `"ignore"` or `"report"`: whether a module an importer reaches by value, without importing it, counts as an import of it ([Modules reached by value](https://heki.koxudaxi.dev/contracts/imports/#modules-reached-by-value)). |
+| `module-reads` | `"ignore"` | `"ignore"` or `"report"`: whether a module an importer reaches by value, without importing it, counts as an import of it, and a name it reads of a module (`m._f()`) as an import of the name ([Modules reached by value](https://heki.koxudaxi.dev/contracts/imports/#modules-reached-by-value)). |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline). |
@@ -7699,8 +7806,10 @@ module body of the importer that runs it.
 These are not seen by default:
 
 - the imports under `if TYPE_CHECKING:`. `type-checking = "report"` counts them.
-- a module the importer reaches by value without importing it (`pkg._impl.helper()`).
-  `module-reads = "report"` counts it ([Modules reached by value](https://heki.koxudaxi.dev/contracts/imports/#modules-reached-by-value)).
+- a module the importer reaches by value without importing it (`pkg._impl.helper()`), and a name it
+  reads of a module it imported (`m._f()` after `import pkg.m as m`, where `from pkg.m import _f`
+  is an import of the name). `module-reads = "report"` counts both
+  ([Modules reached by value](https://heki.koxudaxi.dev/contracts/imports/#modules-reached-by-value)).
 - the modules an allowed import loads in turn. `reach = "import-time"` or `"all"` follows them.
 - an import whose module heki cannot name (`importlib.import_module(name)`).
   `unresolved = "report"` reports it under `IMP202`.
@@ -7841,6 +7950,25 @@ it counts only with `type-checking = "report"` (`` reads `pkg._impl` by value un
 of a name bound to the module (`impl.helper()` after `impl = pkg._impl`) is no further read. `sys.modules["m"]` is taken to hold the module `m`: a module
 that puts another object there is not modelled.
 
+A name read of a project module through the module object counts as `from module import name` does,
+and an entry of `forbid-imports` that names it forbids it. `forbid-imports = ["pkg.*._[!_]*"]`
+reports `m._helper()` after `import pkg.mod as m` (`` `f` reads `pkg.mod._helper` by value ``), and
+also `getattr(m, "_helper")`, `vars(m)["_helper"]` and `vars(m).get("_helper")`:
+
+- The module is the one the value is, whatever name it has in the importer. The name is the one read:
+  a name that `pkg.api` imports from `pkg.mod` is `pkg.api.name` when read there.
+- An entry that names the module too (`app.billing.*`, `app.billing`) is reported at the import of the
+  module, and the names read of it give no further reports. A contract that only lists
+  `allow-imports` allows an allowed module with all its names.
+- `allow-imports = ["pkg.mod._helper"]` allows the name to every importer, and an import pair of
+  `exclude` to one.
+- Setting or deleting a name (`m._limit = 1`) reads nothing. `m._items.append(1)` reads `_items`.
+- What is read of a module that is itself imported under `if TYPE_CHECKING:` is not counted, also with
+  `type-checking = "report"`: that import never binds the name. The import counts.
+- A name of a module outside the project (`yaml.load(text)`) is not counted. Name the function in a
+  [`call-owners`](https://heki.koxudaxi.dev/contracts/ownership/#call-owners) contract or in the `forbid-calls` of an
+  [effect boundary](https://heki.koxudaxi.dev/contracts/effects/#effect-boundaries).
+
 ### Packages entered through their `__init__`
 
 `entry-packages` lists packages that the rest of the project enters only through their own
@@ -7913,9 +8041,9 @@ allow-imports = ["app.billing.Invoice", "app.billing.charge"]
 ```
 
 `from app.billing import refund` is reported, and `from app.billing import Invoice` is not.
-`app.billing.*` names the package too, so `import app.billing` is reported as well: a name taken
-through the module (`billing.refund()` after `import app.billing as billing`) is no import of a
-name, and the contract stops it at the import.
+`app.billing.*` names the package too, so `import app.billing` is reported as well: the contract
+stops a name taken through the module (`billing.refund()` after `import app.billing as billing`) at
+the import.
 
 ### Private modules
 
@@ -7965,7 +8093,10 @@ with one.
 name = "private-names"
 importers = ["pkg.*"]
 forbid-imports = ["pkg._[!_]*", "pkg.*._[!_]*", "pkg.__*[!_]", "pkg.*.__*[!_]"]
+module-reads = "report"
 ```
+
+With `module-reads = "report"` the contract also reports `mod._helper()` after `from pkg import mod`.
 
 ### Relative imports only
 
@@ -8968,7 +9099,7 @@ gives every key with its default and the cases it covers.
 | `relative-imports` | `import-boundaries` | `[]` | Modules the importers may import only through a relative import ([Relative imports only](https://heki.koxudaxi.dev/contracts/imports/#relative-imports-only)). |
 | `reach` | `import-boundaries` | `"statement"` | `"import-time"` judges every module that loading an importer loads, and `"all"` every module a chain of imports leads to, also through imports inside functions ([`import-boundaries`](https://heki.koxudaxi.dev/contracts/imports/#import-boundaries)). |
 | `type-checking` | `import-boundaries` | `"ignore"` | `"report"` also counts the imports under `if TYPE_CHECKING:` ([`import-boundaries`](https://heki.koxudaxi.dev/contracts/imports/#import-boundaries)). |
-| `module-reads` | `import-boundaries` | `"ignore"` | `"report"` also counts a module an importer reaches by value without importing it ([Modules reached by value](https://heki.koxudaxi.dev/contracts/imports/#modules-reached-by-value)). |
+| `module-reads` | `import-boundaries` | `"ignore"` | `"report"` also counts a module an importer reaches by value without importing it, and a name it reads of a module (`m._f()`) as an import of the name ([Modules reached by value](https://heki.koxudaxi.dev/contracts/imports/#modules-reached-by-value)). |
 | `unused-allowances` | all but `readonly-returns` | `"ignore"` | `"warning"` or `"error"` reports each entry of the contract's allowances (its lists of allowed functions, protocols, callees, writes, reads, or imports) that allowed nothing, in a run over the whole project ([Unused allowances](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances)). |
 
 "Owners" are `write-owners`, `read-owners`, and `call-owners`. Lists of code (`allowed-writers`,
@@ -9221,14 +9352,15 @@ forbidden-readers = [{ modules = ["@concerns"] }]
   [judged by itself](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing), so a misspelt name is reported
   alone.
 - `key`: the key of the entry the attribute holds, as `Class.attr["key"]` names it
-  (`write-owners` and the write lists of an effect boundary only).
+  (`write-owners`, `read-owners`, and the write lists of an effect boundary).
 - `exclude`: targets or attribute tables whose members the table leaves out. An entry with a key
-  (`Class.attr["key"]`) leaves out the writes of that entry only: the attribute's other entries
-  and a store of the attribute itself stay targets. The same holds at every level: an attribute
-  table in `exclude` leaves out what it selects, so what its own `exclude` names, an entry with a
-  key too, stays a target of the outer table. An entry with a key, or the items of a class
-  (`Class[*]`), anywhere in the `exclude` of a `read-owners` table or of a table in a read list
-  of an effect boundary is a configuration error, as it is as a read target. A read through a protocol is left out only
+  (`Class.attr["key"]`) leaves out the accesses of that entry only: the attribute's other entries,
+  a store of the attribute itself, and a read that may read any key stay targets. The same holds
+  at every level: an attribute table in `exclude` leaves out what it selects, so what its own
+  `exclude` names, an entry with a key too, stays a target of the outer table. The items of a
+  class (`Class[*]`) anywhere in the `exclude` of a `read-owners` table are a configuration error,
+  as they are as a read target, and so is either form in a table in a read list of an effect
+  boundary. A read through a protocol is left out only
   when the exclusions remove the member of every class implementing the protocol.
 
 A table needs both `classes` and `attributes`. `@name` stands for a group's entries inside the
@@ -9242,7 +9374,8 @@ name it takes from every selected class having it is not matched there, nor is a
 name of `attributes`. A class whose member `exclude` takes counts as a class outside the table
 for `unresolved = "unique"` ([Names other classes have](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have))
 and for a caller passing one of its instances. An `exclude` entry with a key leaves the
-attribute matched, as such an access may write any entry. A report and a baseline name the table by its inline form.
+attribute matched, as such a write may be of any entry. A read there that looks up only that key
+is left out. A report and a baseline name the table by its inline form.
 An unknown key, a key an attribute table does not take, a table without `classes` or
 `attributes`, and a bad value are configuration errors at the line of the table.
 [`unmatched-contract-entries`](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing) names a table that
@@ -9482,6 +9615,7 @@ over several lines:
         "kind": "direct_attr",
         "class_object": false,
         "through_protocol": false,
+        "keys": [],
         "at": {
           "line": 20,
           "column": 9
@@ -9553,7 +9687,7 @@ call).
 | `fqn`, `module`, `qualname` | The scope, such as `pkg.mod.Class.method`, `pkg.mod.<module>` for the module body, or `pkg.mod.f.<locals>.<lambda>` for a lambda. A class body runs in the scope that defines the class and has no record of its own. |
 | `path`, `line` | The file, relative to the project root, and the line of the `def` or `lambda` (after its decorators), 1 for a module body. |
 | `other_lines` | The lines of the other definitions of the same name in the same scope (a property's setter, sibling lambdas, a `def` in each branch of an `if`). heki keeps one set of facts for them, and each fact's `at` says where it is. |
-| `reads.attrs` | Its own reads of attributes of project classes, each with `class`, `attr`, `kind` (`direct_attr`, `get_attr`, `has_attr`, `dict_direct`), `class_object` for a read through the class (`Order.KIND`), `through_protocol` for a read through a project protocol that declares the attribute, and `at`. |
+| `reads.attrs` | Its own reads of attributes of project classes, each with `class`, `attr`, `kind` (`direct_attr`, `get_attr`, `has_attr`, `dict_direct`), `class_object` for a read through the class (`Order.KIND`), `through_protocol` for a read through a project protocol that declares the attribute, `keys` for the constant keys it looks up in the mapping the attribute holds (`["a"]` for `obj.extras.get("a")`, empty when it reads no entry, and `null` when it may read any), and `at`. |
 | `reads.globals` | Its own reads of names of project modules (`module`, `name`, `at`). These are its own module's globals, the names it imports (at the import and at each use), and names read through a module object (`settings.LIMIT` reads `settings`, then `LIMIT`). |
 | `writes.attrs` | The attributes of project classes it writes, each with `class`, `attr`, `kind`, `key` (the constant key of the entry written in the container the attribute holds, as in `obj.extras["init"] = v`), and `fresh` for an object under construction. Its own writes have `direct` true and `at`. A write that the functions it calls make or reach has `direct` false and `via`, the calls of this scope that lead to it, each as in `calls` (a generator's at the place it is iterated). A function a call runs in another process (`ProcessPoolExecutor.submit` or `map`) changes copies there, so its writes are not listed. |
 | `writes.globals` | Its own writes of names of project modules, a name it declares `global` and names written through a module object. |
@@ -10365,7 +10499,7 @@ deliberately conservative:
 | The object is created in the function and never escapes | heki counts anything it cannot see as shared: parameters, globals, attributes, values passed to unknown functions, names captured by closures, the subject of a `match` class pattern (the metaclass's `__instancecheck__` receives it) | `sink(rows)` inside the loop blocks `rows.append(...)` |
 | Access is exclusive: no other variable, iterator, or view still refers to the old object after the statement | an in-place update would change what they see | `for v in x: x = x + [v]` ends, but `x.append(v)` would loop forever, so heki reports nothing |
 | Evaluation order and exceptions are kept | a rewrite must not call anything earlier or later | `{**d, f(): g()}` becomes `d.update({f(): g()})`, not `d[f()] = g()`, which would call `g` first |
-| Builtin names are the builtins | the module can rebind them | trusted only while nothing rebinds them: an assignment, a `global` store, `from m import *`, any call of `globals()`, or a module that patches `builtins` (a `.pyi` stub never runs, so its `import builtins` does not count) |
+| Builtin names are the builtins | the module can rebind them | trusted only while nothing rebinds them: an assignment, a `global` store, `from m import *`, any use of `globals` or `sys.modules[__name__]`, or a module that patches `builtins` (a `.pyi` stub never runs, so its `import builtins` does not count). A file heki cannot open, or whose encoding it does not read, may do so |
 | Locals change only through the code | `eval`, `exec`, `locals()`, `sys._getframe`, and frame attributes can change them behind any analysis | candidates in such functions are always blocked. `heki assumptions` lists these places in a project |
 
 The scope analysis is checked against CPython's `symtable`, and adversarial programs that break a
@@ -10531,7 +10665,9 @@ for the analyzed files only.
   the groups heki is sure of. The edits are in the JSON object; none of it enters the block.
 - **Rules to turn on**: every rule the configuration leaves off, and every exact rule
   whose heuristic reports it withholds, with the reports naming it in `extend-select` would add
-  (exact and heuristic, and with a baseline the regressions among them), its consequence, and
+  (exact and heuristic, and with a baseline the regressions among them; with
+  [`inline-suppressions`](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions), the exact reports on the
+  bare `# noqa` comments that hide reports of the rule are among them), its consequence, and
   the published measurement of how often its reports are right about the code
   ([Rule Precision](https://heki.koxudaxi.dev/precision/)), or "not measured". A rule that runs now and withholds its
   heuristic reports says so. A line under the rows gives the `heki check --extend-select` command
@@ -11444,14 +11580,15 @@ With `src = ["a", "b"]`, `a/work.py` and `b/work.py` are both the module `work`.
 them for every import of `work`, whichever file imports it: a package before a module file, then the
 path that sorts last. Python takes the one its import path finds first. So reports on these files,
 and on code that imports them, can be wrong or missing. `heki check` warns about it in every format
-(the `json` format has the warning on stderr), and the language server in its log.
+(the `json` format has the warning on stderr), and the language server in its log. With `--since`, the
+warning is about the files as they are now, not about those of the base.
 
 Check one source root at a time: name it in `src`, and leave the others out with `extend-exclude`.
 
 ```toml
 # heki-a.toml, for `heki check --config heki-a.toml`
 src = ["a"]
-extend-exclude = ["b"]
+extend-exclude = ["./b"]
 ```
 
 The file takes the place of the project's configuration, so the contracts and the lint settings go
@@ -11691,7 +11828,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `unfixable` | `[]` | Rules whose fixes `heki check --fix`, `--diff`, and `--unsafe-fixes` do not apply, named as `ignore` names them (a prefix covers every rule it matches). Their reports are still shown, and the language server still offers their fixes as code actions. Selecting a [size-dependent](https://heki.koxudaxi.dev/fixes/#profitability) rule (`OPT110`) and listing it here shows its reports and leaves the code as it is. An unknown rule is a configuration error. |
 | `report-unused-suppressions` | `false` | Report the codes of suppression comments that suppressed no report, and the baseline entries that matched none. See [Unused suppressions](https://heki.koxudaxi.dev/configuration/#unused-suppressions). |
 | `require-suppression-codes` | `false` | Report the `# heki: ignore` comments that name no rule. See [Suppressions that name no rule](https://heki.koxudaxi.dev/configuration/#suppressions-that-name-no-rule). |
-| `inline-suppressions` | `"allow"` | `"report"`: every comment that suppresses heki rules is reported, so that the exceptions stay in the baseline. A table denies the suppression comments of other tools too (`# noqa`, `# type: ignore`, `# pragma: no cover`), except where its `allow` tables allow them. See [Denying inline suppressions](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions). |
+| `inline-suppressions` | `"allow"`, with `heki check --since` `"report"` | `"report"`: every comment that suppresses heki rules is reported, so that the exceptions stay in the baseline. A table denies the suppression comments of other tools too (`# noqa`, `# type: ignore`, `# pragma: no cover`), except where its `allow` tables allow them. See [Denying inline suppressions](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions). |
 | `unmatched-paths` | `"warning"` | `"warning"` or `"error"`: what `heki check` does with a path it is given to report on, in [`--touched`](https://heki.koxudaxi.dev/cli-reference/#heki-check) or as a file among PATHS, that names no analyzed file: a missing file, a directory, a file that is not Python, one outside the directories given, or an excluded one. A directory among PATHS with no analyzed file below it (no Python file, or every one excluded) counts too, so a mistyped `extend-exclude` cannot turn a CI check into a run over nothing. A warning names the paths and the run goes on, and passes when nothing it shows fails it. An error stops the run with exit code 2 before it reports, prints a diff or a prompt, or rewrites a file, so that a CI job given a wrong path fails. A TOML file that is no configuration file is passed over either way, as the pre-commit hook passes every staged one. `--unmatched-paths` overrides it. |
 | `unmatched-contract-entries` | in a run over the whole project, an error for an entry of `targets`, `scopes`, `importers`, or `producers`, else a warning | `"warning"`, `"error"`, or `"ignore"`: what `heki check` does with a contract entry that matches nothing in the analyzed files, and with a `scopes` entry of an [inline-suppression `allow` table](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions) that does, which the default makes a warning. An error fails the run. See [Entries that match nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing). |
 | `unchecked-contracts` | a warning | `"warning"`, `"error"`, or `"ignore"`: what `heki check` does with a declared contract it does not check. That is a contract with a rule that `ignore` or `--ignore` lists, an owner contract that judged no access and passed over some of the same names on objects of unknown type, the importers an `import-boundaries` contract could not judge before its walks reached their budget, and the [files left out](https://heki.koxudaxi.dev/configuration/#which-files-are-checked) that the analyzed files import, which are a note unless the key is set. An error fails the run. See [Contracts a run does not check](https://heki.koxudaxi.dev/contracts/governance/#contracts-a-run-does-not-check). |
@@ -12138,43 +12275,49 @@ is not reported, since Ruff reads it too (its `PGH004` reports it).
 inline-suppressions = "report"
 ```
 
-`heki init` writes this value, or `{ deny = "all" }` when it sets up coding agents or enables
-contracts.
+`heki init` writes this value, or `{ deny = "all" }` when it sets up coding agents.
 
 With `inline-suppressions = "report"`, `heki check`, `--watch`, and the language server report each
-comment that suppresses heki rules on its line (`inline-suppression`, an error), whatever it hides,
-for a project that keeps its exceptions in a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines):
+comment that suppresses heki rules on its line (`inline-suppression`, an error), for a project that
+keeps its exceptions in a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines):
 
 ```python
-def fill(items: list[int]) -> None:
-    for i in range(3):
-        items.insert(0, i)  # heki: ignore[OPT121]
-        items.insert(0, -i)  # noqa
-        items.append(i)  # noqa: E501
+import time
+
+
+async def poll() -> None:
+    time.sleep(1)  # heki: ignore[EFF101]
+    time.sleep(1)  # noqa
+    print("polled")  # noqa
+    print("done")  # noqa: E501
 ```
 
 ```console
 $ heki check --output-format concise
-a.py:3:29: inline-suppression [error] `# heki: ignore[OPT121]` suppresses heki rules inline
-a.py:4:30: inline-suppression [error] `# noqa` suppresses heki rules inline
+a.py:5:20: inline-suppression [error] `# heki: ignore[EFF101]` suppresses heki rules inline
+a.py:6:20: inline-suppression [error] `# noqa` suppresses heki rules inline
 ```
 
-- A `# heki: ignore`, with or without codes, a bare `# noqa`, and a `# noqa:` list that names a
-  heki rule by its code or its name are reported. A list that names only other tools' codes
+- A `# heki: ignore`, with or without codes, and a `# noqa:` list that names a heki rule by its code
+  or its name are reported whatever they hide. A bare `# noqa`, which linters read too, is reported
+  only where it hides a report that the run would show: not one of a rule that is not selected or
+  that `per-file-ignores` turns off there, or a heuristic report the run withholds. When `deny`
+  covers `noqa` (below), every bare `# noqa` is reported. A list that names only other tools' codes
   (`# noqa: E501`) is not, and the comment is read as the suppressions read it: a rule named in
-  the note after the codes (`# noqa: E501 see OPT121`) suppresses nothing and is not reported.
-- Each directive of a comment is a report of its own: `# heki: ignore[OPT121]  # noqa` is two.
+  the note after the codes (`# noqa: E501 see EFF101`) suppresses nothing and is not reported.
+- Each directive of a comment is a report of its own: `# heki: ignore[EFF101]  # noqa` is two where
+  both hide the report.
 - The comment still suppresses the reports it names: the setting reports the comment and changes
   nothing else. Its help says to fix what heki reports, or ask a maintainer to allow this comment
   in `lint.inline-suppressions`.
 - A baseline records these reports as it records other reports, so a project that adopts the
   setting can record its comments and fail only on new ones. With
-  [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions), an entry of a comment that is gone is an
-  error, as other entries that match nothing are.
+  [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions), an entry of a comment that is gone, or of a
+  bare `# noqa` that hides no report now, is an error, as other entries that match nothing are.
 - `"report"` is the table `deny = ["heki"]` below, and `"allow"`, the default, reports nothing.
-  With `heki check --since REF`, the default and `"report"` are both the table `deny = "all"`, so a
-  new comment of any tool fails the run. A project that wants only heki's own comments checked sets
-  `inline-suppressions = { deny = ["heki"] }`. A comment for other tools that the code had at `REF`
+  With `heki check --since REF`, the default is `"report"`, on the lines the change adds or modifies.
+  A project that wants a new comment of any tool to fail that run sets
+  `inline-suppressions = { deny = "all" }`. A comment for other tools that the code had at `REF`
   is not reported again when its line moves within the function or is reformatted, unless it then
   holds for more code ([Continuous integration](https://heki.koxudaxi.dev/adoption/#continuous-integration)). A change can
   loosen the setting itself: `--locked-config` reads it as `REF` has it
@@ -12237,7 +12380,8 @@ reads too.
 How a comment is judged:
 
 - A directive speaks for one tool or more. `# noqa: E501, EFF101` is a `noqa` part naming `E501`
-  and a `heki` part naming `EFF101`. A bare `# noqa` is a bare part of each, and `*` in a
+  and a `heki` part naming `EFF101`. A bare `# noqa` is a bare part of each (where `deny` does not
+  cover `noqa`, its `heki` part counts only where it hides a report), and `*` in a
   `# noqa:` list or in `# heki: ignore[*]` is bare for heki.
 - A part is denied when `deny` covers its tool and no allow table allows it. A directive with a
   denied part is one report, which names the denied parts only.
@@ -12602,7 +12746,7 @@ Options:
           Show and fail on only the diagnostics in one of these files or with a hop of their call chain (`related`) in one, such as the files a commit or a pull request changed, and let `--fix` and `--diff` rewrite only these files; the analysis still covers PATHS (put PATHS before the option). With a baseline, every Ratchet regression is shown, wherever it is; without one, a note counts the diagnostics that would fail the run and are not shown. A configuration file (`pyproject.toml`, `heki.toml`, a file its `include` lists, the `pyproject.toml` of a workspace member, the baseline) or an ignore file (`.hekiignore`, `.gitignore`, `.ignore`, at any level) shows every diagnostic. Another TOML file is passed over, and another path that is not an analyzed file is named in a warning (an error with `--unmatched-paths error`)
 
       --since <REF>
-          Show and fail on only the diagnostics the project did not have at git REF (for example `origin/main` or `HEAD~1`; the merge base with it). PATHS are analyzed whole, now and as REF had them, so a change is reported wherever it breaks something, also in a file it does not edit; a note counts the diagnostics REF had already. A new exact diagnostic outside test code fails the run whatever its rule's default severity. Inline suppression comments of every tool (`# heki: ignore`, `# noqa`, `# type: ignore`, ...) on lines the change adds or modifies are denied, unless the configuration sets `lint.inline-suppressions` to `"allow"` or to a table, which then decides
+          Show and fail on only the diagnostics the project did not have at git REF (for example `origin/main` or `HEAD~1`; the merge base with it). PATHS are analyzed whole, now and as REF had them, so a change is reported wherever it breaks something, also in a file it does not edit; a note counts the diagnostics REF had already. A new exact diagnostic outside test code fails the run whatever its rule's default severity. Comments that suppress heki rules (`# heki: ignore`, a `# noqa` that names a heki rule, and a bare `# noqa` that hides a heki report) on lines the change adds or modifies are denied, unless the configuration sets `lint.inline-suppressions` to `"allow"` or to a table, which then decides: `{ deny = "all" }` denies those of every tool (`# type: ignore`, ...)
 
       --locked-config
           With `--since`, read the settings as REF has them: the configuration and the files its `include` lists, the baseline, the summary snapshot, and the ignore files. A change cannot loosen its own check then; what it does to them counts once it is merged. A REF without a heki configuration is checked with the default settings
@@ -13255,7 +13399,7 @@ Options:
           Do not run `heki recommend`, which takes longer than `heki check` on a large project
 
       --contracts <WHICH>
-          Experimental: `high` writes the `import-boundaries` contracts the package structure shows and no import crosses, at most 3, enabled with their `message`, so that `heki check` fails on a change that breaks one. The contracts of import-linter or tach that hold are enabled too, however many. With fewer than 3 of both together, it also enables one `write-owners` contract, on the public attribute most modules read and one module writes. It leaves the other ownership contracts out (inspect them with `heki recommend`). `all` enables the ownership contracts (`write-owners`, `call-owners`) the code keeps with high confidence too. When an enabled contract needs the source roots `heki recommend` proposes, `src` is enabled with them, and the baseline is of what `heki check` reports with the configuration written. `commented` (the default answer) comments them out. `effect-boundaries` candidates of at most 3 scopes, up to 3, are always commented out. Without it, `heki init` asks when there are contracts to enable. With `high`, `all`, or yes to that question, a new suppression comment of any tool (`# noqa`, `# type: ignore`) fails `heki check` (`inline-suppressions = { deny = "all" }`), and the baseline records those the code has now
+          Experimental: `high` writes the `import-boundaries` contracts the package structure shows and no import crosses, at most 3, enabled with their `message`, so that `heki check` fails on a change that breaks one. The contracts of import-linter or tach that hold are enabled too, however many. With fewer than 3 of both together, it also enables one `write-owners` contract, on the public attribute most modules read and one module writes. It leaves the other ownership contracts out (inspect them with `heki recommend`). `all` enables the ownership contracts (`write-owners`, `call-owners`) the code keeps with high confidence too. When an enabled contract needs the source roots `heki recommend` proposes, `src` is enabled with them, and the baseline is of what `heki check` reports with the configuration written. `commented` (the default answer) comments them out. `effect-boundaries` candidates of at most 3 scopes, up to 3, are always commented out. Without it, `heki init` asks when there are contracts to enable
           
           [possible values: commented, high, all]
 
@@ -13269,12 +13413,12 @@ Options:
           Write the files that cannot be parsed or decoded into `extend-exclude`, for data that is broken on purpose. Without it `heki init` lists them as files to repair and keeps checking them: `heki check` reports each (`invalid-syntax`), and the baseline records the reports
 
       --skill <AGENT>
-          Install the Agent Skill into the project for this coding agent, as `heki skill install` does; give it twice for both. A new suppression comment then fails `heki check`, as with `--contracts high`
+          Install the Agent Skill into the project for this coding agent, as `heki skill install` does; give it twice for both. A new suppression comment of any tool (`# noqa`, `# type: ignore`) then fails `heki check` (`inline-suppressions = { deny = "all" }`), and the baseline records those the code has now
           
           [possible values: claude-code, codex]
 
       --agents-md
-          Add a heki section to `AGENTS.md` and `CLAUDE.md`, those the project has (a `CLAUDE.md` with an `@AGENTS.md` line reads that file already), or to a new `AGENTS.md`. A new suppression comment then fails `heki check`, as with `--contracts high`
+          Add a heki section to `AGENTS.md` and `CLAUDE.md`, those the project has (a `CLAUDE.md` with an `@AGENTS.md` line reads that file already), or to a new `AGENTS.md`. A new suppression comment then fails `heki check`, as with `--skill`
 
       --ci <SERVICE>
           Write the workflow that checks what a pull request adds, `.github/workflows/heki.yml` at the top of the repository, and with a baseline the whole project too
@@ -13282,7 +13426,7 @@ Options:
           [possible values: github]
 
       --hook <AGENT>
-          Write a Stop hook, `.claude/hooks/heki-stop.sh`, and register it in `.claude/settings.json`, which keeps the rest: when the agent is about to end its turn, it checks what the change adds to the default branch of `origin`, with the settings of that branch. A new suppression comment then fails `heki check`, as with `--contracts high`
+          Write a Stop hook, `.claude/hooks/heki-stop.sh`, and register it in `.claude/settings.json`, which keeps the rest: when the agent is about to end its turn, it checks what the change adds to the default branch of `origin`, with the settings of that branch. A new suppression comment then fails `heki check`, as with `--skill`
           
           [possible values: claude-code]
 
@@ -14373,8 +14517,10 @@ Exact claims hold in every run consistent with ten assumptions:
   pytest's own fixtures. A parameter of a test pytest collects by default, or of a fixture, with
   no annotation and no default reads as annotated with the type of the fixture pytest binds to
   its name: its return annotation or what its body gives, for a generator fixture what it
-  yields. pytest's lookup decides the fixture: the test's class and each class enclosing it
-  (with their bases), its module, the nearest
+  yields. pytest reads no annotation: a parameter annotated `Any` or `object` reads as annotated
+  with the type of pytest's own fixture, or of a catalog plugin's, where the lookup finds that
+  one. A test left out by `__test__ = False` is not collected. pytest's lookup decides the
+  fixture: the test's class and each class enclosing it (with their bases), its module, the nearest
   `conftest.py` up to the project root (by the file's directory: in a `src` layout
   `src/conftest.py`, the module `src.conftest`, covers only the tests below `src/`, and the
   project root's `conftest.py` the others), the plugins any `pytest_plugins` of
@@ -15333,10 +15479,10 @@ Missed findings close as heki learns more:
   attribute annotated in `__init__` or the class body, read in a subclass too), and, in a
   `finally` body, what the annotations say before the `try`.
 - A call that names its result by an argument gives one candidate (heuristic) of that class: an
-  instance of the class passed as `type[T]`, or an item of the `list[T]` passed, of a function
-  returning `T`, `T | None`, or a container of `T`; and what the catalog says so of a library's
-  call (`session.get(Order, 1)`, `contextlib.closing(x)`). The contracts read its class, and no
-  exact report rests on it.
+  instance of the class passed as `type[T]`, or an item of the `list[T]` or `tuple[T, ...]`
+  passed, of a function returning `T`, `T | None`, or a container of `T`; and what the catalog
+  says so of a library's call (`session.get(Order, 1)`, `contextlib.closing(x)`). The contracts
+  read its class, and no exact report rests on it.
 - Not typed: values declared `Any` or `types.ModuleType`, generics substituted otherwise through
   unbounded `TypeVar`s and type parameters, also of a class (`class Repo(Generic[T])`; a bounded
   or constrained one, `def f[T: C]` too, gives its bound or constraints), names a module binds to
@@ -15641,7 +15787,8 @@ oldest version `requires-python` admits.
 heki reads the encoding a PEP 263 declaration names: UTF-8 (with or without a BOM), Latin-1, and
 ASCII. A file declaring any other encoding is reported as an error and not checked. Unlike a file
 that does not parse, such a file runs: what it defines and does stays unknown to the analysis of
-the other files.
+the other files, and it may patch `builtins`, as may a file heki cannot open. Until heki reads it, no
+fix in the project trusts a builtin name ([What a fix must prove](https://heki.koxudaxi.dev/fixes/#what-a-fix-must-prove)).
 
 ### Sizes known only at run time
 

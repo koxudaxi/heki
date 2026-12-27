@@ -17,6 +17,7 @@ pub trait ProjectFiles {
     /// The paths of what the directory `dir` holds, none when it cannot be read.
     fn entries(&self, dir: &Path) -> BTreeSet<PathBuf>;
     fn is_dir(&self, path: &Path) -> bool;
+    fn is_file(&self, path: &Path) -> bool;
     fn exists(&self, path: &Path) -> bool;
 }
 
@@ -31,6 +32,10 @@ impl ProjectFiles for Disk {
 
     fn is_dir(&self, path: &Path) -> bool {
         path.is_dir()
+    }
+
+    fn is_file(&self, path: &Path) -> bool {
+        path.is_file()
     }
 
     /// A link that leads nowhere exists too: `glob` of Python finds it.
@@ -354,7 +359,11 @@ mod tests {
         }
 
         fn is_dir(&self, path: &Path) -> bool {
-            self.exists(path) && !self.files.iter().any(|file| Path::new(file) == path)
+            self.exists(path) && !self.is_file(path)
+        }
+
+        fn is_file(&self, path: &Path) -> bool {
+            self.files.iter().any(|file| Path::new(file) == path)
         }
 
         fn exists(&self, path: &Path) -> bool {

@@ -2,8 +2,8 @@
 //!
 //! The run analyzes the whole project and compares every report with those of the base of the
 //! diff ([`base`]), wherever they are: a change breaks files it does not touch. The lines git
-//! shows as added decide only about the suppression comments of every tool, which such a run
-//! denies there ([`SinceDiff::apply_inline_policy`]).
+//! shows as added decide only about suppression comments: such a run denies there those that hide
+//! heki's reports, or what the configuration says ([`SinceDiff::apply_inline_policy`]).
 
 mod base;
 pub(crate) mod contracts;
@@ -19,8 +19,7 @@ use contracts::{Contracts, Which, by_contract};
 use heki_ast::LineIndex;
 use heki_diagnostics::{Diagnostic, FileLines, RatchetBaseline, TextEdit};
 use heki_env::{
-    Docs, HekiConfig, InlineSuppressionTable, InlineSuppressionWord, InlineSuppressions,
-    LintConfig, Problem,
+    Docs, HekiConfig, InlineSuppressionWord, InlineSuppressions, LintConfig, Problem,
     settings_files::{self, Source},
 };
 use heki_rules::inline_policy::is_on_heki_comment;
@@ -255,15 +254,12 @@ impl SinceDiff {
         Ok(moves_reports)
     }
 
-    /// Read `lint.inline-suppressions` as the table that denies the comments of every tool, unless
-    /// the configuration sets it to `"allow"` or to a table of its own: an agent silences another
-    /// tool as readily as heki.
+    /// Read `lint.inline-suppressions` as `"report"` where the configuration does not set it: a
+    /// new comment that hides a report of heki would pass the run unseen.
     pub(crate) fn apply_inline_policy(&self, lint: &mut LintConfig) {
-        use InlineSuppressions::{Table, Word};
         _ = (self.inline_suppressions).set(lint.inline_suppressions.clone());
-        if let None | Some(Word(InlineSuppressionWord::Report)) = lint.inline_suppressions {
-            lint.inline_suppressions = Some(Table(InlineSuppressionTable::default()));
-        }
+        (lint.inline_suppressions)
+            .get_or_insert(InlineSuppressions::Word(InlineSuppressionWord::Report));
     }
 
     /// Remap a file's added lines after an in-memory fix pass changes line numbers.

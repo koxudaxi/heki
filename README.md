@@ -11,7 +11,7 @@ boundary your project declares. It is written in Rust, never runs your code, and
 100,000-line project in about a second.
 
 `uvx heki check` needs no configuration. `heki check --since origin/main` fails a pull request only
-on what it adds: a new bug across files, a crossed boundary, or a new `# type: ignore` or `# noqa`.
+on what it adds: a new bug across files, a crossed boundary, or a comment that silences heki.
 
 📚 [Documentation](https://heki.koxudaxi.dev/) · 🚀 [Getting started](https://heki.koxudaxi.dev/getting-started/) · 📏 [Rules](https://heki.koxudaxi.dev/rules/) · 📜 [Contracts](https://heki.koxudaxi.dev/contracts/) · 🤖 [Coding agents](https://heki.koxudaxi.dev/coding-agents/)
 
@@ -94,10 +94,14 @@ app/checkout.py:6:21: EFF101 (async-blocking-call) [error] `app.rates.exchange_r
 
 ### A pull request that crosses a boundary and silences the type checker
 
-This project keeps its domain package free of the web layer:
+This project keeps its domain package free of the web layer, and denies the suppression comments of
+every tool:
 
 ```toml
 # heki.toml
+[lint]
+inline-suppressions = { deny = "all" }
+
 [[import-boundaries]]
 name = "domain without web"
 importers = ["app.domain.*"]
@@ -163,13 +167,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: koxudaxi/heki@v0.41.0
+      - uses: koxudaxi/heki@v0.42.0
 ```
 
 It needs no baseline and no configuration. heki compares the project with the base of the pull
 request and fails on what is new: a bug across files, also in a file the change did not touch, and a
-new `# type: ignore`, `# noqa` or other suppression comment. Old problems do not fail it.
-`uvx heki check --since origin/main` runs the same check on your machine.
+comment that silences heki, such as `# heki: ignore`. Old problems do not fail it.
+`uvx heki check --since origin/main` runs the same check on your machine. To fail on a new
+`# type: ignore` or `# noqa: F401` too, set
+[`inline-suppressions = { deny = "all" }`](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions).
 
 ### Check the whole repository
 
@@ -180,13 +186,14 @@ $ uvx heki check
 
 `heki init` writes a short `heki.toml` with at most three contracts the code already keeps: import
 [walls](#walls-from-the-code) first, and with fewer than three of them, one on who writes a shared
-attribute. It denies suppression comments and records today's reports and comments in a
-Ratchet baseline. From then on `heki check` fails on a new bug across files, a broken contract, and a
-new `# type: ignore` or `# noqa`. Look over `heki.toml` before you commit it. Each contract is a
-decision once you keep it.
+attribute. It records today's reports in a Ratchet baseline. From then on `heki check` fails on a new
+bug across files, a broken contract, and a new comment that silences heki. Look over `heki.toml`
+before you commit it. Each contract is a decision once you keep it.
 
 For a coding agent, this command also writes the heki section of `AGENTS.md` and installs the
-[Agent Skill](https://heki.koxudaxi.dev/coding-agents/#agent-skill-experimental) (experimental):
+[Agent Skill](https://heki.koxudaxi.dev/coding-agents/#agent-skill-experimental) (experimental). It
+denies the suppression comments of every tool, so that a new `# type: ignore` or `# noqa` fails
+`heki check` too:
 
 ```console
 $ uvx heki init --yes --contracts high --agents-md --skill claude-code
@@ -220,7 +227,7 @@ contracts the code keeps today, with the evidence for each. Give `heki.toml` an 
 
 ## In CI, pre-commit, and coding agents
 
-heki is pre-release, so pin the version: `uvx heki==0.41.0 check`, the tag of the action, and `rev`
+heki is pre-release, so pin the version: `uvx heki==0.42.0 check`, the tag of the action, and `rev`
 in the pre-commit hook. `uv tool install heki`, `pipx install heki`, or `pip install heki` installs
 it, and the prebuilt wheels for Linux, macOS, and Windows need no Rust toolchain
 ([Installation](https://heki.koxudaxi.dev/installation/)).
@@ -229,12 +236,12 @@ it, and the prebuilt wheels for Linux, macOS, and Windows need no Rust toolchain
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.41.0
+    rev: v0.42.0
     hooks:
       - id: heki
 ```
 
-- In [CI](https://heki.koxudaxi.dev/adoption/#continuous-integration), `uses: koxudaxi/heki@v0.41.0` runs `heki check --since` on a pull request, which needs no baseline. A project with a baseline runs `uvx heki==0.41.0 check` to check the whole repository.
+- In [CI](https://heki.koxudaxi.dev/adoption/#continuous-integration), `uses: koxudaxi/heki@v0.42.0` runs `heki check --since` on a pull request, which needs no baseline. A project with a baseline runs `uvx heki==0.42.0 check` to check the whole repository.
 - The [pre-commit hook](https://heki.koxudaxi.dev/adoption/#pre-commit) fails a commit on the reports in the staged files and on those whose call chain reaches them.
 - A coding agent runs `heki check` once before it ends its turn, through a [Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code) or the lines `heki init --agents-md` writes, and reads the help of a report as the fix to make. [Coding agents](https://heki.koxudaxi.dev/coding-agents/#the-whole-setup-end-to-end) shows the whole setup.
 - Editors show the reports through heki's [language server](https://heki.koxudaxi.dev/lsp/), and programs read them as JSON (`--output-format json`).

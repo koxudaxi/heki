@@ -62,6 +62,7 @@ pub use asker::Asker;
 mod binding;
 mod chained_methods;
 mod class_access;
+use class_access::base_at_run_time;
 pub(crate) use class_access::{class_read, module_receiver_read};
 mod decorated;
 mod distribution;
@@ -78,9 +79,7 @@ mod init_containers;
 mod instance_tests;
 use instance_tests::{ABC_MODULES, FirstOfBoth, outside_open};
 mod layout;
-pub use layout::{
-    ModuleLayout, detect_source_roots, is_source_dir, module_name_for_path, module_prefix,
-};
+pub use layout::{ModuleLayout, is_source_dir, module_name_for_path, module_prefix};
 mod models;
 mod module_table;
 mod own_changes;
@@ -181,7 +180,7 @@ pub use fields::{
     BoundObjects, Changeable, FieldDefault, FieldValues, Generated, InitField, InitFields,
 };
 pub use forwarded::{ForwardedReturn, ForwardingCall};
-pub use handed::{CalledItem, CalledMember, HandingCall};
+pub use handed::{CalledItem, CalledMember, CalledPart, HandingCall};
 pub(crate) use handed::{own_params, sole_param};
 pub(crate) use models::MODEL_BASES;
 use models::{
@@ -771,7 +770,7 @@ impl ClassDecl {
     pub fn typed_attrs(&self) -> Vec<(&str, &Ty)> {
         let established = self.attr_stores.iter().filter_map(|(a, s)| match s {
             AttrStore::Established(t) => Some((&**a, t)),
-            AttrStore::Of(_) | AttrStore::Open => None,
+            AttrStore::Of(_) | AttrStore::Reads(_) | AttrStore::Open => None,
         });
         let mut out: Vec<(&str, &Ty)> = self
             .attr_types
@@ -802,6 +801,9 @@ pub enum AttrStore {
     /// `connect`). A read has this type only where it finds nothing before those methods run
     /// ([`ProjectDecls::found_before_stores`]), so it is no fact about every instance.
     Of(Ty),
+    /// `__init__` or `__post_init__` binds it through `self`, and every store binds what this read
+    /// gives, whose type only the completed declarations of other modules tell.
+    Reads(Box<stores::AttributeRead>),
     /// A store binds a value of unknown type, or values no tracked type covers.
     Open,
 }
@@ -5346,12 +5348,27 @@ impl<K, T> Default for KeptAnswers<K, T> {
 }
 
 impl<K: Eq + std::hash::Hash, T> KeptAnswers<K, T> {
-    /// The shard keeping the answer for `key`. Each answer looked up counts as an entry of the
-    /// project's tables ([`tables::KeptAnswerReads`]).
     fn shard(&self, key: &K) -> &KeptShard<K, T> {
-        tables::KeptAnswerReads::count(1);
         let hash = FxBuildHasher.hash_one(key);
         &self.shards[(hash >> 32) as usize % KEPT_SHARDS]
+    }
+
+    /// The answer kept for `key`, for a reader that is `recording` what it reads or not: one kept
+    /// without its reads is computed again while recording, to record them. Each answer looked up
+    /// counts as an entry of the project's tables ([`tables::KeptAnswerReads`]).
+    fn known(&self, key: &K, recording: bool) -> Option<Kept<T>>
+    where
+        T: Clone,
+    {
+        tables::KeptAnswerReads::count(1);
+        let shard = self.shard(key).read();
+        let shard = shard.unwrap_or_else(PoisonError::into_inner);
+        (shard.get(key).filter(|k| !recording || k.reads.is_some())).cloned()
+    }
+
+    fn keep(&self, key: K, value: T, reads: Option<Arc<DeclKeys>>) {
+        let shard = self.shard(&key).write();
+        (shard.unwrap_or_else(PoisonError::into_inner)).insert(key, Kept { value, reads });
     }
 
     fn clear(&mut self) {
@@ -5511,9 +5528,8 @@ pub struct ProjectDecls {
     /// The answers of [`Self::class_str_constant`] so far, by class, name, whether the object
     /// may be of a subclass, and the code that asks; cleared with the indexes.
     class_constants: KeptAnswers<(String, String, ConstantRead, Asker), Option<String>>,
-    /// The answers of [`Self::stored_attr_type`] so far, by class and attribute; cleared with
-    /// the indexes.
-    attr_joins: KeptAnswers<(String, String), Option<Ty>>,
+    /// The answers of [`Self::stored_attr_type`] so far; cleared with the indexes.
+    attr_joins: stores::AttrJoins,
     /// The answers of [`Self::may_have_attr`] so far, by class and attribute; cleared with the
     /// indexes.
     attr_candidates: KeptAnswers<(String, String), bool>,
@@ -5535,9 +5551,8 @@ pub struct ProjectDecls {
     /// The answers of [`Self::binds_any`] and [`Self::binds_beyond`] so far, by class, names,
     /// whether only the classes past it count, and asker. Cleared with the indexes.
     binds: KeptAnswers<(String, String, bool, Asker), bool>,
-    /// The answers of [`Self::constructed_value`] so far, by class and attribute; cleared with
-    /// the indexes.
-    constructed_values: KeptAnswers<(String, String), Option<fields::ConstructedValue>>,
+    /// The constructor fields and the constructed values so far; cleared with the indexes.
+    constructions: fields::constructor::Constructions,
     /// The answers of [`Self::overriding_definitions`] so far, by class, name, and asker; cleared
     /// with the indexes.
     overriding: KeptAnswers<(String, String, Asker), Overriding>,
@@ -6109,7 +6124,7 @@ impl ProjectDecls {
             through_open_loads: Default::default(),
             held_attrs: Default::default(),
             binds: Default::default(),
-            constructed_values: Default::default(),
+            constructions: Default::default(),
             overriding: Default::default(),
             alias_binders: Default::default(),
             alias_families: Default::default(),
@@ -6344,6 +6359,7 @@ impl ProjectDecls {
         self.binders.clear();
         self.never_has.clear();
         self.new_instances.clear();
+        self.constructions.fields.clear();
     }
 
     fn build_indexes(&mut self) {
@@ -8930,40 +8946,33 @@ impl ProjectDecls {
         key: K,
         compute: impl FnOnce() -> T,
     ) -> T {
-        let recording = self.recorder.on();
-        // An answer kept without its reads is computed again while recording, to record them.
-        let shard = cache.shard(&key);
-        let known = shard
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&key)
-            .filter(|k| !recording || k.reads.is_some())
-            .cloned();
-        if let Some(known) = known {
-            if let Some(reads) = known.reads.filter(|_| recording) {
-                self.replay(reads);
-            }
-            return known.value;
+        if let Some(known) = self.known(cache, &key) {
+            return known;
         }
-        let (value, reads) = if recording {
-            // What this computation reads, apart from what the recording read before.
-            let before = self.recorder.swap(Recorded::default());
-            let value = compute();
-            let reads = Arc::new(self.recorder.swap(before).into_keys());
-            self.replay(Arc::clone(&reads));
-            (value, Some(reads))
-        } else {
-            (compute(), None)
-        };
-        let known = Kept {
-            value: value.clone(),
-            reads,
-        };
-        shard
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, known);
+        let (value, reads) = self.reads_of(compute);
+        cache.keep(key, value.clone(), self.replayed(reads));
         value
+    }
+
+    /// The answer `cache` keeps for `key` ([`Self::kept`]).
+    fn known<K: Eq + std::hash::Hash, T: Clone>(
+        &self,
+        cache: &KeptAnswers<K, T>,
+        key: &K,
+    ) -> Option<T> {
+        let known = cache.known(key, self.recorder.on())?;
+        known.reads.into_iter().for_each(|reads| self.replay(reads));
+        Some(known.value)
+    }
+
+    /// What computing an answer read ([`Self::reads_of`]), added to the recording, to keep with
+    /// the answer.
+    fn replayed(&self, reads: Option<DeclKeys>) -> Option<Arc<DeclKeys>> {
+        let reads = reads.map(Arc::new);
+        reads
+            .iter()
+            .for_each(|reads| self.replay(Arc::clone(reads)));
+        reads
     }
 
     /// What attribute `attr` of an instance of the project class `class` gives a queue
@@ -8993,20 +9002,13 @@ impl ProjectDecls {
     }
 
     /// The answer kept for an attribute or a global (`name`, a `CapacityOf` naming only it), with
-    /// what computing it read. One kept without its reads is no answer while recording: it is
-    /// computed again, to record them.
+    /// what computing it read ([`KeptAnswers::known`]).
     pub(crate) fn known_capacity(
         &self,
         name: &CapacityOf,
     ) -> Option<(Arc<CapacityOf>, Option<Arc<DeclKeys>>)> {
-        let recording = self.recorder.on();
-        self.capacities
-            .shard(name)
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(name)
-            .filter(|k| !recording || k.reads.is_some())
-            .map(|k| (Arc::clone(&k.value), k.reads.clone()))
+        let known = self.capacities.known(name, self.recorder.on())?;
+        Some((known.value, known.reads))
     }
 
     pub(crate) fn keep_capacity(
@@ -9015,11 +9017,7 @@ impl ProjectDecls {
         value: Arc<CapacityOf>,
         reads: Option<Arc<DeclKeys>>,
     ) {
-        self.capacities
-            .shard(&name)
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(name, Kept { value, reads });
+        self.capacities.keep(name, value, reads);
     }
 
     /// Run `f`, and return with its result what it read of these declarations while recording
@@ -9475,11 +9473,7 @@ impl ProjectDecls {
         if !self.is_project_class(&canonical) {
             return crate::types::changes_in_place(class, op);
         }
-        // A base subscripting a `typing` alias (`Dict[str, int]`) is the builtin at run time.
-        let in_place = |c: &str| match c.strip_prefix("typing.").and_then(typing_alias) {
-            Some(builtin) => crate::types::changes_in_place(&format!("builtins.{builtin}"), op),
-            None => crate::types::changes_in_place(c, op),
-        };
+        let in_place = |c: &str| crate::types::changes_in_place(&base_at_run_time(c), op);
         let inherited = match self.special_method_owner(&canonical, op.in_place_method()) {
             MethodOwner::Project => return false,
             MethodOwner::Library(owner) => in_place(&owner),
@@ -11456,16 +11450,16 @@ impl ProjectDecls {
             .filter(|(_, rest)| !rest.starts_with(MADE))
             .flat_map(|(m, rest)| {
                 let prefix = format!("{rest}.");
-                m.functions
-                    .keys()
-                    .filter(move |q| {
-                        q.strip_prefix(&prefix)
-                            .is_some_and(|name| !name.contains('.'))
-                    })
+                let from = (Bound::Included(prefix.as_str()), Bound::Unbounded);
+                let functions = m.functions.range::<str, _>(from).map(|(q, _)| q);
+                functions
+                    .take_while(|q| q.starts_with(&prefix))
+                    .filter(|q| !q[prefix.len()..].contains('.'))
                     .map(|q| FuncKey {
                         module: m.module_name.clone(),
                         qualname: q.clone(),
                     })
+                    .collect::<Vec<_>>()
             })
             .collect()
     }
@@ -12268,7 +12262,8 @@ impl ProjectDecls {
     ) -> Option<Ty> {
         match self.member_read(class, attr, (skip_self, exact), asker)? {
             MemberRead::Declared(t) => t,
-            MemberRead::Stored => self.stored_attr_type(class, attr),
+            MemberRead::Container(t) => Some(t.holding_stored(self.stored_attr_type(class, attr))),
+            MemberRead::Stored | MemberRead::Through => self.stored_attr_type(class, attr),
         }
     }
 
@@ -12300,6 +12295,7 @@ impl ProjectDecls {
         self.read(|k| k.note(KeyKind::PropertyName, attr));
         let property = self.property_names.contains(attr);
         let mut hiding: Option<&str> = None;
+        let mut through = None;
         // Whether code binds the name on a class object on the way, and on every path.
         let mut stored: Option<bool> = None;
         // Such a store a read finds before any other binding on the way.
@@ -12373,26 +12369,27 @@ impl ProjectDecls {
                 continue;
             };
             let store = || self.attr_store(c, decl, attr);
-            let established = || matches!(store(), Some(AttrStore::Established(_)));
+            let established = || store().is_some_and(|s| s.is_established());
             if let Some(t) = decl.attr_types.get(attr) {
-                if !t.is_bare_container() {
-                    return Some(MemberRead::Declared(Some(t.clone())));
-                }
-                let stored = established().then(|| self.stored_attr_type(class, attr));
-                return Some(MemberRead::Declared(Some(
-                    t.holding_stored(stored.flatten()),
-                )));
+                return Some(match t.is_bare_container() && established() {
+                    true => MemberRead::Container(t.clone()),
+                    false => MemberRead::Declared(Some(t.clone())),
+                });
             }
             let typed = match store() {
                 Some(AttrStore::Established(_)) => true,
                 Some(AttrStore::Of(_)) => !self.found_before_stores(class, attr),
+                Some(AttrStore::Reads(_)) => {
+                    through = Some(MemberRead::Through);
+                    false
+                }
                 Some(AttrStore::Open) | None => false,
             };
             if typed {
                 return Some(MemberRead::Stored);
             }
         }
-        None
+        through
     }
 
     /// What a read finds through the getter `key` (`getter`, giving `value`) where the body of
@@ -12489,21 +12486,8 @@ impl ProjectDecls {
     pub(crate) fn read_may_find_unstored(&self, class: &str, attr: &str) -> bool {
         matches!(
             self.member_read(class, attr, (false, false), Asker::Tests),
-            Some(MemberRead::Stored)
+            Some(MemberRead::Stored | MemberRead::Through)
         ) && !self.reads_only_stored(class, attr)
-    }
-
-    /// The join of what the project's code stores in `attr` of the instances of the classes
-    /// whose code may store into an instance of `class` ([`Self::instance_family`],
-    /// [`Self::join_family`]). The answer is kept for the life of the indexes, as
-    /// [`Self::class_str_constant`]'s.
-    fn stored_attr_type(&self, class: &str, attr: &str) -> Option<Ty> {
-        let class = self.canonical(class);
-        let key = (class.clone(), attr.to_owned());
-        self.kept(&self.attr_joins, key, || {
-            let family = self.instance_family(&class);
-            self.join_family(&family, attr, Asker::Tests)
-        })
     }
 
     /// The classes whose code may store into an instance of the project class `class`:
@@ -13564,7 +13548,9 @@ impl ProjectDecls {
         let class = self.canonical(class);
         let key = (class.clone(), name.to_owned(), asker);
         self.kept(&self.never_has, key, || {
-            let declares = |c: &String| !self.is_project_class(c) && library_declares(kb, c, name);
+            let declares = |c: &String| {
+                !self.is_project_class(c) && library_declares(kb, &base_at_run_time(c), name)
+            };
             let known = if self.is_project_class(&class) {
                 !self.is_protocol(&class)
                     && !self.mro(&class).iter().any(declares)
@@ -16096,6 +16082,7 @@ fn attr_calls<'f>(
         }
     }
     let class_of = |v: VarId| patch_receiver(ix, &names, kb, v);
+    let replacing = OnceCell::new();
     for inst in insts() {
         let (rows, args, kwargs): (Vec<&heki_kb::Patch>, _, _) = match &inst.kind {
             InstKind::Call {
@@ -16124,11 +16111,9 @@ fn attr_calls<'f>(
                 // under another name (`swap(mp)`, `MonkeyPatch.context() as mp`): every row of
                 // the method's name, which only costs certainty where it is none.
                 None => {
-                    let rows = (kb.patches.iter())
-                        .filter(|(symbol, _)| symbol.rsplit('.').next() == Some(method))
-                        .map(|(_, row)| row)
-                        .collect();
-                    (rows, args, kwargs)
+                    let rows: &Vec<_> = replacing.get_or_init(|| patches::replacing(kb));
+                    let named = rows.iter().filter(|(name, _)| *name == method.as_str());
+                    (named.map(|(_, row)| *row).collect(), args, kwargs)
                 }
             },
             _ => continue,
@@ -21075,11 +21060,14 @@ impl Ty {
 /// Where a read of an attribute on an instance takes its type ([`ProjectDecls::member_type`]).
 enum MemberRead {
     /// A declaration: the return annotation of a property getter, none for a getter heki has no
-    /// declaration of, or the attribute's annotation (a bare container one holding what the
-    /// stores bind).
+    /// declaration of, or the attribute's annotation.
     Declared(Option<Ty>),
+    /// The attribute's annotation, a bare container, holding what the stores bind.
+    Container(Ty),
     /// What the project's code stores into the instances ([`ProjectDecls::stored_attr_type`]).
     Stored,
+    /// As [`Self::Stored`], where the stores bind what reading another attribute gives.
+    Through,
 }
 
 /// Where a member no project class of an MRO defines comes from
@@ -24372,14 +24360,13 @@ pub(crate) enum FieldHeld<'t> {
 /// The constructor field of `fields` an argument in `slot` binds: the positional fields in
 /// order, a keyword by the field's keyword.
 fn bound_field<'f>(
-    fields: &'f [std::borrow::Cow<'_, fields::InitField>],
+    fields: &'f [fields::InitField],
     slot: ArgSlot<'_>,
 ) -> Option<&'f fields::InitField> {
-    let field = match slot {
-        ArgSlot::Position(i) => fields.iter().filter(|f| !f.kw_only).nth(i)?,
-        ArgSlot::Keyword(k) => fields.iter().find(|f| f.keyword() == k)?,
-    };
-    Some(&**field)
+    match slot {
+        ArgSlot::Position(i) => fields.iter().filter(|f| !f.kw_only).nth(i),
+        ArgSlot::Keyword(k) => fields.iter().find(|f| f.keyword() == k),
+    }
 }
 
 /// The [`TypePredicate`] of `decl` where a call runs the signature that declares it: no

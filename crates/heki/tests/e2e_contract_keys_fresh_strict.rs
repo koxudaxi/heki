@@ -854,37 +854,21 @@ fn a_final_key_of_another_module_follows_its_value() {
 }
 
 #[test]
-fn an_entry_target_is_a_write_target_only() {
+fn an_entry_target_of_a_boundary_is_a_write_target_only() {
     let p = keys_project("keys_read_entry");
-    for (section, key) in [
-        ("read-owners", "targets"),
-        ("effect-boundaries", "forbid-reads"),
-    ] {
-        let extra = if section == "effect-boundaries" {
-            "scopes = [\"pkg.use\"]\n"
-        } else {
-            ""
-        };
-        p.write(
-            "pyproject.toml",
-            &format!(
-                "[project]\nname = \"t\"\n\n[[tool.heki.{section}]]\nname = \"r\"\n{extra}{key} = ['DataModelFieldBase.extras[\"init\"]']\n"
-            ),
-        );
-        let (code, stdout, stderr) = p.check(&[]);
-        assert_eq!(code, 2, "{stdout}{stderr}");
-        assert!(
-            stderr.contains(&format!(
-                "invalid {section}{} target `DataModelFieldBase.extras[\"init\"]`: a container entry",
-                if section == "effect-boundaries" {
-                    ".forbid-reads"
-                } else {
-                    ""
-                }
-            )),
-            "{stderr}"
-        );
-    }
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"r\"\n\
+         scopes = [\"pkg.use\"]\nforbid-reads = ['DataModelFieldBase.extras[\"init\"]']\n",
+    );
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains(
+            "invalid effect-boundaries.forbid-reads target `DataModelFieldBase.extras[\"init\"]`: a container entry"
+        ),
+        "{stderr}"
+    );
 }
 
 // ============================================================================ fresh objects

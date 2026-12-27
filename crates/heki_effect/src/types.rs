@@ -753,20 +753,34 @@ impl Ty {
         }
     }
 
-    /// Whether the value may be a builtin container that code can change ([`Container`]).
+    /// Whether the value may be a builtin container that code can change ([`Container`]), or
+    /// hold one in what no code changes: a tuple keeps its list, and the list takes other items.
     pub(crate) fn holds_container(&self) -> bool {
-        (self.members().iter()).any(|o| Container::of_class(&o.class).is_some())
+        let has_one = |e: &Elem| e.known().is_some_and(Ty::holds_container);
+        (self.members().iter()).any(|o| {
+            Container::of_class(&o.class).is_some()
+                || match &o.args {
+                    Args::Items(item) => has_one(item),
+                    Args::Map(key, value) => has_one(key) || has_one(value),
+                    Args::Tuple(items) => items.iter().any(has_one),
+                    _ => false,
+                }
+        })
     }
 
     /// The container's type once code heki does not follow may have put other items into it:
-    /// [`Self::item_handed_on`] for each, with the container's annotation `declared`.
+    /// [`Self::item_handed_on`] for each, with the container's annotation `declared`. A tuple
+    /// keeps its items: they are of this type in turn.
     pub(crate) fn container_handed_on(&self, declared: Option<&Ty>) -> Ty {
-        self.map_items(declared, |t, said| t.item_handed_on(said))
+        self.map_items(declared, |changeable, t, said| match changeable {
+            true => t.item_handed_on(said),
+            false => t.container_handed_on(said),
+        })
     }
 
     /// [`Self::container_handed_on`] for the containers inside it, at any depth.
     pub(crate) fn inner_handed_on(&self, declared: Option<&Ty>) -> Ty {
-        self.map_items(declared, |t, said| {
+        self.map_items(declared, |_, t, said| {
             t.container_handed_on(said).inner_handed_on(said)
         })
     }
@@ -781,7 +795,7 @@ impl Ty {
         if !self.holds_container() {
             return self;
         }
-        let t = self.map_items(declared, |t, said| t.read_inside(said, &handed_on));
+        let t = self.map_items(declared, |_, t, said| t.read_inside(said, &handed_on));
         match handed_on("") {
             true => t.container_handed_on(declared),
             false => t,
@@ -793,7 +807,7 @@ impl Ty {
         if !self.holds_container() || on(heki_ir::INNER) {
             return self.container_handed_on(declared).inner_handed_on(declared);
         }
-        self.map_items(declared, |t, said| {
+        self.map_items(declared, |_, t, said| {
             t.read_inside(said, &|part| on(&(part.to_owned() + heki_ir::INNER)))
         })
     }
@@ -805,14 +819,18 @@ impl Ty {
 
     /// [`Self::held_item`], or for `key` what iterating the container gives: a mapping's keys.
     fn held(&self, key: bool) -> Option<&Ty> {
-        let e = match &self.obj()?.args {
-            Args::Items(e) | Args::Map(e, _) if key => e,
-            Args::Items(e) | Args::Map(_, e) => e,
-            _ => return None,
-        };
-        match &**e {
-            Elem::Of(t) => Some(t),
-            Elem::Empty | Elem::Unknown => None,
+        match &self.obj()?.args {
+            Args::Items(e) | Args::Map(e, _) if key => e.known(),
+            Args::Items(e) | Args::Map(_, e) => e.known(),
+            _ => None,
+        }
+    }
+
+    /// [`Self::held_item`], or of a tuple of known length the type of the item at `at`.
+    fn held_at(&self, at: usize) -> Option<&Ty> {
+        match &self.obj()?.args {
+            Args::Tuple(items) => items.get(at)?.known(),
+            _ => self.held_item(),
         }
     }
 
@@ -830,20 +848,27 @@ impl Ty {
         }
     }
 
-    /// The type with `f` of the items of the containers it may be, each given what `declared`,
-    /// their annotation, says of it: of a mapping's keys what iterating it gives
-    /// ([`Self::held`]), of any other item [`Self::held_item`].
-    fn map_items(&self, declared: Option<&Ty>, f: impl Fn(&Ty, Option<&Ty>) -> Ty) -> Ty {
-        let said = |key: bool| declared.and_then(|d| d.held(key));
+    /// The type with `f` of the items of the objects it may be, each given whether code can put
+    /// another item in its place ([`Container`]) and what `declared`, their annotation, says of
+    /// it: of a mapping's keys what iterating it gives ([`Self::held`]), of any other item
+    /// [`Self::held_at`].
+    fn map_items(&self, declared: Option<&Ty>, f: impl Fn(bool, &Ty, Option<&Ty>) -> Ty) -> Ty {
         self.map_members(|o| {
-            Some(match Container::of_class(&o.class) {
-                Some(_) => Obj {
-                    args: (o.args)
-                        .map_keyed(|t| Some(f(t, said(true))), |t| Some(f(t, said(false)))),
-                    ..o.clone()
-                },
-                None => o.clone(),
-            })
+            let changeable = Container::of_class(&o.class).is_some();
+            let item = |t: &Ty, said: Option<&Ty>| Some(f(changeable, t, said));
+            let said = |key: bool| declared.and_then(|d| d.held(key));
+            let args = match &o.args {
+                Args::Tuple(items) => {
+                    let said = |at: usize| declared.and_then(|d| d.held_at(at));
+                    let items = items.iter().enumerate();
+                    Args::Tuple(items.map(|(at, e)| e.map(|t| item(t, said(at)))).collect())
+                }
+                Args::Items(_) | Args::Map(..) => {
+                    (o.args).map_keyed(|t| item(t, said(true)), |t| item(t, said(false)))
+                }
+                _ => return Some(o.clone()),
+            };
+            Some(Obj { args, ..o.clone() })
         })
         .unwrap_or_else(|| self.clone())
     }
@@ -1234,15 +1259,11 @@ impl Args {
 
     /// [`Self::map_elems`] with `key` for the keys of a mapping.
     fn map_keyed(&self, key: impl Fn(&Ty) -> Option<Ty>, f: impl Fn(&Ty) -> Option<Ty>) -> Args {
-        let of = |e: &Elem, f: &dyn Fn(&Ty) -> Option<Ty>| match e {
-            Elem::Of(t) => Elem::of(f(t)),
-            Elem::Empty | Elem::Unknown => e.clone(),
-        };
-        let elem = |e: &Elem| of(e, &f);
+        let elem = |e: &Elem| e.map(&f);
         match self {
             Args::None => Args::None,
             Args::Items(e) => Args::Items(Box::new(elem(e))),
-            Args::Map(k, v) => Args::Map(Box::new(of(k, &key)), Box::new(elem(v))),
+            Args::Map(k, v) => Args::Map(Box::new(k.map(&key)), Box::new(elem(v))),
             Args::Tuple(es) => Args::Tuple(es.iter().map(elem).collect()),
             Args::Result(e) => Args::Result(Box::new(elem(e))),
             Args::Fields(fs) => {
@@ -1330,6 +1351,22 @@ impl Elem {
         match self {
             Elem::Of(t) => Some(t),
             Elem::Empty | Elem::Unknown => None,
+        }
+    }
+
+    /// [`Self::ty`], of items that stay where they are.
+    fn known(&self) -> Option<&Ty> {
+        match self {
+            Elem::Of(t) => Some(t),
+            Elem::Empty | Elem::Unknown => None,
+        }
+    }
+
+    /// The items with `f` of their type (unknown where `f` gives none).
+    fn map(&self, f: impl Fn(&Ty) -> Option<Ty>) -> Self {
+        match self {
+            Elem::Of(t) => Elem::of(f(t)),
+            Elem::Empty | Elem::Unknown => self.clone(),
         }
     }
 
@@ -1643,6 +1680,15 @@ mod tests {
 
     fn list(item: Elem) -> Ty {
         Ty::container("builtins.list", Args::items(item))
+    }
+
+    #[test]
+    fn the_annotation_of_a_tuple_of_any_length_speaks_of_each_place() {
+        let jobs = || Elem::Of(list(Elem::Of(Ty::inst("m.Job"))));
+        let held = Ty::container("builtins.tuple", Args::Tuple(vec![jobs(), jobs()]));
+        let annotated = Ty::container("builtins.tuple", Args::items(jobs()));
+        assert_eq!(held.container_handed_on(Some(&annotated)), held);
+        assert_ne!(held.container_handed_on(None), held);
     }
 
     #[test]

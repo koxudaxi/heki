@@ -92,8 +92,9 @@ Its premises:
   or, for a method called by name, defines `__getattribute__`: under R2 the value may be an
   instance of one.
   Established. Open: a change of a value of another class (a `Sequence` whose `append` returns a
-  new one), a change by a method a project subclass overrides, and one made where a generator
-  that another function returns is iterated. Such a report names no line and is heuristic.
+  new one), a change by a method a project subclass overrides, one a function of the standard
+  library makes (`random.shuffle(xs)`), and one made where a generator that another function
+  returns is iterated. Such a report names no line and is heuristic.
 
 ## Why is this bad?
 A `Sequence`, `Mapping`, or `AbstractSet` annotation promises the caller that the function only

@@ -42,9 +42,12 @@ name = "part7"
 [[test]]
 name = "part8"
 
-# Runs only where its binary was built optimized (`.github/workflows/ci.yml`).
+# Left out of Windows pull requests (`.github/workflows/ci.yml`).
 [[test]]
 name = "lsp_oracle"
+
+[[test]]
+name = "e2e_analysis_bounds"
 
 # The `docs-tests` job of CI builds and runs these binaries alone.
 [[test]]
