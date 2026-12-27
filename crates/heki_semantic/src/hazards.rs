@@ -6,7 +6,7 @@ use crate::{ScopeId, ScopeKind, SemanticModel, top_level::target_names};
 use heki_ast::raw_ast::visitor::{self, Visitor};
 use heki_ast::raw_ast::{self as ast, Expr, Stmt};
 use heki_ast::{ParsedModule, Ranged, Span, TextRange};
-use holders::{Block, Holders, class_at, given_names, is_class, path};
+use holders::{Block, Holders, class_at, is_class};
 use names::Counts;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 use std::borrow::Cow;
@@ -38,8 +38,8 @@ impl ModuleHazardFlags {
     /// variables (`os.putenv`, any change of `os.environ`), signal handlers, the locale.
     pub const MUTATES_PROCESS_STATE: Self = Self(1 << 1);
     /// Changes what `sys` holds: `sys.modules`, `sys.path` and the other lists and mappings of the
-    /// import system, `sys.argv`, any attribute of `sys` given another value (`sys.stdout = ...`),
-    /// trace functions and limits.
+    /// import system, `sys.argv`, any attribute of `sys` given another value (`sys.stdout = ...`)
+    /// or an item in it, trace functions and limits.
     pub const MUTATES_SYS_STATE: Self = Self(1 << 2);
     /// Loads a module that the call does not name: `import_module(name)`, and every use of
     /// `__import__`, `importlib.reload`, `runpy`, and other functions that load by a name or a
@@ -186,7 +186,7 @@ pub struct ModuleHazards {
     /// another name (`from os import chdir`, `cd = os.chdir`), which other modules can take from it.
     pub module: Hazards,
     /// What runs when the module is imported: its body, class bodies, decorators, default
-    /// arguments.
+    /// arguments. A generator expression counts where it stands, even if nothing goes over it.
     pub at_import: Hazards,
     /// The functions, methods and lambdas inside no other function that do or may do something, by
     /// position. What a function defined in another does counts to the outer one.
@@ -197,8 +197,10 @@ pub struct ModuleHazards {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct FunctionHazards {
-    /// Python's `__qualname__`: `run`, `Shop.run`, `<lambda>`. Several functions may share one, as
-    /// two definitions in the branches of an `if` do.
+    /// The name with the classes around it: `run`, `Shop.run`, `<lambda>`. It is Python's
+    /// `__qualname__`, except for a lambda in a generator expression (`<genexpr>.<lambda>`) and for
+    /// a name that a class body declares `global`. Several functions may share one, as two
+    /// definitions in the branches of an `if` do.
     pub qualname: String,
     /// The `def` statement with its decorators, or the lambda.
     pub span: Span,
@@ -226,6 +228,42 @@ impl SemanticModel {
     /// that asks every module that one loads finds it.
     ///
     /// Store the version of this crate beside a saved answer: another version may know more names.
+    ///
+    /// # Asking for a test
+    ///
+    /// The answer for a function holds what stands in that function. What a helper beside it does
+    /// counts to the helper, and what a function of another module does to that module. What a test
+    /// may do is [`ModuleHazards::module`] of its module together with that of each module of the
+    /// project it may load, directly or through others, the packages above them included. The
+    /// caller finds these modules by [`Self::imports`], [`Self::star_imports`] and
+    /// [`Self::load_hints`]:
+    ///
+    /// ```
+    /// use heki_env::{PythonVersion, RuntimeProfile};
+    /// use heki_semantic::{Hazards, ModuleHazardFlags};
+    ///
+    /// fn may_do(sources: &[&str]) -> Hazards {
+    ///     let mut all = Hazards::default();
+    ///     for source in sources {
+    ///         let module = heki_ast::parse_module(source).unwrap();
+    ///         let profile = RuntimeProfile::from(PythonVersion::PY314);
+    ///         let model = heki_semantic::analyze_module(&module, source, profile);
+    ///         let found = model.hazards(&module).module;
+    ///         all.flags |= found.flags;
+    ///         all.open |= found.open;
+    ///     }
+    ///     all
+    /// }
+    ///
+    /// let test = "from shop import enter\ndef test_enter(): enter()\n";
+    /// let shop = "from os import chdir as cd\ndef enter(): cd('/')\n";
+    /// let changes = ModuleHazardFlags::MUTATES_PROCESS_STATE;
+    /// assert!(!may_do(&[test]).may(changes));
+    /// assert!(may_do(&[test, shop]).may(changes));
+    /// ```
+    ///
+    /// A test also runs code that its module does not load: the `conftest.py` files above it and
+    /// plugins. What a library does stays unknown, a fixture such as `monkeypatch` included.
     pub fn hazards(&self, module: &ParsedModule) -> ModuleHazards {
         let bodies = FunctionBodies::of(self, module.suite());
         let holders = Holders::of(self, &bodies, module.suite());
@@ -289,6 +327,16 @@ struct At {
 impl At {
     fn with(self, role: Role) -> Self {
         Self { role, ..self }
+    }
+
+    /// Where a part stands that the expression may give as its value: it is only read where the
+    /// expression is.
+    fn passed_on(self) -> Self {
+        self.part(if self.role == Role::Looked {
+            Role::Looked
+        } else {
+            Role::Handed
+        })
     }
 
     /// Where a part of the expression stands that `role` applies to outside annotations.
@@ -355,7 +403,10 @@ impl<'a> Search<'a> {
             }
             Expr::Attribute(_) => {
                 self.acts(at, true);
-                self.path(expr, None, at.with(Role::Stored), below);
+                // `+=` reads it first.
+                let read = at.role == Role::Changed;
+                let role = if read { Role::Changed } else { Role::Stored };
+                self.path(expr, None, at.with(role), below);
             }
             Expr::Subscript(item) => {
                 let role = if item.ctx.is_load() {
@@ -378,7 +429,8 @@ impl<'a> Search<'a> {
                 }
                 let names = (parameters.into_iter().flat_map(ast::Parameters::iter))
                     .map(|parameter| parameter.name().as_str());
-                let block = self.holders.block_inside(at.block, names.collect());
+                let names = names.chain(assigned_inside(&lambda.body)).collect();
+                let block = self.holders.block_inside(at.block, names);
                 let function = self.function(at, "<lambda>", expr.range());
                 below.add(
                     &lambda.body,
@@ -405,6 +457,16 @@ impl<'a> Search<'a> {
                     below.add(&item.value, at.part(role));
                 }
             }
+            // What gives one of its parts gives it to the code around.
+            Expr::If(choice) => {
+                below.add(&choice.test, at.part(Role::Looked));
+                below.add(&choice.body, at.passed_on());
+                below.add(&choice.orelse, at.passed_on());
+            }
+            Expr::BoolOp(_) => {
+                below.at = at.passed_on();
+                visitor::walk_expr(below, expr);
+            }
             Expr::Compare(_)
             | Expr::BinOp(_)
             | Expr::UnaryOp(_)
@@ -419,15 +481,21 @@ impl<'a> Search<'a> {
 
     fn call(&mut self, expr: &'a Expr, call: &'a ast::ExprCall, at: At, below: &mut Below<'a, At>) {
         // `getattr(os, "environ")` is the attribute.
-        if !std::ptr::eq(path(expr).0, expr) {
+        if !std::ptr::eq(self.holders.path(expr, at.block).0, expr) {
             return self.path(expr, None, at, below);
         }
         self.acts(at, at.role != Role::Noted);
         let reads = self
             .holders
             .is_builtin(&call.func, at.block, &names::READERS);
-        below.at = at.with(if reads { Role::Looked } else { Role::Handed });
-        below.visit_arguments(&call.arguments);
+        let role = if reads { Role::Looked } else { Role::Handed };
+        (call.arguments.args.iter()).for_each(|argument| below.add(argument, at.with(role)));
+        for keyword in &call.arguments.keywords {
+            // `sorted(names, key=f)` calls `f` and `dict(a=f)` keeps it, but `**options` is copied.
+            let named = keyword.arg.is_some();
+            let role = if named { Role::Handed } else { Role::Looked };
+            below.add(&keyword.value, at.with(role));
+        }
         self.path(&call.func, Some(call), at.with(Role::Called), below);
     }
 
@@ -464,7 +532,7 @@ impl<'a> Search<'a> {
         at: At,
         below: &mut Below<'a, At>,
     ) {
-        let (base, attributes, named) = path(expr);
+        let (base, attributes, named) = self.holders.path(expr, at.block);
         for call in named {
             self.acts(at, at.role != Role::Noted);
             (call.arguments.args.iter().skip(2)).for_each(|default| below.visit_expr(default));
@@ -479,11 +547,11 @@ impl<'a> Search<'a> {
             }
         }
         let Expr::Name(name) = base else {
-            // A callee that is no name is looked at like any other expression.
-            return below.add(base, at.part(Role::Looked));
+            // What the attributes are of, or what is called, may be one of several values.
+            return below.add(base, at.part(Role::Handed));
         };
         let name = name.id.as_str();
-        if name == "__doc__" && at.role != Role::Changed {
+        if name == "__doc__" {
             self.count(at, ModuleHazardFlags::INTROSPECTS_SOURCE_OR_DOC, true);
         }
         let held = self.holders.held(name, at.block);
@@ -492,6 +560,7 @@ impl<'a> Search<'a> {
             Role::Named if !held.certain => Role::Handed,
             role => role,
         };
+        let call = call.map(|call| (&call.arguments, self.own_package(call, at.block)));
         for place in held.places {
             let Some(found) = used(place, &attributes, role, call) else {
                 continue;
@@ -505,6 +574,15 @@ impl<'a> Search<'a> {
                 self.count(at, ModuleHazardFlags::ALL, false);
             }
         }
+    }
+
+    /// Whether a call of `import_module` names no package but the module's own, which who knows the
+    /// module knows.
+    fn own_package(&mut self, call: &'a ast::ExprCall, block: Block) -> bool {
+        let own = ["__name__", "__package__"];
+        (call.arguments.find_argument_value("package", 1)).is_none_or(|package| {
+            package.is_string_literal_expr() || self.holders.is_builtin(package, block, &own)
+        })
     }
 
     /// The function that what `definition` holds counts to: the one around it, or itself.
@@ -546,10 +624,15 @@ impl<'a> Visitor<'a> for Search<'a> {
                 if scope.is_none_or(|scope| scope.kind != ScopeKind::Function) {
                     self.visit_annotation(&assign.annotation);
                 }
-                let role = self.role_of_value(stmt);
-                assign.value.iter().for_each(|value| self.look(value, role));
-                if assign.value.is_some() {
+                if let Some(value) = &assign.value {
+                    self.look(value, self.role_of_value(stmt));
                     self.visit_expr(&assign.target);
+                } else if let Expr::Attribute(target) = &*assign.target {
+                    // Without a value Python only evaluates what the target is a part of.
+                    self.look(&target.value, Role::Looked);
+                } else if let Expr::Subscript(target) = &*assign.target {
+                    self.look(&target.value, Role::Looked);
+                    self.look(&target.slice, Role::Looked);
                 }
             }
             Stmt::AugAssign(assign) => {
@@ -562,6 +645,26 @@ impl<'a> Visitor<'a> for Search<'a> {
                     .type_params
                     .iter()
                     .for_each(|params| self.visit_type_params(params));
+            }
+            Stmt::If(choice) => {
+                self.look(&choice.test, Role::Looked);
+                self.visit_body(&choice.body);
+                for clause in &choice.elif_else_clauses {
+                    (clause.test.iter()).for_each(|test| self.look(test, Role::Looked));
+                    self.visit_body(&clause.body);
+                }
+            }
+            Stmt::While(repeat) => {
+                self.look(&repeat.test, Role::Looked);
+                self.visit_body(&repeat.body);
+                self.visit_body(&repeat.orelse);
+            }
+            Stmt::Assert(assert) => {
+                self.look(&assert.test, Role::Looked);
+                assert
+                    .msg
+                    .iter()
+                    .for_each(|message| self.visit_expr(message));
             }
             Stmt::For(each) => {
                 self.look(&each.iter, Role::Looked);
@@ -600,7 +703,8 @@ impl<'a> Search<'a> {
     /// What an assignment does with its value: another name for it is followed, but not one that
     /// becomes an attribute of a class.
     fn role_of_value(&self, stmt: &Stmt) -> Role {
-        if !is_class(self.model, self.at.block.scope) && given_names(stmt).is_some() {
+        let followed = self.holders.follows(stmt.start().to_u32());
+        if followed && !is_class(self.model, self.at.block.scope) {
             Role::Named
         } else {
             Role::Handed
@@ -664,6 +768,23 @@ impl<'a> Search<'a> {
     }
 }
 
+/// The names that `:=` binds in the body of a lambda. A comprehension binds them outside of itself,
+/// another lambda does not.
+fn assigned_inside(body: &Expr) -> Vec<&str> {
+    let (mut below, mut names) = (Below::new(body, ()), Vec::new());
+    while let Some((expr, ())) = below.next() {
+        if let Expr::Lambda(inner) = expr {
+            (inner.parameters.iter()).for_each(|parameters| below.visit_parameters(parameters));
+            continue;
+        }
+        if let Expr::Named(named) = expr {
+            target_names(&named.target, &mut names);
+        }
+        visitor::walk_expr(&mut below, expr);
+    }
+    names
+}
+
 /// What the use of a place of [`names`] means.
 struct Use {
     name: &'static str,
@@ -673,19 +794,30 @@ struct Use {
     only_named: bool,
 }
 
-/// The use of `attributes` of `place`, or of `place` itself without any, as `role` tells; `call` is
-/// the call for [`Role::Called`].
+/// The use of `attributes` of `place`, or of `place` itself without any, as `role` tells; `call` has
+/// the arguments for [`Role::Called`], and whether [`Search::own_package`].
 fn used(
     place: &'static str,
     attributes: &[&str],
     role: Role,
-    call: Option<&ast::ExprCall>,
+    call: Option<(&ast::Arguments, bool)>,
 ) -> Option<Use> {
     let mut rest = attributes.iter();
     let mut place = place;
+    let writes = matches!(role, Role::Stored | Role::Changed);
     let (name, counts, flags) = loop {
-        if let Some(entry) = names::entry(place) {
+        // What follows the name of a list or a mapping is one of its methods.
+        let whole = |entry: &&names::Name| entry.1 != Counts::Changed || rest.len() == 0;
+        if let Some(entry) = names::entry(place).filter(whole) {
             break *entry;
+        }
+        if place == "sys" && rest.len() == 1 && writes {
+            return Some(Use {
+                name: place,
+                flags: ModuleHazardFlags::MUTATES_SYS_STATE,
+                certain: true,
+                only_named: false,
+            });
         }
         let Some(attribute) = rest.next() else {
             // Whoever gets a module or a class can use all of it.
@@ -699,26 +831,18 @@ fn used(
         place = names::leads_to(place, attribute)?;
     };
     let below = rest.next();
-    let (counts, certain) = match (counts, below) {
-        (Counts::Used | Counts::Unnamed, Some(_)) => (role != Role::Noted, true),
-        (Counts::Used, None) => {
+    let (counts, certain) = match counts {
+        Counts::Used | Counts::Unnamed if below.is_some() => (role != Role::Noted, true),
+        Counts::Used => {
             let uses = matches!(role, Role::Called | Role::Handed | Role::Named);
             (uses, true)
         }
-        (Counts::Unnamed, None) => {
-            let says = call.is_some_and(|call| says_name(name, &call.arguments));
+        Counts::Unnamed => {
+            let says = call.is_some_and(|(arguments, own)| says_name(name, arguments, own));
             let uses = role == Role::Handed || role == Role::Called && !says;
             (uses, true)
         }
-        (Counts::Changed, Some(method)) => {
-            let changes = role != Role::Noted && !names::LOOKS.contains(method);
-            (changes, true)
-        }
-        (Counts::Changed, None) => {
-            let changes = matches!(role, Role::Stored | Role::Changed);
-            (changes || role == Role::Handed, changes)
-        }
-        (Counts::Rebound, below) => (below.is_none() && role == Role::Stored, true),
+        Counts::Changed => (writes || role == Role::Handed, writes),
     };
     counts.then_some(Use {
         name,
@@ -728,23 +852,20 @@ fn used(
     })
 }
 
-/// Whether a call of the function `name` says by literals what it takes.
-fn says_name(name: &str, arguments: &ast::Arguments) -> bool {
+/// Whether a call of the function `name` says by literals what it takes; `own` tells of the package
+/// of `import_module`.
+fn says_name(name: &str, arguments: &ast::Arguments, own: bool) -> bool {
     let unpacked = arguments.args.iter().any(Expr::is_starred_expr)
         || arguments
             .keywords
             .iter()
             .any(|keyword| keyword.arg.is_none());
-    if name != "importlib.import_module" {
-        return !unpacked && arguments.args.iter().all(Expr::is_string_literal_expr);
-    }
-    // The module's own package is known to who knows the module.
-    let own = |e: &Expr| {
-        let name = e.as_name_expr().map(|name| name.id.as_str());
-        e.is_string_literal_expr() || matches!(name, Some("__package__" | "__name__"))
-    };
-    let argument = |name, at| arguments.find_argument_value(name, at);
+    let literal = |argument: Option<&Expr>| argument.is_some_and(Expr::is_string_literal_expr);
     !unpacked
-        && argument("name", 0).is_some_and(Expr::is_string_literal_expr)
-        && argument("package", 1).is_none_or(own)
+        && match name {
+            "builtins.getattr" => literal(arguments.args.get(1)),
+            "importlib.import_module" => literal(arguments.find_argument_value("name", 0)) && own,
+            "operator.methodcaller" => literal(arguments.args.first()),
+            _ => arguments.args.iter().all(Expr::is_string_literal_expr),
+        }
 }

@@ -184,7 +184,7 @@ pub struct StarImport {
     pub in_type_checking: bool,
 }
 
-/// Per-module semantic analysis result (JSON-serializable for `symtable` differential verification).
+/// Per-module semantic analysis result. What is empty is not written: a format has to name the fields.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SemanticModel {
     pub has_future_annotations: bool,
@@ -202,7 +202,7 @@ pub struct SemanticModel {
     /// that a module without a guard keeps no second one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guards: Vec<Guard>,
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "TopLevel::is_empty")]
     pub top_level: TopLevel,
 }
 
@@ -2081,7 +2081,7 @@ pub fn analyze_module_as(
 /// A project root that is itself a package (it holds an `__init__.py`). heki names its modules
 /// below it (`a` for `tools/a.py` of the root `tools`), while the code in it may import them by
 /// the name Python gives them (`tools.a`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RootPackage {
     /// The package's own dotted name, from the first directory above it that is no package
     /// (`app.tools` for `app/tools/` in the package `app`). `None` where an absolute import

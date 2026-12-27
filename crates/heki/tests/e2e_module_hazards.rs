@@ -33,13 +33,16 @@ for name in names:
             continue
         break
     for part in parts[end:-1]:
-        found = getattr(found, part)
+        found = getattr(found, part, None)
     last = parts[-1]
     if sys.platform == 'linux' and not any(n == last or last[-1] == '*' and n.startswith(last[:-1]) for n in dir(found)):
         print('missing', name)
 print(len(names))
 ",
     );
-    assert_eq!(run_python(&p.dir, "look.py"), format!("{}\n", names.len()));
+    assert_eq!(
+        run_python(&p.dir, "look.py").trim(),
+        names.len().to_string()
+    );
     assert!(names.len() > 100, "{names:?}");
 }

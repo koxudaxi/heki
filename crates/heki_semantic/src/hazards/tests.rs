@@ -54,6 +54,10 @@ fn an_import_is_followed_by_whatever_name_it_has() {
             "import contextlib\nwith contextlib.chdir('/'): pass\n",
             "import os\ngetattr(os, 'chdir')('/')\n",
             "import os\ngetattr(os, 'environ', {})['A'] = 'b'\n",
+            "import os, builtins as b\nb.getattr(os, 'chdir')('/')\n",
+            "import os\nfrom builtins import getattr as read\ngo = read(os, 'chdir')\n",
+            // The class body reads the module's `read` until it binds its own.
+            "import os\nfrom builtins import getattr as read\nclass C:\n    def f(self, cd=read(os, 'chdir')): cd('/')\n    from builtins import getattr as read\n",
         ],
     );
     all_have(
@@ -85,6 +89,20 @@ fn an_assignment_gives_another_name() {
             "import os\na = b\na = c\nb = a\nc = os\nb.chdir('/')\n",
             "import os\ngo = getattr(os, 'chdir')\n",
         ],
+    );
+    // A method of `os.environ` changes nothing before the call.
+    for source in [
+        "import os\nclear = os.environ.clear\ndef f(): clear()\n",
+        "from os import environ\ne = environ\nput = e.update\ndef f(): put(A='b')\n",
+    ] {
+        let found = hazards(source);
+        assert_eq!(found.at_import, Hazards::default(), "{source}");
+        assert_eq!(found.functions[0].hazards.flags, PROCESS, "{source}");
+    }
+    let found = hazards("import sys\nadd = sys.path.append\nlook = sys.path.index\nlook('a')\n");
+    assert_eq!(
+        (found.at_import.flags, found.module.flags),
+        (EFFECTS, SYS | EFFECTS)
     );
     for (source, at_import) in [
         ("import os\ndef f(a, cd=os.chdir, /): cd('/')\n", PROCESS),
@@ -143,7 +161,21 @@ fn another_thing_of_the_same_name_does_not_count() {
             "from mine.os import chdir\nimport mine.sys as sys\nchdir('/')\nsys.path.append('/')\n",
             "import os\nself.os.chdir('/')\nos.path.chdir('/')\n",
             "chdir('/')\nos.chdir('/')\n",
+            "import os\nf = lambda a: ((os := a), os.chdir('/'))\n",
+            "import os\nf = lambda a: [[os.chdir('/') for b in (os := a)] for c in a]\n",
         ],
+    );
+    // What a lambda inside, or a default, binds is not the lambda's own.
+    all_have(
+        PROCESS,
+        &[
+            "import os\nf = lambda: (lambda: (os := 1), os.chdir('/'))\n",
+            "import os\nf = lambda a=(lambda: (os := 1)): os.chdir('/')\n",
+        ],
+    );
+    all_have(
+        NONE,
+        &["import os\nf = lambda: (lambda a=(os := g): a, os.chdir('/'))\n"],
     );
     // The iterable of a comprehension is read outside of it.
     all_have(PROCESS, &["import os\nx = [1 for os in os.chdir('/')]\n"]);
@@ -153,6 +185,30 @@ fn another_thing_of_the_same_name_does_not_count() {
     );
     // A name bound twice counts for each.
     all_have(PROCESS, &["import os\nos = g()\ndef f(): os.chdir('/')\n"]);
+}
+
+/// Python mangles a private name inside a class, wherever it is bound.
+#[test]
+fn a_private_name_is_the_one_of_its_class() {
+    all_have(
+        PROCESS,
+        &[
+            "class C:\n    def f(self):\n        import os as __os\n        __os.chdir('/')\n",
+            "class C:\n    import os as __os\n    __os.chdir('/')\n",
+            "import os\nclass C:\n    def f(self, __cd=os.chdir): __cd('/')\n",
+            "import os\nclass C:\n    def f(self):\n        __e = os.environ\n        def g(): __e.clear()\n",
+            "import os as _C__os\nclass C:\n    def f(self): __os.chdir('/')\n",
+            "class C:\n    def f(self):\n        global __os\n        import os as __os\n    def g(self): __os.chdir('/')\n",
+            "import os as __os\ndef f(): __os.chdir('/')\n",
+            "import os as __os\nclass _:\n    def f(self): __os.chdir('/')\n",
+        ],
+    );
+    let elsewhere = "import os as __os\nclass C:\n    def f(self): __os.chdir('/')\n";
+    assert_eq!(hazards(elsewhere).functions, []);
+    all_have(
+        NONE,
+        &["import os as _C__os\nclass C:\n    def f(self, __os): __os.chdir('/')\n"],
+    );
 }
 
 #[test]
@@ -169,6 +225,16 @@ fn text_and_code_that_does_not_run_do_not_count() {
         hazards("if __name__ == '__main__': main()\n"),
         ModuleHazards::default()
     );
+    // What only such code binds leaves the name to a builtin or a star import.
+    let typing = "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from a import";
+    let source = format!("from os import *\n{typing} chdir\nchdir('/')\ngo = chdir\n");
+    assert_eq!((flags(&source), open(&source)), (NONE, PROCESS));
+    all_have(DYNAMIC, &[&format!("{typing} vars\nvars(x)\n")]);
+    // It may also be bound by code that runs: then it need not be the builtin.
+    let source = format!(
+        "import os\n{typing} sorted\nelse:\n    from b import sorted\nsorted(os.environ)\n"
+    );
+    assert_eq!((flags(&source), open(&source)), (NONE, PROCESS));
 }
 
 #[test]
@@ -195,6 +261,7 @@ fn a_change_of_what_the_process_shares_counts() {
             "{}.insert(0, 'a')",
             "add = {}.append",
             "f({}.__setitem__)",
+            "sorted(x, key={}.pop)",
         ] {
             let source = format!("{import}def f():\n    {}\n", change.replace("{}", held));
             assert_eq!((flags(&source), open(&source)), (flag, NONE), "{source}");
@@ -213,6 +280,13 @@ fn a_change_of_what_the_process_shares_counts() {
             "len({}), dict({}), sorted({}), isinstance({}, dict)",
             "x = {}",
             "{}['a'].b = 1",
+            "if {}: pass\n    elif not {}: pass",
+            "while {}: pass",
+            "assert {} and x, 'a'",
+            "x = 1 if {} or x else 2",
+            "len({} or x), len({} if x else x)",
+            "[a for a in x if {}]",
+            "x = {}.get",
         ] {
             let source = format!("{import}def f():\n    {}\n", look.replace("{}", held));
             assert_eq!((flags(&source), open(&source)), (NONE, NONE), "{source}");
@@ -224,6 +298,13 @@ fn a_change_of_what_the_process_shares_counts() {
             "x.a = {}",
             "x = {} or {}",
             "f([{}])",
+            "f({} if x else 1)",
+            "({} or x).clear()",
+            "({} if x else x)['a'] = 1",
+            "if f({}): pass",
+            "assert x, {}",
+            "dict(a={})",
+            "sorted([{}])",
             "f(lambda: {})",
             "print(f({}))",
             "yield {'a': {}}",
@@ -246,6 +327,10 @@ fn a_change_of_what_the_process_shares_counts() {
             "import sys\nsys.stdout = x\n",
             "from sys import path\npath.append('a')\n",
             "import sys\nwith f() as sys.stdin: pass\n",
+            "import sys\nsys.CUSTOM = 1\n",
+            "import sys\nsys.settrace = None\n",
+            "import sys\ndel sys.last_exc\n",
+            "import sys\nsys.float_repr_style += 'a'\n",
         ],
     );
     all_have(
@@ -339,12 +424,17 @@ fn source_and_docstrings_are_read_by_these_names() {
             "import linecache\nx = linecache.getline\n",
             "def f(frame): return frame.f_lineno\n",
             "f.__code__.co_firstlineno\n",
+            "__doc__ += 'a'\n",
+            "f.__doc__ += 'a'\n",
+            "from builtins import getattr as read\nread(f, '__doc__')\n",
+            "import inspect\ndef f(items): return sorted(items, key=inspect.getsource)\n",
         ],
     );
     all_have(
         NONE,
         &[
             "f.__doc__ = 'a'\n__doc__ = 'b'\n",
+            "def f(getattr): getattr(a, '__doc__')\n",
             "import inspect\ninspect.signature(f)\n",
             "import doctest\n",
         ],
@@ -365,6 +455,8 @@ fn loads_and_attributes_by_a_name_the_code_does_not_show() {
             "from importlib import import_module\nload(import_module)\n",
             "import importlib.util\nimportlib.util.spec_from_file_location('a', path)\n",
             "import runpy\nrunpy.run_path('a.py')\n",
+            "from importlib import import_module\ndef f(__package__): import_module('.a', __package__)\n",
+            "from importlib import import_module\n__name__ = 'b'\nimport_module('.a', package=__name__)\n",
         ],
     );
     all_have(
@@ -382,6 +474,8 @@ fn loads_and_attributes_by_a_name_the_code_does_not_show() {
             "x.__dict__.update(y)\n",
             "x.__dict__ = y\n",
             "from operator import attrgetter\nattrgetter(name)(x)\n",
+            "from operator import methodcaller\nmethodcaller(name, 'a')\n",
+            "from operator import methodcaller\nmethodcaller(*x)\n",
         ],
     );
     all_have(
@@ -390,6 +484,7 @@ fn loads_and_attributes_by_a_name_the_code_does_not_show() {
             "from importlib import import_module\nimport_module('a.b')\nimport_module('.c', __package__)\nimport_module(name='.c', package='a')\nimport_module('.c', package=__name__)\n",
             "getattr(x, 'a')\ngetattr(x, 'a', None)\n",
             "from operator import attrgetter\nattrgetter('a', 'b.c')\n",
+            "from operator import methodcaller\nmethodcaller('startswith', prefix, a=b)\n",
         ],
     );
     // Text that runs can do anything, but only an import has effects of an import.
@@ -433,6 +528,15 @@ fn an_import_has_effects_when_it_does_more_than_bind_names() {
         "from __future__ import annotations\nx: f()\n",
     ] {
         assert_eq!(hazards(source).at_import, Hazards::default(), "{source}");
+    }
+    // Without a value Python only evaluates what the target is a part of.
+    for (source, expected) in [
+        ("import time\ncache[time.time()]: int\n", EFFECTS | VARIES),
+        ("import time\nf(time.time()).a: int\n", EFFECTS | VARIES),
+        ("import os\nos.environ['a']: str\nx.a: int\n", NONE),
+    ] {
+        assert_eq!(hazards(source).at_import.flags, expected, "{source}");
+        assert_eq!(hazards(source).at_import.open, NONE, "{source}");
     }
     // What Python calls by itself.
     for source in [
