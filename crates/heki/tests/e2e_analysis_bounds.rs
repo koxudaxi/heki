@@ -29848,13 +29848,13 @@ fn parts_and_exports(source: &str) -> (heki_semantic::ModuleFingerprints, heki_s
         root_is_package: false,
     };
     let limit = built * 10;
-    let ((parts, exports, same), took) = common::least_time_below(limit, || {
+    let ((parts, exports), took) = common::least_time_below(limit, || {
         common::timed(|| {
             let parts =
                 heki_semantic::module_fingerprints(&module, source, &model, identity, profile);
             let same = parts.same_for(&parts, ["C0"]);
             assert_eq!(same, !parts.intra_module_is_open);
-            (parts, model.exports(&module), same)
+            (parts, model.exports(&module))
         })
     });
     assert!(took < limit, "{took:?}, {built:?} to build");
