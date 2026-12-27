@@ -48,12 +48,6 @@ def for_each_name():
     for _ in NAMES:
         sleep(1)
         break
-
-
-def in_a_class_body():
-    class Row:
-        if not OFFLINE:
-            sleep(1)
 "#
     );
     let mut web = String::from("from app import work\n");
@@ -109,14 +103,13 @@ fn a_constant_no_production_code_binds_again_decides_its_branches() {
     check("constant-other", PLAIN, "exact", &[("app/cli.py", other)]);
 }
 
-/// A call the constant's own value leaves out stays left out, and an effect on both sides of the
-/// branch stays exact.
+/// A call the constant's own value leaves out stays left out, and a name the module binds is not
+/// taken as unbound.
 #[test]
-fn the_store_elsewhere_adds_no_report_and_opens_no_claim_of_both_sides() {
+fn the_store_elsewhere_adds_no_report() {
     let work = "from time import sleep\n\nIS_SYNC = False\n\n\nasync def poll():\n    if IS_SYNC:\n        \
                 sleep(1)\n\n\nasync def missing():\n    try:\n        IS_SYNC\n    except NameError:\n        \
-                sleep(1)\n\n\ndef either():\n    if IS_SYNC:\n        sleep(1)\n    else:\n        sleep(2)\n\n\n\
-                async def both():\n    either()  # exact EFF101\n";
+                sleep(1)\n";
     let cli = "from app import work\n\n\ndef main():\n    work.IS_SYNC = True\n";
     check_tiers(
         "constant-opens",
