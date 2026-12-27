@@ -7,9 +7,7 @@
 use heki_ast::{LineIndex, Span};
 use heki_effect::{ModuleInput, TypeCtx, analyze_project, with_paths};
 use heki_ir::walk::{Answer, Budget};
-use heki_ir::{
-    Carries, FunctionId, InstKind, ItemOrigins, ItemSource, ModuleIr, Must, Progress, Trips,
-};
+use heki_ir::{Carries, FunctionId, InstKind, ItemSource, ModuleIr, Must, Progress, Trips};
 use heki_kb::EffectiveEcosystemKb;
 use serde::Serialize;
 
@@ -70,7 +68,7 @@ pub fn module(input: &ModuleInput<'_>, src: &str, kb: &EffectiveEcosystemKb) -> 
     let lines = LineIndex::from_source(src);
     let decls = analyze_project(std::slice::from_ref(input), kb).project_decls();
     let tcx = TypeCtx::new(input, &decls, kb);
-    let origins = ItemOrigins::new(ir);
+    let origins = tcx.item_origins();
     let functions = ir
         .functions
         .iter()
