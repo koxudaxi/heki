@@ -29,6 +29,11 @@ write:
   (`obj.fields = []`), deleting, `setattr` with a constant name, and changing the container the
   attribute holds (`obj.fields.append(x)`, `obj.meta["k"][name] = v`, also through an alias, in
   the function or in a scope nested in it) count.
+- with `unresolved = "report"`, a constant key written in the `__dict__` of an object of unknown
+  class (`obj.__dict__["note"] = v`, `vars(obj)["note"] = v`, `obj.__dict__.update(note=v)`,
+  `obj.__dict__.pop("note")`) that a glob target matches (`Model.*`), also when no class has the
+  name: a store past the class adds an attribute no class declares. A name the target's `exclude`
+  takes is left out.
 - an attribute name computed at run time written on an instance of a target class:
   `setattr(model, name, v)`, `model.__dict__[name] = v`, `model.__dict__.update(other)` and
   `model.__dict__ |= other` with a mapping whose keys heki cannot read, `model.__dict__.clear()`,

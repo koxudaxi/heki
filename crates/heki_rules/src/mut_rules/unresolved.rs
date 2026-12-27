@@ -14,13 +14,15 @@ use super::call_owners::{CallOwnerRule, CallTargetPattern, calls_of};
 use super::call_views::{CallViews, Made};
 use super::{
     Accessed, Allowance, AllowedExamples, ClassMembers, ContractTarget, Entering, FamilyMembers,
-    MemberNames, Membership, MergedReports, Named, OwnerRule, ReadOwnerRule, placed_functions,
-    project_classes, runs_inside_allowed, write_hits,
+    MemberNames, MemberPattern, Membership, MergedReports, Named, OwnerRule, ReadOwnerRule,
+    placed_functions, project_classes, runs_inside_allowed, write_hits,
 };
 use crate::{CheckContext, SitesByCaller};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
-use heki_effect::{Access, ClassObjectOf, FuncKey, NameEnds, Unresolved};
+use heki_effect::{
+    Access, ClassObjectOf, FuncKey, NameEnds, Unresolved, UnresolvedWriteSite, WriteKind,
+};
 use heki_env::modes::{self, UNRESOLVED_OWNERS};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
@@ -95,6 +97,11 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                             || *(functions.entry(at)).or_insert_with(|| t.may_hold_function(cx));
                         let of_calls = (at, table.all.allowance.made);
                         t.may_write_unresolved(w, |attr| membership(of_calls, t, attr), function)
+                            || table.all.unresolved == UnresolvedMode::Report
+                                && dict_key(w).is_some_and(|key| {
+                                    names_key(t, key)
+                                        && !t.exclude.iter().any(|e| takes_key(e, key))
+                                })
                     })
                     .map(|(k, _)| k)
                     .collect();
@@ -283,6 +290,51 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
             }
         }
     });
+}
+
+/// The constant key `w` writes in the `__dict__` of an object of unknown class.
+fn dict_key(w: &UnresolvedWriteSite) -> Option<&str> {
+    match &w.what {
+        Unresolved::Receiver(attr) if w.kind == WriteKind::DictDirect => Some(attr),
+        _ => None,
+    }
+}
+
+/// Whether the glob of `target` names the attribute a write of `key` in the `__dict__` of an
+/// object of unknown class adds, though no class of its family may have the name: a store past
+/// the class adds what the class does not declare. An assignment of such a name (`obj.new = v`)
+/// is what any object gets ([`ContractTarget::matches_on_unknown`]).
+fn names_key(target: &ContractTarget, key: &str) -> bool {
+    target.key.is_none()
+        && target.names_project_members()
+        && target.attr.as_ref().is_some_and(MemberPattern::is_glob)
+        && target.matches_attr(key)
+}
+
+/// Whether the `exclude` entry `entry` takes `key` from its target: which class the object is of
+/// is unknown, but the entry says the name is none of the target's.
+fn takes_key(entry: &ContractTarget, key: &str) -> bool {
+    entry.key.is_none() && entry.matches_attr(key)
+}
+
+/// The constant `__dict__` keys the code writes on objects of unknown class.
+pub(crate) struct DictKeys<'c>(FxHashSet<&'c str>);
+
+impl<'c> DictKeys<'c> {
+    pub(crate) fn on_unknown_objects(cx: &CheckContext<'c>) -> Self {
+        let functions = cx.defined_functions().into_iter();
+        Self(
+            (functions
+                .flat_map(|(_, s)| &s.unresolved_write_sites)
+                .filter_map(dict_key))
+            .collect(),
+        )
+    }
+
+    /// Whether `entry`, one of the `exclude` entries of `target`, takes one of the keys from it.
+    pub(crate) fn left_out(&self, target: &ContractTarget, entry: &ContractTarget) -> bool {
+        (self.0.iter()).any(|key| names_key(target, key) && takes_key(entry, key))
+    }
 }
 
 /// What heki knows of a computed name (`UnresolvedWriteSite::name_ends`, `names_function`), which

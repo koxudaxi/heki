@@ -467,7 +467,7 @@ impl<'a> CachedReads<'a> {
                 && cx
                     .index
                     .summary(getter)
-                    .is_some_and(|s| s.is_cached_property)
+                    .is_some_and(|s| s.cached_property.is_some())
             {
                 out.push((c.clone(), getter.clone()));
             }

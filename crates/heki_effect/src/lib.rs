@@ -2075,7 +2075,6 @@ pub struct EffectSummary {
     /// function: iterating its result runs its own body, which these fields describe.
     pub iterated: Option<Box<EffectSummary>>,
 
-    // Function metadata
     pub is_async: bool,
     /// A generator function (`FunctionDecl::is_generator`): calling it only creates the
     /// generator; its body runs where the generator is iterated.
@@ -2085,7 +2084,8 @@ pub struct EffectSummary {
     /// runs where a `with` enters it ([`CallSite::enters_result`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub makes_context_manager: bool,
-    pub is_cached_property: bool,
+    /// The definition of a `cached_property`: its instance keeps the value under its name.
+    pub cached_property: Option<Span>,
     /// A `functools` cache that never evicts runs the body at most once per distinct
     /// arguments: every parameter, a method's receiver too, in this mask
     /// (`readonly::unbounded_cache`).
@@ -2911,9 +2911,8 @@ impl EffectSummary {
             });
             Box::new(without.collect())
         });
-        out.unmet_invalidation = out
-            .unmet_invalidation
-            .into_iter()
+        out.cached_property = out.cached_property.map(|_| Span { start: 0, end: 0 });
+        out.unmet_invalidation = (out.unmet_invalidation.into_iter())
             .map(|mut w| {
                 w.span = Span { start: 0, end: 0 };
                 w.origin.span = Span { start: 0, end: 0 };
@@ -2941,9 +2940,9 @@ impl EffectSummary {
 
     /// Equality of everything callers copy into their own summaries: the facts, and the
     /// positions of call chains and write sites. Only the positions of the function's own read
-    /// sites, parameter, container, and global changes, iterations, unresolved accesses, and of
-    /// the calls its drops are made through, its returned results come from, and that start
-    /// other parties are left out: those are never propagated.
+    /// sites and definition, parameter, container, and global changes, iterations, unresolved
+    /// accesses, and of the calls its drops are made through, its returned results come from,
+    /// and that start other parties are left out: those are never propagated.
     pub fn same_for_callers(&self, other: &Self) -> bool {
         let without_local = |s: &Self| Self {
             typed_field_read_sites: SmallSet::new(),
@@ -2959,6 +2958,7 @@ impl EffectSummary {
             unresolved_write_sites: SmallSet::new(),
             unresolved_access_sites: SmallSet::new(),
             computed_reads: None,
+            cached_property: None,
             dispatch: None,
             drops: s.drops.clone().map(|mut drops| {
                 CallDrop::without_locations(&mut drops);

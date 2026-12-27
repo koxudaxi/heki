@@ -864,7 +864,7 @@ fn recompute(
     // A cache stores a result only when the body returns: one that never returns normally
     // keeps nothing, and every call runs it again.
     let stores = !s.must_exec.as_ref().is_some_and(|m| m.never_returns);
-    if s.is_cached_property && stores {
+    if s.cached_property.is_some() && stores {
         let slot = crate::KeptSlot::Attr {
             param: Some(0),
             attr: name.to_owned(),

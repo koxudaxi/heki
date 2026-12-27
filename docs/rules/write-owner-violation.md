@@ -69,6 +69,14 @@ allowed writers:
   writes each key the class and its bases declare, while an open `TypedDict` may hold more keys
   (a subclass value) and its write stays one named at run time; a parameter annotated with a
   `Literal` of strings (`key: Literal["a", "b"]`) names each of them;
+- by a `cached_property` of the class, for a target that names attributes by a wildcard
+  (`Model.*`, `attributes = "_*"`): the first read of the property stores the value of its getter
+  in the instance's `__dict__`, so the getter writes the attribute, whichever code reads it first.
+  The report is at the property's definition. A decorator counts by the name it is imported from
+  (`functools.cached_property`, `django.utils.functional.cached_property`, `werkzeug`'s, any
+  other `cached_property`), under any local name. A target that writes the name out does not count
+  it, nor does a contract with `guarded-by`
+  ([configuration](../contracts/ownership.md#every-attribute-of-a-class));
 - into the entries of the container the attribute holds (`model.meta["kw"][name] = v`,
   `model.meta["kw"].append(v)`, through a local alias of the entry, an entry `get` returns, and
   the entries a loop takes from `values()` or `items()`: `for names in model.meta.values():

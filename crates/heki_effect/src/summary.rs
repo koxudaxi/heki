@@ -2469,7 +2469,7 @@ impl<'a> Extractor<'a> {
             is_async: matches!(f.kind, FunctionKind::Async | FunctionKind::AsyncGenerator),
             is_generator: is_generator_function(f, cx.module),
             makes_context_manager: crate::decorators::makes_context_manager(f, cx.module),
-            is_cached_property: decorated_as(cx.module, f, &["cached_property"]),
+            cached_property: decorated_as(cx.module, f, &["cached_property"]).then_some(f.span),
             cached_per_arguments: readonly::unbounded_cache(f, cx.module)
                 .then(|| (0..f.params.len().min(64)).fold(0, |m, i| m | 1u64 << i)),
             kept: opt_in
@@ -4881,7 +4881,7 @@ impl<'a> Extractor<'a> {
             }
         }
         self.apply_declaration();
-        if self.summary.is_cached_property && f.kind == FunctionKind::Sync {
+        if self.summary.cached_property.is_some() && f.kind == FunctionKind::Sync {
             let (returned, constructions) = self.returned_self_attrs();
             self.summary.returns_self_attrs = returned;
             self.summary.self_attrs_held_by_constructions = constructions;

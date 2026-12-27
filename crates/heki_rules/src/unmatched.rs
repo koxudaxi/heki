@@ -19,12 +19,14 @@
 //! table is judged as the passed-to table it names, as one in the `scopes` of an effect boundary
 //! is.
 
+mod attribute_tables;
 mod definitions;
 mod entries;
 mod migration;
 mod modules;
 mod outside;
 pub(crate) mod reached;
+use attribute_tables::{alternatives, mark_left_out_keys};
 use definitions::bound_names;
 pub(crate) use definitions::matched_definitions;
 use entries::{judge_entry, keys_of, missed_by_all};
@@ -49,7 +51,7 @@ use crate::mut_rules::{
 use crate::patterns::ProjectModules;
 use crate::selection::RuleSelection;
 use crate::selector::{
-    ATTRIBUTES, CLASSES_EXCLUDE, FunctionSelector, Part, Selection, TableSelector, selected_methods,
+    CLASSES_EXCLUDE, FunctionSelector, Part, Selection, TableSelector, selected_methods,
 };
 use crate::{
     CheckContext, DottedPattern, GLOB_SYNTAX, RuleConfigError, def_spellings, has_glob_syntax,
@@ -59,7 +61,6 @@ use heki_effect::{
     Access, AccessKind, ContractClass, FuncKey, ProjectDecls, ReadKind, Unresolved,
     UnresolvedAccessSite, resolver::FromImport,
 };
-use heki_env::glob::AnyGlob;
 use heki_env::{
     AttributeEntry, AttributeTable, CallOwnerTarget, ClassEntry, ClassTable, ConfigSources,
     EntryPlace, FunctionEntry, FunctionTable, HekiConfig, ImportExclusion, Layer, LayerTable,
@@ -1590,23 +1591,6 @@ fn own_module_of(shape: Shape, entry: &str) -> (Shape, &str) {
     }
 }
 
-/// The alternatives of the brace groups of an `attributes` glob, as written (their first form).
-/// Each names members by itself, as a scope's alternatives do ([`unmatched_names`]): one naming
-/// none is a misspelt name the others hide.
-fn alternatives(glob: Option<&str>, names_some: impl Fn(&AnyGlob) -> bool) -> Vec<Part> {
-    let listed = glob
-        .and_then(heki_env::glob::alternatives)
-        .filter(|listed| listed.len() > 1);
-    let names_some = |form: &String| AnyGlob::new(form).is_ok_and(|glob| names_some(&glob));
-    (listed.into_iter().flatten().enumerate())
-        .map(|(position, mut forms)| Part {
-            at: (ATTRIBUTES, position),
-            used: forms.iter().any(names_some),
-            text: forms.swap_remove(0),
-        })
-        .collect()
-}
-
 /// Why the selector table `table` of the list of classes `context` selects nothing, or one of
 /// its `exclude` entries removes nothing.
 fn unmatched_classes(
@@ -1807,6 +1791,8 @@ fn unmatched_attributes<'a>(
             mark(&writes);
         }
     }
+    let every_target = (others.iter().flat_map(|(targets, _)| targets)).chain(&targets);
+    mark_left_out_keys(cx, every_target, &mut removed);
     let exclude = table.exclude.iter().map(AttributeEntry::text).zip(removed);
     let excluded = Selection::after_exclude(exclude, selects);
     parts.extend(excluded.parts);

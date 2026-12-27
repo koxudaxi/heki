@@ -475,7 +475,7 @@ impl<'a> Extractor<'a> {
         }
         let s = &self.summary;
         let replaced = s.decorator_may_replace() && !s.makes_context_manager;
-        let kept = if s.is_cached_property {
+        let kept = if s.cached_property.is_some() {
             Some(SharedState::Param {
                 param: 0,
                 below: true,

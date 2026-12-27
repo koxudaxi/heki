@@ -1764,7 +1764,7 @@ fn function_info(
         "module_body"
     } else if key.qualname.contains("<locals>") {
         "nested"
-    } else if s.is_cached_property {
+    } else if s.cached_property.is_some() {
         "cached_property"
     } else if decl.is_some_and(|d| d.is_property) {
         "property"

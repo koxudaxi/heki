@@ -1159,7 +1159,7 @@ fn self_attr_reads_mutations_and_cache_invalidations() {
         const_key: k.map(str::to_owned),
     };
     let proxy = summary(&index, "state", "Config.proxy");
-    assert!(proxy.is_cached_property);
+    assert!(proxy.cached_property.is_some());
     assert_eq!(
         proxy.reads_self_attrs,
         set(&[path("params", Some("proxy"))])
@@ -2961,7 +2961,7 @@ fn cached_property_decorators_the_catalog_lists_keep_their_value_in_the_instance
     let index = project(&[("lc.py", LISTED_CACHES_PY)]);
     let of = |q: &str| {
         let s = summary(&index, "lc", q);
-        (s.is_cached_property, s.listed_cache())
+        (s.cached_property.is_some(), s.listed_cache())
     };
     let listed = |in_slot| Some(ListedCache { in_slot });
     assert_eq!(of("A.by_module"), (true, listed(false)));
