@@ -6,6 +6,7 @@
 
 use super::{Names, Searched, TreeFile, listed, outside};
 use heki_effect::ModuleLayout;
+use heki_semantic::ImportStatement;
 use rustc_hash::FxHashSet;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -45,15 +46,16 @@ impl ImportsByPath {
         for semantic in project.files.iter().map(|f| &f.semantic) {
             // Each import by the modules it may name: `from a.b import c` the module `a.b.c`, or
             // `a.b`, which it takes a name of.
-            let imports = (semantic.imports.iter().filter(|imp| imp.level == 0)).map(|imp| {
-                let from = imp.module.as_deref().filter(|_| imp.is_from);
-                let name = &imp.imported_name;
-                let whole = from.map_or_else(|| name.clone(), |module| format!("{module}.{name}"));
-                (whole, from)
-            });
-            let stars = (semantic.star_imports.iter().filter(|star| star.level == 0))
-                .filter_map(|star| Some((star.module.clone()?, None)));
-            for (whole, from) in imports.chain(stars) {
+            for import in semantic.import_statements() {
+                let (0, Some(module)) = import.module() else {
+                    continue;
+                };
+                let (whole, from) = match import {
+                    ImportStatement::Import(imp) if imp.is_from => {
+                        (format!("{module}.{}", imp.imported_name), Some(module))
+                    }
+                    _ => (module.to_owned(), None),
+                };
                 let mut spelled = [Some(&*whole), from].into_iter().flatten();
                 let is_followed = spelled.clone().any(|m| names.owners.contains_key(m));
                 if is_followed && !outside(project.env, own, &whole) {

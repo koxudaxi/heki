@@ -9,6 +9,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::Path;
 
+/// The global of a test module, a `conftest.py` or a plugin that names more plugins to load: a
+/// list or tuple of module names, or one string ([`plugin_names`]).
+pub const PLUGINS_GLOBAL: &str = "pytest_plugins";
+
+/// The modules a string in the place of a list names ([`PLUGINS_GLOBAL`]).
+pub fn plugin_names(text: &str) -> impl Iterator<Item = &str> {
+    text.split(',').filter(|name| !name.is_empty())
+}
+
 /// What pytest has registered when it comes to the installed plugins: `default_plugins` of
 /// `_pytest/config/__init__.py`, the same in pytest 9.0 to 9.2, and its configuration.
 const REGISTERED: [&str; 31] = [

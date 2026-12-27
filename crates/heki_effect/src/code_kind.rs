@@ -2,8 +2,10 @@
 //! of the packages the project distributes. The rules and contracts ask here; none decides it
 //! itself.
 
+use crate::ModuleInput;
 use crate::resolver::{Distribution, ModuleLayout, ProjectDecls, module_name_for_path};
 use heki_env::{HekiConfig, TestFiles, normalize_distribution};
+use heki_ir::IrFunction;
 use serde::Serialize;
 use std::path::Path;
 
@@ -303,6 +305,16 @@ pub fn is_sample(rel_path: &str) -> bool {
 pub fn is_tooling(module: &str, installed: Option<&str>) -> bool {
     let top = module.split('.').next().unwrap_or(module);
     TOOLING.contains(&top) && installed != Some(module)
+}
+
+/// Whether `f` is code of a database migration, whose loops over rows run once per database: its
+/// file is below a directory `migrations` or `alembic`, or it is a step by its name, or a scope
+/// in one (a generator expression).
+pub fn is_migration(input: &ModuleInput<'_>, f: &IrFunction) -> bool {
+    let step = |f: &IrFunction| f.name == "upgrade" || f.name == "downgrade";
+    in_directory(&input.rel_path, &["migrations", "alembic"])
+        || step(f)
+        || input.ir.enclosing_functions(f).any(step)
 }
 
 /// Whether a directory of `rel_path` is named one of `names`.

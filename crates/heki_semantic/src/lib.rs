@@ -14,6 +14,7 @@ mod guards;
 mod hazards;
 mod load_hints;
 pub mod mangling;
+mod module_loads;
 mod top_level;
 mod type_checking;
 mod walk;
@@ -23,6 +24,7 @@ pub use guards::{DeadClause, Guard, GuardKind};
 use guards::{is_main_guard, sorted_guards};
 pub use hazards::{FunctionHazards, Hazards, ModuleHazardFlags, ModuleHazards};
 pub use load_hints::{HintText, LoadHint, LoadKind};
+pub use module_loads::{ImportStatement, LoadTarget, ModuleLoad, absolute_module_name};
 pub use top_level::TopLevel;
 use top_level::unconditional_bindings;
 pub use type_checking::TypeCheckingBinding;
@@ -753,26 +755,10 @@ impl<'a> Analyzer<'a> {
         let is_name = |target: &Expr| matches!(target, Expr::Name(n) if n.id.as_str() == NAME);
         // A nested scope declaring a name `global` and binding it rebinds the module's.
         let globals = ModuleGlobals::of(&self.scopes, self.has_star_import);
-        let bound = |n: &str| globals.bound.contains(n);
-        // A project whose root is a package names its modules without it, so no real package
-        // name is known there.
         let known = identity.filter(|i| !i.root_is_package);
-        let package = known.map(|i| match (i.is_package, i.name.rsplit_once('.')) {
-            (true, _) => i.name.to_owned(),
-            (false, Some((parent, _))) => parent.to_owned(),
-            (false, None) => String::new(),
+        let names = LazyNames::of(identity, self.has_star_import, |n| {
+            globals.bound.contains(n)
         });
-        let names = LazyNames {
-            package: package.filter(|_| !bound("__package__") && !bound("__spec__")),
-            // `python -m pkg.mod` and a `__main__` module run under the name `__main__`.
-            name: (known.filter(|i| i.name.rsplit('.').next() != Some("__main__")))
-                .map(|i| i.name.to_owned())
-                .filter(|_| !bound("__name__")),
-            builtins: !self.has_star_import
-                && !["frozenset", "set", "tuple", "list"]
-                    .iter()
-                    .any(|n| bound(n)),
-        };
         // An annotated assignment binds it too (`__lazy_modules__: list[str] = [...]`); an
         // annotation without a value binds nothing.
         let assigned = suite.iter().find_map(|stmt| {
@@ -799,11 +785,7 @@ impl<'a> Analyzer<'a> {
             if imp.span.start < *after {
                 continue;
             }
-            let module = if imp.is_from {
-                imp.module.as_deref()
-            } else {
-                Some(imp.imported_name.as_str())
-            };
+            let (_, module) = ImportStatement::Import(imp).module();
             let resolved = if imp.level == 0 {
                 module.map(str::to_owned)
             } else {
@@ -2271,7 +2253,6 @@ fn string_literals(value: &Expr, names: &LazyNames) -> Option<Vec<String>> {
 /// The value of a string expression a module can know when it is imported: literals, the
 /// module's name globals, f-strings of those, and `+` of them.
 fn lazy_string(expr: &Expr, names: &LazyNames) -> Option<String> {
-    use heki_ast::raw_ast::{FStringPartRef as FStringPart, InterpolatedStringElement};
     match expr {
         Expr::StringLiteral(s) => Some(s.value.to_str().to_owned()),
         Expr::Name(n) => match n.id.as_str() {
@@ -2286,30 +2267,8 @@ fn lazy_string(expr: &Expr, names: &LazyNames) -> Option<String> {
         Expr::BinOp(b) if b.op == ast::Operator::Add => {
             Some(lazy_string(&b.left, names)? + &lazy_string(&b.right, names)?)
         }
-        Expr::FString(f) => {
-            let mut out = String::new();
-            for part in &f.value {
-                match part {
-                    FStringPart::Literal(lit) => out.push_str(&lit.value),
-                    FStringPart::FString(f) => {
-                        for element in &f.elements {
-                            match element {
-                                InterpolatedStringElement::Literal(lit) => out.push_str(&lit.value),
-                                InterpolatedStringElement::Interpolation(i)
-                                    if i.conversion == ast::ConversionFlag::None
-                                        && i.format_spec.is_none()
-                                        && i.debug_text.is_none() =>
-                                {
-                                    out.push_str(&lazy_string(&i.expression, names)?);
-                                }
-                                InterpolatedStringElement::Interpolation(_) => return None,
-                            }
-                        }
-                    }
-                }
-            }
-            Some(out)
-        }
+        Expr::FString(_) => heki_ast::fstring_known(expr, |field| lazy_string(field, names))
+            .and_then(|(text, whole)| whole.then_some(text)),
         _ => None,
     }
 }
