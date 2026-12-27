@@ -9071,3 +9071,149 @@ fn logging_and_console_output_report_only_their_files() {
         ]
     );
 }
+
+const DUCKDB_STATEMENTS: &str = r#"import duckdb
+
+
+def with_execute() -> None:
+    duckdb.execute("create table a (id integer)")
+
+
+def with_sql() -> None:
+    duckdb.sql("create table b (id integer)")
+
+
+def with_connection() -> None:
+    duckdb.connect("c.db").sql("create table c (id integer)")
+
+
+def with_query(con: duckdb.DuckDBPyConnection) -> None:
+    con.query("create table d (id integer)")
+    con.from_query("create table e (id integer)")
+
+
+def with_rows(con: duckdb.DuckDBPyConnection) -> None:
+    con.executemany("insert into a values (?)", [[1], [2]])
+
+
+def tn_opened() -> None:
+    duckdb.connect("c.db").cursor()
+
+
+def in_a_loop(ids: list[int]) -> None:
+    for i in ids:
+        duckdb.sql(f"insert into a values ({i})")
+
+
+def rows_in_a_loop(con: duckdb.DuckDBPyConnection, batches: list[list[list[int]]]) -> None:
+    for batch in batches:
+        con.executemany("insert into a values (?)", batch)
+
+
+def tables_in_a_loop(con: duckdb.DuckDBPyConnection, ids: list[int]) -> None:
+    for i in ids:
+        con.sql(f"create table f{i} (id integer)")
+        con.query(f"create table g{i} (id integer)")
+        duckdb.from_query(f"drop table g{i}")
+"#;
+
+/// Every call that runs a DuckDB statement is a database call to an effect boundary, opening a
+/// connection is none. `sql` runs a `SELECT` only once its relation is read, so in a loop it may
+/// send a statement per item; a statement that makes or drops a table is no query, as with
+/// `execute`.
+#[test]
+fn every_way_to_run_a_duckdb_statement_reaches_the_database() {
+    let boundary = r#"[[tool.heki.effect-boundaries]]
+name = "no-database"
+scopes = ["report"]
+forbid = ["db"]
+"#;
+    let found = check_configured(
+        "catalog_duckdb",
+        boundary,
+        "report.py",
+        DUCKDB_STATEMENTS,
+        "EFF103,EFF201",
+    );
+    let db = |line, qualname| d(line, "EFF201", qualname, "no-database:db");
+    assert_eq!(
+        found,
+        vec![
+            db(5, "with_execute"),
+            db(9, "with_sql"),
+            db(13, "with_connection"),
+            db(17, "with_query"),
+            db(22, "with_rows"),
+            d(31, "EFF103 [heuristic]", "in_a_loop", "duckdb.sql"),
+            db(31, "in_a_loop"),
+            db(36, "rows_in_a_loop"),
+            db(41, "tables_in_a_loop"),
+        ]
+    );
+}
+
+const DUCKDB_HELPERS: &str = r#"import duckdb
+
+
+def run(sql: str) -> None:
+    duckdb.sql(sql)
+
+
+def run_named(sql: str) -> None:
+    duckdb.sql(query=sql)
+
+
+def run_now(sql: str) -> None:
+    duckdb.execute(query=sql)
+
+
+def through_helpers(ids: list[int]) -> None:
+    for i in ids:
+        run("select 1")
+        run_named(f"insert into a values ({i})")
+        run_now("select 1")
+
+
+def tables(con: duckdb.DuckDBPyConnection, ids: list[int]) -> None:
+    for i in ids:
+        run(f"create table a{i} (id integer)")
+        run_named(f"create table b{i} (id integer)")
+        run_now(f"create table c{i} (id integer)")
+        con.sql(query=f"create table d{i} (id integer)")
+        duckdb.execute(query=f"create table e{i} (id integer)")
+
+
+def by_name(con: duckdb.DuckDBPyConnection, ids: list[int]) -> None:
+    for i in ids:
+        con.query(query=f"insert into a values ({i})")
+        con.execute(query=f"insert into a values ({i})")
+"#;
+
+/// A helper that hands its parameter to `sql` may only build a relation that never runs, so the
+/// query in a loop is certain through `execute` alone. The statement is read where it is passed,
+/// by position or by name.
+#[test]
+fn a_duckdb_statement_is_read_by_position_and_by_name_and_through_helpers() {
+    let found = check_configured(
+        "catalog_duckdb_helpers",
+        "",
+        "report.py",
+        DUCKDB_HELPERS,
+        "EFF103",
+    );
+    assert_eq!(
+        found,
+        vec![
+            d(18, "EFF103 [heuristic]", "through_helpers", "duckdb.sql"),
+            d(19, "EFF103 [heuristic]", "through_helpers", "duckdb.sql"),
+            d(20, "EFF103", "through_helpers", "duckdb.execute"),
+            d(
+                34,
+                "EFF103 [heuristic]",
+                "by_name",
+                "duckdb.DuckDBPyConnection.query"
+            ),
+            d(35, "EFF103", "by_name", "duckdb.DuckDBPyConnection.execute"),
+        ]
+    );
+}

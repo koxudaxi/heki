@@ -403,6 +403,12 @@ pub(crate) fn runs_lazily(symbol: &str) -> bool {
     constructor_args::<VarId>(symbol, &[]).is_some_and(|w| !w.eager)
 }
 
+/// Whether `None` in the place of the callable `symbol` takes asks each item for its truth, which
+/// runs its `__bool__` or its `__len__` (`filter(None, xs)`): there it stands for a call.
+pub(crate) fn tests_truth(symbol: &str) -> bool {
+    matches!(symbol, "builtins.filter" | "itertools.filterfalse")
+}
+
 /// A callable a builtin calls once per item ([`per_item_callable`]).
 pub(crate) struct PerItemCall {
     pub(crate) callable: VarId,

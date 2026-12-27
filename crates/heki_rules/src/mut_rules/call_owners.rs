@@ -1000,6 +1000,46 @@ fn add_call_report<'c>(
     );
 }
 
+/// Whether `m` names a name a project module binds to an object it imports or aliases, by its
+/// module part or, without one, by its part before the last dot (`pkg.Kind` of `from pkg.enums
+/// import Kind` in `pkg`): a read of it through the module object is a use of the target
+/// ([`heki_effect::CallSite::module_member`]).
+pub(crate) fn binds_imported_name(cx: &CheckContext<'_>, m: &FunctionMatcher) -> bool {
+    let module = module_text(m);
+    let Some(decls) = cx.decls.module(module) else {
+        return false;
+    };
+    let mut bound = decls.imports.keys().chain(decls.aliases.keys());
+    bound.any(|name| m.names_member(&format!("{module}.{name}")))
+        || star_definition(cx.decls, m).is_some()
+}
+
+/// The module `m` names a member of, as [`binds_imported_name`] reads it.
+fn module_text(m: &FunctionMatcher) -> &str {
+    match m.whole().module() {
+        Some(part) => part.text(),
+        None => split_last_dot(m.whole().name().text()).map_or("", |(module, _)| module),
+    }
+}
+
+/// The function or class of the project that the name `m` writes out (`pkg.run`) stands for
+/// where a star import binds it (`from pkg.impl import *` in `pkg`), as a call of it finds it.
+/// A call of a library function has the name the library gives it, so `m` names none there.
+fn star_definition(project: &ProjectDecls, m: &FunctionMatcher) -> Option<String> {
+    let (module, name) = (module_text(m), m.whole().name().literal_last()?);
+    let decls = project.module(module)?;
+    let member = format!("{module}.{name}");
+    if decls.star_imports.is_none() || decls.binds(name) || !m.names_member(&member) {
+        return None;
+    }
+    let definition = project.object_named(&member, Asker::Tests);
+    let (home, defined) = split_last_dot(&definition)?;
+    let deleted = (project.module(home))
+        .is_some_and(|home| defined == name && home.deleted_names.contains(name));
+    let found = definition != member && !deleted && project.parameter_names(&definition).is_some();
+    found.then_some(definition)
+}
+
 /// How many definitions the targets of each table written name, by what matches a call of one:
 /// the functions and methods of the project (of `functions`), under the name of a class
 /// inheriting one or of a module importing one too, the classes they construct, and the names
@@ -1035,6 +1075,9 @@ pub(crate) fn call_definitions(
     }
     for (m, matcher) in calls.functions.matchers.iter().enumerate() {
         (matcher.methods_looked_up()).for_each(|key| name(vec![m], &key.fqn()));
+        if let Some(definition) = star_definition(cx.decls, matcher) {
+            name(vec![m], &definition);
+        }
     }
     for file in cx.index.files().values() {
         for bound in file.decls.imports.keys().chain(file.decls.aliases.keys()) {
