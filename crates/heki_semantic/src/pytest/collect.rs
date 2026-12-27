@@ -439,6 +439,8 @@ impl<'a> Collector<'a> {
                 self.out.has_dynamic_collection |= !is_library;
                 if module == "unittest" {
                     self.bind("TestCase", Value::TestCase, at);
+                    // `FunctionTestCase` is a test of its own.
+                    self.out.may_hold_unlisted_tests = true;
                 }
                 continue;
             }
@@ -1480,8 +1482,7 @@ impl<'a, 'n> Everywhere<'a, 'n> {
                     bound.is_some_and(|bound| matches!(bound.value, Value::Class(_)))
                 }
                 // `sys.modules[__name__]`
-                Some(object) => !self.in_function || object.is_subscript_expr(),
-                None => true,
+                object => !self.in_function || object.is_some_and(Expr::is_subscript_expr),
             },
             _ => false,
         };
@@ -1522,17 +1523,16 @@ impl<'a> Visitor<'a> for Everywhere<'a, '_> {
             _ => {}
         }
         // `getattr(pytest.mark, name)`
-        self.has_unread_marks |= self.is_factory(expr) && !is_target(expr);
+        self.has_unread_marks |= is_read(expr) && self.is_factory(expr);
         visitor::walk_expr(self, expr);
     }
 }
 
-/// Whether the name or attribute `expr` is written to.
-fn is_target(expr: &Expr) -> bool {
-    let context = match expr {
-        Expr::Name(name) => name.ctx,
-        Expr::Attribute(member) => member.ctx,
-        _ => return false,
-    };
-    !context.is_load()
+/// Whether `expr` is a name or an attribute that is not written to.
+fn is_read(expr: &Expr) -> bool {
+    match expr {
+        Expr::Name(name) => name.ctx.is_load(),
+        Expr::Attribute(member) => member.ctx.is_load(),
+        _ => false,
+    }
 }

@@ -648,7 +648,14 @@ impl Collector<'_> {
                 Leaves::COMPLETES
             }
             Stmt::If(branch) => self.collect_if(branch, place),
-            Stmt::For(_) | Stmt::While(_) => self.collect_loop(stmt, place),
+            Stmt::For(each) => self.collect_loop(stmt, None, &each.body, &each.orelse, place),
+            Stmt::While(each) => self.collect_loop(
+                stmt,
+                constant_truth(&each.test),
+                &each.body,
+                &each.orelse,
+                place,
+            ),
             Stmt::Try(attempt) => self.collect_try(stmt, attempt, place),
             Stmt::Match(cases) => self.collect_match(stmt, cases, place),
             Stmt::With(with) => {
@@ -725,12 +732,15 @@ impl Collector<'_> {
         leaves.or(Leaves::COMPLETES)
     }
 
-    fn collect_loop(&mut self, stmt: &Stmt, place: Place) -> Leaves {
-        let (test, body, orelse) = match stmt {
-            Stmt::While(s) => (constant_truth(&s.test), &s.body, &s.orelse),
-            Stmt::For(s) => (None, &s.body, &s.orelse),
-            _ => return Leaves::COMPLETES,
-        };
+    /// `test` is what the condition of the loop always is.
+    fn collect_loop(
+        &mut self,
+        stmt: &Stmt,
+        test: Option<bool>,
+        body: &[Stmt],
+        orelse: &[Stmt],
+        place: Place,
+    ) -> Leaves {
         let header = self.header_lines(stmt);
         let is_excluded = place.is_excluded || self.is_excluded(stmt, header);
         self.record(header, is_excluded);

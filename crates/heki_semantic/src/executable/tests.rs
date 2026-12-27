@@ -253,6 +253,10 @@ fn a_branch_leads_into_its_clause_or_past_it() {
             "if x:\n    a\nif y:  # excl\n    b\nelif z:\n    c\n",
             vec![(1, vec![2, 5]), (5, vec![6, -1])],
         ),
+        (
+            "if x:\n    a\nif y:  # excl\n    b\nelif z:  # excl\n    c\nelse:\n    d\n",
+            vec![(1, vec![2, 8])],
+        ),
         // The test of an `elif` that is left out is run.
         (
             "if x:\n    a\nelif y:  # excl\n    b\nelse:\n    c\n",
