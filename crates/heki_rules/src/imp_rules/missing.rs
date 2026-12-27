@@ -23,13 +23,14 @@ impl Run<'_, '_, '_> {
 
     /// Whether contract `c` judges an import of `target` past the importer at its site. A module is
     /// judged where the walk reaches it, unless the contract forbids names: only the site says
-    /// which name it takes. Any entry may be a name of a module that the run leaves out.
+    /// which name it takes. heki does not know the names of a module that the run leaves out: one
+    /// that is forbidden as a whole stands for them.
     pub(super) fn judges_past(&self, c: usize, target: &Target) -> bool {
-        let Target::Module(module) = target else {
-            return true;
-        };
-        self.contracts.contracts[c].forbidden.names()
-            || matches!(module, ModuleRef::LeftOut(_)) && !self.disallows(c, *module, None)
+        match target {
+            Target::Module(module @ ModuleRef::LeftOut(_)) => !self.disallows(c, *module, None),
+            Target::Module(_) => self.contracts.contracts[c].forbidden.names(),
+            _ => true,
+        }
     }
 }
 
@@ -64,7 +65,6 @@ pub(super) fn told_before(
         }
         if let (None, Some(taken)) = (by, taken_name(site, name)) {
             *name = format!("{name}.{taken}");
-            return told.contains(name);
         }
     }
     false

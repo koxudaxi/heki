@@ -616,32 +616,55 @@ fn a_walk_judges_a_package_left_out_above_the_module_imported() {
     assert!(judged(&files("import pkg.sub.deep\n"), relative).is_empty());
 }
 
-/// A step that only may take a module left out, or takes it as a name of a package left out, does
-/// not repeat the report of the importer's own import of it.
+/// A step that only may take a module left out does not repeat the report of the importer's own
+/// import of it.
 #[test]
-fn a_module_left_out_is_told_once_however_a_step_names_it() {
-    let app = "from pkg.sub.deep import x\nimport via\n";
-    let keys = "importers = [\"app\"]\nforbid-imports = [\"pkg.sub.deep.*\"]\nreach = \"all\"";
-    for (path, sub, via) in [
+fn a_module_left_out_that_a_step_may_take_is_told_once() {
+    let files = [
+        ("pkg/__init__.py", "from . import sub\nfrom .sub import *\n"),
+        ("pkg/sub.py", "x = 1\n"),
+        ("app.py", "from pkg.sub import x\n"),
+    ];
+    let keys = "importers = [\"app\"]\nforbid-imports = [\"pkg.sub.*\"]\nreach = \"all\"";
+    let told = "`<module>` imports `pkg.sub.x` while `app` loads, a forbidden import of `w`";
+    assert_eq!(judged(&files, keys), [told]);
+}
+
+/// heki does not know the names of a module left out. A walk reports a forbidden one by its own
+/// name, and a name that a step takes only where the contract forbids that name alone. The
+/// importer's own import says which names it takes.
+#[test]
+fn a_walk_reports_no_name_taken_of_a_forbidden_module_left_out() {
+    let p = Project::new("left_out_names");
+    p.write(".hekiignore", "/pkg/sub.py\n")
+        .write("pkg/__init__.py", "")
+        .write("pkg/sub.py", "x = 1\ny = 2\n")
+        .write("via.py", "from pkg.sub import x, y\n");
+    let through = |name: &str| {
+        format!(
+            "`<module>` imports `via` while `app` loads, and `{name}` through it, a forbidden import of `w`"
+        )
+    };
+    let own = |name: &str| {
+        format!("`<module>` imports `{name}` while `app` loads, a forbidden import of `w`")
+    };
+    for (forbidden, app, told) in [
+        ("pkg.sub.*", "import via\n", vec![through("pkg.sub")]),
+        ("pkg.sub.y", "import via\n", vec![through("pkg.sub.y")]),
         (
-            "pkg/sub/deep",
-            "from . import deep\nfrom .deep import *\n",
-            "",
+            "pkg.sub.*",
+            "import via\nfrom pkg.sub import x, y\n",
+            vec![own("pkg.sub.x"), own("pkg.sub.y")],
         ),
-        ("pkg/sub", "", "from pkg.sub import deep\n"),
     ] {
-        let files = [
-            ("pkg/__init__.py", ""),
-            ("pkg/sub/__init__.py", sub),
-            ("pkg/sub/deep.py", "x = 1\n"),
-            ("via.py", via),
-            ("app.py", app),
-        ];
-        let found = reported(path, &files, keys);
-        let told =
-            "`<module>` imports `pkg.sub.deep.x` while `app` loads, a forbidden import of `w`";
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0]["message"], told);
+        p.write("app.py", app).write(
+            "heki.toml",
+            &format!("[[import-boundaries]]\nname = \"w\"\nimporters = [\"app\"]\nforbid-imports = [\"{forbidden}\"]\nreach = \"all\"\n"),
+        );
+        let (_, out, err) = p.heki(&["check", "--output-format", "json"]);
+        let records: Vec<serde_json::Value> = serde_json::from_str(&out).expect(&err);
+        let found: Vec<&str> = (records.iter().map(|r| r["message"].as_str().unwrap())).collect();
+        assert_eq!(found, told, "{forbidden}\n{app}");
     }
 }
 
