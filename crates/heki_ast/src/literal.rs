@@ -1,6 +1,8 @@
 //! The values the literals of a parsed tree write.
 
-use ruff_python_ast::{BytesLiteral, Expr, Number, StringFlags, StringLiteral, UnaryOp};
+use ruff_python_ast::{
+    BytesLiteral, Expr, ExprNumberLiteral, Number, StringFlags, StringLiteral, UnaryOp,
+};
 use ruff_text_size::TextRange;
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +59,10 @@ const MAX_DEPTH: usize = 48;
 /// The most digits of a decimal integer Python compiles, as it is set up by default.
 const MAX_DECIMAL_DIGITS: usize = 4300;
 
+/// The longest text of a float read. The parser counts its exponent up to a limit, so the value it
+/// gives one with tens of thousands of digits may be another than Python's.
+const MAX_FLOAT_LENGTH: u32 = 400;
+
 /// The value `expr` writes, as Python's `ast.literal_eval` reads it: `None`, `...`, a boolean, a
 /// number with or without a sign, a string or bytes with its parts joined (`"a" "b"`), and a tuple
 /// or list of these.
@@ -64,7 +70,8 @@ const MAX_DECIMAL_DIGITS: usize = 4300;
 /// `None` says that the value is not told, and not that it is no constant. It is the answer for
 /// - a name, an f-string, a set, a dict, and an operation (`1 + 2j`, `--1`, `-True`);
 /// - lists and tuples nested deeper than 48 levels;
-/// - a decimal integer of more than 4,300 digits, which Python refuses;
+/// - a decimal integer of more than 4,300 digits, which Python refuses, and a float or imaginary
+///   number written with more than 400 characters;
 /// - a string whose value the parser's tree leaves open. It holds U+FFFD where an escape names a
 ///   lone surrogate (`"\ud800"`), so a string part with that character and an escape is one, and
 ///   so is a part in triple quotes with an escape and a carriage return: Python reads one that ends
@@ -82,14 +89,14 @@ fn value_within(expr: &Expr, depth: usize) -> Option<LiteralValue> {
         Expr::NoneLiteral(_) => LiteralValue::None,
         Expr::EllipsisLiteral(_) => LiteralValue::Ellipsis,
         Expr::BooleanLiteral(b) => LiteralValue::Bool(b.value),
-        Expr::NumberLiteral(n) => number(&n.value, false)?,
+        Expr::NumberLiteral(n) => number(n, false)?,
         Expr::UnaryOp(signed) => {
             let negative = match signed.op {
                 UnaryOp::USub => true,
                 UnaryOp::UAdd => false,
                 UnaryOp::Not | UnaryOp::Invert => return None,
             };
-            number(&signed.operand.as_number_literal_expr()?.value, negative)?
+            number(signed.operand.as_number_literal_expr()?, negative)?
         }
         Expr::StringLiteral(s) => {
             LiteralValue::Str(s.value.iter().map(text_of).collect::<Option<_>>()?)
@@ -104,9 +111,9 @@ fn value_within(expr: &Expr, depth: usize) -> Option<LiteralValue> {
     })
 }
 
-fn number(value: &Number, negative: bool) -> Option<LiteralValue> {
+fn number(literal: &ExprNumberLiteral, negative: bool) -> Option<LiteralValue> {
     let float = |value: f64| LiteralFloat::from(if negative { -value } else { value });
-    Some(match value {
+    Some(match &literal.value {
         Number::Int(int) => {
             let small = int.as_u64().and_then(|size| {
                 let size = i128::from(size);
@@ -120,6 +127,7 @@ fn number(value: &Number, negative: bool) -> Option<LiteralValue> {
                 }
             }
         }
+        _ if literal.range.len().to_u32() > MAX_FLOAT_LENGTH => return None,
         Number::Float(value) => LiteralValue::Float(float(*value)),
         Number::Complex { real, imag } => LiteralValue::Complex {
             real: float(*real),
@@ -233,7 +241,7 @@ mod tests {
     use super::LiteralValue::{
         self, BigInt, Bool, Bytes, Complex, Ellipsis, Float, Int, List, Str, Tuple,
     };
-    use super::{MAX_DECIMAL_DIGITS, MAX_DEPTH, literal_value};
+    use super::{MAX_DECIMAL_DIGITS, MAX_DEPTH, MAX_FLOAT_LENGTH, literal_value};
     use crate::parse_expression;
 
     fn value(source: &str) -> Option<LiteralValue> {
@@ -294,6 +302,19 @@ mod tests {
         assert_ne!(value("1"), value("1.0"));
         assert_ne!(value("1"), value("True"));
         assert_eq!(super::LiteralFloat::from(0.5).value(), 0.5);
+    }
+
+    #[test]
+    fn a_float_is_read_up_to_a_length() {
+        let digits = MAX_FLOAT_LENGTH as usize - "e-399".len();
+        let one = format!("1{}e-{}", "0".repeat(digits - 1), digits - 1);
+        assert_eq!(one.len(), MAX_FLOAT_LENGTH as usize);
+        assert_eq!(value(&one), Some(Float(1.0.into())));
+        // The first of them is 0.0 in Python and 1.0 in the tree.
+        let far = format!("1{}e-655360", "0".repeat(65_536));
+        for source in [&far, &format!("-{far}j"), &format!("{one}j")] {
+            assert_eq!(value(source), None);
+        }
     }
 
     #[test]

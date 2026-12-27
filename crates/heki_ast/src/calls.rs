@@ -5,10 +5,12 @@ use crate::{LiteralValue, Span, literal_value, parse_expression, parse_module};
 use ruff_python_ast::visitor::{Visitor, walk_expr, walk_pattern, walk_stmt};
 use ruff_python_ast::{Expr, ExprCall, ExprStringLiteral, Pattern, Stmt};
 use ruff_text_size::Ranged;
+use std::collections::HashMap;
 
 /// Every call in `body`, also in the functions, classes, annotations and f-strings it holds, one
 /// before those in its own callee and arguments. The code in a string annotation is not read. Code
-/// nested to any depth takes no more stack than a flat one.
+/// nested to any depth takes no more stack than a flat one, but for a format specification in
+/// another one, which Python nests two deep at most.
 pub fn calls_in(body: &[Stmt]) -> Vec<&ExprCall> {
     enum Node<'a> {
         Stmt(&'a Stmt),
@@ -128,6 +130,7 @@ pub fn passed_arguments<'a>(
         .iter()
         .position(Expr::is_starred_expr)
         .unwrap_or(args.len());
+    let positions: HashMap<&str, usize> = params.iter().enumerate().map(|(i, p)| (*p, i)).collect();
     let mut passed = vec![Passed::Absent; params.len()];
     for (at, arg) in args[..starred].iter().enumerate() {
         *passed.get_mut(at)? = Passed::Value(arg);
@@ -136,8 +139,8 @@ pub fn passed_arguments<'a>(
         .iter()
         .filter_map(|k| Some((k.arg.as_ref()?, &k.value)))
     {
-        let at = params.iter().position(|p| *p == name.as_str())?;
-        *passed.get_mut(at).filter(absent)? = Passed::Value(arg);
+        let at = positions.get(name.as_str())?;
+        *passed.get_mut(*at).filter(absent)? = Passed::Value(arg);
     }
     let mut open = starred < args.len();
     for mapping in keywords.iter().filter(|k| k.arg.is_none()) {
@@ -148,11 +151,8 @@ pub fn passed_arguments<'a>(
         };
         // A key the call passes by name too, or no parameter takes, changes nothing here: it is
         // an error at run time, and what the call passes by name stays.
-        let open_keys = keys
-            .iter()
-            .filter_map(|k| params.iter().position(|p| p == k));
-        for at in open_keys {
-            if let Some(a) = passed.get_mut(at).filter(absent) {
+        for at in keys.iter().filter_map(|k| positions.get(k.as_str())) {
+            if let Some(a) = passed.get_mut(*at).filter(absent) {
                 *a = Passed::Open;
             }
         }
