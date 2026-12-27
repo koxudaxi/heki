@@ -29851,3 +29851,96 @@ fn a_fingerprint_reads_strings_with_other_line_ends_in_linear_time() {
     };
     assert_eq!(of(&source), of(&source.replace('\n', "\r\n")));
 }
+
+/// What a module may do is asked of one with `n` names made from one another and read in as many
+/// calls, a lambda with `n` parameters that reads each, `n` names only a star import can bind and as
+/// many such imports, and `n` targets given a name with `n` attributes.
+/// It takes a few times as long as parsing and analyzing the module.
+#[test]
+fn what_a_module_may_do_takes_linear_time() {
+    const NAMES: usize = 16_000;
+    let each = |line: &str| -> String {
+        let lines = (0..NAMES).map(|i| {
+            let line = line.replace("{}", &i.to_string());
+            line.replace("{next}", &(i + 1).to_string())
+        });
+        lines.collect()
+    };
+    let source = [
+        "import os, sys\nfrom helpers import *\na0 = os\na0 = sys\n",
+        &each("a{next} = a{}\n"),
+        &format!(
+            "b = lambda {}: [{}]\n",
+            each("c{},"),
+            each("c{}.chdir('/'),")
+        ),
+        &each("d{}(a{}.path, e.f)\n"),
+        &each("def g{}():\n    h = a{}.chdir\n    h('/')\n"),
+        &format!("i = os{}\n", each(".j{}")),
+        &each("from k{} import *\n"),
+        &format!("{}os{}\n", each("l{} = "), each(".m{}")),
+    ]
+    .concat();
+    let build = || {
+        let module = heki_ast::parse_module(&source).unwrap();
+        let profile = heki_env::RuntimeProfile::from(heki_env::PythonVersion::PY315);
+        let model = heki_semantic::analyze_module(&module, &source, profile);
+        (module, model)
+    };
+    // The attributes make a deep tree.
+    std::thread::scope(|scope| {
+        let deep = std::thread::Builder::new().stack_size(1 << 28);
+        let run = || {
+            let ((), built) = common::least_time(|| {
+                let (_, took) = common::timed(build);
+                ((), took)
+            });
+            let (module, model) = build();
+            let limit = built * 10;
+            let (found, took) =
+                common::least_time_below(limit, || common::timed(|| model.hazards(&module)));
+            assert_eq!(found.functions.len(), NAMES);
+            assert!(took < limit, "{took:?}, {built:?} to build");
+        };
+        deep.spawn_scoped(scope, run).unwrap().join().unwrap();
+    });
+}
+
+/// The walk keeps the expressions it still has to look at in a list: however deep one is, it takes
+/// no more stack.
+#[test]
+fn what_a_module_may_do_takes_no_stack_for_a_deep_expression() {
+    const DEPTH: usize = 20_000;
+    let source = format!(
+        "import os\nx = {}os.chdir('/'){}\ny = os.umask(0){}\nz = a{}\nw = {}os.environ.clear()\n{}v{} = x\n",
+        "[".repeat(DEPTH),
+        "]".repeat(DEPTH),
+        ".b(1)[2]".repeat(DEPTH),
+        " + a".repeat(DEPTH),
+        "lambda: ".repeat(DEPTH),
+        "[".repeat(DEPTH),
+        "]".repeat(DEPTH),
+    );
+    let build_and_ask = || {
+        let module = heki_ast::parse_module(&source).unwrap();
+        let profile = heki_env::RuntimeProfile::from(heki_env::PythonVersion::PY315);
+        let model = heki_semantic::analyze_module(&module, &source, profile);
+        std::thread::scope(|scope| {
+            let small = std::thread::Builder::new().stack_size(1 << 17);
+            let asked = small
+                .spawn_scoped(scope, || model.hazards(&module))
+                .unwrap();
+            asked.join().unwrap()
+        })
+    };
+    let found = std::thread::scope(|scope| {
+        let deep = std::thread::Builder::new().stack_size(1 << 30);
+        deep.spawn_scoped(scope, build_and_ask)
+            .unwrap()
+            .join()
+            .unwrap()
+    });
+    let changes = heki_semantic::ModuleHazardFlags::MUTATES_PROCESS_STATE;
+    assert!(found.at_import.flags.contains(changes));
+    assert_eq!(found.functions.len(), 1);
+}
