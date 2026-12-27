@@ -1000,12 +1000,14 @@ impl State {
                     for i in folders {
                         let folder = &mut self.folders[i];
                         let ws = folder.workspace.as_mut().expect("it accepts the file");
-                        let affected = if matches!(gone_or_unreadable, Source::Gone) {
-                            ws.remove(&path, &texts)
-                        } else {
-                            ws.unreadable(&path, &texts)
+                        let affected = match &gone_or_unreadable {
+                            Source::Unreadable(cause) => {
+                                ws.unreadable(&path, &FileError::unreadable(&path, cause), &texts)
+                            }
+                            _ => ws.remove(&path, &texts),
                         };
-                        folder.pending.extend(affected);
+                        folder.pending.extend(affected.affected);
+                        folder.rechecked.extend(affected.rechecked);
                         folder.pending.remove(&path);
                         folder.rechecked.remove(&path);
                     }
@@ -1198,13 +1200,18 @@ impl State {
                         folder.pending.extend(outcome.affected);
                         folder.rechecked.extend(outcome.rechecked);
                     }
-                    Source::Unreadable(_) => {
+                    Source::Unreadable(cause) => {
                         reverted = true;
-                        folder.pending.extend(ws.unreadable(path, &texts));
+                        let error = FileError::unreadable(path, cause);
+                        let outcome = ws.unreadable(path, &error, &texts);
+                        folder.pending.extend(outcome.affected);
+                        folder.rechecked.extend(outcome.rechecked);
                     }
                     Source::Gone => {
                         reverted = true;
-                        folder.pending.extend(ws.remove(path, &texts));
+                        let outcome = ws.remove(path, &texts);
+                        folder.pending.extend(outcome.affected);
+                        folder.rechecked.extend(outcome.rechecked);
                         folder.pending.remove(path);
                         folder.rechecked.remove(path);
                     }

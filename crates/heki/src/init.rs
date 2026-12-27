@@ -546,7 +546,7 @@ fn write(plan: &Plan, dry_run: bool, color: ColorChoice) -> Result<()> {
         }
         // Last: Git reads the header of a plain diff after a change of a mode as a part of that.
         if let Some(script) = plan.texts.iter().find(is_script) {
-            std::io::stdout().write_all(&stop_hook::script_diff(script, &styles))?;
+            crate::streams::stdout().write_all(&stop_hook::script_diff(script, &styles))?;
         }
         return Ok(());
     }
@@ -879,14 +879,17 @@ impl Asker {
         let choices = if default { "[Y/n]" } else { "[y/N]" };
         loop {
             eprint!("{question} {choices} ");
+            let unanswered = |why: &str| {
+                Problem::new(format!("{why}: nothing was written"))
+                    .help("answer each question, or pass `--yes` to take the default answers")
+                    .docs(Docs::Init)
+            };
+            if crate::streams::unseen() {
+                return Err(unanswered("the question cannot be shown").into());
+            }
             let mut line = String::new();
             if std::io::stdin().lock().read_line(&mut line)? == 0 {
-                return Err(
-                    Problem::new("the input ended before an answer: nothing was written")
-                        .help("answer each question, or pass `--yes` to take the default answers")
-                        .docs(Docs::Init)
-                        .into(),
-                );
+                return Err(unanswered("the input ended before an answer").into());
             }
             match line.trim().to_ascii_lowercase().as_str() {
                 "" => return Ok(default),

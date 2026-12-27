@@ -7,6 +7,9 @@ macro_rules! log {
     };
 }
 
+#[macro_use]
+mod streams;
+
 mod baseline;
 mod cache;
 mod check;
@@ -1411,7 +1414,7 @@ fn dump_library_types(args: &DumpLibraryTypesArgs) -> Result<ExitCode> {
     for note in &read.notes {
         eprintln!("note: {note}");
     }
-    let mut out = std::io::stdout().lock();
+    let mut out = streams::stdout();
     for row in &read.rows {
         writeln!(out, "{row}")?;
     }
@@ -1589,9 +1592,9 @@ fn print_assumptions(
 /// The command line. Without `--output-format` and `HEKI_OUTPUT_FORMAT`, `heki check` writes
 /// GitHub Actions annotations in GitHub Actions, as basedpyright does: its job logs show them, and
 /// the pull request shows them at the lines they are about.
-fn parse_cli() -> Cli {
-    let matches = Cli::command().get_matches();
-    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+fn parse_cli() -> Result<Cli, clap::Error> {
+    let matches = Cli::command().try_get_matches()?;
+    let mut cli = Cli::from_arg_matches(&matches)?;
     if let Commands::Check(args) = &mut cli.command
         && let Some((_, check)) = matches.subcommand()
         && check.value_source("output_format") == Some(ValueSource::DefaultValue)
@@ -1599,7 +1602,7 @@ fn parse_cli() -> Cli {
     {
         args.output_format = OutputFormat::Github;
     }
-    cli
+    Ok(cli)
 }
 
 /// The memory gate's allocator (`count-alloc`): it counts the bytes heki asks for, which do not
@@ -1634,7 +1637,14 @@ static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> ExitCode {
-    let cli = parse_cli();
+    streams::end(run_cli())
+}
+
+fn run_cli() -> ExitCode {
+    let cli = match parse_cli() {
+        Ok(cli) => cli,
+        Err(answer) => return streams::print_answer(&answer),
+    };
     let failures = failure::Failures::of(&cli.command);
     let analyzes_source = stack::analyzes_source(&cli.command);
     let code = match stack::run(analyzes_source, move || run(cli)) {

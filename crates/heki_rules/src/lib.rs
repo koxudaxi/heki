@@ -27,6 +27,7 @@ pub mod inline_policy;
 pub mod inspect;
 mod mut_rules;
 mod opt_rules;
+mod outside_names;
 mod patterns;
 pub mod precision;
 pub mod premises;
@@ -93,11 +94,9 @@ use heki_effect::positions::Relocation;
 use heki_effect::{
     Asker, CallHop, ContractClass, DeclKeys, EffectSummary, FuncKey, ProjectDecls, ProjectIndex,
 };
-use heki_env::flags;
 use heki_env::glob::AnyGlob;
-use heki_env::{Docs, Explain, HekiConfig, Problem, RuntimeProfile, Setting};
-use heki_ir::walk::ReadLog;
-use heki_ir::{IrFunction, ModuleConstants};
+use heki_env::{Docs, Explain, HekiConfig, Problem, RuntimeProfile, Setting, flags};
+use heki_ir::{IrFunction, ModuleConstants, walk::ReadLog};
 use heki_kb::{EffectiveEcosystemKb, EffectiveSoundnessKb};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1646,7 +1645,7 @@ pub(crate) struct CheckContext<'a> {
     shared: Option<&'a ProjectShared>,
     /// [`CheckExtras::tables`].
     tables: Option<&'a SharedTables<'a>>,
-    pub(crate) table_selections: selector::TableSelections,
+    pub(crate) own: shared_tables::OwnTables,
     /// [`CheckExtras::covered`].
     covered: Option<&'a (dyn Fn(&str) -> bool + Sync)>,
 }
@@ -1713,8 +1712,7 @@ pub struct ProjectShared {
     /// Whether the contracts name an entry the project reads two ways: one answer for every
     /// check of this state, judged with it.
     ambiguity: unmatched::Ambiguity,
-    /// The project classes every contract's class patterns are matched against.
-    pub(crate) classes: OnceLock<Arc<mut_rules::ContractClasses>>,
+    names: shared_tables::NameTables,
     pub(crate) owner_rules: OnceLock<mut_rules::OwnerRules>,
     pub(crate) boundaries: OnceLock<eff_rules::ParsedBoundaries>,
     pub(crate) imports: Arc<imp_rules::ImportTables>,
@@ -2076,7 +2074,7 @@ fn check_context<'a>(
         allowance_uses: extras.allowance_uses,
         shared: Some(shared),
         tables: extras.tables,
-        table_selections: Default::default(),
+        own: Default::default(),
         covered: extras.covered,
     }
 }
@@ -2388,7 +2386,7 @@ impl<'a> CheckContext<'a> {
             allowance_uses: None,
             shared: None,
             tables: None,
-            table_selections: Default::default(),
+            own: Default::default(),
             covered: None,
         }
     }
