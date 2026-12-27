@@ -1802,7 +1802,11 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                     if alias.name.as_str() == "*" {
                         self.module.has_star_import = true;
                         self.raise_edge(self.cur_bb);
-                        (self.module.star_imports).push((self.cur_bb, Span::from(imp.range)));
+                        // Python refuses the statement in a function or a class body, whose
+                        // blocks are not those of the module body.
+                        if self.is_module_body {
+                            (self.module.star_imports).push((self.cur_bb, Span::from(imp.range)));
+                        }
                         continue;
                     }
                     let span = Span::from(alias.range);
@@ -6085,20 +6089,4 @@ fn rewrite_inst_vars(kind: &mut InstKind, resolve: impl Fn(VarId) -> VarId) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Invariant guard: replacement chains are acyclic by construction, but a corrupted map
-    /// (a self-loop or a cycle) must still terminate instead of hanging the build.
-    #[test]
-    fn resolve_replacement_terminates_on_corrupted_maps() {
-        let self_loop: FxHashMap<VarId, VarId> = [(VarId(1), VarId(1))].into_iter().collect();
-        assert_eq!(resolve_replacement(&self_loop, VarId(1)), VarId(1));
-
-        let cycle: FxHashMap<VarId, VarId> = [(VarId(1), VarId(2)), (VarId(2), VarId(1))]
-            .into_iter()
-            .collect();
-        let end = resolve_replacement(&cycle, VarId(1));
-        assert!(end == VarId(1) || end == VarId(2), "{end:?}");
-    }
-}
+mod tests;
