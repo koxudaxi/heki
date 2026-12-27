@@ -10,10 +10,8 @@ pub(super) enum Counts {
     Used,
     /// As [`Self::Used`], but not where the call says by literals which name it takes.
     Unnamed,
-    /// What it holds is changed, or it is given another value.
+    /// What it holds is changed, or it is given another value. The names below it are its methods.
     Changed,
-    /// It is given another value.
-    Rebound,
 }
 
 /// A name of the standard library. The last part of a dotted name may end with `*`: every name
@@ -74,7 +72,9 @@ pub(super) const NAMES: &[Name] = &[
     ("os.chdir", Counts::Used, PROCESS),
     ("os.chroot", Counts::Used, PROCESS),
     ("os.environ", Counts::Changed, PROCESS),
+    ("os.environ.*", Counts::Used, PROCESS),
     ("os.environb", Counts::Changed, PROCESS),
+    ("os.environb.*", Counts::Used, PROCESS),
     ("os.fchdir", Counts::Used, PROCESS),
     ("os.putenv", Counts::Used, PROCESS),
     ("os.umask", Counts::Used, PROCESS),
@@ -91,16 +91,21 @@ pub(super) const NAMES: &[Name] = &[
     ("site.addsitedir", Counts::Used, SYS),
     ("sys.addaudithook", Counts::Used, SYS),
     ("sys.argv", Counts::Changed, SYS),
+    ("sys.argv.*", Counts::Used, SYS),
     ("sys.meta_path", Counts::Changed, SYS),
+    ("sys.meta_path.*", Counts::Used, SYS),
     ("sys.modules", Counts::Changed, SYS),
+    ("sys.modules.*", Counts::Used, SYS),
     ("sys.path", Counts::Changed, SYS),
+    ("sys.path.*", Counts::Used, SYS),
     ("sys.path_hooks", Counts::Changed, SYS),
+    ("sys.path_hooks.*", Counts::Used, SYS),
     ("sys.path_importer_cache", Counts::Changed, SYS),
+    ("sys.path_importer_cache.*", Counts::Used, SYS),
     ("sys.setprofile", Counts::Used, SYS),
     ("sys.setrecursionlimit", Counts::Used, SYS),
     ("sys.setswitchinterval", Counts::Used, SYS),
     ("sys.settrace", Counts::Used, SYS),
-    ("sys.*", Counts::Rebound, SYS),
 
     ("asyncio.create_subprocess_exec", Counts::Used, VARIES),
     ("asyncio.create_subprocess_shell", Counts::Used, VARIES),
@@ -177,7 +182,7 @@ pub(super) const ATTRIBUTES: [(&str, Flags); 16] = [
 ];
 
 /// The methods of a list or a mapping that change nothing.
-pub(super) const LOOKS: [&str; 11] = [
+const LOOKS: [&str; 11] = [
     "__contains__",
     "__getitem__",
     "__iter__",
@@ -191,7 +196,7 @@ pub(super) const LOOKS: [&str; 11] = [
     "values",
 ];
 
-/// The builtins that keep nothing of their arguments and change nothing in them.
+/// The builtins that keep nothing of their positional arguments and change nothing in them.
 pub(super) const READERS: [&str; 17] = [
     "all",
     "any",
@@ -233,10 +238,11 @@ pub(super) fn leads_to(place: &str, attribute: &str) -> Option<&'static str> {
     })
 }
 
-/// Whether a name of a module that does something is no constant (`socket.AF_INET`) and none of
-/// [`RESULTS`].
+/// Whether a name of a module or a method that does something is no constant (`socket.AF_INET`)
+/// and none of [`RESULTS`] and [`LOOKS`].
 fn acts(attribute: &str) -> bool {
-    attribute.contains(|c: char| c.is_ascii_lowercase()) && !RESULTS.contains(&attribute)
+    let known = RESULTS.contains(&attribute) || LOOKS.contains(&attribute);
+    attribute.contains(|c: char| c.is_ascii_lowercase()) && !known
 }
 
 /// The entry of [`NAMES`] for a place [`leads_to`] or [`root`] gave, `None` for a part of a name.

@@ -29732,7 +29732,8 @@ fn what_a_caller_asks_of_one_module_takes_linear_time() {
 }
 
 /// What a module may do is asked of one with `n` names made from one another and read in as many
-/// calls, a lambda with `n` parameters that reads each, and `n` names only a star import can bind.
+/// calls, a lambda with `n` parameters that reads each, `n` names only a star import can bind and as
+/// many such imports, and `n` targets given a name with `n` attributes.
 /// It takes a few times as long as parsing and analyzing the module.
 #[test]
 fn what_a_module_may_do_takes_linear_time() {
@@ -29755,6 +29756,8 @@ fn what_a_module_may_do_takes_linear_time() {
         &each("d{}(a{}.path, e.f)\n"),
         &each("def g{}():\n    h = a{}.chdir\n    h('/')\n"),
         &format!("i = os{}\n", each(".j{}")),
+        &each("from k{} import *\n"),
+        &format!("{}os{}\n", each("l{} = "), each(".m{}")),
     ]
     .concat();
     let build = || {
@@ -29788,12 +29791,14 @@ fn what_a_module_may_do_takes_linear_time() {
 fn what_a_module_may_do_takes_no_stack_for_a_deep_expression() {
     const DEPTH: usize = 20_000;
     let source = format!(
-        "import os\nx = {}os.chdir('/'){}\ny = os.umask(0){}\nz = a{}\nw = {}os.environ.clear()\n",
+        "import os\nx = {}os.chdir('/'){}\ny = os.umask(0){}\nz = a{}\nw = {}os.environ.clear()\n{}v{} = x\n",
         "[".repeat(DEPTH),
         "]".repeat(DEPTH),
         ".b(1)[2]".repeat(DEPTH),
         " + a".repeat(DEPTH),
         "lambda: ".repeat(DEPTH),
+        "[".repeat(DEPTH),
+        "]".repeat(DEPTH),
     );
     let build_and_ask = || {
         let module = heki_ast::parse_module(&source).unwrap();

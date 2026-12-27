@@ -127,11 +127,14 @@ pub(crate) fn unconditional_bindings<'s>(stmt: &'s Stmt, out: &mut Vec<&'s str>)
 
 /// The names an assignment to `target` binds.
 pub(crate) fn target_names<'s>(target: &'s Expr, out: &mut Vec<&'s str>) {
-    match target {
-        Expr::Name(n) => out.push(n.id.as_str()),
-        Expr::Tuple(t) => t.elts.iter().for_each(|e| target_names(e, out)),
-        Expr::List(l) => l.elts.iter().for_each(|e| target_names(e, out)),
-        Expr::Starred(st) => target_names(&st.value, out),
-        _ => {}
+    let mut left = vec![target];
+    while let Some(target) = left.pop() {
+        match target {
+            Expr::Name(n) => out.push(n.id.as_str()),
+            Expr::Tuple(t) => left.extend(t.elts.iter().rev()),
+            Expr::List(l) => left.extend(l.elts.iter().rev()),
+            Expr::Starred(st) => left.push(&st.value),
+            _ => {}
+        }
     }
 }

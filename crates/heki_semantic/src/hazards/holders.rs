@@ -1,17 +1,18 @@
 //! Which names of a module hold a module, class or function of [`super::names`], and where.
 
 use super::names;
-use crate::top_level::target_names;
+use crate::mangling::{is_private, mangle};
 use crate::walk::FunctionBodies;
-use crate::{ModuleImport, NameResolution, Scope, ScopeId, ScopeKind, SemanticModel};
+use crate::{Binding, ModuleImport, NameResolution, Scope, ScopeId, ScopeKind, SemanticModel};
 use heki_ast::Ranged;
 use heki_ast::raw_ast::statement_visitor::{StatementVisitor, walk_stmt};
 use heki_ast::raw_ast::{Expr, ExprCall, Stmt};
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::rc::Rc;
 
 const MODULE: ScopeId = ScopeId(0);
 
-/// A name in the scope that binds it.
+/// A name in the scope that binds it, as the model spells it.
 type Holder<'a> = (ScopeId, &'a str);
 
 /// Where a name is read: a scope of the model, and the lambdas and comprehensions around the read
@@ -45,39 +46,46 @@ pub(super) struct Held {
 /// attribute of it, holds.
 struct Alias<'a> {
     from: Holder<'a>,
-    attributes: Vec<&'a str>,
+    attributes: Rc<[&'a str]>,
     to: Holder<'a>,
 }
 
 pub(super) struct Holders<'a> {
     model: &'a SemanticModel,
     held: FxHashMap<Holder<'a>, Vec<&'static str>>,
-    /// The names the module's namespace binds, from its body or by `global`.
-    bound: FxHashSet<&'a str>,
+    /// The names the module's namespace binds, from its body or by `global`, each with whether code
+    /// that runs is the first to bind it. If not, the name may still be a builtin or one of a star
+    /// import.
+    bound: FxHashMap<&'a str, bool>,
     /// The modules whose names a star import binds: a place of [`super::names`], `None` for any
-    /// other module.
-    stars: Vec<Option<&'static str>>,
+    /// other module. Each once.
+    stars: FxHashSet<Option<&'static str>>,
     /// What the names hold that the module does not bind, as far as asked.
     free: FxHashMap<&'a str, Held>,
-    /// The scope each name asked for is read from, by block ([`Self::binder`]).
-    binders: FxHashMap<(Block, &'a str), Option<ScopeId>>,
+    /// Which name each one asked for is, by block ([`Self::binder`]).
+    binders: FxHashMap<(Block, &'a str), Option<Holder<'a>>>,
     inner: Vec<Inner<'a>>,
     /// What the imports bind, each as often as it is imported.
     pub(super) imported: Vec<&'static str>,
+    /// The starts of the assignments whose value is followed under its new names.
+    followed: FxHashSet<u32>,
 }
 
 impl<'a> Holders<'a> {
     pub(super) fn of(model: &'a SemanticModel, bodies: &FunctionBodies, suite: &'a [Stmt]) -> Self {
-        let binds = |scope: &'a Scope| {
+        let live = |at: u32| !model.in_type_checking(at) && !model.in_main_guard(at);
+        let mut bound = FxHashMap::default();
+        for scope in &model.scopes {
             let of_module = |name: &str| scope.id == MODULE || declares(&scope.global_decls, name);
             let seen = scope.bindings.iter().filter(|b| !b.in_comprehension);
-            (seen.map(|b| b.name.as_str())).filter(move |name| of_module(name))
-        };
-        let live = |at: u32| !model.in_type_checking(at) && !model.in_main_guard(at);
+            for binding in seen.filter(|b| of_module(&b.name)) {
+                *bound.entry(&*binding.name).or_default() |= live(binding.span.start);
+            }
+        }
         let mut holders = Self {
             model,
             held: FxHashMap::default(),
-            bound: model.scopes.iter().flat_map(binds).collect(),
+            bound,
             stars: (model.star_imports.iter())
                 .filter(|star| live(star.span.start))
                 .map(|star| place_of(star.module.as_deref().filter(|_| star.level == 0)?))
@@ -86,17 +94,18 @@ impl<'a> Holders<'a> {
             binders: FxHashMap::default(),
             inner: Vec::new(),
             imported: Vec::new(),
+            followed: FxHashSet::default(),
         };
         let mut new = Vec::new();
         for import in model.imports.iter().filter(|i| live(i.span.start)) {
             if let Some(place) = imported_place(import) {
                 let holder = holders.holder(&import.bound_name, Block::body(import.scope));
-                holders.hold(holder, place, &mut new);
+                (holder.into_iter()).for_each(|holder| holders.hold(holder, place, &mut new));
                 holders.imported.push(place);
             }
         }
         let mut found = Aliases {
-            holders: &holders,
+            holders: &mut holders,
             bodies,
             scope: MODULE,
             found: Vec::new(),
@@ -113,7 +122,7 @@ impl<'a> Holders<'a> {
         for alias in aliases {
             made_from.entry(alias.from).or_default().push(alias);
             let (scope, name) = alias.from;
-            if scope == MODULE && !self.bound.contains(name) {
+            if scope == MODULE && !self.binds(name) {
                 let held = self.free(name);
                 let places = held.places.into_iter().filter(|_| held.certain);
                 for place in places.filter_map(|place| below(place, &alias.attributes)) {
@@ -145,20 +154,25 @@ impl<'a> Holders<'a> {
 
     /// What `name` may hold where `block` reads it.
     pub(super) fn held(&mut self, name: &'a str, block: Block) -> Held {
-        let Some(scope) = self.binder(name, block) else {
+        let Some(binder) = self.binder(name, block) else {
             return Held::default();
         };
         let mut places = Vec::new();
-        for holder in self.read_from((scope, name)) {
-            if holder.0 == MODULE && !self.bound.contains(name) && places.is_empty() {
-                return self.free(name);
-            }
+        for holder in self.read_from(binder) {
             places.extend(self.held.get(&holder).into_iter().flatten().copied());
+            if holder.0 == MODULE && !self.binds(holder.1) && places.is_empty() {
+                return self.free(holder.1);
+            }
         }
         Held {
             certain: !places.is_empty(),
             places,
         }
+    }
+
+    /// Whether the module gives `name` a value of its own wherever it is read.
+    fn binds(&self, name: &str) -> bool {
+        self.bound.get(name).is_some_and(|live| *live)
     }
 
     /// Where Python looks for the name `holder` binds: while a class body has not bound a name of
@@ -172,10 +186,55 @@ impl<'a> Holders<'a> {
     /// Whether `expr` is a name that neither the module nor `block` binds: a builtin, or one of a
     /// star import.
     pub(super) fn is_free(&mut self, expr: &'a Expr, block: Block) -> bool {
-        expr.as_name_expr().is_some_and(|name| {
-            let name = name.id.as_str();
-            self.binder(name, block) == Some(MODULE) && !self.bound.contains(name)
-        })
+        let binder = (expr.as_name_expr()).and_then(|name| self.binder(&name.id, block));
+        binder.is_some_and(|(scope, name)| scope == MODULE && !self.bound.contains_key(name))
+    }
+
+    /// Whether the value of the assignment that starts at `start` is followed under its new names.
+    pub(super) fn follows(&self, start: u32) -> bool {
+        self.followed.contains(&start)
+    }
+
+    /// The expression `expr` starts from, the attributes it takes of it, the first one first, and
+    /// the calls of `getattr` that name one of them (`getattr(os, "environ")`).
+    pub(super) fn path(
+        &mut self,
+        expr: &'a Expr,
+        block: Block,
+    ) -> (&'a Expr, Vec<&'a str>, Vec<&'a ExprCall>) {
+        let (mut base, mut attributes, mut calls) = (expr, Vec::new(), Vec::new());
+        loop {
+            base = match base {
+                Expr::Attribute(attribute) => {
+                    attributes.push(attribute.attr.as_str());
+                    &attribute.value
+                }
+                Expr::Call(call) => match named_attribute(call) {
+                    Some((object, name)) if self.is_getattr(&call.func, block) => {
+                        attributes.push(name);
+                        calls.push(call);
+                        object
+                    }
+                    _ => break,
+                },
+                _ => break,
+            };
+        }
+        attributes.reverse();
+        (base, attributes, calls)
+    }
+
+    /// Whether `callee` is the builtin `getattr` and nothing else, whatever its name is here.
+    fn is_getattr(&mut self, callee: &'a Expr, block: Block) -> bool {
+        let (mut base, mut attributes) = (callee, Vec::new());
+        while let Expr::Attribute(attribute) = base {
+            attributes.push(attribute.attr.as_str());
+            base = &attribute.value;
+        }
+        attributes.reverse();
+        let held = (base.as_name_expr()).map(|name| self.held(&name.id, block));
+        let is = |place| below(place, &attributes) == Some("builtins.getattr");
+        held.is_some_and(|held| held.certain && held.places.into_iter().all(is))
     }
 
     /// Whether `expr` is the builtin of one of these names.
@@ -197,14 +256,14 @@ impl<'a> Holders<'a> {
         }
     }
 
-    /// [`Self::holder`], `None` for a name that a lambda or a comprehension of the block binds. Found
-    /// once per name and block: many reads can stand below many lambdas.
-    fn binder(&mut self, name: &'a str, block: Block) -> Option<ScopeId> {
+    /// [`Self::holder`], `None` as well for a name that a lambda or a comprehension of the block
+    /// binds. Found once per name and block: many reads can stand below many lambdas.
+    fn binder(&mut self, name: &'a str, block: Block) -> Option<Holder<'a>> {
         if let Some(known) = self.binders.get(&(block, name)) {
             return *known;
         }
         let inside = self.binds_inside(name, block);
-        let binder = (!inside).then(|| self.holder(name, block).0);
+        let binder = (!inside).then(|| self.holder(name, block)).flatten();
         self.binders.insert((block, name), binder);
         binder
     }
@@ -216,9 +275,29 @@ impl<'a> Holders<'a> {
         .any(|inner| inner.names.binary_search(&name).is_ok())
     }
 
+    /// `name` as the model spells it where `scope` reads it: Python mangles a private name inside a
+    /// class. `None` when nothing binds the name it makes of it.
+    fn spelled(&self, name: &'a str, scope: ScopeId) -> Option<&'a str> {
+        if !is_private(name) {
+            return Some(name);
+        }
+        let around = || {
+            std::iter::successors(self.model.scope(scope), |scope| {
+                self.model.scope(scope.parent?)
+            })
+        };
+        let Some(class) = around().find(|scope| scope.kind == ScopeKind::Class) else {
+            return Some(name);
+        };
+        let mangled = mangle(&class.name, name);
+        let bound = around().find_map(|scope| Some(&*binding(scope, &mangled)?.name));
+        bound.or_else(|| Some(*self.bound.get_key_value(&*mangled)?.0))
+    }
+
     /// The scope that binds `name` as `block` reads it, the module when none below it does: as the
     /// model resolved the name, and for a name read only in a lambda by the scopes around it.
-    fn holder(&self, name: &'a str, block: Block) -> Holder<'a> {
+    fn holder(&self, name: &'a str, block: Block) -> Option<Holder<'a>> {
+        let name = self.spelled(name, block.scope)?;
         let mut sees_class = block.inner.is_none();
         let mut next = self.model.scope(block.scope);
         while let Some(scope) = next.filter(|scope| scope.kind != ScopeKind::Module) {
@@ -235,17 +314,15 @@ impl<'a> Holders<'a> {
                 if of_module || declares(&scope.global_decls, name) {
                     break;
                 }
-                let binds = (scope.bindings).binary_search_by(|b| b.name.as_str().cmp(name));
-                let binding = binds.ok().and_then(|i| scope.bindings.get(i));
-                let seen = binding.is_some_and(|b| !b.in_comprehension);
+                let seen = binding(scope, name).is_some_and(|b| !b.in_comprehension);
                 if seen && !declares(&scope.nonlocal_decls, name) {
-                    return (scope.id, name);
+                    return Some((scope.id, name));
                 }
             }
             sees_class = false;
             next = scope.parent.and_then(|parent| self.model.scope(parent));
         }
-        (MODULE, name)
+        Some((MODULE, name))
     }
 
     /// What a name the module does not bind may hold: a builtin, or what a star import brings.
@@ -271,6 +348,11 @@ impl<'a> Holders<'a> {
         self.free.insert(name, held.clone());
         held
     }
+}
+
+fn binding<'a>(scope: &'a Scope, name: &str) -> Option<&'a Binding> {
+    let i = (scope.bindings).binary_search_by(|binding| binding.name.as_str().cmp(name));
+    scope.bindings.get(i.ok()?)
 }
 
 fn declares(sorted: &[String], name: &str) -> bool {
@@ -300,9 +382,8 @@ fn imported_place(import: &ModuleImport) -> Option<&'static str> {
     }
 }
 
-/// The names an assignment gives to what another name holds, and the expression it takes that
-/// from: `cd = os.chdir`, `a = b = os`.
-pub(super) fn given_names(stmt: &Stmt) -> Option<(Vec<&str>, &Expr)> {
+/// The targets of an assignment that are all names, and the value they get: `a = b = os.chdir`.
+fn named_values(stmt: &Stmt) -> Option<(&[Expr], &Expr)> {
     let (targets, value) = match stmt {
         Stmt::Assign(assign) => (&*assign.targets, &*assign.value),
         Stmt::AnnAssign(assign) => {
@@ -311,43 +392,14 @@ pub(super) fn given_names(stmt: &Stmt) -> Option<(Vec<&str>, &Expr)> {
         }
         _ => return None,
     };
-    let mut names = Vec::new();
-    let all = targets.iter().all(Expr::is_name_expr);
-    targets.iter().for_each(|t| target_names(t, &mut names));
-    let (base, ..) = path(value);
-    (all && base.is_name_expr()).then_some((names, value))
+    (targets.iter().all(Expr::is_name_expr)).then_some((targets, value))
 }
 
-/// The expression `expr` starts from, the attributes it takes of it, the first one first, and the
-/// calls of `getattr` that name one of them (`getattr(os, "environ")`).
-pub(super) fn path(expr: &Expr) -> (&Expr, Vec<&str>, Vec<&ExprCall>) {
-    let (mut base, mut attributes, mut calls) = (expr, Vec::new(), Vec::new());
-    loop {
-        base = match base {
-            Expr::Attribute(attribute) => {
-                attributes.push(attribute.attr.as_str());
-                &attribute.value
-            }
-            Expr::Call(call) => match named_attribute(call) {
-                Some((object, name)) => {
-                    attributes.push(name);
-                    calls.push(call);
-                    object
-                }
-                None => break,
-            },
-            _ => break,
-        };
-    }
-    attributes.reverse();
-    (base, attributes, calls)
-}
-
-/// The object and the attribute of `getattr(object, "name")`, with or without a default.
+/// The object and the attribute that `call` takes if it calls `getattr`: `getattr(object, "name")`,
+/// with or without a default.
 fn named_attribute(call: &ExprCall) -> Option<(&Expr, &str)> {
-    let called = call.func.as_name_expr()?.id.as_str() == "getattr";
     let (object, name) = match &*call.arguments.args {
-        [object, name] | [object, name, _] if called && !object.is_starred_expr() => (object, name),
+        [object, name] | [object, name, _] if !object.is_starred_expr() => (object, name),
         _ => return None,
     };
     Some((object, name.as_string_literal_expr()?.value.to_str()))
@@ -355,27 +407,38 @@ fn named_attribute(call: &ExprCall) -> Option<(&Expr, &str)> {
 
 /// Collects the aliases of the statements that run.
 struct Aliases<'h, 'a> {
-    holders: &'h Holders<'a>,
+    holders: &'h mut Holders<'a>,
     bodies: &'h FunctionBodies,
     scope: ScopeId,
     found: Vec<Alias<'a>>,
 }
 
 impl<'a> Aliases<'_, 'a> {
-    /// `value`, evaluated in `scope`, becomes what each of `to` holds.
-    fn alias(&mut self, value: &'a Expr, scope: ScopeId, to: impl IntoIterator<Item = Holder<'a>>) {
-        let (base, attributes, _) = path(value);
-        if let Expr::Name(base) = base {
-            let read = (self.holders).holder(base.id.as_str(), Block::body(scope));
-            for to in to {
-                let from = self.holders.read_from(read);
-                self.found.extend(from.map(|from| Alias {
-                    from,
-                    attributes: attributes.clone(),
-                    to,
-                }));
-            }
+    /// `value`, evaluated in `scope`, becomes what the names `to` of the scope `of` hold. Whether it
+    /// can be followed.
+    fn alias(
+        &mut self,
+        value: &'a Expr,
+        scope: ScopeId,
+        to: impl Iterator<Item = &'a str>,
+        of: ScopeId,
+    ) -> bool {
+        let (base, attributes, _) = self.holders.path(value, Block::body(scope));
+        let Expr::Name(base) = base else {
+            return false;
+        };
+        let attributes: Rc<[&str]> = attributes.into();
+        let read = self.holders.holder(&base.id, Block::body(scope));
+        let to = to.filter_map(|name| self.holders.holder(name, Block::body(of)));
+        for (to, read) in to.flat_map(|to| read.map(|read| (to, read))) {
+            let from = self.holders.read_from(read);
+            self.found.extend(from.map(|from| Alias {
+                from,
+                attributes: attributes.clone(),
+                to,
+            }));
         }
+        true
     }
 }
 
@@ -391,18 +454,21 @@ impl<'a> StatementVisitor<'a> for Aliases<'_, 'a> {
             Stmt::FunctionDef(def) => {
                 let body = self.bodies.at(start).unwrap_or(around);
                 for parameter in def.parameters.iter_non_variadic_params() {
-                    let to = (body, parameter.name().as_str());
-                    (parameter.default.iter()).for_each(|value| self.alias(value, around, [to]));
+                    let name = parameter.name().as_str();
+                    if let Some(value) = &parameter.default {
+                        self.alias(value, around, std::iter::once(name), body);
+                    }
                 }
                 self.scope = body;
             }
             Stmt::ClassDef(class) => self.scope = class_scope(model, class.start().to_u32()),
             _ => {}
         }
-        if let Some((names, value)) = given_names(stmt) {
-            let holders = self.holders;
-            let holder = |name| holders.holder(name, Block::body(around));
-            self.alias(value, around, names.into_iter().map(holder));
+        if let Some((targets, value)) = named_values(stmt) {
+            let names = (targets.iter()).filter_map(|target| Some(&*target.as_name_expr()?.id));
+            if self.alias(value, around, names, around) {
+                self.holders.followed.insert(start);
+            }
         }
         walk_stmt(self, stmt);
         self.scope = around;
