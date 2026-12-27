@@ -1617,6 +1617,9 @@ pub struct KeptFacts {
     /// one by its name only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listed_cache: Option<ListedCache>,
+    /// The definition of the `cached_property` whose value a read stores in the instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_value: Option<Span>,
 }
 
 /// What the entry of a cached property in a function's own instance may hold when the function
@@ -2075,6 +2078,7 @@ pub struct EffectSummary {
     /// function: iterating its result runs its own body, which these fields describe.
     pub iterated: Option<Box<EffectSummary>>,
 
+    // Function metadata
     pub is_async: bool,
     /// A generator function (`FunctionDecl::is_generator`): calling it only creates the
     /// generator; its body runs where the generator is iterated.
@@ -2084,8 +2088,7 @@ pub struct EffectSummary {
     /// runs where a `with` enters it ([`CallSite::enters_result`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub makes_context_manager: bool,
-    /// The definition of a `cached_property`: its instance keeps the value under its name.
-    pub cached_property: Option<Span>,
+    pub is_cached_property: bool,
     /// A `functools` cache that never evicts runs the body at most once per distinct
     /// arguments: every parameter, a method's receiver too, in this mask
     /// (`readonly::unbounded_cache`).
@@ -2663,19 +2666,14 @@ impl EffectSummary {
     }
 
     /// Joins the [`KeptFacts`] of another definition bound to the same name: a call runs one of
-    /// them, so the function reads on every path what both read, and removes what either does.
+    /// them, so it reads on every path what both read, and removes or stores what either does.
     pub(crate) fn merge_kept(&mut self, other: Option<&KeptFacts>) {
-        let mut kept = self.kept.take().unwrap_or_default();
-        kept.must_read_self_attrs = match other {
-            Some(other) => callgraph::must_reads_of_both(
-                &kept.must_read_self_attrs,
-                &other.must_read_self_attrs,
-            ),
-            None => SmallSet::new(),
-        };
-        if let Some(other) = other {
-            kept.removes_kept.join(&other.removes_kept);
-        }
+        let (mut kept, none) = (self.kept.take().unwrap_or_default(), KeptFacts::default());
+        let other = other.unwrap_or(&none);
+        let reads = [&kept.must_read_self_attrs, &other.must_read_self_attrs];
+        kept.must_read_self_attrs = callgraph::must_reads_of_both(reads[0], reads[1]);
+        kept.removes_kept.join(&other.removes_kept);
+        kept.stored_value = kept.stored_value.or(other.stored_value);
         self.kept = (*kept != KeptFacts::default()).then_some(kept);
     }
 
@@ -2911,8 +2909,10 @@ impl EffectSummary {
             });
             Box::new(without.collect())
         });
-        out.cached_property = out.cached_property.map(|_| Span { start: 0, end: 0 });
-        out.unmet_invalidation = (out.unmet_invalidation.into_iter())
+        out.kept = out.kept.map(KeptFacts::without_locations);
+        out.unmet_invalidation = out
+            .unmet_invalidation
+            .into_iter()
             .map(|mut w| {
                 w.span = Span { start: 0, end: 0 };
                 w.origin.span = Span { start: 0, end: 0 };
@@ -2940,9 +2940,9 @@ impl EffectSummary {
 
     /// Equality of everything callers copy into their own summaries: the facts, and the
     /// positions of call chains and write sites. Only the positions of the function's own read
-    /// sites and definition, parameter, container, and global changes, iterations, unresolved
-    /// accesses, and of the calls its drops are made through, its returned results come from,
-    /// and that start other parties are left out: those are never propagated.
+    /// sites, parameter, container, and global changes, iterations, unresolved accesses, and of
+    /// the calls its drops are made through, its returned results come from, and that start
+    /// other parties are left out: those are never propagated.
     pub fn same_for_callers(&self, other: &Self) -> bool {
         let without_local = |s: &Self| Self {
             typed_field_read_sites: SmallSet::new(),
@@ -2958,7 +2958,7 @@ impl EffectSummary {
             unresolved_write_sites: SmallSet::new(),
             unresolved_access_sites: SmallSet::new(),
             computed_reads: None,
-            cached_property: None,
+            kept: s.kept.clone().map(KeptFacts::without_locations),
             dispatch: None,
             drops: s.drops.clone().map(|mut drops| {
                 CallDrop::without_locations(&mut drops);

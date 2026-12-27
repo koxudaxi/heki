@@ -123,16 +123,17 @@ fn written(p: &Project) -> Vec<String> {
     found
 }
 
-/// What the comments `# writes <name>` on the `def` lines of [`MODEL`] say of the getters.
-fn getters() -> Vec<String> {
+/// What the comments `# writes <name>` on the `def` lines of `model` say of the getters.
+fn getters(model: &str) -> Vec<String> {
     let mut class = "";
     let mut found = Vec::new();
-    for line in MODEL.lines() {
+    for line in model.lines() {
         if let Some(rest) = line.strip_prefix("class ") {
             class = rest.split(['(', ':']).next().unwrap();
         }
         if let Some((_, name)) = line.split_once("# writes ") {
-            found.push(format!("MUT201 {class}.{name} {name}"));
+            let getter = line.split(['(', ' ']).skip_while(|word| *word != "def").nth(1);
+            found.push(format!("MUT201 {class}.{} {name}", getter.unwrap()));
         }
     }
     found.sort();
@@ -147,7 +148,7 @@ fn a_cached_property_writes_the_attribute_a_wildcard_names() {
 allowed-writers = ["pkg.store.*"]"#,
         &[("pkg/model.py", MODEL)],
     );
-    assert_eq!(written(&p), getters());
+    assert_eq!(written(&p), getters(MODEL));
     let all = reports(&p);
     let total = (all.iter())
         .find(|d| d["qualname"] == "Model.total")
@@ -166,6 +167,91 @@ allowed-writers = ["pkg.store.*"]"#,
         "leave the property out of the target with `exclude`, or name `pkg.model.Model.total` in \
          `allowed-writers`"
     );
+}
+
+const STORING: &str = r#"import abc
+from functools import cached_property
+from typing import TYPE_CHECKING
+
+
+class Model(abc.ABC):
+    @cached_property
+    def __hidden(self):  # writes _Model__hidden
+        return 1
+
+    @cached_property
+    def _raises(self):
+        raise NotImplementedError
+
+    @cached_property
+    def _may_raise(self):  # writes _may_raise
+        if self.known:
+            raise ValueError
+        return 1
+
+    @cached_property
+    async def _later(self):  # writes _later
+        raise NotImplementedError
+
+    @cached_property
+    @abc.abstractmethod
+    def _of_subclasses(self): ...
+
+    if TYPE_CHECKING:
+
+        @property
+        def _by_branch(self) -> int: ...
+
+        @cached_property
+        def _only_typed(self) -> int: ...
+
+    else:
+
+        @cached_property
+        def _by_branch(self):  # writes _by_branch
+            return 1
+"#;
+
+#[test]
+fn a_cached_property_stores_the_value_it_gives_under_the_name_the_instance_has() {
+    let mut stored = getters(STORING);
+    let names = |attributes: &str| {
+        let targets = format!("targets = [{{ classes = \"pkg.model.Model\", {attributes} }}]");
+        let keys = format!("{targets}\nallowed-writers = []");
+        written(&project("wildcard_stored", &keys, &[("pkg/model.py", STORING)]))
+    };
+    assert_eq!(names("attributes = \"*\""), stored);
+    // A private name is the mangled one, written either way.
+    stored.retain(|w| !w.contains("__hidden"));
+    for name in ["__hidden", "_Model__hidden"] {
+        let except = format!("attributes = \"*\", exclude = [\"pkg.model.Model.{name}\"]");
+        assert_eq!(names(&except), stored, "{name}");
+    }
+    let mangled = names("attributes = \"_[!_]*\"");
+    assert_eq!(mangled, getters(STORING));
+}
+
+/// Reading the property stores the coroutine or the generator its getter gives: the reader need
+/// not await or iterate it.
+#[test]
+fn a_property_that_keeps_a_coroutine_is_written_by_whoever_reads_it() {
+    let model = "from functools import cached_property\n\n\nclass Model:\n    @cached_property\n    async def rows(self):\n        return 1\n\n    @cached_property\n    def items(self):\n        yield 1\n";
+    let load = "async def load(model: Model):\n    for item in model.items:\n        print(item)\n    return await model.rows\n";
+    let hand = "\n\ndef hand(model: Model):\n    return model.rows, model.items\n";
+    let names = |allowed: &str, handing: &str| {
+        let keys = format!(
+            "targets = [{{ classes = \"pkg.model.Model\", attributes = \"*\" }}]\nallowed-writers = [{allowed}]"
+        );
+        let using = format!("from pkg.model import Model\n\n\n{load}{handing}");
+        let files = [("pkg/model.py", model), ("pkg/use.py", &using)];
+        written(&project("wildcard_coroutine", &keys, &files))
+    };
+    let both = ["MUT201 Model.items items", "MUT201 Model.rows rows"];
+    assert_eq!(names("\"pkg.use.load\"", ""), Vec::<String>::new());
+    assert_eq!(names("\"pkg.use.load\"", hand), both);
+    assert_eq!(names("\"pkg.use.hand\"", hand), both);
+    let every = names("\"pkg.use.load\", \"pkg.use.hand\"", hand);
+    assert_eq!(every, Vec::<String>::new());
 }
 
 #[test]
@@ -385,9 +471,10 @@ fn a_new_dict_key_on_an_object_of_unknown_class_may_be_one_of_a_wildcard() {
 #[test]
 fn a_new_dict_key_is_none_of_a_written_out_name_or_another_mode() {
     let known = ["MUT205 known known"];
+    let every = r#"[{ classes = "pkg.state.Model", attributes = "*" }]"#;
     let modes = [
-        ("default", "", EXCEPT_MARK),
-        ("unique", "unresolved = \"unique\"", EXCEPT_MARK),
+        ("default", "", every),
+        ("unique", "unresolved = \"unique\"", every),
         (
             "written_out",
             "unresolved = \"report\"",
@@ -403,8 +490,76 @@ fn a_new_dict_key_is_none_of_a_written_out_name_or_another_mode() {
         let p = state_project(&format!("wildcard_keys_{name}"), unresolved, targets);
         assert_eq!(written(&p), known, "{name}");
     }
-    let p = state_project("wildcard_keys_ignore", "unresolved = \"ignore\"", EXCEPT_MARK);
+    let p = state_project("wildcard_keys_ignore", "unresolved = \"ignore\"", every);
     assert_eq!(written(&p), Vec::<String>::new());
+}
+
+/// `exclude` says which class of the target has a key: not one of a class outside the target, nor
+/// one whose own `exclude` gives the key back.
+#[test]
+fn an_exclusion_takes_a_new_key_from_the_classes_it_names() {
+    let report = "unresolved = \"report\"";
+    let (one, both) = (r#""pkg.state.Model""#, r#"{ names = ["Model", "Other"] }"#);
+    for (name, classes, exclude, takes, is_used) in [
+        ("own", one, r#""pkg.state.Model._mark""#, true, true),
+        ("of_two", both, r#""pkg.state.Model._mark""#, true, true),
+        ("another", one, r#""pkg.state.Other._mark""#, false, false),
+        (
+            "given_back",
+            one,
+            r#"{ classes = "pkg.state.Model", attributes = "_*", exclude = ["pkg.state.Model._mark"] }"#,
+            false,
+            true, // It takes `__init__`.
+        ),
+    ] {
+        let targets = format!(
+            "[{{ classes = {classes}, attributes = \"*\", exclude = [{exclude}] }}]"
+        );
+        let p = state_project(&format!("wildcard_keys_{name}"), report, &targets);
+        let (_, stdout, stderr) = p.check(&["--output-format", "json"]);
+        assert_eq!(!stdout.contains("`left_out` writes `_mark`"), takes, "{name}");
+        let names_nothing = stderr.contains("has an `exclude` entry");
+        assert_eq!(!names_nothing, is_used, "{name}: {stderr}");
+    }
+}
+
+/// A table that names nothing but such keys names what its contract reports.
+#[test]
+fn a_target_that_names_only_new_keys_names_something() {
+    let model = r#"classes = "pkg.state.Model""#;
+    for (name, unresolved, attributes, warns) in [
+        ("glob", "report", "add*", false),
+        ("glob_unique", "unique", "add*", true),
+        ("braces", "report", "{known,added}", false),
+        ("braces_misspelt", "report", "{known,addde}", true),
+        ("nothing", "report", "zz*", true),
+    ] {
+        let keys = format!("unresolved = \"{unresolved}\"");
+        let targets = format!("[{{ {model}, attributes = \"{attributes}\" }}]");
+        let p = state_project(&format!("wildcard_names_{name}"), &keys, &targets);
+        let (_, _, stderr) = p.check(&[]);
+        let nothing = ["selects no attribute", "names no attribute"];
+        assert_eq!(nothing.iter().any(|text| stderr.contains(text)), warns, "{name}: {stderr}");
+    }
+}
+
+/// With the default `"unique"`, a contract that checks nothing says which writes it passes over.
+#[test]
+fn a_new_dict_key_is_passed_over_by_the_default_mode() {
+    let model = "class Model:\n    known: int\n";
+    let writes = "def item(obj):\n    obj.__dict__[\"added\"] = 1\n";
+    for (name, keys, said) in [
+        ("default", "allowed-writers = []", true),
+        ("allowed", "allowed-writers = [\"pkg.writers.item\"]", false),
+        ("ignored", "allowed-writers = []\nunresolved = \"ignore\"", false),
+    ] {
+        let every = r#"targets = [{ classes = "pkg.state.Model", attributes = "*" }]"#;
+        let files = [("pkg/state.py", model), ("pkg/writers.py", writes)];
+        let p = project(&format!("wildcard_passed_{name}"), &format!("{every}\n{keys}"), &files);
+        assert_eq!(written(&p), Vec::<String>::new(), "{name}");
+        let (_, _, stderr) = p.check(&[]);
+        assert_eq!(stderr.contains("checked no write"), said, "{name}: {stderr}");
+    }
 }
 
 #[test]

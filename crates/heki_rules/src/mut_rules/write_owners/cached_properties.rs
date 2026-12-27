@@ -4,12 +4,13 @@
 
 use super::{JudgeState, OwnerRule};
 use crate::mut_rules::{
-    Accessed, ContractTarget, MemberPattern, Named, WriteSiteView, judged_outside_allowed,
-    matched_name, member_text,
+    Accessed, ContractTarget, FirstCallers, MemberPattern, Named, WriteSiteView, matched_name,
+    member_text, outside_allowed,
 };
 use crate::{CheckContext, message_then_help};
 use heki_ast::Place;
 use heki_effect::{FuncKey, NewArg, TypedFieldWriteSite, WriteKind, is_stub};
+use heki_semantic::mangling;
 
 /// Whether a target of `rule` counts the values cached properties keep. A name written out is
 /// the state the contract is about, whose getter fills it: the contract watches who drops or
@@ -31,14 +32,13 @@ pub(super) fn kept_values<'c>(
         return Vec::new();
     }
     (cx.defined_functions().into_iter())
-        .filter(|(_, getter)| !getter.is_abstract())
         .filter_map(|(key, getter)| {
-            let span = getter.cached_property?;
+            let span = getter.kept.as_ref()?.stored_value?;
             let path = cx.index.file_of(key).filter(|path| !is_stub(path))?;
             let class = getter.owner_class_qualname.as_deref()?;
             let store = TypedFieldWriteSite {
                 class_qualname: cx.decls.canonical(&format!("{}.{class}", key.module)),
-                attr: key.qualname.rsplit('.').next()?.to_owned(),
+                attr: mangling::member_name(&key.qualname).into_owned(),
                 kind: WriteKind::DictDirect,
                 place: Place::new(path, span),
                 via_chain: Default::default(),
@@ -70,6 +70,12 @@ impl<'c> JudgeState<'c> {
         let view = WriteSiteView::of_own(store);
         let member = member_text(view.class_qualname, view.attr, None);
         let reach = Accessed::of_class(&member, view.class_qualname);
+        // Reading the property stores the coroutine or the generator, whose body runs later.
+        let runs_later = (cx.index.summary(getter)).is_some_and(|s| s.is_async || s.is_generator);
+        let first = match runs_later {
+            true => FirstCallers::Reads,
+            false => FirstCallers::All,
+        };
         for (r, rule) in rules.iter().enumerate() {
             if !counts_kept_values(rule) {
                 continue;
@@ -87,10 +93,9 @@ impl<'c> JudgeState<'c> {
                     continue;
                 }
                 let (sites, _) = self.views.calls(cx, allowance.made);
-                let inside = &mut self.inside[r][k];
-                let start = (getter, view.obj);
+                let (judged, obj) = allowance.judged_access(cx.decls, getter, view.obj);
                 let Some(entering) =
-                    judged_outside_allowed(cx, sites, allowance, &t.classes, start, inside)
+                    outside_allowed(cx, sites, allowance, &t.classes, &judged, obj, first)
                 else {
                     continue;
                 };

@@ -118,7 +118,7 @@ fn setup_step(
     }
     let lazy_getter = index
         .summary(writer)
-        .is_some_and(|s| s.cached_property.is_some() && s.listed_cache().is_some());
+        .is_some_and(|s| s.is_cached_property && s.listed_cache().is_some());
     lazy_getter
         && !index.removes_kept(name)
         && holders.iter().all(|class| {
@@ -163,7 +163,7 @@ fn cached_getter_reads(
     else {
         return false;
     };
-    let Some(listed) = s.listed_cache().filter(|_| s.cached_property.is_some()) else {
+    let Some(listed) = s.listed_cache().filter(|_| s.is_cached_property) else {
         return false;
     };
     if s.is_async || s.is_generator || (listed.in_slot && decls.defines_slots(class)) {

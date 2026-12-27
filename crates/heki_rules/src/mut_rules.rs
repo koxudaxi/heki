@@ -179,7 +179,7 @@ fn stale_writes<'m, 'a>(
         let Some(ps) = index.summary(&p.key) else {
             continue;
         };
-        if ps.cached_property.is_none() || writes_may_run_descriptors(decls, p) {
+        if !ps.is_cached_property || writes_may_run_descriptors(decls, p) {
             continue;
         }
         let p_name = p.name();
@@ -461,10 +461,10 @@ pub(crate) fn mut101_mut111(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     }
 }
 
-/// Whether one of a class's `methods` is a `@cached_property`: only then a write can leave one stale.
+/// Whether one of `methods`, those of a class, is a `@cached_property`. Without one, no write of the
+/// class's family leaves one of the class stale, and no check walks the family.
 fn has_cached_property(index: &ProjectIndex, methods: &[&Method<'_>]) -> bool {
-    let cached = |m: &&Method<'_>| (index.summary(&m.key)).and_then(|s| s.cached_property);
-    methods.iter().any(|m| cached(m).is_some())
+    (methods.iter()).any(|m| index.summary(&m.key).is_some_and(|s| s.is_cached_property))
 }
 
 /// The `MUT101` report of `w`, a write in `unit` that leaves the property `p_name` stale.
@@ -877,7 +877,7 @@ mod unset_restores;
 
 use allowed_examples::{AllowedExamples, contract_help, placed_functions};
 pub use allowed_examples::{EXAMPLE_RULES, ExampleOwners, example_digest, example_digests};
-use call_views::{CallViews, Made};
+use call_views::{CallViews, FirstCallers, Made};
 pub(crate) use class_methods::IndexedMethods;
 use class_methods::{Checked, ClassMethods, Method};
 use guarded_by::{HeldLocks, LockSpec};
@@ -3496,7 +3496,7 @@ impl Delegations {
         let mut known = known.borrow_mut();
         let callers_running = |func: &FuncKey| {
             index.summary(func).map_or_else(Vec::new, |s| {
-                let mut callers = callers_of(index, sites, func, s.body_facts());
+                let mut callers = callers_of(index, sites, func, (s.body_facts(), false));
                 callers.retain(|c| handover.hands_over(c));
                 callers
             })
@@ -3590,23 +3590,6 @@ impl Handover {
     }
 }
 
-/// Which callers of the function [`outside_allowed`] starts from it follows: all,
-/// or only those keeping the accesses with the function (`!Handover::hands_over`).
-#[derive(Debug, Clone, Copy)]
-enum FirstCallers {
-    All,
-    KeptBy(Handover),
-}
-
-impl FirstCallers {
-    fn follows(self, c: &Caller<'_>) -> bool {
-        match self {
-            Self::All => true,
-            Self::KeptBy(handover) => !handover.hands_over(c),
-        }
-    }
-}
-
 /// One project call site that runs the facts `facts` of a function: the caller, the site and
 /// the binding of the function there, and which of the caller's facts receive them (its body,
 /// or what iterating the object it returns runs).
@@ -3620,13 +3603,14 @@ struct Caller<'a> {
     via: Option<&'a FuncKey>,
 }
 
-/// The call sites running `facts` of `callee` ([`heki_effect::ProjectIndex::delivery`]), by
-/// caller and in source order. A generator caller's body is its iteration (`Facts::Result`).
+/// The call sites running `facts` of `callee` ([`heki_effect::ProjectIndex::delivery`]), or that
+/// may run them `later` ([`heki_effect::ProjectIndex::run_at`]), by caller and in source order. A
+/// generator caller's body is its iteration (`Facts::Result`).
 fn callers_of<'a>(
     index: &'a ProjectIndex,
     sites: &SitesByCaller<'a>,
     callee: &FuncKey,
-    facts: Facts,
+    (facts, later): (Facts, bool),
 ) -> Vec<Caller<'a>> {
     let summary = index.summary(callee);
     let mut callers: Vec<&FuncKey> = index.callers(callee).into_iter().flatten().collect();
@@ -3642,10 +3626,11 @@ fn callers_of<'a>(
                 .iter()
                 .filter(|bc| bc.callee == *callee)
             {
-                let Some(d) = summary
-                    .and_then(|s| index.delivery(site, s))
-                    .filter(|d| d.from == facts)
-                else {
+                let run = |s| match later {
+                    true => index.run_at(site, s),
+                    false => index.delivery(site, s),
+                };
+                let Some(d) = summary.and_then(run).filter(|d| d.from == facts) else {
                     continue;
                 };
                 let into = match d.into {
@@ -3913,15 +3898,13 @@ fn walk_callers(
     // The paths starting outside, once one does, and the callers of `func` they go through.
     let mut outside: Option<Entering> = None;
     let mut entering = FxHashSet::default();
-    let mut first = Some(first);
     let mut i = 0;
     // Without `names`, the walk stops after the state where a path starts outside.
     while i < states.len() && (names || outside.is_none()) {
         let (callee, facts, obj) = (states[i].func.clone(), states[i].facts, states[i].obj);
-        let mut callers = callers_of(cx.index, sites, &callee, facts);
-        if let Some(first) = first.take() {
-            callers.retain(|c| first.follows(c));
-        }
+        let first = if i == 0 { first } else { FirstCallers::All };
+        let mut callers = callers_of(cx.index, sites, &callee, (facts, first.are_reads()));
+        callers.retain(|c| first.follows(c));
         if callers.is_empty() {
             // A function without project callers, outside every allowed context.
             let found = outside.get_or_insert_default();
@@ -5016,7 +4999,7 @@ pub(crate) use write_owners::{
 // ==================================================================================== MUT205
 
 mod unresolved;
-pub(crate) use unresolved::{DictKeys, UnresolvedMode};
+pub(crate) use unresolved::{UnresolvedMode, dict_key};
 
 // ==================================================================================== MUT202
 
@@ -8110,7 +8093,7 @@ pub(crate) fn delegated_reports<'k>(
             states[i].in_scope,
         );
         let (handing_over, keeping): (Vec<Caller<'_>>, Vec<Caller<'_>>) =
-            callers_of(cx.index, sites, &callee, facts)
+            callers_of(cx.index, sites, &callee, (facts, false))
                 .into_iter()
                 .partition(|c| Handover::ByImplementation.hands_over(c));
 
@@ -8248,7 +8231,7 @@ pub fn attr_hook_notes(index: &ProjectIndex) -> Vec<AttrHookNote> {
     let decls = index.project_decls();
     let mut cached: Vec<String> = (index.files().values())
         .flat_map(|f| f.functions.iter())
-        .filter(|(_, s)| s.cached_property.is_some())
+        .filter(|(_, s)| s.is_cached_property)
         .filter_map(|(k, s)| {
             let owner = s.owner_class_qualname.as_deref()?;
             Some(decls.canonical(&format!("{}.{owner}", k.module)))

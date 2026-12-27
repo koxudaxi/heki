@@ -26,7 +26,7 @@ mod migration;
 mod modules;
 mod outside;
 pub(crate) mod reached;
-use attribute_tables::{alternatives, mark_left_out_keys};
+use attribute_tables::{NewKeys, alternatives};
 use definitions::bound_names;
 pub(crate) use definitions::matched_definitions;
 use entries::{judge_entry, keys_of, missed_by_all};
@@ -851,6 +851,7 @@ struct ProjectNames<'a> {
     /// The attributes and constant `__dict__` keys the code writes, and the target names it reads
     /// or calls, on objects heki cannot type: each may be any class's.
     on_unknown: FxHashSet<&'a str>,
+    new_keys: NewKeys<'a>,
     /// The classes (fqn) the code writes attributes named at run time on.
     computed: FxHashSet<&'a str>,
     /// `unmatched-contract-entries = "error"`: an entry naming none of the known names of a
@@ -989,6 +990,7 @@ impl<'a> ProjectNames<'a> {
         let mut accessed: FxHashMap<&str, FxHashSet<&str>> = FxHashMap::default();
         let mut dict_read: FxHashMap<&str, FxHashSet<&str>> = FxHashMap::default();
         let (mut on_unknown, mut computed) = (FxHashSet::default(), FxHashSet::default());
+        let mut new_keys = NewKeys::of(cx.config);
         let mut fqns = Vec::with_capacity(defined.len());
         // `heki inspect --contracts` keeps the accesses its counts need too, of which no contract
         // reports any.
@@ -1003,6 +1005,7 @@ impl<'a> ProjectNames<'a> {
             let unseen = s.unresolved_access_sites.iter().filter(reported);
             on_unknown.extend(unseen.map(|a| a.name.as_str()));
             for w in &s.unresolved_write_sites {
+                new_keys.add(w);
                 match &w.what {
                     Unresolved::Receiver(attr) => {
                         on_unknown.insert(attr.as_str());
@@ -1100,6 +1103,7 @@ impl<'a> ProjectNames<'a> {
             accessed,
             dict_read,
             on_unknown,
+            new_keys,
             computed,
             strict: cx.config.lint.unmatched_contract_entries == Some(UnmatchedEntries::Error),
             names: Default::default(),
@@ -1684,7 +1688,8 @@ fn attribute_writes<'t, 'a>(
             named_at_run_time = true;
             continue;
         }
-        if selected.is_empty() {
+        let one = std::slice::from_ref(target);
+        if selected.is_empty() && !names.new_keys.any(one, |t, key| t.names_new(key)) {
             let count = target.classes.len();
             let classes = if count == 1 { "class" } else { "classes" };
             return Collected::Early(format!(
@@ -1754,9 +1759,11 @@ fn unmatched_attributes<'a>(
         (writes.as_ref()).is_none_or(|writes| writes.iter().any(matches))
     };
     // What the table selects after all its `exclude` entries.
-    let selects = any(&|&(t, c, n, k)| t.matches_entry(c, n, k));
+    let selects = any(&|&(t, c, n, k)| t.matches_entry(c, n, k))
+        || names.new_keys.any(&targets, ContractTarget::gains);
     parts.extend(alternatives(table.attributes_glob(), |glob| {
-        any(&|(_, _, name, _)| glob.is_match(name))
+        let is_named = |t: &ContractTarget, key: &str| glob.is_match(key) && t.names_new(key);
+        any(&|(_, _, name, _)| glob.is_match(name)) || names.new_keys.any(&targets, is_named)
     }));
     // Each target holds the table's `exclude` entries, in order. An `attributes` list is written
     // out as one table per entry, so an `exclude` entry is judged over the writes of all of them.
@@ -1791,8 +1798,12 @@ fn unmatched_attributes<'a>(
             mark(&writes);
         }
     }
-    let every_target = (others.iter().flat_map(|(targets, _)| targets)).chain(&targets);
-    mark_left_out_keys(cx, every_target, &mut removed);
+    for targets in (others.iter().map(|(targets, _)| targets)).chain([&targets]) {
+        for (j, removed) in removed.iter_mut().enumerate() {
+            let takes = |t: &ContractTarget, key: &str| t.loses(&t.exclude[j], key);
+            *removed = *removed || names.new_keys.any(targets, takes);
+        }
+    }
     let exclude = table.exclude.iter().map(AttributeEntry::text).zip(removed);
     let excluded = Selection::after_exclude(exclude, selects);
     parts.extend(excluded.parts);

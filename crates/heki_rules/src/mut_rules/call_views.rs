@@ -5,7 +5,7 @@
 //! other.
 
 use super::guarded_by::{HeldLocks, LockSpec};
-use super::{Allowance, Delegations};
+use super::{Allowance, Caller, Delegations, Handover};
 use crate::{CheckContext, SitesByCaller};
 use heki_effect::{Asker, FuncKey};
 use heki_env::FunctionEntry;
@@ -50,6 +50,30 @@ impl Made {
             .collect();
         callers.sort();
         callers
+    }
+}
+
+/// Which callers of the function [`super::outside_allowed`] starts from it follows.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum FirstCallers {
+    All,
+    /// Only those keeping the accesses with the function (`!Handover::hands_over`).
+    KeptBy(Handover),
+    /// The functions reading the property it is the getter of: a read that awaits or iterates
+    /// nothing makes the coroutine or generator all the same.
+    Reads,
+}
+
+impl FirstCallers {
+    pub(super) fn follows(self, c: &Caller<'_>) -> bool {
+        match self {
+            Self::All | Self::Reads => true,
+            Self::KeptBy(handover) => !handover.hands_over(c),
+        }
+    }
+
+    pub(super) fn are_reads(self) -> bool {
+        matches!(self, Self::Reads)
     }
 }
 

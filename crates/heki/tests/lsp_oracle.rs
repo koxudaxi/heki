@@ -9752,6 +9752,7 @@ fn steps_wildcard_state() -> Vec<Step> {
         model("(WcBase)", "cached_property"),
         format!("# moved\n\n{}", model("(WcBase)", "cached_property")),
     );
+    let raising = kept.replace("return 1", "raise NotImplementedError");
     vec![
         Step::new(
             "a wildcard over a family, a property, and an untyped `__dict__` store",
@@ -9774,6 +9775,11 @@ fn steps_wildcard_state() -> Vec<Step> {
             vec![save("pkg/wc_model.py", &kept)],
         )
         .present(&[("pkg/wc_model.py", "MUT201")]),
+        Step::new(
+            "its getter gives no value",
+            vec![save("pkg/wc_model.py", &raising)],
+        )
+        .absent(&[("pkg/wc_model.py", "MUT201")]),
         Step::new(
             "its definition moves",
             vec![save("pkg/wc_model.py", &moved)],

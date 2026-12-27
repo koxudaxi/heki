@@ -5671,14 +5671,15 @@ unresolved = "report"
   under another name in the module (`from functools import cached_property as kept`). The getter
   is judged by itself, private or not, and is allowed when only allowed code reads the property.
   A target that writes the name out (`pkg.graph.Node.order`) does not count it: such a contract is
-  about who replaces or drops the value. Neither does one with `guarded-by`.
+  about who replaces or drops the value. Neither does one with `guarded-by`, for which
+  `heki inspect --contracts` still counts the property as a place it checks.
 - With `unresolved = "report"`, a constant key written in the `__dict__` of an object of unknown
   class (`node.__dict__["cache"] = v`, `vars(node)["cache"] = v`, `node.__dict__.update(cache=v)`,
   `del node.__dict__["cache"]`) is `MUT205` when the wildcard matches the key, also when no class
   has an attribute of that name. To allow it, name the function in `allowed-writers`, or the key in
-  the target's `exclude` as an attribute of a class the target selects (`pkg.graph.Node.cache`). An
-  assignment of such a name (`node.cache = v`) is not reported: it is what any object gets
-  ([below](https://heki.koxudaxi.dev/contracts/ownership/#globs-on-objects-of-unknown-class)).
+  the target's `exclude` as an attribute of a class the target selects (`pkg.graph.Node.cache`):
+  that says which class has it. An assignment of such a name (`node.cache = v`) is not reported:
+  it is what any object gets ([below](https://heki.koxudaxi.dev/contracts/ownership/#globs-on-objects-of-unknown-class)).
 - What a class statement binds is a definition, no write: a subclass that defines a method, a
   property or a class attribute of the same name is not reported.
 

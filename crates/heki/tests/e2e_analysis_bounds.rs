@@ -13199,6 +13199,34 @@ fn an_import_crossing_one_of_many_contracts_makes_no_walk_for_each() {
     assert_eq!(crossed, (1, 1));
 }
 
+/// The constant `__dict__` keys written on objects of unknown class are found once for all the
+/// tables whose `exclude` may name them, not in every function for each table.
+#[test]
+fn tables_leaving_out_a_new_key_do_not_each_read_every_function() {
+    let found = timed_linear(500, 5_000, |n| {
+        let p = Project::new(&format!("bounds_left_out_keys_{n}"));
+        let class = |i| format!("class C{i}:\n    a: int = 0\n\n\n");
+        p.write("pkg/__init__.py", "")
+            .write("pkg/m.py", &(0..n).map(class).collect::<String>())
+            .write("pkg/mark.py", "def mark(obj):\n    obj.__dict__[\"mark\"] = 1\n");
+        let function = |i| format!("def f{i}():\n    return {i}\n\n\n");
+        for k in 0..8 {
+            let functions: String = (0..n).map(function).collect();
+            p.write(&format!("pkg/use{k}.py"), &functions);
+        }
+        let contract = |i| {
+            format!(
+                "[[write-owners]]\nname = \"c{i}\"\ntargets = [{{ classes = \"pkg.m.C{i}\", attributes = \"*\", exclude = [\"pkg.m.C{i}.mark\"] }}]\nallowed-writers = []\nunresolved = \"report\"\n\n"
+            )
+        };
+        p.write("heki.toml", &(0..n).map(contract).collect::<String>());
+        let started = std::time::Instant::now();
+        let out = check(&p);
+        (out.len(), started.elapsed())
+    });
+    assert_eq!(found, (0, 0));
+}
+
 /// Each contract that protects a module judges every other module of the package: the trial keeps
 /// how many, and asks once per module which reports the configuration hides.
 #[test]

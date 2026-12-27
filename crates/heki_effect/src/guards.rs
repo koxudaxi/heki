@@ -139,7 +139,7 @@ impl EffectGuards {
 }
 
 /// A function that runs at most once per object of the parameters in `roots`, as a whole: a
-/// `functools.cached_property` getter (`EffectSummary::cached_property`, its `self`), whose
+/// `functools.cached_property` getter (`EffectSummary::is_cached_property`, its `self`), whose
 /// first read stores its result in the instance's `__dict__`, which the later reads return, or
 /// a function a `functools` cache keeps the results of (`EffectSummary::cached_per_arguments`,
 /// every parameter). Every effect it reaches, through any callee, is then a lazy initialization

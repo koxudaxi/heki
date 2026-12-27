@@ -1,9 +1,11 @@
 //! What the parts of an attribute table do besides naming members the classes have.
 
-use crate::CheckContext;
-use crate::mut_rules::{ContractTarget, DictKeys};
+use crate::mut_rules::{ContractTarget, dict_key};
 use crate::selector::{ATTRIBUTES, Part};
+use heki_effect::UnresolvedWriteSite;
 use heki_env::glob::AnyGlob;
+use heki_env::{HekiConfig, WriteOwnerRule};
+use rustc_hash::FxHashSet;
 
 /// The alternatives of the brace groups of an `attributes` glob, as written (their first form).
 /// Each names members by itself, as a scope's alternatives do ([`unmatched_names`]): one naming
@@ -22,22 +24,34 @@ pub(super) fn alternatives(glob: Option<&str>, names_some: impl Fn(&AnyGlob) -> 
         .collect()
 }
 
-/// Mark in `removed` the `exclude` entries of the table `targets` were read from that leave out a
-/// constant `__dict__` key the code writes on an object of unknown class, which the table's glob
-/// names though no class may have it ([`DictKeys`]). A table of any kind may leave it out: the
-/// contracts that share the table share its entries.
-pub(super) fn mark_left_out_keys<'t>(
-    cx: &CheckContext<'_>,
-    targets: impl Iterator<Item = &'t ContractTarget>,
-    removed: &mut [bool],
-) {
-    if removed.iter().all(|&removed| removed) {
-        return;
-    }
-    let keys = DictKeys::on_unknown_objects(cx);
-    for target in targets {
-        for (entry, removed) in target.exclude.iter().zip(&mut *removed) {
-            *removed |= keys.left_out(target, entry);
+/// The constant `__dict__` keys the code writes on objects of unknown class where a `write-owners`
+/// contract reports them: the globs of a table name them though no class may have them
+/// ([`ContractTarget::gains`]). Contracts of every kind share a table, so the keys count for each.
+#[derive(Default)]
+pub(super) struct NewKeys<'a> {
+    keys: FxHashSet<&'a str>,
+    are_reported: bool,
+}
+
+impl<'a> NewKeys<'a> {
+    pub(super) fn of(config: &HekiConfig) -> Self {
+        let reports = |r: &WriteOwnerRule| r.unresolved.as_deref() == Some("report");
+        Self {
+            are_reported: config.write_owners.iter().any(reports),
+            ..Self::default()
         }
+    }
+
+    pub(super) fn add(&mut self, w: &'a UnresolvedWriteSite) {
+        self.keys.extend(dict_key(w).filter(|_| self.are_reported));
+    }
+
+    /// Whether one of `targets` takes one of the keys `takes` says it does.
+    pub(super) fn any(
+        &self,
+        targets: &[ContractTarget],
+        takes: impl Fn(&ContractTarget, &str) -> bool,
+    ) -> bool {
+        (targets.iter()).any(|target| self.keys.iter().any(|key| takes(target, key)))
     }
 }

@@ -99,6 +99,7 @@ mod result_caches;
 mod sentinels;
 mod shared_state;
 pub(crate) mod statements;
+mod stored_values;
 mod unwritten_calls;
 mod validators;
 
@@ -549,6 +550,7 @@ fn extract_module(
         // A definition under `if TYPE_CHECKING:` is never bound when the code runs: no call runs
         // it, so it adds no flow to the definitions a call may run.
         let runs = !input.semantic.in_type_checking(f.span.start);
+        stored_values::keep_stored_value(&cx, (f, runs), &types, &mut summary);
         let cached = (runs
             .then(|| cache_flow::cache_flow(&shape, &key, &sites, &cx, &types, kept)))
         .flatten();
@@ -2469,7 +2471,7 @@ impl<'a> Extractor<'a> {
             is_async: matches!(f.kind, FunctionKind::Async | FunctionKind::AsyncGenerator),
             is_generator: is_generator_function(f, cx.module),
             makes_context_manager: crate::decorators::makes_context_manager(f, cx.module),
-            cached_property: decorated_as(cx.module, f, &["cached_property"]).then_some(f.span),
+            is_cached_property: decorated_as(cx.module, f, &["cached_property"]),
             cached_per_arguments: readonly::unbounded_cache(f, cx.module)
                 .then(|| (0..f.params.len().min(64)).fold(0, |m, i| m | 1u64 << i)),
             kept: opt_in
@@ -4881,7 +4883,7 @@ impl<'a> Extractor<'a> {
             }
         }
         self.apply_declaration();
-        if self.summary.cached_property.is_some() && f.kind == FunctionKind::Sync {
+        if self.summary.is_cached_property && f.kind == FunctionKind::Sync {
             let (returned, constructions) = self.returned_self_attrs();
             self.summary.returns_self_attrs = returned;
             self.summary.self_attrs_held_by_constructions = constructions;
@@ -14370,10 +14372,7 @@ impl<'a> Extractor<'a> {
                         }
                     }
                 }
-                let never_returns = f.blocks.first().is_some_and(|entry| {
-                    paths.on_every_return((entry.id, 0), Progress::Called)
-                        == Answer::Known(Must::NeverCompletes)
-                });
+                let never_returns = stored_values::never_returns(paths, f);
                 let mut must_reads = SmallSet::new();
                 for (attr, points) in &read_points {
                     let read = |at: &[Position]| {

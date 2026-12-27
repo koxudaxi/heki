@@ -86,6 +86,8 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
     let mut unique: FxHashMap<(usize, &str), bool> = FxHashMap::default();
     // Whether each target may hold a function, by the place [`GlobFamilies`] goes by.
     let mut functions: FxHashMap<(usize, usize), bool> = FxHashMap::default();
+    // Whether each target gains a key ([`ContractTarget::gains`]), by the same place.
+    let mut gained: FxHashMap<(usize, usize, &str), bool> = FxHashMap::default();
     let mut reports = MergedReports::default();
     for (key, s) in cx.defined_functions() {
         for w in &s.unresolved_write_sites {
@@ -97,14 +99,22 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                             || *(functions.entry(at)).or_insert_with(|| t.may_hold_function(cx));
                         let of_calls = (at, table.all.allowance.made);
                         t.may_write_unresolved(w, |attr| membership(of_calls, t, attr), function)
-                            || table.all.unresolved == UnresolvedMode::Report
-                                && dict_key(w).is_some_and(|key| {
-                                    names_key(t, key)
-                                        && !t.exclude.iter().any(|e| takes_key(e, key))
-                                })
                     })
                     .map(|(k, _)| k)
                     .collect();
+                // A key that no class of a target may have: only `"report"` names the write, the
+                // other modes pass it over.
+                let reports_new = table.all.unresolved == UnresolvedMode::Report;
+                let is_new = hits.is_empty();
+                if let Some(key) = dict_key(w).filter(|_| is_new || reports_new) {
+                    let mut gains = |k: usize, t: &ContractTarget| {
+                        *(gained.entry((table.contract, k, key))).or_insert_with(|| t.gains(key))
+                    };
+                    let targets = table.all.targets.iter().enumerate();
+                    hits.extend(targets.filter(|(k, t)| gains(*k, t)).map(|(k, _)| k));
+                    hits.sort_unstable();
+                    hits.dedup();
+                }
                 if hits.is_empty() {
                     continue;
                 }
@@ -148,7 +158,7 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                         let globs = &mut globs.borrow_mut();
                         unique_to(rule.unresolved, globs, cx, (attr, named), in_family)
                     });
-                    if !is_unique {
+                    if !is_unique || is_new && !reports_new {
                         rule.allowance.marks.pass_over((cx, "MUT205", key), || {
                             named && !allowed() && counts(&no_class, Callers::TieEveryClass)
                         });
@@ -293,47 +303,35 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
 }
 
 /// The constant key `w` writes in the `__dict__` of an object of unknown class.
-fn dict_key(w: &UnresolvedWriteSite) -> Option<&str> {
+pub(crate) fn dict_key(w: &UnresolvedWriteSite) -> Option<&str> {
     match &w.what {
         Unresolved::Receiver(attr) if w.kind == WriteKind::DictDirect => Some(attr),
         _ => None,
     }
 }
 
-/// Whether the glob of `target` names the attribute a write of `key` in the `__dict__` of an
-/// object of unknown class adds, though no class of its family may have the name: a store past
-/// the class adds what the class does not declare. An assignment of such a name (`obj.new = v`)
-/// is what any object gets ([`ContractTarget::matches_on_unknown`]).
-fn names_key(target: &ContractTarget, key: &str) -> bool {
-    target.key.is_none()
-        && target.names_project_members()
-        && target.attr.as_ref().is_some_and(MemberPattern::is_glob)
-        && target.matches_attr(key)
-}
-
-/// Whether the `exclude` entry `entry` takes `key` from its target: which class the object is of
-/// is unknown, but the entry says the name is none of the target's.
-fn takes_key(entry: &ContractTarget, key: &str) -> bool {
-    entry.key.is_none() && entry.matches_attr(key)
-}
-
-/// The constant `__dict__` keys the code writes on objects of unknown class.
-pub(crate) struct DictKeys<'c>(FxHashSet<&'c str>);
-
-impl<'c> DictKeys<'c> {
-    pub(crate) fn on_unknown_objects(cx: &CheckContext<'c>) -> Self {
-        let functions = cx.defined_functions().into_iter();
-        Self(
-            (functions
-                .flat_map(|(_, s)| &s.unresolved_write_sites)
-                .filter_map(dict_key))
-            .collect(),
-        )
+/// A store in the `__dict__` of an object of unknown class ([`dict_key`]) adds what its class does
+/// not declare, so a glob names its key though no class has the name. An assignment of such a name
+/// (`obj.new = v`) is what any object gets ([`ContractTarget::matches_on_unknown`]).
+impl ContractTarget {
+    /// Whether the glob of the target names `key`, before its exclusions.
+    pub(crate) fn names_new(&self, key: &str) -> bool {
+        self.key.is_none()
+            && self.attr.as_ref().is_some_and(MemberPattern::is_glob)
+            && self.matches_attr(key)
     }
 
-    /// Whether `entry`, one of the `exclude` entries of `target`, takes one of the keys from it.
-    pub(crate) fn left_out(&self, target: &ContractTarget, entry: &ContractTarget) -> bool {
-        (self.0.iter()).any(|key| names_key(target, key) && takes_key(entry, key))
+    /// Whether the target takes `key` as a member an object of its family gets. The classes that
+    /// have the name are those the exclusions name with it, so one that does leaves none.
+    pub(crate) fn gains(&self, key: &str) -> bool {
+        let excluded = || self.exclude.iter().any(|entry| self.loses(entry, key));
+        self.names_new(key) && !self.classes.is_empty() && !excluded()
+    }
+
+    /// Whether `entry`, one of the exclusions, names `key` as a member of a class of the family.
+    pub(crate) fn loses(&self, entry: &ContractTarget, key: &str) -> bool {
+        let names = |class: &String| entry.matches_entry(class, key, None);
+        self.names_new(key) && entry.matches_attr(key) && self.classes.iter().any(names)
     }
 }
 
