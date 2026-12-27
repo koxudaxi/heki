@@ -29978,6 +29978,77 @@ fn the_loads_of_one_module_take_linear_time() {
     assert_eq!(found, NAMES + 2 * NAMES + 1 + 2 * NAMES);
 }
 
+/// Statements one after the other and in many clauses, each class of a chain with the tests of all
+/// above it, a class in a class that each of many others inherits, and a chain of fixtures.
+#[test]
+fn the_lines_that_run_and_what_pytest_collects_take_linear_time() {
+    const NAMES: usize = 4_000;
+    let each = |line: &str| line_for_each(NAMES, line);
+    let source = [
+        "import pytest\nfrom typing import TYPE_CHECKING\nmarks = [pytest.mark.a]\n",
+        &each("if TYPE_CHECKING: import a{}\n"),
+        "if x: pass\n",
+        &each("elif x{}:\n    @marks\n    def test_f{}(a): x = a\n"),
+        "class TestC:\n    class TestIn:\n        x = 1\n",
+        &each("        y{} = 1\n"),
+        &each("class TestC{}(TestC):\n    def test_c{}(self): pass\nTestC = TestC{}\n"),
+        "@pytest.fixture\ndef a(f0): pass\n",
+        &(0..NAMES)
+            .map(|i| format!("@pytest.fixture\ndef f{i}(f{}): pass\n", i + 1))
+            .collect::<String>(),
+        &format!("@pytest.fixture(params=[1])\ndef f{NAMES}(): pass\n"),
+    ]
+    .concat();
+    let lines = heki_ast::LineIndex::from_source(&source);
+    let profile = heki_env::RuntimeProfile::from(heki_env::PythonVersion::PY315);
+    let (statements, branches, tests, has_ids, is_cut_off) =
+        asked_of_one_module(&source, |module, model| {
+            let code = model.executable_code(module, &lines, profile);
+            let pytest = model.pytest_module(module, &lines);
+            (
+                code.statements.len(),
+                code.branches.len(),
+                pytest.tests.len(),
+                pytest.may_have_case_ids,
+                pytest.may_hold_unlisted_tests,
+            )
+        });
+    assert!(statements > 10 * NAMES, "{statements}");
+    assert_eq!(branches, NAMES + 1);
+    assert!(tests >= NAMES, "{tests}");
+    // The last fixture of the chain has it.
+    assert!(has_ids);
+    assert!(is_cut_off);
+}
+
+/// As many names for one test with as many arguments, a class in a class that is each time named
+/// anew, and a filter in as many parentheses.
+#[test]
+fn what_one_name_stands_for_is_not_listed_without_end() {
+    const NAMES: usize = 4_000;
+    let each = |line: &str| line_for_each(NAMES, line);
+    let of_one_function = format!("def g({}): pass\n{}", each("a{},"), each("test_g{} = g\n"));
+    let of_one_class = [
+        "class Inner:\n    def test_a(self): pass\n",
+        &each("class Inner:\n    TestNext{} = Inner\n"),
+        "TestRoot = Inner\n",
+    ]
+    .concat();
+    for source in [of_one_function, of_one_class] {
+        let lines = heki_ast::LineIndex::from_source(&source);
+        let (bytes, is_cut_off) = asked_of_one_module(&source, |module, model| {
+            let pytest = model.pytest_module(module, &lines);
+            let bytes = (pytest.tests.iter())
+                .map(|test| test.node_path.len() + test.fixtures.concat().len());
+            (bytes.sum::<usize>(), pytest.may_hold_unlisted_tests)
+        });
+        assert!(bytes < 32 * 200_000, "{bytes}");
+        assert!(is_cut_off);
+    }
+    let filter = "(".repeat(100_000);
+    assert_eq!(heki_semantic::PytestFilterExpr::parse(&filter), None);
+}
+
 /// `n` names bound to paths in one folder and `n` to the folder above the last, one name bound `n`
 /// times to a path in what it is bound to, a path joined of `n` parts and one `n` folders up, and
 /// `n` patches of a dotted name.

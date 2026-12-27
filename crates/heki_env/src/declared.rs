@@ -212,7 +212,7 @@ const HATCH_SETTINGS: &str = "core-metadata-version dependencies dev-mode-dirs d
      skip-excluded-dirs strict-naming targets versions";
 
 /// The table `path` names below `table`.
-fn table_at<'t>(table: &'t Table, path: &str) -> Option<&'t Table> {
+pub(crate) fn table_at<'t>(table: &'t Table, path: &str) -> Option<&'t Table> {
     (path.split('.')).try_fold(table, |table, key| table.get(key)?.as_table())
 }
 
@@ -688,10 +688,10 @@ fn join_directory(dir: &str, parts: &[&str]) -> String {
 }
 
 /// Whether `name` matches the shell pattern `pattern` as Python's `fnmatch.fnmatchcase` matches
-/// it, which setuptools matches package names with: `*` any text, dots too, `?` one character,
+/// it, which setuptools matches package names with and pytest those of tests: `*` any text, dots too, `?` one character,
 /// `[seq]` one character of the set (`a-z` a range) and `[!seq]` one outside it. A `[` without
 /// its `]` is itself.
-fn fnmatch_case(name: &str, pattern: &str) -> bool {
+pub fn fnmatch_case(name: &str, pattern: &str) -> bool {
     let name: Vec<char> = name.chars().collect();
     // `reached[i]`: the pattern read so far matches the first `i` characters of the name.
     let mut reached = vec![false; name.len() + 1];

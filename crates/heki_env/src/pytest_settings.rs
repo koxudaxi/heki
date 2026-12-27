@@ -213,6 +213,32 @@ impl PytestSettings {
     pub fn testpaths(&self) -> Vec<String> {
         self.args("testpaths").unwrap_or_default()
     }
+
+    /// The directories pytest puts on `sys.path`, as they are written: those of a file, relative to
+    /// its folder.
+    pub fn pythonpath(&self) -> Vec<String> {
+        self.args("pythonpath").unwrap_or_default()
+    }
+
+    /// Whether pytest takes a directory without an `__init__.py` for a namespace package when it
+    /// names a test module, `None` for its own choice (no).
+    pub fn consider_namespace_packages(&self) -> Option<bool> {
+        self.switch("consider_namespace_packages")
+    }
+
+    /// The value of a setting pytest registers as `bool`, read as its `_strtobool` does. `None`
+    /// also for a value it refuses.
+    fn switch(&self, key: &str) -> Option<bool> {
+        let words = self.args(key)?;
+        let [word] = words.as_slice() else {
+            return None;
+        };
+        match word.to_ascii_lowercase().as_str() {
+            "y" | "yes" | "t" | "true" | "on" | "1" => Some(true),
+            "n" | "no" | "f" | "false" | "off" | "0" => Some(false),
+            _ => None,
+        }
+    }
 }
 
 /// The settings pytest takes when it is started in `root`: those of `explicit_config`, the file
@@ -321,14 +347,7 @@ fn discovery_open(section: &PytestSection) -> bool {
 /// Whether the settings file pytest uses at `root` turns off collecting the functions and
 /// classes a test file imports (`collect_imported_tests = false`).
 pub fn pytest_skips_imported_tests(root: &Path) -> bool {
-    let settings = resolve_pytest_settings(root, None);
-    settings
-        .args("collect_imported_tests")
-        .is_some_and(|words| {
-            // pytest reads the value as a boolean (`_strtobool`).
-            let falsy = ["n", "no", "f", "false", "off", "0"];
-            matches!(&words[..], [word] if falsy.contains(&word.to_ascii_lowercase().as_str()))
-        })
+    resolve_pytest_settings(root, None).switch("collect_imported_tests") == Some(false)
 }
 
 /// The pytest settings in `text`, the contents of `file`, one of [`PYTEST_SETTINGS_FILES`] with
@@ -1029,5 +1048,25 @@ mod tests {
             let files = TestFiles::read(&project.0);
             assert_eq!(files.contains("app/check_io.py"), everywhere, "{addopts}");
         }
+    }
+
+    #[test]
+    fn a_boolean_setting_is_read_as_pytest_reads_it() {
+        for (value, expected) in [
+            ("true", Some(true)),
+            ("On", Some(true)),
+            ("0", Some(false)),
+            ("maybe", None),
+            ("true false", None),
+        ] {
+            let ini = format!("[pytest]\nconsider_namespace_packages = {value}\n");
+            let project = Project::new("switch", &[("pytest.ini", &ini)]);
+            let settings = project.resolve(None);
+            assert_eq!(settings.consider_namespace_packages(), expected, "{value}");
+        }
+        let toml = "[tool.pytest]\npythonpath = [\"src\", \"tools dir\"]\n";
+        let settings = Project::new("pythonpath", &[("pyproject.toml", toml)]).resolve(None);
+        assert_eq!(settings.pythonpath(), ["src", "tools dir"]);
+        assert_eq!(settings.consider_namespace_packages(), None);
     }
 }

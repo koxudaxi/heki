@@ -191,6 +191,10 @@ impl ProjectFiles for ProjectTree {
         self.is_dir(path)
     }
 
+    fn is_file(&self, path: &Path) -> bool {
+        self.is_file(path)
+    }
+
     fn exists(&self, path: &Path) -> bool {
         let on_disk = || path.symlink_metadata().is_ok() && !self.lacks(path);
         self.is_file(path) || self.is_dir(path) || on_disk()

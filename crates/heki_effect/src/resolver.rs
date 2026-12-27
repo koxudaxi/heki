@@ -78,9 +78,7 @@ mod init_containers;
 mod instance_tests;
 use instance_tests::{ABC_MODULES, FirstOfBoth, outside_open};
 mod layout;
-pub use layout::{
-    ModuleLayout, detect_source_roots, is_source_dir, module_name_for_path, module_prefix,
-};
+pub use layout::{ModuleLayout, is_source_dir, module_name_for_path, module_prefix};
 mod models;
 mod module_table;
 mod own_changes;

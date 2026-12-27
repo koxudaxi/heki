@@ -3,8 +3,10 @@
 
 use super::{Distribution, ProjectTree, RootPackage, workspace};
 use heki_env::HekiConfig;
+pub use heki_env::project_layout::{is_source_dir, module_name_for_path};
+use heki_env::project_layout::{source_root_of, standard_source_roots};
 use rustc_hash::FxHashSet;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// How module names derive from project-relative paths.
@@ -40,7 +42,7 @@ impl ModuleLayout {
     }
 
     /// The layout of the project at `root`: the `src` setting's directories, else the ones ty
-    /// detects ([`detect_source_roots`]) and those of the members of the project's uv, Hatch,
+    /// detects ([`standard_source_roots`]) and those of the members of the project's uv, Hatch,
     /// and PDM workspaces (`HekiConfig::workspaces`).
     pub fn detect(root: &Path, cfg: &HekiConfig) -> Self {
         Self::detect_in(root, cfg, ProjectTree::disk())
@@ -54,7 +56,7 @@ impl ModuleLayout {
                 Vec::new(),
             ),
             None => {
-                let mut roots = source_roots(root, cfg.project_name.as_deref(), files);
+                let mut roots = standard_source_roots(root, cfg.project_name.as_deref(), files);
                 let members = workspace::member_layout(root, &cfg.workspaces, files);
                 roots.extend(members.source_roots);
                 (roots, members.packages)
@@ -96,66 +98,8 @@ impl ModuleLayout {
     /// The deepest source root holding `rel` (a path as for [`Self::module_name`]), `None` when
     /// none does (a member's package or the project root names it).
     pub fn source_root_of(&self, rel: &Path) -> Option<&str> {
-        self.source_roots
-            .iter()
-            .filter_map(|r| Some((r, rel.strip_prefix(r).ok()?)))
-            .min_by_key(|(_, rest)| rest.components().count())
-            .map(|(r, _)| r.as_str())
+        source_root_of(&self.source_roots, rel)
     }
-}
-
-/// A directory that is not a package (no `__init__.py`, or a stub for one). As a source root it
-/// holds the project's top-level packages, namespace packages, and modules (`src/` is the layout
-/// packaging tools install from); a regular package is imported by its own name (`src.pkg`).
-pub fn is_source_dir(dir: &Path, files: &ProjectTree) -> bool {
-    files.is_dir(dir)
-        && !["__init__.py", "__init__.pyi"]
-            .iter()
-            .any(|f| files.is_file(&dir.join(f)))
-}
-
-/// The source roots ty detects without a configured one: `src`, `<project-name>` when
-/// `<project-name>/<project-name>` is a directory, and `python` (maturin), each a directory that
-/// is not a package and holds a Python file ([`holds_python`]). `project_name` is `project.name`
-/// of the `pyproject.toml`, else the root's own name.
-pub fn detect_source_roots(root: &Path, project_name: Option<&str>) -> Vec<String> {
-    source_roots(root, project_name, ProjectTree::disk())
-}
-
-/// [`detect_source_roots`] in a project that holds `files`.
-pub(super) fn source_roots(
-    root: &Path,
-    project_name: Option<&str>,
-    files: &ProjectTree,
-) -> Vec<String> {
-    let own_name = root.file_name().and_then(|n| n.to_str());
-    let named = project_name
-        .or(own_name)
-        .filter(|name| files.is_dir(&root.join(name).join(name)));
-    let mut roots: Vec<String> = Vec::new();
-    for dir in ["src"].into_iter().chain(named).chain(["python"]) {
-        let path = root.join(dir);
-        if is_source_dir(&path, files)
-            && holds_python(&path, files)
-            && !roots.iter().any(|r| r == dir)
-        {
-            roots.push(dir.to_owned());
-        }
-    }
-    roots
-}
-
-/// Whether a `.py` or `.pyi` file is below `dir`, a link to a directory not followed. ty also
-/// searches the project root beside a detected `src`, so a `src/` of other sources (the Rust
-/// crate of a mixed project, its Python package at the root) changes no import there, while
-/// heki's src layout would make the root package development code
-/// ([`crate::code_kind::code_kind`]).
-fn holds_python(dir: &Path, files: &ProjectTree) -> bool {
-    let python = |path: &Path| path.extension().is_some_and(|e| e == "py" || e == "pyi");
-    (files.entries(dir).iter()).any(|path| {
-        python(path) && files.is_file(path)
-            || !path.is_symlink() && files.is_dir(path) && holds_python(path, files)
-    })
 }
 
 /// The project root `root`, a package, as the imports in it may name it.
@@ -216,31 +160,6 @@ fn names_bound(init: &Path, files: &ProjectTree) -> Option<FxHashSet<String>> {
     let declared = (semantic.scopes.iter()).flat_map(|scope| &scope.global_decls);
     let bound = (semantic.scopes[0].bindings.iter()).map(|binding| &binding.name);
     Some(bound.chain(declared).cloned().collect())
-}
-
-/// Module name of `rel`, a normalized path below a source root (or the project root):
-/// `pkg/mod.py` -> `pkg.mod`, `pkg/__init__.py` -> `pkg` (package). Returns
-/// `(module_name, is_package)`.
-pub fn module_name_for_path(rel: &Path) -> Option<(String, bool)> {
-    let mut parts: Vec<String> = Vec::new();
-    for c in rel.components() {
-        match c {
-            Component::Normal(s) => parts.push(s.to_str()?.to_owned()),
-            _ => return None,
-        }
-    }
-    let file = parts.pop()?;
-    let stem = file
-        .strip_suffix(".py")
-        .or_else(|| file.strip_suffix(".pyi"))?;
-    let is_package = stem == "__init__";
-    if !is_package {
-        parts.push(stem.to_owned());
-    }
-    if parts.is_empty() {
-        return None;
-    }
-    Some((parts.join("."), is_package))
 }
 
 /// The longest dotted prefix of `name` (itself included) that `is_module` accepts: the module a
