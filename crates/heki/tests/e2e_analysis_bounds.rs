@@ -21265,7 +21265,7 @@ print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
 #[cfg(unix)]
 fn peak_memory(p: &Project, code: &str) -> u64 {
     let measure = format!(
-        "import os, resource, subprocess\nos.environ[\"HEKI_NO_CACHE\"] = \"true\"\ndone = subprocess.run([{:?}, \"check\", \"--select\", {code:?}], capture_output=True)\nassert done.returncode in (0, 1), done\nprint(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n",
+        "import os, resource, subprocess\nos.environ[\"HEKI_NO_CACHE\"] = \"true\"\ndone = subprocess.run([{:?}, \"check\", \"--select\", {code:?}], capture_output=True)\nassert done.returncode == 0, done\nprint(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n",
         common::heki_exe().to_str().unwrap()
     );
     p.write("measure.txt", &measure);
