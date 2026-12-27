@@ -28,9 +28,11 @@ const VARIES: Flags = Flags::USES_NON_DETERMINISTIC_CALLS;
 const PATCHES: Flags = Flags::PATCHES_OBJECTS;
 
 /// What a name holds that other code reaches through a module, and no name of [`NAMES`] tells: any
-/// object, and a list, a mapping or a set that the module makes. What either holds is an object.
+/// object, and a list, a mapping or a set that the module makes. What either holds is an object, or
+/// a method of [`CHANGES`].
 pub(super) const OBJECT: &str = "<object>";
 pub(super) const CONTAINER: &str = "<container>";
+pub(super) const CHANGE: &str = "<change>";
 
 #[rustfmt::skip]
 pub(super) const NAMES: &[Name] = &[
@@ -41,6 +43,8 @@ pub(super) const NAMES: &[Name] = &[
     ("builtins.getattr", Counts::Unnamed, DYNAMIC),
     ("builtins.globals", Counts::Used, DYNAMIC),
     ("builtins.locals", Counts::Used, DYNAMIC),
+    // One of `CHANGERS`: what it is called with tells.
+    ("builtins.next", Counts::Used, Flags(0)),
     ("builtins.setattr", Counts::Used, DYNAMIC),
     ("builtins.vars", Counts::Used, DYNAMIC),
     ("operator.attrgetter", Counts::Unnamed, DYNAMIC),
@@ -110,6 +114,7 @@ pub(super) const NAMES: &[Name] = &[
     ("tracemalloc.stop", Counts::Used, PROCESS),
 
     ("unittest.mock.patch", Counts::Used, PATCHES),
+    ("unittest.mock.patch.*", Counts::Used, PATCHES),
 
     ("contextlib.redirect_stderr", Counts::Used, SYS),
     ("contextlib.redirect_stdout", Counts::Used, SYS),
@@ -257,7 +262,12 @@ pub(super) const CHANGES: [&str; 30] = [
 ];
 
 /// The builtins that change their first argument, or give its namespace.
-pub(super) const CHANGERS: [&str; 4] = ["delattr", "next", "setattr", "vars"];
+pub(super) const CHANGERS: [&str; 4] = [
+    "builtins.delattr",
+    "builtins.next",
+    "builtins.setattr",
+    "builtins.vars",
+];
 
 /// The functions that make a list, a mapping or a set, by the last part of their names.
 pub(super) const MAKERS: [&str; 8] = [

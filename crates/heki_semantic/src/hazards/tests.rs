@@ -656,6 +656,7 @@ fn a_change_of_what_others_reach_through_a_module_counts() {
         "def f():\n    global LIMIT\n    LIMIT += 1\n",
         "def f():\n    global LIMIT\n    for LIMIT in range(3): ...\n",
         "def f():\n    global LIMIT\n    del LIMIT\n",
+        "def f():\n    global LIMIT\n    return [LIMIT := x for x in y]\n",
         "def f():\n    class C:\n        global LIMIT\n        LIMIT = 4\n",
         "def f(): CACHE['a'] = 1\n",
         "def f(): del CACHE['a']['b'].c[0]\n",
@@ -695,6 +696,14 @@ fn state_that_may_be_the_one_of_a_module_is_open() {
         "def f(c=CACHE): c['a'] = 1\n",
         "def f():\n    import helpers as h\n    h.LIMIT = 1\n",
         "from helpers import *\ndef f(): SETTINGS['a'] = 1\n",
+        // Another name for what changes it.
+        "push = ROWS.append\ndef f(): push(1)\n",
+        "push = put = ROWS[0].append\ndef f(): return map(put, x)\n",
+        "def f(push=helpers.rows.append): push(1)\n",
+        "def f():\n    push = CACHE.update\n    more = push\n    more(a=1)\n",
+        "put = setattr\ndef f(): put(helpers, 'x', 1)\n",
+        "import builtins\ndef f(): builtins.setattr(helpers, 'x', 1)\n",
+        "from builtins import next as after\ndef f(): after(client)\n",
         // Other code gets it and may change it.
         "def f(): build(CACHE)\n",
         "def f(): return CACHE\n",
@@ -704,6 +713,7 @@ fn state_that_may_be_the_one_of_a_module_is_open() {
         "def f(): client.add(1)\n",
         "def f(): config.names.sort()\n",
         "def f(): CACHE.get('a').append(1)\n",
+        "def f(): CACHE.get('a')[0].setdefault('b', []).append(1)\n",
         // Nobody would see the change of a new object.
         "def f(): build()['a'] = 1\n",
         "def f(): type(self).count = 1\n",
@@ -728,6 +738,10 @@ fn state_of_a_call_or_only_read_does_not_count() {
         "def f(): return CACHE['a'], len(ROWS), LIMIT, ROWS == x, helpers.LIMIT\n",
         "def f(): build(config, LIMIT, client, Shop, helpers.CONFIG)\n",
         "def f():\n    for row in ROWS: print(row)\n",
+        "push = ROWS.append\ndef f():\n    push = x.append\n    push(1)\n",
+        "push = ROWS.append\ndef f():\n    take = push\n    return ROWS.count(1)\n",
+        "put = setattr\ndef f(x): put(x, 'a', 1)\n",
+        "def f():\n    global LIMIT\n    return LIMIT\n",
         "def f(): return next(iter(x)), build().add(1)\n",
         "def f(x: CACHE.pop('a')): ...\n",
         "CACHE['a'] = 1\nROWS.append(2)\nhelpers.LIMIT = 1\nbuild(CACHE)\n",
@@ -745,12 +759,75 @@ fn a_patch_counts_to_what_runs_under_it() {
             "from unittest import mock\ndef f():\n    with mock.patch('a.b'): ...\n",
             "import unittest.mock\ndef f(): unittest.mock.patch.object(a, 'b').start()\n",
             "from unittest.mock import patch as p\n@p.dict(a)\ndef f(): ...\n",
+            "from unittest.mock import patch\nreplace = patch.object\n@replace(a, 'b')\ndef f(): ...\n",
         ],
     );
     let found =
         hazards("from unittest.mock import patch\n@patch('a')\ndef f(): ...\ndef g(): ...\n");
     assert_eq!(found.functions.len(), 1);
     assert!(found.functions[0].is_stateful() && !found.requires_declaration_order());
+}
+
+/// `start` leaves the patch in place when the function returns.
+#[test]
+fn a_patch_ends_only_with_a_statement_or_a_function() {
+    let above = "from unittest import mock\nfrom unittest.mock import patch\n";
+    for (source, lasts, functions) in [
+        (
+            "def f():\n    with patch('a.b') as b, x, patch.dict(c): ...\n",
+            false,
+            1,
+        ),
+        (
+            "async def f():\n    async with mock.patch('a.b'): ...\n",
+            false,
+            1,
+        ),
+        (
+            "@patch('a.b')\nclass C:\n    @mock.patch.object(a, 'b')\n    def f(self, b, c): ...\n",
+            false,
+            1,
+        ),
+        (
+            "replace = patch.object\n@replace(a, 'b')\ndef f(): ...\n",
+            false,
+            1,
+        ),
+        ("def f(): patch('a.b').start()\n", true, 1),
+        (
+            "class C:\n    def setUp(self):\n        self.p = mock.patch('a.b')\n        self.p.start()\n",
+            true,
+            1,
+        ),
+        (
+            "def f(self):\n    p = patch.dict(a)\n    self.b = p.start()\n",
+            true,
+            1,
+        ),
+        ("def f(self): self.enterContext(patch('a.b'))\n", true, 1),
+        (
+            "replace = patch.object\ndef f(): replace(a, 'b').start()\n",
+            true,
+            1,
+        ),
+        ("def f():\n    with a(patch('a.b').start()): ...\n", true, 1),
+        // What starts it is not told, that the module makes it is.
+        ("p = patch('a.b')\ndef f(): p.start()\n", true, 0),
+        (
+            "class C:\n    p = patch('a.b')\n    def f(self): self.p.start()\n",
+            true,
+            0,
+        ),
+    ] {
+        let found = hazards(&format!("{above}{source}"));
+        assert_eq!(found.requires_declaration_order(), lasts, "{source}");
+        let stateful = found.functions.iter().filter(|f| f.is_stateful()).count();
+        assert_eq!(stateful, functions, "{source}");
+        let shared: Vec<_> = (found.functions.iter())
+            .map(|f| (f.hazards.flags.contains(PATCHES), f.hazards.may(SHARED)))
+            .collect();
+        assert_eq!(shared, vec![(true, lasts); functions], "{source}");
+    }
 }
 
 /// The answer in the form a caller keeps.

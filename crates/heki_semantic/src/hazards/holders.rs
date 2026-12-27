@@ -54,6 +54,8 @@ pub(super) struct Shared {
     pub(super) certain: bool,
     /// A list, a mapping or a set that the module makes.
     pub(super) container: bool,
+    /// A method that changes such an object: `push = ROWS.append`.
+    pub(super) change: bool,
 }
 
 /// An assignment, or the default of a parameter, that gives a name to what another name, or an
@@ -142,7 +144,8 @@ impl<'a> Holders<'a> {
             made_from.entry(alias.from).or_default().push(alias);
             let (scope, name) = alias.from;
             if scope == MODULE && self.of_module(name).is_some() {
-                self.hold(alias.to, names::OBJECT, &mut new);
+                let part = below(names::OBJECT, &alias.attributes);
+                (part.into_iter()).for_each(|part| self.hold(alias.to, part, &mut new));
             }
             if scope == MODULE && !self.binds(name) {
                 let held = self.free(name);
@@ -182,8 +185,7 @@ impl<'a> Holders<'a> {
         let mut places = Vec::new();
         for holder in self.read_from(binder) {
             let known = self.held.get(&holder).into_iter().flatten().copied();
-            places
-                .extend(known.filter(|place| !matches!(*place, names::OBJECT | names::CONTAINER)));
+            places.extend(known.filter(|place| !is_state(place)));
             if holder.0 == MODULE && !self.binds(holder.1) && places.is_empty() {
                 return self.free(holder.1);
             }
@@ -200,11 +202,14 @@ impl<'a> Holders<'a> {
         let binder = self.binder(name, block)?;
         for holder in self.read_from(binder) {
             let held = self.held.get(&holder).map_or(&[][..], Vec::as_slice);
-            let container = held.contains(&names::CONTAINER);
-            let named = held.contains(&names::OBJECT) || container;
             let of_module = (holder.0 == MODULE).then(|| self.of_module(holder.1));
+            let named = held.iter().any(|place| is_state(place));
             if let Some(certain) = of_module.flatten().or(named.then_some(false)) {
-                found = found.or(Some(Shared { certain, container }));
+                found = found.or(Some(Shared {
+                    certain,
+                    container: held.contains(&names::CONTAINER),
+                    change: held.contains(&names::CHANGE),
+                }));
             }
         }
         found
@@ -272,6 +277,20 @@ impl<'a> Holders<'a> {
 
     /// Whether `callee` is the builtin `getattr` and nothing else, whatever its name is here.
     fn is_getattr(&mut self, callee: &'a Expr, block: Block) -> bool {
+        let is = |place| place == Some("builtins.getattr");
+        let (certain, places) = self.places(callee, block);
+        certain && places.into_iter().all(is)
+    }
+
+    /// Whether `callee` may be one of these places, whatever its name is here.
+    pub(super) fn may_be(&mut self, callee: &'a Expr, block: Block, among: &[&str]) -> bool {
+        let is = |place: Option<&str>| place.is_some_and(|place| among.contains(&place));
+        self.places(callee, block).1.into_iter().any(is)
+    }
+
+    /// What `callee` may be, `None` for what is no place of [`super::names`], and whether that is
+    /// certain ([`Held`]).
+    fn places(&mut self, callee: &'a Expr, block: Block) -> (bool, Vec<Option<&'static str>>) {
         let (mut base, mut attributes) = (callee, Vec::new());
         while let Expr::Attribute(attribute) = base {
             attributes.push(attribute.attr.as_str());
@@ -279,8 +298,9 @@ impl<'a> Holders<'a> {
         }
         attributes.reverse();
         let held = (base.as_name_expr()).map(|name| self.held(&name.id, block));
-        let is = |place| below(place, &attributes) == Some("builtins.getattr");
-        held.is_some_and(|held| held.certain && held.places.into_iter().all(is))
+        let held = held.unwrap_or_default();
+        let places = (held.places.into_iter()).map(|place| below(place, &attributes));
+        (held.certain, places.collect())
     }
 
     /// Whether `expr` is the builtin of one of these names.
@@ -405,11 +425,19 @@ fn declares(sorted: &[String], name: &str) -> bool {
     (sorted.binary_search_by(|declared| declared.as_str().cmp(name))).is_ok()
 }
 
+/// Whether `place` is no name of [`super::names::NAMES`], but tells of an object of a module.
+fn is_state(place: &str) -> bool {
+    matches!(place, names::OBJECT | names::CONTAINER | names::CHANGE)
+}
+
 /// The place the attributes of `place` lead to, the first one first.
 fn below(place: &'static str, attributes: &[&str]) -> Option<&'static str> {
     if matches!(place, names::OBJECT | names::CONTAINER) {
-        let whole = attributes.is_empty();
-        return Some(if whole { place } else { names::OBJECT });
+        return Some(match attributes.last() {
+            None => place,
+            Some(last) if names::CHANGES.contains(last) => names::CHANGE,
+            Some(_) => names::OBJECT,
+        });
     }
     (attributes.iter()).try_fold(place, |place, attribute| names::leads_to(place, attribute))
 }
@@ -494,10 +522,12 @@ impl<'a> Aliases<'_, 'a> {
     ) -> bool {
         let (mut base, mut attributes, _) = self.holders.path(value, Block::body(scope));
         let whole = base.is_name_expr();
+        let last = attributes.last().copied().filter(|_| !whole);
         while let Expr::Subscript(item) = base {
             (base, attributes, _) = self.holders.path(&item.value, Block::body(scope));
             attributes.push(ITEM);
         }
+        attributes.extend(last);
         if item {
             attributes.push(ITEM);
         }
