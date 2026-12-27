@@ -173,7 +173,9 @@ Each step of the chain is established, not assumed:
 - the call is made on every path on which the function returns, exception edges included: an
   exception raised before it (by an earlier statement, an earlier call in the same statement or
   `with` header, or the call itself when it is a helper) that a handler takes and then returns
-  or goes on is a path without it.
+  or goes on is a path without it. A module constant decides a branch, or whether a loop runs,
+  only while no other module of the project binds or deletes it by a statement
+  (`work.OFFLINE = True`), or where it is declared `Final`.
 - every implementation the call can run is followed, and each one makes the next call: all the
   overrides in project subclasses of the receiver's class (none for an object the caller
   constructs by calling the class by name, which is exactly that class when no project class
