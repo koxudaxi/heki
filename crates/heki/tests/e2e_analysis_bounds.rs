@@ -1715,6 +1715,30 @@ fn the_classes_storing_into_a_deep_subclass_chain_are_walked_once() {
     assert_eq!(blocking(check_linear(SCALE, shape)), 1);
 }
 
+/// A dataclass above a chain of `bases` classes that are none: joining its constructor fields
+/// looks at what each base declares itself, not along the bases of each in turn.
+#[test]
+fn a_dataclass_above_a_chain_of_plain_bases_joins_its_fields_in_one_pass() {
+    let shape = |bases: usize| {
+        let mut out = String::from(
+            "import time\nfrom collections.abc import Callable\nfrom dataclasses import dataclass\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\nclass B0:\n    pass\n",
+        );
+        for i in 1..bases {
+            out += &format!("\n\nclass B{i}(B{}):\n    pass\n", i - 1);
+        }
+        out += &format!(
+            "\n\n@dataclass(frozen=True)\nclass Step(B{}):\n    run: Callable[[], None]\n",
+            bases - 1
+        );
+        out += "\n\nasync def handle() -> None:\n    Step(nap).run()\n";
+        let p = Project::new(&format!("bounds_plain_bases_{bases}"));
+        p.write("m.py", &out);
+        p
+    };
+    let blocking = |found: Vec<Value>| found.iter().filter(|d| d["rule_code"] == "EFF101").count();
+    assert_eq!(blocking(check_linear(400, shape)), 1);
+}
+
 /// A class whose module stores a shared object over an inherited getter and whose `__setstate__`
 /// restores the namespace, with many subclasses, and as many functions reading it on a value of
 /// the class, and on one of each subclass: what the instances may hold of their own is found once

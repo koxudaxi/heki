@@ -1647,24 +1647,40 @@ fn a_table_inside_a_table_gives_no_exact_report_once_changed() {
 }
 
 /// The annotation of a tuple says of the container at each place what the annotation of the
-/// container alone does, whoever changes it.
+/// container alone does, whoever changes it, also of a tuple in a table.
 #[test]
 fn the_annotation_of_a_tuple_keeps_the_items_of_its_containers() {
     let job = "\n\nclass Job:\n    def run(self):\n        slow()\n\n\n";
-    let change = "reg.TABLE[0][0] = print";
-    let modules: Vec<_> = [
-        ("fixed", "tuple[list[Job], int]", "([Job()], 1)"),
-        ("repeated", "tuple[list[Job], ...]", "([Job()],)"),
-    ]
-    .map(|(name, annotation, value)| {
-        let source = format!(
-            "{SLOW}{job}TABLE: {annotation} = {value}\n\n\nasync def main():\n    TABLE[0][0].run()\n"
-        );
-        (name, source, change)
-    })
-    .to_vec();
+    let (alone, in_table) = ("TABLE[0][0]", "TABLE[\"run\"][0][0]");
+    let rows = [
+        ("fixed", ": tuple[list[Job], int]", "([Job()], 1)", alone),
+        ("repeated", ": tuple[list[Job], ...]", "([Job()],)", alone),
+        (
+            "table_fixed",
+            ": dict[str, tuple[list[Job], int]]",
+            "{\"run\": ([Job()], 1)}",
+            in_table,
+        ),
+        (
+            "table_repeated",
+            ": dict[str, tuple[list[Job], ...]]",
+            "{\"run\": ([Job()],)}",
+            in_table,
+        ),
+        ("table_alone", "", "{\"run\": ([Job()],)}", in_table),
+    ];
+    let changes = rows.map(|(.., read)| format!("reg.{read} = print"));
+    let modules: Vec<_> = (rows.iter().zip(&changes))
+        .map(|((name, annotation, value, read), change)| {
+            let source = format!(
+                "{SLOW}{job}TABLE{annotation} = {value}\n\n\nasync def main():\n    {read}.run()\n"
+            );
+            (*name, source, change.as_str())
+        })
+        .collect();
     let found = certainties_of_tables("annotated_tuples", &modules);
-    assert_eq!(found, [["exact"], ["exact"]]);
+    let expected = ["exact", "exact", "exact", "exact", "heuristic"];
+    assert_eq!(found, expected.map(|tier| [tier]));
 }
 
 /// A table changed through a name that holds it or another object, or by a function through a

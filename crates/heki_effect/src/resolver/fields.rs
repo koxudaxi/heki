@@ -7,7 +7,7 @@
 //! `object.__setattr__`, which the stores of its class show; a field of any other such class
 //! holds it while no code of the project stores it ([`ProjectDecls::field_holds_given`]).
 
-mod constructor;
+pub(super) mod constructor;
 mod names_read;
 
 use super::binding::{self, Arguments, Bound};
@@ -2458,7 +2458,7 @@ impl ProjectDecls {
             return None;
         }
         let key = (class.clone(), attr.to_owned());
-        self.kept(&self.constructed_values, key, || {
+        self.kept(&self.constructions.values, key, || {
             let mut family = self.subclasses_of(&class, Asker::Tests);
             family.push(class.clone());
             // A public subclass may be constructed by code heki does not check.
