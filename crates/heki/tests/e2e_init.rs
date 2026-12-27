@@ -2298,7 +2298,7 @@ fn src_stays_commented_out_with_the_contracts_unless_they_are_enabled() {
     let without_baseline = p.read("heki.toml");
     assert!(
         without_baseline.starts_with(&format!("{HEADER}{BACKEND_SRC}"))
-            && without_baseline.ends_with(&format!("{LINT_SECTION}\n{ENABLED}{SHOP_WALL}")),
+            && without_baseline.ends_with(&format!("{DENYING_LINT_SECTION}\n{ENABLED}{SHOP_WALL}")),
         "{without_baseline}"
     );
     assert!(!stderr.contains("heki-baseline.toml"), "{stderr}");
@@ -2641,13 +2641,13 @@ fn recommend_counts_enabled_inline_suppression_audit() {
     let (code, _, stderr) = p.heki(&["init", "--yes"]);
     assert_eq!(code, 0, "{stderr}");
     // A bare `# noqa` counts where it hides a report of a rule that `heki check` runs, not one of
-    // a rule that only `heki recommend` runs (`OPT101`).
-    let quadratic = "def f(items):\n    out = []\n    for i in items:\n        out = out + [i]  # noqa\n    return out\n";
+    // a rule that only `heki recommend` runs (`OPT121`).
+    let front_insert = "def f(n: int) -> list[int]:\n    out: list[int] = []\n    for i in range(n):\n        out.insert(0, i)  # noqa\n    return out\n";
     let blocking = BLOCKING.replace("sleep(1)", "sleep(1)  # noqa");
     for (text, reports) in [
         ("x = 1  # heki: ignore\n", 1),
         ("x = 1  # noqa\n", 0),
-        (quadratic, 0),
+        (front_insert, 0),
         (&blocking, 1),
     ] {
         p.write("app.py", text);

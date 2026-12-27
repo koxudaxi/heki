@@ -313,13 +313,13 @@ fn a_new_comment_for_other_tools_passes_unless_the_configuration_denies_it() {
 /// A bare `# noqa` hides a report of heki only where the run would show one.
 #[test]
 fn a_bare_noqa_is_heki_s_only_where_it_hides_a_report_of_the_run() {
-    // `OPT101` runs only when it is selected.
-    let quadratic = "def f(items):\n    out = []\n    for i in items:\n        out = out + [i]  # noqa\n    return out\n";
+    // `OPT121` runs only when it is selected.
+    let front_insert = "def f(n: int) -> list[int]:\n    out: list[int] = []\n    for i in range(n):\n        out.insert(0, i)  # noqa\n    return out\n";
     let p = committed("opt_in", "x = 1\n");
-    p.write("app.py", quadratic).write("heki.toml", "");
+    p.write("app.py", front_insert).write("heki.toml", "");
     shows(&p, &[], 0);
-    p.write("heki.toml", "[lint]\nextend-select = [\"OPT101\"]\n");
-    shows(&p, &[("app.py:4:26", "# noqa")], 0);
+    p.write("heki.toml", "[lint]\nextend-select = [\"OPT121\"]\n");
+    shows(&p, &[("app.py:4:27", "# noqa")], 0);
 
     for config in [
         "[lint]\nignore = [\"EFF101\"]\n",

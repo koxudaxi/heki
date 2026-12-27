@@ -543,11 +543,13 @@ const INLINE_REPORTED: &str =
 #[test]
 fn inline_suppressions_report_each_comment_that_suppresses_a_heki_rule() {
     let source = "\
-def fill(items: list[int]) -> None:
-    for i in range(3):
+def fill(n: int) -> list[int]:
+    items: list[int] = []
+    for i in range(n):
         items.insert(0, i)  # heki: ignore[OPT121]
         items.insert(0, -i)  # noqa
         items.append(i)  # noqa: E501
+    return items
 ";
     let p = project("inline_reported", INLINE_REPORTED, source);
     let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
@@ -557,8 +559,8 @@ def fill(items: list[int]) -> None:
     assert_eq!(
         found(&reports),
         [
-            (3, "inline-suppression", "# heki: ignore[OPT121]"),
-            (4, "inline-suppression", "# noqa"),
+            (4, "inline-suppression", "# heki: ignore[OPT121]"),
+            (5, "inline-suppression", "# noqa"),
         ],
         "{stdout}"
     );
@@ -610,7 +612,7 @@ fn a_baseline_entry_of_a_bare_noqa_that_hides_nothing_matches_no_report() {
         p.write("b.toml", &old);
         let (code, stdout, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
         assert_eq!((code, stdout.as_str()), (i32::from(fails), ""), "{stderr}");
-        let entry = "baseline entry a.py inline-suppression `# noqa`";
+        let entry = "baseline entry a.py::<module> inline-suppression `# noqa`";
         assert!(stderr.contains(entry), "{stderr}");
         let (code, _, stderr) = p.heki(&update);
         assert_eq!(code, 0, "{stderr}");
