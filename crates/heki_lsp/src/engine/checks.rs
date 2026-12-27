@@ -1,6 +1,7 @@
 //! The check of files against the engine's current state.
 
 use super::*;
+use heki_rules::SearchSteps;
 
 /// What the checks of one state share, when their caller made it for them.
 pub(super) type Given<'s, 'a> = (
@@ -9,6 +10,11 @@ pub(super) type Given<'s, 'a> = (
 );
 
 impl Workspace {
+    /// Whether a run from nothing makes the searches that took `steps` ([`SearchSteps::fit`]).
+    pub fn makes_all(&self, steps: &SearchSteps) -> bool {
+        steps.fit(&self.index, &self.project_shared)
+    }
+
     /// Diagnostics of one parsed file against the current index and baseline.
     pub(super) fn check(&mut self, parsed: &ParsedFile, texts: &RunTexts<'_>) -> Vec<Diagnostic> {
         let checked = self.checked(parsed, texts, (None, None));

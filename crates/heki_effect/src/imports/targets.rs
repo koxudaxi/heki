@@ -69,7 +69,7 @@ impl ImportTargets {
     }
 
     /// The nodes and edges of the graph these make, the size its walks are budgeted by.
-    pub(super) fn size(&self) -> usize {
+    pub fn size(&self) -> usize {
         self.modules + self.sites + self.externals.len()
     }
 }
