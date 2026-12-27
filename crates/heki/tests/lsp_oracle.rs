@@ -5433,6 +5433,78 @@ const WALKER_USE: &str =
 const HAND_ON_EACH: &str = "def each(fn):\n    fn()\n";
 const HAND_ON_USE: &str = "import time\n\nfrom pkg import hand_on_each\n\n\ndef blocking():\n    time.sleep(1)\n\n\ndef run(fn):\n    hand_on_each.each(fn)\n\n\nasync def use():\n    run(blocking)\n";
 
+/// A function hands a module to a helper in another module, which hands it on to a method of
+/// another object in a third: the boundary judges the method's call of a member only while the
+/// helper calls that member itself (`ProjectDecls::called_parts`), whichever of the files an
+/// edit changes. A tuple of functions is judged by its items alike.
+fn steps_handed_beside() -> Vec<Step> {
+    const CORE: &str =
+        "SEEN = []\n\n\ndef takes():\n    return 1\n\n\ndef other():\n    return 2\n";
+    const NODE: &str = "from types import ModuleType\n\n\nclass Node:\n    def member(self, core: ModuleType):\n        return core.takes()\n\n    def item(self, steps):\n        return steps[0]()\n";
+    const HELPERS: &str = "from types import ModuleType\n\nfrom pkg.hb_node import Node\n\n\ndef member(core: ModuleType):\n    return core.takes(), Node().member(core)\n\n\ndef item(steps):\n    return steps[0](), Node().item(steps)\n";
+    const USE: &str = "from pkg import hb_core\nfrom pkg.hb_helpers import item, member\n\n\ndef members():\n    return member(hb_core)\n\n\ndef items():\n    return item((hb_core.takes, hb_core.other))\n";
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"handed-beside\"\nscopes = [\"pkg.hb_use.*\"]\nforbid-writes = [\"Ledger.rows\"]\nunresolved = \"report\"\n"
+    );
+    let member: Reported = &[(6, "EFF201")];
+    let both: Reported = &[(6, "EFF201"), (10, "EFF201")];
+    let node_calls_others = NODE
+        .replace("core.takes()", "core.other()")
+        .replace("steps[0]()", "steps[1]()");
+    let helper_calls_others = HELPERS
+        .replace("core.takes()", "core.other()")
+        .replace("steps[0]()", "steps[1]()");
+    vec![
+        Step::new(
+            "a helper hands on a module and a tuple to methods calling what it calls of them",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/hb_core.py", CORE.to_owned()),
+                Action::Create("pkg/hb_node.py", NODE.to_owned()),
+                Action::Create("pkg/hb_helpers.py", HELPERS.to_owned()),
+                Action::Create("pkg/hb_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/hb_use.py", &[]),
+        Step::new(
+            "the methods call another member and another item",
+            vec![save("pkg/hb_node.py", &node_calls_others)],
+        )
+        .reported("pkg/hb_use.py", both),
+        Step::new(
+            "the helper calls the same ones",
+            vec![save("pkg/hb_helpers.py", &helper_calls_others)],
+        )
+        .reported("pkg/hb_use.py", &[]),
+        Step::new(
+            "the helper calls the first member again, and the item of the method",
+            vec![save(
+                "pkg/hb_helpers.py",
+                &helper_calls_others.replace("core.other()", "core.takes()"),
+            )],
+        )
+        .reported("pkg/hb_use.py", member),
+        Step::new(
+            "the method calls the member the helper calls",
+            vec![save(
+                "pkg/hb_node.py",
+                &node_calls_others.replace("core.other()", "core.takes()"),
+            )],
+        )
+        .reported("pkg/hb_use.py", &[]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/hb_use.py"),
+                Action::Delete("pkg/hb_helpers.py"),
+                Action::Delete("pkg/hb_node.py"),
+                Action::Delete("pkg/hb_core.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 /// A helper of another module calls a member of the module it is handed
 /// (`FunctionDecl::calls_members`), so the caller passing a module whose function waits runs it
 /// there (`EFF101`, heuristic); the helper stops calling the member, then hands the module on
@@ -23783,6 +23855,7 @@ sessions!(editing, Session::start, {
     handed_paths: steps_handed_paths,
     handed_members: steps_handed_members,
     handed_items: steps_handed_items,
+    handed_beside: steps_handed_beside,
     default_globals: steps_default_globals,
     output_writes: steps_output_writes,
     party_starts: steps_party_starts,

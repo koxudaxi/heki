@@ -118,7 +118,10 @@ followed too: a helper that calls a member of a parameter with no annotation or 
 passes a project module, also one that a function returns on every path. A tuple display handed
 to a helper that calls an item of its parameter at a constant position (`checks[0](node)`, or
 `first(node)` after `first, second = checks`), or hands it on as itself to a function that does,
-runs the element at that position, when no `*` element comes before it. Where the helper calls
+runs the element at that position, when no `*` element comes before it. Where the helper hands
+the module or the tuple on to a function heki does not follow it into (a method of another
+object), an effect boundary with `unresolved = "report"` reports a call of a member or an item
+there that the helper itself does not call. Where the helper calls
 its parameter itself, or hands it on as itself to project functions, the function runs on the helper's paths of that call, and through a hand-on on
 the second helper's paths, mapped across the call handing it on: a call whose arguments fail the
 helper's test around it (`maybe(fetch, False)` with `if enabled: return fn()`, or

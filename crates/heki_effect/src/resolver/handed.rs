@@ -20,7 +20,7 @@ use heki_ir::small::{SmallMap, SmallSet};
 use heki_ir::walk::{Answer, Budget, Facts, FnShape, KeySet, Or, Sparse, Visit, fixpoint, reach};
 use heki_ir::{InstKind, IrFunction, ModuleIr, VarId};
 use heki_kb::EffectiveEcosystemKb;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 /// The owner of the budget of a module's [`complete`].
@@ -390,6 +390,32 @@ impl FunctionDecl {
             let keywords = h.call.keywords.iter().map(|(_, p)| p);
             m | positional.chain(keywords).fold(0, |m, p| m | bit(*p))
         })
+    }
+}
+
+/// What a function calls of a parameter that holds a module or a tuple.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CalledPart<'d> {
+    /// [`CalledMember::name`]
+    Member(&'d str),
+    /// [`CalledItem::item`]
+    Item(u8),
+}
+
+impl ProjectDecls {
+    /// What the function `key` calls of its parameter `param`, itself or by handing it on
+    /// ([`FunctionDecl::calls_members`], [`SparseDecls::called_items`]): the sites of a call
+    /// that binds the parameter run these, and nothing more.
+    pub fn called_parts(&self, key: &FuncKey, param: u8) -> FxHashSet<CalledPart<'_>> {
+        let decl = self.function_decl(key);
+        let members = decl.and_then(|d| d.calls_members.as_deref());
+        let members = (members.unwrap_or_default().iter())
+            .filter(|m| m.param == param)
+            .map(|m| CalledPart::Member(&m.name));
+        let items = (self.function_calls_items(key).iter())
+            .filter(|i| i.param == param)
+            .map(|i| CalledPart::Item(i.item));
+        members.chain(items).collect()
     }
 }
 
