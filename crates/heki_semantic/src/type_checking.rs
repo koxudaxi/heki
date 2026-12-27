@@ -3,7 +3,10 @@
 use crate::walk::{Below, FunctionBodies};
 use crate::{ModuleImport, NameResolution, ScopeId, ScopeKind, SemanticModel};
 use heki_ast::raw_ast::visitor::{self, Visitor};
-use heki_ast::raw_ast::{Expr, FStringPartRef, InterpolatedStringElement, Operator, Stmt};
+use heki_ast::raw_ast::{
+    ExceptHandler, Expr, FStringPartRef, InterpolatedStringElement, Operator, Parameter, Pattern,
+    Stmt,
+};
 use heki_ast::{ParsedModule, Ranged, Span};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -30,8 +33,9 @@ pub struct TypeCheckingBinding {
     /// another module asks for it, no string outside docstrings and those annotations holds the
     /// name (`__all__`, a table of names to load, `TypeVar(bound="B")`), and at least one of the
     /// annotations uses it as a name, in a quoted type or not: a name that the module does not use
-    /// is there for others. No function or class around the import gives `TYPE_CHECKING`, or
-    /// another name the module imports, a value of its own, so the clause never runs.
+    /// is there for others. Nothing in the module but an import, or `TYPE_CHECKING = False`, gives
+    /// a value to `TYPE_CHECKING`, or to another name that its guards may read, in whatever scope,
+    /// so the clause never runs.
     ///
     /// It does not prove that nobody evaluates the annotations. Another module that takes the
     /// function and does (`get_type_hints(m.f)`, `inspect.signature(m.f, eval_str=True)`) finds the
@@ -93,6 +97,8 @@ impl SemanticModel {
             functions: Vec::new(),
             noted: Vec::new(),
             handed: FxHashSet::default(),
+            asked: FxHashSet::default(),
+            written: FxHashSet::default(),
         };
         uses.visit_body(module.suite());
         // By a function of the module that declares it `global`, too.
@@ -101,7 +107,10 @@ impl SemanticModel {
             let bound = of_module && scope.bindings.iter().any(|b| b.name == "__getattr__");
             bound || scope.global_decls.iter().any(|name| name == "__getattr__")
         });
-        let closed = self.has_future_annotations && !gives_names && !uses.hides;
+        let closed = self.has_future_annotations
+            && !gives_names
+            && !uses.hides
+            && self.guards_stay_false(&uses);
         let handed: Vec<bool> = (uses.functions.iter())
             .map(|function| uses.handed.contains(*function))
             .collect();
@@ -116,12 +125,10 @@ impl SemanticModel {
             *used |= note.used;
         }
         let read = self.read_names();
-        let runs = self.guards_that_may_run();
         let can_prune = |name: &str, scope: ScopeId| {
             closed
                 && !uses.elsewhere.contains(name)
                 && !read.contains(&(name, scope == ScopeId(0)))
-                && !runs.contains(&scope)
                 && plain.get(&(scope, name)) == Some(&(true, true))
         };
         guarded()
@@ -133,31 +140,22 @@ impl SemanticModel {
             .collect()
     }
 
-    /// The functions and classes where a name that a guard may read is another one than the
-    /// module's (`def f(TYPE_CHECKING=True)`), and those inside them.
-    fn guards_that_may_run(&self) -> FxHashSet<ScopeId> {
-        let of_guard = |import: &&ModuleImport| {
-            import.in_type_checking
-                || import.module.is_none()
-                || import.imported_name == "TYPE_CHECKING"
-        };
-        let same: FxHashSet<(ScopeId, &str)> = (self.imports.iter().filter(of_guard))
-            .map(|import| (import.scope, &*import.bound_name))
+    /// Whether each name that a guard may read is `TYPE_CHECKING`, or a module that has it, in every
+    /// scope and at any time: only imports bind it, and `TYPE_CHECKING = False`.
+    fn guards_stay_false(&self, uses: &Uses) -> bool {
+        let is_flag = |import: &&ModuleImport| import.imported_name == "TYPE_CHECKING";
+        let mut flags: FxHashSet<&str> = (self.imports.iter().filter(is_flag))
+            .map(|import| &*import.bound_name)
             .collect();
-        let of_module = self.imports.iter().filter(|i| i.scope == ScopeId(0));
-        let mut names: FxHashSet<&str> = of_module.map(|import| &*import.bound_name).collect();
-        names.insert("TYPE_CHECKING");
-        let mut found = FxHashSet::default();
-        // A scope is numbered after the one around it.
-        for scope in self.scopes.iter().skip(1) {
-            let mut bound = scope.bindings.iter().map(|binding| &*binding.name);
-            if scope.parent.is_some_and(|parent| found.contains(&parent))
-                || bound.any(|name| names.contains(name) && !same.contains(&(scope.id, name)))
-            {
-                found.insert(scope.id);
-            }
-        }
-        found
+        flags.insert("TYPE_CHECKING");
+        let imported = self.imports.iter().all(|import| {
+            let name = &*import.bound_name;
+            let is_module = import.module.is_none() || import.scope == ScopeId(0);
+            is_flag(&import)
+                || import.in_type_checking
+                || !flags.contains(name) && (is_module || !uses.asked.contains(name))
+        });
+        imported && flags.is_disjoint(&uses.written) && uses.asked.is_disjoint(&uses.written)
     }
 
     /// Whether an import names one of [`EVALUATORS`], or a module that is one, or `sys.modules`.
@@ -239,6 +237,10 @@ struct Uses<'a> {
     /// The names that are read other than to call them, those in annotations among them: what
     /// evaluates `Annotated[int, Depends(f)]` hands `f` on.
     handed: FxHashSet<Cow<'a, str>>,
+    /// The names whose `TYPE_CHECKING` the module reads (`typing.TYPE_CHECKING`).
+    asked: FxHashSet<&'a str>,
+    /// The names that something else than an import binds, in whatever scope.
+    written: FxHashSet<&'a str>,
 }
 
 impl<'a> Uses<'a> {
@@ -251,6 +253,13 @@ impl<'a> Uses<'a> {
             match expr {
                 Expr::Name(name) if !called => {
                     self.handed.insert(Cow::Borrowed(name.id.as_str()));
+                    if !name.ctx.is_load() {
+                        self.written.insert(name.id.as_str());
+                    }
+                }
+                Expr::Attribute(flag) if flag.attr.as_str() == "TYPE_CHECKING" => {
+                    let of = flag.value.as_name_expr().map(|name| name.id.as_str());
+                    self.asked.extend(of);
                 }
                 Expr::StringLiteral(_) | Expr::FString(_) | Expr::TString(_) => {
                     for word in self.words(expr) {
@@ -406,6 +415,22 @@ impl<'a> Uses<'a> {
     }
 }
 
+/// Whether `stmt` is `TYPE_CHECKING = False`, which gives the name the value it has in `typing`.
+fn is_false_flag(stmt: &Stmt) -> bool {
+    let (target, value) = match stmt {
+        Stmt::Assign(assign) => match &*assign.targets {
+            [target] => (target, Some(&*assign.value)),
+            _ => return false,
+        },
+        Stmt::AnnAssign(assign) => (&*assign.target, assign.value.as_deref()),
+        _ => return false,
+    };
+    target
+        .as_name_expr()
+        .is_some_and(|name| name.id.as_str() == "TYPE_CHECKING")
+        && matches!(value, Some(Expr::BooleanLiteral(value)) if !value.value)
+}
+
 fn is_text(expr: &Expr) -> bool {
     matches!(expr, Expr::StringLiteral(_) | Expr::FString(_))
 }
@@ -440,7 +465,9 @@ impl<'a> Visitor<'a> for Uses<'a> {
         match stmt {
             // A docstring, or a string that does nothing.
             Stmt::Expr(alone) if alone.value.is_string_literal_expr() => {}
+            _ if is_false_flag(stmt) => {}
             Stmt::FunctionDef(def) => {
+                self.written.insert(def.name.as_str());
                 let plain = around == Around::Plain && def.decorator_list.is_empty();
                 let body = self.bodies.at(def.start().to_u32()).filter(|_| plain);
                 def.decorator_list
@@ -459,7 +486,8 @@ impl<'a> Visitor<'a> for Uses<'a> {
                 self.around = if plain { Around::Plain } else { Around::Other };
                 self.visit_body(&def.body);
             }
-            Stmt::ClassDef(_) => {
+            Stmt::ClassDef(class) => {
+                self.written.insert(class.name.as_str());
                 self.around = Around::Other;
                 visitor::walk_stmt(self, stmt);
             }
@@ -481,6 +509,28 @@ impl<'a> Visitor<'a> for Uses<'a> {
 
     fn visit_annotation(&mut self, annotation: &'a Expr) {
         self.annotation(annotation);
+    }
+
+    fn visit_parameter(&mut self, parameter: &'a Parameter) {
+        self.written.insert(parameter.name.as_str());
+        visitor::walk_parameter(self, parameter);
+    }
+
+    fn visit_except_handler(&mut self, handler: &'a ExceptHandler) {
+        let ExceptHandler::ExceptHandler(caught) = handler;
+        self.written.extend(caught.name.as_deref());
+        visitor::walk_except_handler(self, handler);
+    }
+
+    fn visit_pattern(&mut self, pattern: &'a Pattern) {
+        let name = match pattern {
+            Pattern::MatchAs(part) => part.name.as_deref(),
+            Pattern::MatchStar(part) => part.name.as_deref(),
+            Pattern::MatchMapping(part) => part.rest().map(|name| name.as_str()),
+            _ => None,
+        };
+        self.written.extend(name);
+        visitor::walk_pattern(self, pattern);
     }
 }
 
@@ -526,6 +576,8 @@ if TYPE_CHECKING:
             "def f(x: B): ...\ndef g():\n    B = 1\n    return lambda: B\n",
             "def f(x: B): ...\ndef g():\n    from inspect import signature\n    return signature(x)\n",
             "def f(x: ' list[a.B, \"B\"]'): ...\n",
+            "def f(x: Pair[int][B]): ...\n",
+            "import typing as t\ndef f(x: B, y: t.Literal['B'], z: t.Annotated[int, 'B']): ...\n",
             "def f(x: B, y: Literal['B'], z: Annotated[int, 'B', g]): ...\ndef g(): ...\n",
             "def f(x: B): ...\ndef g(tc=1):\n    if tc: return ['a' + g(), 1 + 2]\n",
         ] {
@@ -616,6 +668,7 @@ if TYPE_CHECKING:
             // No annotation uses the name.
             "def f(x: 'other.B'): ...\n",
             "def f(x: Literal['B']): ...\n",
+            "import typing as t\ndef f(x: t.Literal['B']): ...\n",
             "def f(x: 'Literal[\"B\"]'): ...\n",
             "from typing import Literal as L, Annotated as A\ndef f(x: L['B'], y: A[int, 'B']): ...\n",
             "def f(x: Annotated[int, 'B']): ...\n",
@@ -677,6 +730,46 @@ if TYPE_CHECKING:
                 true,
             ),
             ("def g(a):\n    if not tc: b = 1\n    else:", true),
+            (
+                "def g():\n    from b import typing\n    if typing.TYPE_CHECKING:",
+                false,
+            ),
+            // Another value beside the import, in the scope of the guard or from another one.
+            (
+                "def g():\n    from typing import TYPE_CHECKING as tc\n    tc = True\n    if tc:",
+                false,
+            ),
+            ("tc |= True\ndef g():\n    if tc:", false),
+            (
+                "def on():\n    global tc\n    tc = True\ndef g():\n    if tc:",
+                false,
+            ),
+            (
+                "def g():\n    from typing import TYPE_CHECKING as tc\n    def on():\n        \
+                 nonlocal tc\n        tc = True\n    if tc:",
+                false,
+            ),
+            (
+                "try: x()\nexcept E as typing: ...\ndef g():\n    if typing.TYPE_CHECKING:",
+                false,
+            ),
+            (
+                "match x:\n    case [*tc] | {**tc} | tc: ...\ndef g():\n    if tc:",
+                false,
+            ),
+            ("def g():\n    if tc:\n        def tc(): ...", false),
+            ("def g():\n    if tc:\n        class tc: ...", false),
+            // No other value.
+            (
+                "TYPE_CHECKING = False\ndef g():\n    if TYPE_CHECKING:",
+                true,
+            ),
+            (
+                "TYPE_CHECKING: bool = False\ndef g(a):\n    a.tc = f(tc=1)\n    if TYPE_CHECKING:",
+                true,
+            ),
+            ("def g(a, b):\n    a = b = False\n    if tc:", true),
+            ("TYPE_CHECKING = True\ndef g():\n    if tc:", false),
         ] {
             let source = format!(
                 "from __future__ import annotations\nimport typing\n\

@@ -30468,7 +30468,8 @@ fn what_a_module_may_do_takes_no_stack_for_a_deep_expression() {
 /// Which imports only annotations need is asked of a module with `n` of them, each in the
 /// annotations of `n` functions that one function holds, in a string, and beside `n` attributes
 /// called `modules`, and one in a type quoted `n` times over in a function with a name of `n`
-/// characters, beside `n` functions that give the guard's name a value. It takes no longer than a few times as long as parsing and analyzing it.
+/// characters, beside `n` functions that each bind a name of their own. It takes no longer than a
+/// few times as long as parsing and analyzing it.
 #[test]
 fn imports_for_annotations_take_linear_time() {
     const NAMES: usize = 16_000;
@@ -30486,7 +30487,7 @@ fn imports_for_annotations_take_linear_time() {
         &each("    g{}(e)\n"),
         &format!("h = '{}'\n", each("b{} ")),
         &format!("def i{}(x: '{}'): ...\n", each("i"), each("B1, ")),
-        &each("def j{}(TYPE_CHECKING): return [k for k in h]\n"),
+        &each("def j{}(l{}): return [k for k in h]\n"),
     ]
     .concat();
     let build = || {

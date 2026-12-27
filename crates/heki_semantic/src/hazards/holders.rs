@@ -13,6 +13,12 @@ use std::rc::Rc;
 
 const MODULE: ScopeId = ScopeId(0);
 
+const GETATTR: &str = "builtins.getattr";
+
+/// How often the assignments are read: one pass finds `read = getattr`, and the next what
+/// `env = read(os, "environ")` holds. What a longer chain of such names holds is not known.
+const PASSES: usize = 3;
+
 /// Stands among the attributes of an [`Alias`] for an item, which no name of [`super::names`] is.
 const ITEM: &str = "[]";
 
@@ -121,20 +127,35 @@ impl<'a> Holders<'a> {
             }
             holders.imported.extend(place);
         }
-        let mut found = Aliases {
-            holders: &mut holders,
-            bodies,
-            scope: MODULE,
-            found: Vec::new(),
-            containers: Vec::new(),
-        };
-        found.visit_body(suite);
-        let (aliases, containers) = (found.found, found.containers);
-        for holder in containers {
-            holders.hold(holder, names::CONTAINER, &mut new);
+        for _ in 0..PASSES {
+            let mut found = Aliases {
+                holders: &mut holders,
+                bodies,
+                scope: MODULE,
+                found: Vec::new(),
+                containers: Vec::new(),
+            };
+            found.visit_body(suite);
+            let (aliases, containers) = (found.found, found.containers);
+            for holder in containers {
+                holders.hold(holder, names::CONTAINER, &mut new);
+            }
+            let known = holders.names_of_getattr();
+            holders.follow(&aliases, new);
+            if holders.names_of_getattr() == known {
+                break;
+            }
+            let held = holders.held.iter();
+            new = held
+                .flat_map(|(holder, places)| places.iter().map(|place| (*holder, *place)))
+                .collect();
         }
-        holders.follow(&aliases, new);
         holders
+    }
+
+    fn names_of_getattr(&self) -> usize {
+        let is_getattr = |places: &&Vec<&str>| places.contains(&GETATTR);
+        self.held.values().filter(is_getattr).count()
     }
 
     /// Gives each alias what the name it is made from holds, once per name and place.
@@ -277,7 +298,7 @@ impl<'a> Holders<'a> {
 
     /// Whether `callee` is the builtin `getattr` and nothing else, whatever its name is here.
     fn is_getattr(&mut self, callee: &'a Expr, block: Block) -> bool {
-        let is = |place| place == Some("builtins.getattr");
+        let is = |place| place == Some(GETATTR);
         let (certain, places) = self.places(callee, block);
         certain && places.into_iter().all(is)
     }

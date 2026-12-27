@@ -92,6 +92,8 @@ fn an_assignment_gives_another_name() {
             // Whatever the order, and round in a circle.
             "import os\na = b\na = c\nb = a\nc = os\nb.chdir('/')\n",
             "import os\ngo = getattr(os, 'chdir')\n",
+            "import os\nread = getattr\nenv = read(os, 'environ')\ndef f(): env.clear()\n",
+            "import os, builtins as b\nenv = again(os, 'environ')\nagain = read(b, 'getattr')\nread = getattr\ndef f(): env.clear()\n",
         ],
     );
     // A method of `os.environ` changes nothing before the call.
@@ -711,6 +713,7 @@ fn state_that_may_be_the_one_of_a_module_is_open() {
         "def f():\n    c = ROWS\n    build(c)\n",
         // The name of the method alone tells it.
         "def f(): client.add(1)\n",
+        "made = build()()\ndef f(): made.append(1)\n",
         "def f(): config.names.sort()\n",
         "def f(): CACHE.get('a').append(1)\n",
         "def f(): CACHE.get('a')[0].setdefault('b', []).append(1)\n",
@@ -743,6 +746,7 @@ fn state_of_a_call_or_only_read_does_not_count() {
         "put = setattr\ndef f(x): put(x, 'a', 1)\n",
         "def f():\n    global LIMIT\n    return LIMIT\n",
         "def f(): return next(iter(x)), build().add(1)\n",
+        "def f(x): (x or {}).get('a').add(1)\n",
         "def f(x: CACHE.pop('a')): ...\n",
         "CACHE['a'] = 1\nROWS.append(2)\nhelpers.LIMIT = 1\nbuild(CACHE)\n",
         "class C:\n    global LIMIT\n    LIMIT = 1\n    CACHE['a'] = 1\n",
