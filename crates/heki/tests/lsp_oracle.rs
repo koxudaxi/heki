@@ -18372,6 +18372,121 @@ fn steps_eff116() -> Vec<Step> {
     ]
 }
 
+const READ_INTO_HOLDER: &str = "from __future__ import annotations
+
+import time
+from collections.abc import Mapping
+
+
+class Client:
+    def fetch(self) -> int:
+        time.sleep(1)
+        return 1
+
+
+class Quiet:
+    def fetch(self) -> int:
+        return 1
+
+
+class Holder:
+    clients: Mapping[str, Client]
+";
+
+const READ_INTO_MIDDLE: &str = "import pkg.read_into_holder
+
+
+class Middle:
+    def __init__(self, holder: pkg.read_into_holder.Holder) -> None:
+        self.clients = holder.clients
+";
+
+const READ_INTO_USE: &str = "from pkg.read_into_middle import Middle
+
+
+class Use:
+    def __init__(self, middle: Middle) -> None:
+        self.clients = middle.clients
+
+    async def run(self) -> int:
+        return self.clients[\"a\"].fetch()
+";
+
+/// An attribute bound to an attribute of an object of another module, itself bound to one of a
+/// third: the declaration, each binding, and a store in a fourth module decide what it holds, and
+/// whether another object may stand for the module an annotation names the class through.
+fn steps_attributes_read_into() -> Vec<Step> {
+    const EXACT: &[(&str, &str)] = &[("pkg/read_into_use.py", "EFF101")];
+    const NEITHER: &[(&str, &str)] = &[
+        ("pkg/read_into_use.py", "EFF101"),
+        ("pkg/read_into_use.py", "EFF101 [heuristic]"),
+    ];
+    vec![
+        Step::new(
+            "a module reads an attribute through the attributes of two others",
+            vec![
+                Action::Create("pkg/read_into_holder.py", READ_INTO_HOLDER.to_owned()),
+                Action::Create("pkg/read_into_middle.py", READ_INTO_MIDDLE.to_owned()),
+                Action::Create("pkg/read_into_use.py", READ_INTO_USE.to_owned()),
+            ],
+        )
+        .present(EXACT),
+        Step::new(
+            "the first declares another class of items",
+            vec![save(
+                "pkg/read_into_holder.py",
+                &READ_INTO_HOLDER.replace("[str, Client]", "[str, Quiet]"),
+            )],
+        )
+        .absent(NEITHER),
+        Step::new(
+            "it declares the first class again",
+            vec![save("pkg/read_into_holder.py", READ_INTO_HOLDER)],
+        )
+        .present(EXACT),
+        Step::new(
+            "the second binds a value of no known class",
+            vec![save(
+                "pkg/read_into_middle.py",
+                &READ_INTO_MIDDLE.replace(": pkg.read_into_holder.Holder", ""),
+            )],
+        )
+        .absent(NEITHER),
+        Step::new(
+            "it reads the declared attribute again",
+            vec![save("pkg/read_into_middle.py", READ_INTO_MIDDLE)],
+        )
+        .present(EXACT),
+        Step::new(
+            "a fourth module stores into the attribute of the second",
+            vec![Action::Create(
+                "pkg/read_into_patch.py",
+                "from pkg.read_into_holder import Quiet\nfrom pkg.read_into_middle import Middle\n\n\ndef patch(middle: Middle) -> None:\n    middle.clients = {\"a\": Quiet()}\n".to_owned(),
+            )],
+        )
+        .absent(NEITHER),
+        Step::new(
+            "it stores nothing there",
+            vec![save("pkg/read_into_patch.py", "")],
+        )
+        .present(EXACT),
+        Step::new(
+            "it binds another object for the first module",
+            vec![save(
+                "pkg/read_into_patch.py",
+                "import pkg.read_into_holder\n\n\ndef patch() -> None:\n    pkg.read_into_holder = object()\n",
+            )],
+        )
+        .present(&NEITHER[1..])
+        .absent(EXACT),
+        Step::new(
+            "it leaves the module there",
+            vec![save("pkg/read_into_patch.py", "")],
+        )
+        .present(EXACT),
+    ]
+}
+
 const LLM_CLIENT: &str = "from openai import OpenAI\n\nclient = OpenAI()\n";
 
 const LLM_VIEW: &str = "from pkg.llm_client import client\n\n\nasync def answer():\n    return client.chat.completions.create(model=\"m\")\n";
@@ -23511,6 +23626,7 @@ sessions!(editing, Session::start, {
     table_through_name: steps_table_through_name,
     table_handed_on: steps_table_handed_on,
     attribute_handed_on: steps_attribute_handed_on,
+    attributes_read_into: steps_attributes_read_into,
     refused_stores: steps_refused_stores,
     attribute_tables: steps_attribute_tables,
     wildcard_state: steps_wildcard_state,

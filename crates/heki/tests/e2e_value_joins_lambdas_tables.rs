@@ -1527,13 +1527,46 @@ fn a_table_an_attribute_holds_gives_no_exact_report_once_handed_on() {
     }
 }
 
-/// A table inside a table, which the project changes through an item of the outer one or hands
-/// on: what is read out of it is one candidate. The items of the outer table are what they were,
-/// so a table of functions whose item is passed on keeps its exact report.
+/// A table inside a table or a tuple, which the project changes through an item of the outer one
+/// or hands on: what is read out of it is one candidate. The items of the outer one are what they
+/// were, so a table of functions whose item is passed on keeps its exact report.
 #[test]
 fn a_table_inside_a_table_gives_no_exact_report_once_changed() {
     let (nested, call) = ("{\"a\": {\"run\": slow}}", "TABLE[\"a\"][\"run\"]()");
+    let (paired, first) = ("({\"run\": slow}, 1)", "TABLE[0][\"run\"]()");
     let rows = [
+        (
+            "in_a_tuple",
+            paired,
+            "",
+            first,
+            "reg.TABLE[0][\"run\"] = print",
+            "heuristic",
+        ),
+        (
+            "in_a_tuple_passed",
+            paired,
+            "",
+            first,
+            "put(reg.TABLE)",
+            "heuristic",
+        ),
+        (
+            "in_a_tuple_read",
+            paired,
+            "",
+            first,
+            "print(len(reg.TABLE[0]))",
+            "exact",
+        ),
+        (
+            "tuple_passed",
+            "(slow, 1)",
+            "",
+            "TABLE[0]()",
+            "put(reg.TABLE)",
+            "exact",
+        ),
         ("none", nested, "", call, "", "exact"),
         (
             "read",
@@ -1611,6 +1644,27 @@ fn a_table_inside_a_table_gives_no_exact_report_once_changed() {
     for (row, found) in rows.iter().zip(found) {
         assert_eq!(found, [row.5], "{}", row.0);
     }
+}
+
+/// The annotation of a tuple says of the container at each place what the annotation of the
+/// container alone does, whoever changes it.
+#[test]
+fn the_annotation_of_a_tuple_keeps_the_items_of_its_containers() {
+    let job = "\n\nclass Job:\n    def run(self):\n        slow()\n\n\n";
+    let change = "reg.TABLE[0][0] = print";
+    let modules: Vec<_> = [
+        ("fixed", "tuple[list[Job], int]", "([Job()], 1)"),
+        ("repeated", "tuple[list[Job], ...]", "([Job()],)"),
+    ]
+    .map(|(name, annotation, value)| {
+        let source = format!(
+            "{SLOW}{job}TABLE: {annotation} = {value}\n\n\nasync def main():\n    TABLE[0][0].run()\n"
+        );
+        (name, source, change)
+    })
+    .to_vec();
+    let found = certainties_of_tables("annotated_tuples", &modules);
+    assert_eq!(found, [["exact"], ["exact"]]);
 }
 
 /// A table changed through a name that holds it or another object, or by a function through a
