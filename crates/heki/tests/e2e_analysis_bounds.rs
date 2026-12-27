@@ -2802,10 +2802,11 @@ fn the_uses_of_many_loads_into_one_name_stay_within_one_budget() {
 #[test]
 fn the_keys_of_many_lookups_stay_within_one_budget() {
     let lookups = 1_600;
-    let many = |n: usize| (0..n).map(|i| format!("\"key{i}\"")).collect::<Vec<_>>();
-    let long = |_: usize| vec![format!("\"{}\"", "x".repeat(32_000))];
-    let shapes: [(&str, &dyn Fn(usize) -> Vec<String>); 2] = [("many", &many), ("long", &long)];
-    for (shape, keys) in shapes {
+    for shape in ["many", "long"] {
+        let keys = |n: usize| match shape {
+            "many" => (0..n).map(|i| format!("\"key{i}\"")).collect(),
+            _ => vec![format!("\"{}\"", "x".repeat(32_000))],
+        };
         let found = check_past_budgets(lookups, &["summary::entry_reads"], |lookups| {
             let params = format!("key: Literal[{}]", keys(lookups).join(", "));
             let body = vec!["    print(order.meta[key])".to_owned(); lookups];
