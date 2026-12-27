@@ -29,7 +29,7 @@ pub(crate) struct Beside {
 impl FileSummary {
     /// Files the facts of a definition of `func`, before its summary: another definition of the
     /// name may have been filed.
-    pub(crate) fn file_beside(&mut self, func: &FuncKey, facts: LocalBeside) {
+    pub(crate) fn file_beside(&mut self, func: &FuncKey, facts: LocalBeside, migration: bool) {
         if self.local_functions.contains_key(func) {
             if let Some(tables) = &mut self.opt_in_tables {
                 tables.fresh_returns.join_definition(func, facts.fresh);
@@ -41,7 +41,8 @@ impl FileSummary {
         if let Some(fact) = facts.fresh {
             (self.opt_in_tables_mut().fresh_returns.local).insert(func.clone(), fact);
         }
-        if let Some(reads) = facts.relations {
+        if let Some(mut reads) = facts.relations {
+            reads.migration = migration;
             (self.opt_in_tables_mut().relation_reads.local).insert(func.clone(), reads);
         }
     }
