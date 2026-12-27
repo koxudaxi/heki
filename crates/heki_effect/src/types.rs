@@ -1683,6 +1683,15 @@ mod tests {
     }
 
     #[test]
+    fn the_annotation_of_a_tuple_of_any_length_speaks_of_each_place() {
+        let jobs = || Elem::Of(list(Elem::Of(Ty::inst("m.Job"))));
+        let held = Ty::container("builtins.tuple", Args::Tuple(vec![jobs(), jobs()]));
+        let annotated = Ty::container("builtins.tuple", Args::items(jobs()));
+        assert_eq!(held.container_handed_on(Some(&annotated)), held);
+        assert_ne!(held.container_handed_on(None), held);
+    }
+
+    #[test]
     fn joins_keep_shared_classes_and_merge_container_arguments() {
         let model = Ty::inst("m.Model");
         let field = Ty::inst("m.Field");
