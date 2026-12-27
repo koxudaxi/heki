@@ -8,6 +8,17 @@ that need an action from you under "Breaking changes", with the steps. After rai
 version, run `heki baseline upgrade` once
 ([After upgrading heki](docs/adoption.md#after-upgrading-heki)).
 
+## [0.43.0] - Unreleased
+
+### Breaking changes
+
+- An entry of `producers` of `readonly-returns` or of `invalidators` of `invalidation` that starts with a module outside the project names the members of that module only, as an entry of `forbid-calls`, `allow-calls` and `call-owners` does: `producers = ["json.*"]` no longer protects the result of a method `Response.json` of the project, and `invalidators = ["signal.*"]` no longer takes a call of a method `Store.signal` for the announcement of a change. `time.*` names no member of the class `datetime.time` either. The module is one of the standard library or one an analyzed `.py` file imports, and a top-level module or a class of the project with the name keeps its code in the entry. A contract that named project code this way loses the reports of `MUT202` for it, and gives reports of `MUT208` that were hidden before: name the method instead (`producers = ["Response.json"]`, `invalidators = ["Store.signal"]`), or every one of the name (`"*.json"`). Short names of project code (`json`, `Response.json`, `*.json`) mean what they did. (#2727)
+
+### Fixed
+
+- `heki dump-open-premises` and the text output name the premise "Not refused before" of an `IMP302` report again when the module that may refuse first can bind `ImportError` or `ModuleNotFoundError` itself (`if ...: ImportError = OSError`, or a star import). An `except` clause with such a name may still catch the failed import. (#2747)
+- The editor no longer offers to add `# heki: ignore[...]` at the end of a line inside an f-string or t-string, where the comment became part of the text (`f"""{x}`) or, in a replacement field, does not parse on Python 3.11. `ParsedModule::takes_comment_at` of `heki_ast` answers the same.
+
 ## [0.42.0] - 2026-12-27
 
 ### Breaking changes

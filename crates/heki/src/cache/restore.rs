@@ -468,6 +468,9 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Wa
     if ws.refresh_exceeded() {
         return Err("the change reaches too many files".into());
     }
+    if ws.contracts_moved() {
+        return Err("the contracts stand for other code".into());
+    }
     // The analysis of the whole project reports the error.
     if ws.check_failure().is_some() {
         return Err("a check failed on the rule options".into());

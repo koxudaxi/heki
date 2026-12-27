@@ -471,6 +471,16 @@ fn a_handler_taking_the_missing_module_silences_the_rules() {
             &reported,
         ),
         (
+            "one naming besides an import error the module may bind",
+            Box::new(move |i| {
+                wrapped(
+                    i,
+                    "except (ImportError, Exception):\n    raise\nif log:\n    ImportError = OSError\n",
+                )
+            }),
+            &reported,
+        ),
+        (
             "a handler that may match first and raises it again",
             Box::new(move |i| {
                 wrapped(
@@ -3203,6 +3213,36 @@ module-distributions = { toolkit = ["typer"], "toolkit.ext" = ["toolkit-ext"] }
             )],
             "acme/__init__.py:11",
             "open",
+        ),
+        (
+            "a star import may bind the error the handler names",
+            &[
+                (
+                    "acme/__init__.py",
+                    "try:\n    import typer\nexcept ImportError:\n    typer = None\n\ndef needs():\n    if typer is None:\n        raise SystemExit(\"install acme[cli]\")\n\nneeds()\nimport rich\nfrom .app import *\n",
+                ),
+                ("acme/app.py", "ONE = 1\n"),
+            ],
+            "acme/__init__.py:11",
+            "open",
+        ),
+        (
+            "the module may bind the error the handler names, and the handler prints a hint",
+            &[(
+                "acme/__init__.py",
+                "import os\n\ndef load():\n    return 1\n\ntry:\n    load()\nexcept (KeyError, ModuleNotFoundError):\n    print(\"install acme[cli]\")\nimport rich\nif \"ACME\" in os.environ:\n    ModuleNotFoundError = OSError\n",
+            )],
+            "acme/__init__.py:10",
+            "open",
+        ),
+        (
+            "the module may bind an error of another handler",
+            &[(
+                "acme/__init__.py",
+                "import os\ntry:\n    size = int(\"1\")\nexcept ValueError:\n    size = 0\n\ndef needs():\n    if size == 0:\n        raise RuntimeError(\"no size\")\n\nneeds()\nimport rich\nif \"ACME\" in os.environ:\n    ValueError = OSError\n",
+            )],
+            "acme/__init__.py:12",
+            "exact",
         ),
         (
             "a function asks the backport for the version",

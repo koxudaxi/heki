@@ -27,7 +27,7 @@ pub mod inline_policy;
 pub mod inspect;
 mod mut_rules;
 mod opt_rules;
-mod outside_names;
+pub mod outside_names;
 mod patterns;
 pub mod precision;
 pub mod premises;

@@ -951,3 +951,165 @@ fn an_import_of_the_text_external_leaves_external_entries_alone() {
         "[[call-owners]]\nname = \"c\"\ntargets = [\"{}\"]\nforbidden-callers = [\"pkg.*\"]\n";
     assert_eq!(lines_of(&p, owners, "<external>._*"), vec![5]);
 }
+
+/// Producers and invalidators in methods, functions, and classes named like modules of the
+/// standard library, next to a function of one, and uses of each.
+const SHARED_AND_CLEARED: &str = r#"import json
+import zlib
+
+
+class Response:
+    def json(self) -> dict[str, int]:
+        return {"a": 1}
+
+    def requests(self) -> dict[str, int]:
+        return {"a": 1}
+
+
+class select:
+    def rows(self) -> dict[str, int]:
+        return {"a": 1}
+
+
+def calendar() -> dict[str, int]:
+    return {"a": 1}
+
+
+def handle(response: Response, text: str) -> None:
+    data = response.json()
+    data["b"] = 2
+    asked = response.requests()
+    asked["b"] = 2
+    rows = select().rows()
+    rows["b"] = 2
+    days = calendar()
+    days["b"] = 2
+    read = json.loads(text)
+    read["b"] = 2
+
+
+class Product:
+    def __init__(self) -> None:
+        self.price = 0
+
+
+class Store:
+    def signal(self) -> None:
+        """Show that the store is open."""
+
+    def zlib(self) -> None:
+        """Pack the store."""
+
+    def requests(self) -> None:
+        """Show the requests."""
+
+
+def raise_price(product: Product, store: Store) -> None:
+    product.price += 1
+    store.signal()
+
+
+def cut_price(product: Product) -> None:
+    product.price -= 1
+    zlib.crc32(b"")
+
+
+def ask_price(product: Product, store: Store) -> None:
+    product.price = 1
+    store.requests()
+"#;
+
+const PRODUCERS: &str = "[[readonly-returns]]\nname = \"r\"\nproducers = [\"{}\"]\n";
+const INVALIDATORS: &str =
+    "[[invalidation]]\nname = \"i\"\ntargets = [\"Product.price\"]\ninvalidators = [\"{}\"]\n";
+
+/// An entry of `producers` or `invalidators` starting with a module outside the project names the
+/// members of that module alone, as one of a call contract does. A short name of the project keeps
+/// its meaning: one name, the class and its method, a leading glob, and a class named like a module.
+#[test]
+fn producers_and_invalidators_of_a_module_outside_are_its_members_alone() {
+    let p = Project::new("outside_targets_summarized");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/shop.py", SHARED_AND_CLEARED);
+    for (entry, lines) in [
+        ("json.*", vec![32]),
+        ("json.loads", vec![32]),
+        ("json", vec![24]),
+        ("Response.json", vec![24]),
+        ("*.json", vec![24]),
+        ("calendar.*", vec![]),
+        ("calendar", vec![30]),
+        ("select.*", vec![28]),
+        ("requests.*", vec![26]),
+    ] {
+        assert_eq!(lines_of(&p, PRODUCERS, entry), lines, "producers {entry}");
+    }
+    for (entry, named) in [("json.*", false), ("Response.json", true)] {
+        p.write("heki.toml", &PRODUCERS.replace("{}", entry));
+        let (code, stdout, stderr) = p.heki(&["inspect", "pkg.shop:Response.json"]);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        assert_eq!(stdout.contains("read-only-producer"), named, "{stdout}");
+    }
+    for (entry, lines) in [
+        ("signal.*", vec![52, 57, 62]),
+        ("signal", vec![57, 62]),
+        ("Store.signal", vec![57, 62]),
+        ("Store.*", vec![57]),
+        ("zlib.*", vec![52, 62]),
+        ("zlib.crc32", vec![52, 62]),
+        ("requests.*", vec![52, 57]),
+    ] {
+        let found = lines_of(&p, INVALIDATORS, entry);
+        assert_eq!(found, lines, "invalidators {entry}");
+    }
+    // The module is the first name of what it holds outside the project too.
+    p.write(
+        "pkg/shop.py",
+        "import datetime\n\n\nclass Product:\n    def __init__(self) -> None:\n        self.price = 0\n\n\ndef raise_price(product: Product) -> None:\n    product.price += 1\n    datetime.time.fromisoformat(\"10:00\")\n",
+    );
+    for (entry, lines) in [("datetime.time.*", vec![]), ("time.*", vec![10])] {
+        let found = lines_of(&p, INVALIDATORS, entry);
+        assert_eq!(found, lines, "invalidators {entry}");
+    }
+}
+
+/// Which module an entry of `producers` or `invalidators` starts with follows from the imports heki
+/// resolves, by name too, and from the classes and the modules of the project.
+#[test]
+fn a_file_tells_which_modules_producers_and_invalidators_start_with() {
+    let p = Project::new("outside_targets_summarized_imports");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/shop.py", SHARED_AND_CLEARED);
+    for (web, producing, clearing) in [
+        ("import requests\n", vec![], vec![52, 57, 62]),
+        (
+            "def get() -> object:\n    return __import__(\"requests\")\n",
+            vec![],
+            vec![52, 57, 62],
+        ),
+        (
+            "import requests\n\n\nclass requests:\n    pass\n",
+            vec![26],
+            vec![52, 57],
+        ),
+        ("from . import requests\n", vec![26], vec![52, 57]),
+    ] {
+        p.write("pkg/web.py", web);
+        assert_eq!(lines_of(&p, PRODUCERS, "requests.*"), producing, "{web}");
+        assert_eq!(lines_of(&p, INVALIDATORS, "requests.*"), clearing, "{web}");
+    }
+    // An entry that starts with a module of the project names its code beside one that does not.
+    p.write("pkg/web.py", "import requests\n");
+    for (entries, lines) in [
+        ("requests.*\", \"pkg.shop.Response.requests", vec![26]),
+        ("requests.*", vec![]),
+    ] {
+        assert_eq!(lines_of(&p, PRODUCERS, entries), lines, "{entries}");
+    }
+    // A module of the project shadows the one outside, and its functions are the producers.
+    p.write(
+            "requests.py",
+            "def get() -> dict[str, int]:\n    return {}\n\n\ndef use() -> None:\n    got = get()\n    got[\"b\"] = 2\n",
+        );
+    assert_eq!(lines_of(&p, PRODUCERS, "requests.*"), vec![7, 26]);
+}

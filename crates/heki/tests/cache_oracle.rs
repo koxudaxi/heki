@@ -1973,6 +1973,54 @@ fn a_cached_run_judges_a_file_left_out_that_moved_with_its_package() {
     );
 }
 
+/// Whether an entry of `producers` or `invalidators` starts with a module outside the project follows
+/// from the imports of every file: an edit that settles it otherwise analyzes the whole project, and
+/// any other edit does not.
+#[test]
+fn a_cached_run_after_an_import_settles_an_entry_prints_what_a_run_with_no_cache_prints() {
+    let p = project("cache_oracle_modules_outside");
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "{CONFIG}\n[[tool.heki.readonly-returns]]\nname = \"mail\"\nproducers = [\"mail.*\"]\n\n[[tool.heki.invalidation]]\nname = \"price\"\ntargets = [\"Price.price\"]\ninvalidators = [\"mail.*\"]\n"
+        ),
+    );
+    let using = "class Plan:\n    def mail(self) -> dict[str, int]:\n        return {\"a\": 1}\n\n\nclass Price:\n    def __init__(self) -> None:\n        self.price = 0\n\n\ndef f(plan: Plan) -> None:\n    got = plan.mail()\n    got[\"b\"] = 2\n\n\ndef g(price: Price, plan: Plan) -> None:\n    price.price += 1\n    plan.mail()\n";
+    p.write("pkg/shop.py", using).write("pkg/web.py", "");
+    run_steps(
+        &p,
+        &[
+            step(
+                "a file imports another module",
+                vec![write("pkg/web.py", "import post\n")],
+                Way::Warm(&["pkg/web.py"]),
+            ),
+            step(
+                "it imports the module the entries start with",
+                vec![write("pkg/web.py", "import mail\n")],
+                Way::Cold,
+            ),
+            step(
+                "the shop changes",
+                vec![write(
+                    "pkg/shop.py",
+                    format!("{using}    price.price += 1\n"),
+                )],
+                Way::Warm(&["pkg/shop.py"]),
+            ),
+            step(
+                "a function imports the module by name instead",
+                vec![write(
+                    "pkg/web.py",
+                    "def get():\n    return __import__(\"mail\")\n",
+                )],
+                Way::Warm(&["pkg/web.py"]),
+            ),
+            step("the import goes", vec![write("pkg/web.py", "")], Way::Cold),
+        ],
+    );
+}
+
 /// The domains a `{name}` of a contract table stands for are a part of the configuration: a new
 /// one analyzes the whole project, and an edit in a known one does not.
 #[test]
