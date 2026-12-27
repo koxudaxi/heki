@@ -41,6 +41,7 @@ mod markers;
 pub mod modes;
 #[cfg(feature = "contracts")]
 pub mod problem;
+pub mod project_layout;
 #[cfg(feature = "contracts")]
 mod published;
 pub mod pytest_plugins;

@@ -29742,6 +29742,38 @@ fn the_loads_of_one_module_take_linear_time() {
     assert_eq!(found, NAMES + 2 * NAMES + 1 + 2 * NAMES);
 }
 
+#[test]
+fn executable_code_fingerprints_hazards_and_pytest_items_take_linear_time() {
+    const NAMES: usize = 16_000;
+    let each = |line: &str| line_for_each(NAMES, line);
+    let source = [
+        "from typing import TYPE_CHECKING\n",
+        &each("if TYPE_CHECKING: import a{}\n"),
+        "def test_f():\n    if TYPE_CHECKING:\n",
+        &each("        from io import open as dead{}\n"),
+        &each("    global live{}\n    from pathlib import Path as live{}\n"),
+        &each("    x{} = live{}(\"a\") / dead{}(\"b\")\n"),
+    ]
+    .concat();
+    let lines = heki_ast::LineIndex::from_source(&source);
+    let profile = heki_env::RuntimeProfile::from(heki_env::PythonVersion::PY315);
+    let found = asked_of_one_module(&source, |module, model| {
+        let fps = heki_semantic::module_fingerprints(module, &source, model, &lines, profile);
+        let exec = model.executable_code(module, &lines, profile);
+        let hazards = model.module_hazards(module, &lines);
+        let pytest = model.pytest_module(module, &lines);
+        (
+            fps.module.to_hex(),
+            fps.functions.len(),
+            exec.statements.len(),
+            hazards.functions.len(),
+            pytest.tests.len(),
+        )
+    });
+    assert_eq!((found.1, found.3, found.4), (1, 1, 1));
+    assert!(found.2 > NAMES);
+}
+
 fn line_for_each(count: usize, line: &str) -> String {
     let lines = (0..count).map(|i| line.replace("{}", &i.to_string()));
     lines.collect()

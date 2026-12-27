@@ -213,6 +213,95 @@ impl PytestSettings {
     pub fn testpaths(&self) -> Vec<String> {
         self.args("testpaths").unwrap_or_default()
     }
+
+    /// Directories pytest adds to `sys.path`, relative to [`Self::rootdir`].
+    pub fn pythonpath(&self) -> Vec<String> {
+        self.args("pythonpath").unwrap_or_default()
+    }
+
+    /// Plugins listed in `required_plugins` that pytest checks before running.
+    pub fn required_plugins(&self) -> Vec<String> {
+        self.args("required_plugins").unwrap_or_default()
+    }
+
+    /// Fixtures listed in `usefixtures` that pytest requests on every collected test item.
+    pub fn usefixtures(&self) -> Vec<String> {
+        self.args("usefixtures").unwrap_or_default()
+    }
+
+    /// Whether `strict_xfail` (pytest 9) or `xfail_strict` is set, `None` when omitted.
+    pub fn xfail_strict(&self) -> Option<bool> {
+        self.bool_setting("strict_xfail")
+            .or_else(|| self.bool_setting("xfail_strict"))
+    }
+
+    /// Whether `consider_namespace_packages` is set, `None` when omitted.
+    pub fn consider_namespace_packages(&self) -> Option<bool> {
+        self.bool_setting("consider_namespace_packages")
+    }
+
+    /// Effective directory patterns pytest skips during collection: [`Self::norecursedirs`], or
+    /// pytest's built-in defaults (`*.egg`, `.*`, `_darcs`, `build`, `CVS`, `dist`,
+    /// `node_modules`, `venv`, `{arch}`).
+    pub fn effective_norecursedirs(&self) -> Vec<String> {
+        self.norecursedirs().unwrap_or_else(|| {
+            [
+                "*.egg",
+                ".*",
+                "_darcs",
+                "build",
+                "CVS",
+                "dist",
+                "node_modules",
+                "venv",
+                "{arch}",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+        })
+    }
+
+    fn bool_setting(&self, key: &str) -> Option<bool> {
+        let words = self.args(key)?;
+        let [word] = words.as_slice() else {
+            return None;
+        };
+        match word.to_ascii_lowercase().as_str() {
+            "y" | "yes" | "t" | "true" | "on" | "1" => Some(true),
+            "n" | "no" | "f" | "false" | "off" | "0" => Some(false),
+            _ => None,
+        }
+    }
+}
+
+/// Resolve pytest settings starting at `start` and walking ancestor directories up to `ceiling`
+/// (inclusive, or the filesystem root when `None`) until a directory holds a pytest configuration
+/// section. Falls back to `resolve_pytest_settings(start, None)` when no ancestor holds one
+/// (using the highest `pyproject.toml` without pytest settings when found, as pytest's rootdir
+/// search does).
+pub fn resolve_pytest_settings_upward(
+    start: &Path,
+    ceiling: Option<&Path>,
+    explicit_config: Option<&Path>,
+) -> PytestSettings {
+    if explicit_config.is_some() {
+        return resolve_pytest_settings(start, explicit_config);
+    }
+    let mut fallback_pyproject_dir = None;
+    for dir in start.ancestors() {
+        let resolved = resolve_pytest_settings(dir, None);
+        if resolved.format.is_some() {
+            return resolved;
+        }
+        if resolved.config_path.is_some() && fallback_pyproject_dir.is_none() {
+            fallback_pyproject_dir = Some(resolved);
+        }
+        if ceiling.is_some_and(|top| dir == top) {
+            break;
+        }
+    }
+    fallback_pyproject_dir.unwrap_or_else(|| resolve_pytest_settings(start, None))
 }
 
 /// The settings pytest takes when it is started in `root`: those of `explicit_config`, the file
@@ -1029,5 +1118,50 @@ mod tests {
             let files = TestFiles::read(&project.0);
             assert_eq!(files.contains("app/check_io.py"), everywhere, "{addopts}");
         }
+    }
+
+    #[test]
+    fn resolves_pythonpath_bool_settings_and_upward_ancestors() {
+        let project = Project::new("upward", &[("sub/pkg/test_a.py", "")]);
+        std::fs::write(
+            project.0.join("pyproject.toml"),
+            "[tool.pytest.ini_options]\npythonpath = [\"src\", \"python\"]\nrequired_plugins = [\"pytest-asyncio>=0.23\"]\nusefixtures = [\"db\"]\nxfail_strict = true\nconsider_namespace_packages = false\n",
+        )
+        .unwrap();
+        let sub = project.0.join("sub/pkg");
+        let found = resolve_pytest_settings_upward(&sub, Some(&project.0), None);
+        assert_eq!(found.rootdir, project.0);
+        assert_eq!(found.pythonpath(), vec!["src", "python"]);
+        assert_eq!(found.required_plugins(), vec!["pytest-asyncio>=0.23"]);
+        assert_eq!(found.usefixtures(), vec!["db"]);
+        assert_eq!(found.xfail_strict(), Some(true));
+        assert_eq!(found.consider_namespace_packages(), Some(false));
+        assert_eq!(found.effective_norecursedirs().len(), 9);
+
+        let custom = project.0.join("custom.ini");
+        std::fs::write(
+            &custom,
+            "[pytest]\nxfail_strict = maybe\nconsider_namespace_packages = true false\n",
+        )
+        .unwrap();
+        let explicit = resolve_pytest_settings_upward(&sub, Some(&project.0), Some(&custom));
+        assert_eq!(explicit.xfail_strict(), None);
+        assert_eq!(explicit.consider_namespace_packages(), None);
+
+        let plain = Project::new(
+            "upward_fallback",
+            &[
+                ("pyproject.toml", "[project]\nname = \"demo\"\n"),
+                ("nested/test_x.py", ""),
+            ],
+        );
+        let fallback =
+            resolve_pytest_settings_upward(&plain.0.join("nested"), Some(&plain.0), None);
+        assert_eq!(fallback.rootdir, plain.0);
+
+        let bare = Project::new("upward_bare", &[("sub/test_b.py", "")]);
+        let bare_sub = bare.0.join("sub");
+        let bare_found = resolve_pytest_settings_upward(&bare_sub, Some(&bare.0), None);
+        assert_eq!(bare_found.rootdir, bare_sub);
     }
 }

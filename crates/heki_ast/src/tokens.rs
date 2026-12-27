@@ -43,6 +43,33 @@ impl ParsedModule {
         self.header_lines(clause.start(), keyword, lines)
     }
 
+    /// The 1-based line on which the keyword opening a function or class definition stands (`async`
+    /// of `async def`, `def`, or `class`), past any decorators and comments above it. `None` for
+    /// any other statement.
+    ///
+    /// In CPython, `co_firstlineno` of a decorated function is the line of its first decorator
+    /// (the first line of [`Self::clause_header_lines`]), while the statement executing the
+    /// definition itself after its decorators run stands on this keyword line.
+    pub fn definition_keyword_line(&self, stmt: &Stmt, lines: &LineIndex) -> Option<u32> {
+        let decorators = match stmt {
+            Stmt::FunctionDef(def) => &*def.decorator_list,
+            Stmt::ClassDef(class) => &*class.decorator_list,
+            _ => return None,
+        };
+        let after_decorators = decorators.last().map_or(stmt.start(), Ranged::end);
+        let start = self
+            .tokens_from(after_decorators)
+            .iter()
+            .find(|token| {
+                matches!(
+                    token.kind(),
+                    TokenKind::Async | TokenKind::Def | TokenKind::Class
+                )
+            })
+            .map_or(after_decorators, Ranged::start);
+        Some(lines.line(start.to_u32()))
+    }
+
     /// The lines of the `else` header of a `for`, a `while` or a `try`, as
     /// [`Self::clause_header_lines`] gives them. `None` for a statement without one, and for an
     /// `if`, whose `else` is a clause of the tree.
@@ -246,5 +273,34 @@ mod tests {
         assert_eq!(module.past_semicolon(end("y")), end(";"));
         assert_eq!(module.past_semicolon(end("z")), end(" ;") + 1);
         assert_eq!(module.past_semicolon(end("w")), end("w"));
+    }
+
+    #[test]
+    fn definition_keyword_line_skips_multiline_decorators_and_comments() {
+        let source = "\
+@wrap(
+    \"def fake_inside_decorator_string():\",
+)
+# def fake_inside_comment():
+async def real_async():
+    pass
+
+@cls_wrap
+class RealClass:
+    pass
+
+def plain_def():
+    pass
+
+x = 1
+";
+        let module = parse_module(source).unwrap();
+        let lines = LineIndex::from_source(source);
+        let got: Vec<Option<u32>> = module
+            .suite()
+            .iter()
+            .map(|stmt| module.definition_keyword_line(stmt, &lines))
+            .collect();
+        assert_eq!(got, vec![Some(5), Some(9), Some(12), None]);
     }
 }

@@ -1,15 +1,63 @@
 //! A hash of what a module does when it runs, whatever its layout, comments, and docstrings.
 
+use crate::executable::{is_constant_bool, is_overload_stub_body};
 use crate::{GuardKind, SemanticModel};
 use heki_ast::raw_ast::comparable::ComparableStmt;
 use heki_ast::raw_ast::visitor::{self, Visitor};
 use heki_ast::raw_ast::{self as ast, Expr, InterpolatedStringElement, Stmt, Suite};
-use heki_ast::{ParsedModule, TextRange};
+use heki_ast::{LineIndex, ParsedModule, Ranged, TextRange};
+use heki_env::RuntimeProfile;
 use line_ends::{as_read, read_strings};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::hash::{Hash, Hasher};
 
 mod line_ends;
+
+/// Semantic hashes and line boundaries of one function or method ([`ModuleFingerprints::functions`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FunctionFingerprint {
+    /// Python `__qualname__` (`f`, `Outer.Inner.m`, `outer.<locals>.inner`).
+    pub qualname: String,
+    /// `0` for the first function of `qualname` in the module, `1, 2, ...` for overloaded or
+    /// conditionally redefined definitions of the same qualified name.
+    pub ordinal: u32,
+    /// Decorated with `typing.overload` or `typing_extensions.overload`.
+    pub is_overload: bool,
+    /// 1-based line of the first decorator, or `def_line` without decorators (matches CPython's
+    /// `co_firstlineno` and negative branch-exit arc endpoints `-first_line`).
+    pub first_line: u32,
+    /// 1-based line of the `async` or `def` keyword ([`ParsedModule::definition_keyword_line`]).
+    pub def_line: u32,
+    /// 1-based last line of the function definition.
+    pub end_line: u32,
+    /// Hash of decorators, `async`, name, type parameters, parameters/defaults/annotations, and
+    /// return annotation.
+    pub signature: blake3::Hash,
+    /// Hash of the function body with its docstring and `pass` statements removed (nested
+    /// function definitions keep their full body inside their enclosing function's body hash).
+    pub body: blake3::Hash,
+    /// Sorted 1-based executable statement lines inside this function's body (excluding lines
+    /// inside nested `def` or `class` bodies).
+    pub executable_lines: Vec<u32>,
+}
+
+/// Whole-module, top-level skeleton, and per-function semantic hashes computed in one pass
+/// ([`module_fingerprints`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleFingerprints {
+    /// Equals [`semantic_fingerprint`].
+    pub module: blake3::Hash,
+    /// Semantic hash of the module with every function and method body emptied: changes iff
+    /// imports, module-level statements, class definitions/fields, decorators, or function
+    /// signatures/defaults/annotations change.
+    pub top_level: blake3::Hash,
+    /// Sorted 1-based executable statement lines outside all function bodies (module-level
+    /// statements, class headers and fields, decorators, and `def` lines).
+    pub top_level_lines: Vec<u32>,
+    /// Every function and method outside dead top-level `if TYPE_CHECKING:` clauses, in source
+    /// order.
+    pub functions: Vec<FunctionFingerprint>,
+}
 
 /// A hash of the module's syntax tree for a caller that keeps something until the module may
 /// behave differently. Two sources that run differently have two hashes. Two that differ only in
@@ -53,6 +101,11 @@ pub fn semantic_fingerprint(
     source: &str,
     model: &SemanticModel,
 ) -> blake3::Hash {
+    let body = reduced_module_body(module, source, model);
+    hash_suite(&body, source)
+}
+
+fn reduced_module_body(module: &ParsedModule, source: &str, model: &SemanticModel) -> Suite {
     let lazy = (model.imports.iter()).filter(|import| import.is_lazy || import.lazy_open);
     let unreached = Unreached {
         model,
@@ -63,12 +116,287 @@ pub fn semantic_fingerprint(
     if source.contains('\r') {
         read_strings(&mut body, source);
     }
+    body
+}
+
+fn hash_suite(body: &[Stmt], source: &str) -> blake3::Hash {
     let mut hash = Digest(blake3::Hasher::new());
     let statements: Vec<ComparableStmt<'_>> = body.iter().map(ComparableStmt::from).collect();
     statements.hash(&mut hash);
     let mut texts = SourceTexts { source, hash };
-    texts.visit_body(&body);
+    texts.visit_body(body);
     texts.hash.0.finalize()
+}
+
+/// Computes [`ModuleFingerprints`] directly from the parsed module tree in a single normalized
+/// pass without slicing, dedenting, or re-parsing function bodies.
+///
+/// Multi-line string literals aligned to column 0 inside indented methods and `@typing.overload`
+/// definitions are preserved without ambiguity.
+pub fn module_fingerprints(
+    module: &ParsedModule,
+    source: &str,
+    model: &SemanticModel,
+    lines: &LineIndex,
+    profile: RuntimeProfile,
+) -> ModuleFingerprints {
+    let mut reduced = reduced_module_body(module, source, model);
+    let module_hash = hash_suite(&reduced, source);
+
+    let (overload_names, overload_modules) = model.imported_overload_symbols();
+    let dead_tc = model.dead_type_checking_lines(module, lines);
+    let deferred_class_ann = profile.pep649_deferred_annotations && !model.has_future_annotations;
+    let fn_scopes = model.function_scopes();
+
+    let mut collector = FnFpCollector {
+        model,
+        module,
+        source,
+        lines,
+        fn_scopes: &fn_scopes,
+        overload_names: &overload_names,
+        overload_modules: &overload_modules,
+        dead_tc: &dead_tc,
+        deferred_class_ann,
+        qual_stack: Vec::new(),
+        ordinals: FxHashMap::default(),
+        top_level_lines: Vec::new(),
+        functions: Vec::new(),
+    };
+    collector.collect_top_suite(&mut reduced);
+    collector.top_level_lines.sort_unstable();
+    collector.top_level_lines.dedup();
+
+    let top_level = hash_suite(&reduced, source);
+    ModuleFingerprints {
+        module: module_hash,
+        top_level,
+        top_level_lines: collector.top_level_lines,
+        functions: collector.functions,
+    }
+}
+
+struct FnFpCollector<'a> {
+    model: &'a SemanticModel,
+    module: &'a ParsedModule,
+    source: &'a str,
+    lines: &'a LineIndex,
+    fn_scopes: &'a crate::FunctionScopes<'a>,
+    overload_names: &'a FxHashSet<&'a str>,
+    overload_modules: &'a FxHashSet<&'a str>,
+    dead_tc: &'a FxHashSet<u32>,
+    deferred_class_ann: bool,
+    /// `(name, is_function)` frames for Python `__qualname__`.
+    qual_stack: Vec<(String, bool)>,
+    ordinals: FxHashMap<String, u32>,
+    top_level_lines: Vec<u32>,
+    functions: Vec<FunctionFingerprint>,
+}
+
+impl FnFpCollector<'_> {
+    fn qualname_for(&self, name: &str, def_line: u32) -> String {
+        if let Some(scope_id) = self.fn_scopes.get(name, def_line)
+            && let Some(parent_id) = self.model.scope(scope_id).and_then(|s| s.parent)
+            && let Some(parent) = self.model.scope(parent_id)
+            && parent
+                .global_decls
+                .binary_search_by(|g| g.as_str().cmp(name))
+                .is_ok()
+        {
+            return name.to_owned();
+        }
+        let mut out = String::new();
+        for (part, is_fn) in &self.qual_stack {
+            out.push_str(part);
+            out.push_str(if *is_fn { ".<locals>." } else { "." });
+        }
+        out.push_str(name);
+        out
+    }
+
+    fn end_line(&self, range: TextRange) -> u32 {
+        let s = range.start().to_u32();
+        let e = range.end().to_u32().saturating_sub(1).max(s);
+        self.lines.line(e)
+    }
+
+    fn collect_top_suite(&mut self, suite: &mut Suite) {
+        self.walk_suite(suite, false, false, None);
+    }
+
+    fn walk_suite(
+        &mut self,
+        suite: &mut Suite,
+        in_class: bool,
+        in_fn: bool,
+        mut own_lines: Option<&mut Vec<u32>>,
+    ) {
+        for stmt in suite.iter_mut() {
+            let start_ln = self.lines.line(stmt.start().to_u32());
+            if self.dead_tc.contains(&start_ln) {
+                continue;
+            }
+            let kw_line = matches!(stmt, Stmt::FunctionDef(_))
+                .then(|| self.module.definition_keyword_line(stmt, self.lines))
+                .flatten();
+            match stmt {
+                Stmt::Global(_) | Stmt::Nonlocal(_) => continue,
+                Stmt::AnnAssign(ann) if ann.value.is_none() => {
+                    if ann.target.is_name_expr()
+                        && (!ann.simple || in_fn || (in_class && self.deferred_class_ann))
+                    {
+                        continue;
+                    }
+                    self.push_line(start_ln, &mut own_lines);
+                }
+                Stmt::FunctionDef(def) => {
+                    let def_line = kw_line.unwrap_or(start_ln);
+                    for dec in &def.decorator_list {
+                        let dl = self.lines.line(dec.start().to_u32());
+                        if !self.dead_tc.contains(&dl) {
+                            self.push_line(dl, &mut own_lines);
+                        }
+                    }
+                    self.push_line(def_line, &mut own_lines);
+                    self.record_function(def, start_ln, def_line);
+                }
+                Stmt::ClassDef(cls) => {
+                    for dec in &cls.decorator_list {
+                        let dl = self.lines.line(dec.start().to_u32());
+                        if !self.dead_tc.contains(&dl) {
+                            self.push_line(dl, &mut own_lines);
+                        }
+                    }
+                    self.push_line(start_ln, &mut own_lines);
+                    self.qual_stack.push((cls.name.to_string(), false));
+                    self.walk_suite(&mut cls.body, true, false, own_lines.as_deref_mut());
+                    self.qual_stack.pop();
+                }
+                Stmt::If(branch) => {
+                    self.push_line(start_ln, &mut own_lines);
+                    if is_constant_bool(&branch.test) != Some(false) {
+                        self.walk_suite(&mut branch.body, false, in_fn, own_lines.as_deref_mut());
+                    }
+                    for clause in &mut branch.elif_else_clauses {
+                        let cl_ln = self.lines.line(clause.start().to_u32());
+                        if !self.dead_tc.contains(&cl_ln) {
+                            if clause.test.is_some() {
+                                self.push_line(cl_ln, &mut own_lines);
+                            }
+                            if clause.test.as_ref().and_then(is_constant_bool) != Some(false) {
+                                self.walk_suite(
+                                    &mut clause.body,
+                                    false,
+                                    in_fn,
+                                    own_lines.as_deref_mut(),
+                                );
+                            }
+                        }
+                    }
+                }
+                Stmt::For(s) => {
+                    self.push_line(start_ln, &mut own_lines);
+                    self.walk_suite(&mut s.body, false, in_fn, own_lines.as_deref_mut());
+                    self.walk_suite(&mut s.orelse, false, in_fn, own_lines.as_deref_mut());
+                }
+                Stmt::While(s) => {
+                    self.push_line(start_ln, &mut own_lines);
+                    if is_constant_bool(&s.test) != Some(false) {
+                        self.walk_suite(&mut s.body, false, in_fn, own_lines.as_deref_mut());
+                    }
+                    self.walk_suite(&mut s.orelse, false, in_fn, own_lines.as_deref_mut());
+                }
+                Stmt::With(s) => {
+                    self.push_line(start_ln, &mut own_lines);
+                    self.walk_suite(&mut s.body, false, in_fn, own_lines.as_deref_mut());
+                }
+                Stmt::Try(s) => {
+                    self.push_line(start_ln, &mut own_lines);
+                    self.walk_suite(&mut s.body, false, in_fn, own_lines.as_deref_mut());
+                    for ast::ExceptHandler::ExceptHandler(eh) in &mut s.handlers {
+                        let eh_ln = self.lines.line(eh.start().to_u32());
+                        self.push_line(eh_ln, &mut own_lines);
+                        self.walk_suite(&mut eh.body, false, in_fn, own_lines.as_deref_mut());
+                    }
+                    self.walk_suite(&mut s.orelse, false, in_fn, own_lines.as_deref_mut());
+                    self.walk_suite(&mut s.finalbody, false, in_fn, own_lines.as_deref_mut());
+                }
+                Stmt::Match(s) => {
+                    self.push_line(start_ln, &mut own_lines);
+                    for case in &mut s.cases {
+                        let cs_ln = self.lines.line(case.start().to_u32());
+                        self.push_line(cs_ln, &mut own_lines);
+                        self.walk_suite(&mut case.body, false, in_fn, own_lines.as_deref_mut());
+                    }
+                }
+                _ => self.push_line(start_ln, &mut own_lines),
+            }
+        }
+    }
+
+    fn push_line(&mut self, line: u32, own_lines: &mut Option<&mut Vec<u32>>) {
+        if let Some(lines) = own_lines.as_deref_mut() {
+            lines.push(line);
+        } else {
+            self.top_level_lines.push(line);
+        }
+    }
+
+    fn record_function(&mut self, def: &mut ast::StmtFunctionDef, first_line: u32, def_line: u32) {
+        let qualname = self.qualname_for(def.name.as_str(), def_line);
+        let ordinal = {
+            let entry = self.ordinals.entry(qualname.clone()).or_insert(0);
+            let cur = *entry;
+            *entry += 1;
+            cur
+        };
+        let is_overload = def.decorator_list.iter().any(|d| {
+            SemanticModel::is_overload_decorator(
+                &d.expression,
+                self.overload_names,
+                self.overload_modules,
+            )
+        });
+        let end_line = self.end_line(def.range);
+
+        // Hash the full reduced body before nested functions stub their own inner bodies for the
+        // outer skeleton.
+        let body_hash = hash_suite(&def.body, self.source);
+
+        let mut fn_body = std::mem::take(&mut def.body);
+        let sig_stmt = Stmt::FunctionDef(def.clone());
+        let signature = hash_suite(std::slice::from_ref(&sig_stmt), self.source);
+
+        let fn_idx = self.functions.len();
+        self.functions.push(FunctionFingerprint {
+            qualname: qualname.clone(),
+            ordinal,
+            is_overload,
+            first_line,
+            def_line,
+            end_line,
+            signature,
+            body: body_hash,
+            executable_lines: Vec::new(),
+        });
+
+        let mut exec_lines = Vec::new();
+        if !(is_overload && is_overload_stub_body(&fn_body)) {
+            self.qual_stack.push((qualname, true));
+            let saved_stack_len = self.qual_stack.len();
+            // Reset stack to `[qualname]` so nested functions build `<qualname>.<locals>.<inner>`.
+            let saved_outer = self
+                .qual_stack
+                .drain(..saved_stack_len - 1)
+                .collect::<Vec<_>>();
+            self.walk_suite(&mut fn_body, false, true, Some(&mut exec_lines));
+            self.qual_stack.pop();
+            self.qual_stack = saved_outer;
+        }
+        exec_lines.sort_unstable();
+        exec_lines.dedup();
+        self.functions[fn_idx].executable_lines = exec_lines;
+    }
 }
 
 /// The clauses of the module body that have no effect.
@@ -564,5 +892,155 @@ async def f[T](a, /, b=1, *c, **e) -> None:
             let first = <[u8; 8]>::try_from(&hash.as_bytes()[..8]).unwrap();
             assert_eq!(got, (hash, u64::from_le_bytes(first)));
         }
+    }
+
+    #[test]
+    fn module_fingerprints_preserve_column_zero_multiline_strings_and_overloads() {
+        let base = "\
+from typing import overload
+
+@overload
+def parse(x: int) -> int: ...
+
+@overload
+def parse(x: str) -> str: ...
+
+@wrap
+def parse(x: int | str) -> int | str:
+    \"\"\"doc a\"\"\"
+    sql = \"\"\"SELECT 1
+FROM dual\"\"\"
+    return x
+";
+        let shifted = "\
+# extra header comment
+from typing import overload
+
+
+@overload
+def parse(x: int) -> int:
+    ...
+
+@overload
+def parse(x: str) -> str:
+    ...
+
+@wrap
+def parse(x: int | str) -> int | str:
+    \"\"\"doc b changed\"\"\"
+    # internal comment shift
+    sql = \"\"\"SELECT 1
+FROM dual\"\"\"
+    return x
+";
+        let run = |src: &str| {
+            let module = parse_module(src).unwrap();
+            let lines = LineIndex::from_source(src);
+            let profile = RuntimeProfile::from(PythonVersion::PY315);
+            let model = analyze_module(&module, src, profile);
+            module_fingerprints(&module, src, &model, &lines, profile)
+        };
+        let fp_a = run(base);
+        let fp_crlf = run(&base.replace('\n', "\r\n"));
+        assert_eq!(fp_a, fp_crlf);
+        let fp_b = run(shifted);
+        assert_eq!(fp_a.module, fp_b.module);
+        assert_eq!(fp_a.top_level, fp_b.top_level);
+        assert_eq!(fp_a.functions.len(), 3);
+        assert_eq!(fp_b.functions.len(), 3);
+        assert!(fp_a.functions[0].is_overload && fp_a.functions[0].ordinal == 0);
+        assert!(fp_a.functions[1].is_overload && fp_a.functions[1].ordinal == 1);
+        assert!(!fp_a.functions[2].is_overload && fp_a.functions[2].ordinal == 2);
+        assert_eq!(fp_a.functions[2].body, fp_b.functions[2].body);
+        assert_eq!(fp_a.functions[2].signature, fp_b.functions[2].signature);
+        assert_eq!(fp_a.functions[2].first_line, 9);
+        assert_eq!(fp_a.functions[2].def_line, 10);
+        assert_eq!(fp_b.functions[2].first_line, 13);
+        assert_eq!(fp_b.functions[2].def_line, 14);
+        assert_eq!(fp_a.functions[2].executable_lines, vec![12, 14]);
+        assert_eq!(fp_b.functions[2].executable_lines, vec![17, 19]);
+
+        // Changing column-0 indentation inside the multiline string changes the body hash!
+        let altered_str = shifted.replace("FROM dual", "    FROM dual");
+        let fp_c = run(&altered_str);
+        assert_ne!(fp_b.functions[2].body, fp_c.functions[2].body);
+        assert_eq!(
+            fp_b.top_level, fp_c.top_level,
+            "body edit leaves top-level skeleton hash intact"
+        );
+    }
+
+    #[test]
+    fn module_fingerprints_cover_compound_control_flow_classes_and_global_nested_defs() {
+        let src = "\
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    import only_types
+
+STATE = 0
+obj.attr: int
+
+@cls_dec
+class Box:
+    field: int
+    val: int = 1
+    def method(self, x):
+        global STATE
+        (ignored): int
+        local_only: int
+        if TYPE_CHECKING:
+            dead_in_fn = 1
+        if x > 10:
+            STATE = 10
+        elif TYPE_CHECKING:
+            dead_elif = 1
+        if False:
+            never = 1
+        elif x > 0:
+            STATE = 1
+        else:
+            STATE = 2
+        for item in [x]:
+            with mgr():
+                pass
+        else:
+            done = True
+        while x < 0:
+            x += 1
+        else:
+            w_done = True
+        try:
+            work()
+        except ValueError:
+            recover()
+        else:
+            ok = True
+        finally:
+            cleanup()
+        match x:
+            case 1:
+                hit = 1
+
+        def nested():
+            return x
+
+        global hoisted_fn
+        def hoisted_fn():
+            return STATE
+        return nested()
+";
+        let module = parse_module(src).unwrap();
+        let lines = LineIndex::from_source(src);
+        let profile = RuntimeProfile::from(PythonVersion::PY315);
+        let model = analyze_module(&module, src, profile);
+        let fps = module_fingerprints(&module, src, &model, &lines, profile);
+        let names: Vec<&str> = fps.functions.iter().map(|f| f.qualname.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["Box.method", "Box.method.<locals>.nested", "hoisted_fn"]
+        );
+        assert!(fps.top_level_lines.contains(&6));
+        assert!(fps.top_level_lines.contains(&8));
+        assert!(!fps.functions[0].executable_lines.is_empty());
     }
 }
