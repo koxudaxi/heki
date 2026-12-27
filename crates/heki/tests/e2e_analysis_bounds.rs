@@ -47,7 +47,7 @@
 //! objects of its class, the `str` enums whose special methods as many string additions may run,
 //! what thousands of functions below a `pure` boundary do outside their calls, the verdicts
 //! `heki inspect` gives thousands of functions above one chain, the size of the cache for a long
-//! chain of helpers and for many callers that reach the same locks or writes, the classes that may implement thousands of protocols, the uses a decorator
+//! chain of helpers and for many callers that reach the same locks or writes, the methods hundreds of writes look up along the MROs of as many subclasses, the classes that may implement thousands of protocols, the uses a decorator
 //! makes of the coroutine functions it is handed, and the contract entries the trial of a source
 //! root matches against thousands of files. No command computes the dead clauses, the load hints and
 //! the fingerprint of a module, so their shape calls the crate.
@@ -11352,6 +11352,33 @@ class Holder:
 /// `MUT111` selected with `MUT101`, whose stale writes the readers read after.
 const MUT111_CONFIG: &str =
     "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT101\", \"MUT111\"]\n";
+
+/// Hundreds of `@cached_property` getters of a base, each left stale by a method of it, and as
+/// many subclasses whose instances run them all: each write looks its own method up along the
+/// MRO of a subclass, never all the methods of the base.
+#[test]
+fn writes_that_leave_properties_of_many_subclasses_stale_look_up_their_method() {
+    let (few, many) = timed_linear(20, 200, |n| {
+        let mut lines = vec![
+            "from functools import cached_property\n\nclass Base:".to_owned(),
+            "    def __init__(self) -> None:".to_owned(),
+        ];
+        lines.extend((0..n).map(|i| format!("        self.a{i} = {i}")));
+        for i in 0..n {
+            lines.push(format!("    @cached_property\n    def p{i}(self) -> int:"));
+            lines.push(format!("        return self.a{i}"));
+            lines.push(format!("    def set_{i}(self, value: int) -> None:"));
+            lines.push(format!("        self.a{i} = value"));
+        }
+        lines.extend((0..n).map(|i| format!("class C{i}(Base):\n    pass\n")));
+        let name = format!("bounds_stale_properties_{n}");
+        let p = module_project(&name, "", &lines.join("\n"));
+        let ((_, found, _), took) =
+            common::timed(|| p.check(&["--select", "MUT101", "--output-format", "concise"]));
+        (found.matches("MUT101").count(), took)
+    });
+    assert_eq!((few, many), (20, 200));
+}
 
 /// A class whose `@cached_property` reads an attribute through a chain of 50 `self` helpers, and
 /// `subclasses` subclasses of it, each with a method reading the property.
