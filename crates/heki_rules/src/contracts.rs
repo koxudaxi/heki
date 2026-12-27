@@ -1479,7 +1479,10 @@ impl<'c> ContractRoles<'c> {
         let sharing = self.contracts.producers.protecting(&fqn, &key.qualname);
         let producing = sharing.map_or_else(Vec::new, |sharing| sharing.places(|_| true));
         for (place, rule) in config.readonly_returns.iter().enumerate() {
-            let roles = if producing.iter().any(|&of| of as usize == place) {
+            let roles = if producing
+                .binary_search_by_key(&place, |&of| of as usize)
+                .is_ok()
+            {
                 vec!["read-only-producer"]
             } else {
                 Vec::new()

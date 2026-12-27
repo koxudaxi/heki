@@ -1062,6 +1062,15 @@ fn producers_and_invalidators_of_a_module_outside_are_its_members_alone() {
         let found = lines_of(&p, INVALIDATORS, entry);
         assert_eq!(found, lines, "invalidators {entry}");
     }
+    // The module is the first name of what it holds outside the project too.
+    p.write(
+        "pkg/shop.py",
+        "import datetime\n\n\nclass Product:\n    def __init__(self) -> None:\n        self.price = 0\n\n\ndef raise_price(product: Product) -> None:\n    product.price += 1\n    datetime.time.fromisoformat(\"10:00\")\n",
+    );
+    for (entry, lines) in [("datetime.time.*", vec![]), ("time.*", vec![10])] {
+        let found = lines_of(&p, INVALIDATORS, entry);
+        assert_eq!(found, lines, "invalidators {entry}");
+    }
 }
 
 /// Which module an entry of `producers` or `invalidators` starts with follows from the imports heki
@@ -1089,22 +1098,18 @@ fn a_file_tells_which_modules_producers_and_invalidators_start_with() {
         assert_eq!(lines_of(&p, PRODUCERS, "requests.*"), producing, "{web}");
         assert_eq!(lines_of(&p, INVALIDATORS, "requests.*"), clearing, "{web}");
     }
-    // An entry with a module part names code of the project, whatever the other entries start with.
-    p.write("pkg/web.py", "import requests\n").write(
-        "pkg/ask.py",
-        "def requests() -> None:\n    def get() -> dict[str, int]:\n        return {}\n\n    got = get()\n    got[\"b\"] = 2\n",
-    );
+    // An entry that starts with a module of the project names its code beside one that does not.
+    p.write("pkg/web.py", "import requests\n");
     for (entries, lines) in [
-        ("requests.*\", \"pkg.ask:requests.*", vec![6]),
+        ("requests.*\", \"pkg.shop.Response.requests", vec![26]),
         ("requests.*", vec![]),
     ] {
         assert_eq!(lines_of(&p, PRODUCERS, entries), lines, "{entries}");
     }
     // A module of the project shadows the one outside, and its functions are the producers.
-    p.write("pkg/web.py", "import requests\n")
-        .write(
+    p.write(
             "requests.py",
             "def get() -> dict[str, int]:\n    return {}\n\n\ndef use() -> None:\n    got = get()\n    got[\"b\"] = 2\n",
         );
-    assert_eq!(lines_of(&p, PRODUCERS, "requests.*"), vec![6, 7, 26]);
+    assert_eq!(lines_of(&p, PRODUCERS, "requests.*"), vec![7, 26]);
 }

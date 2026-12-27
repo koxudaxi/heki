@@ -162,11 +162,10 @@ pub fn modules_outside(
 }
 
 /// Whether `entry`, of a key the summaries match, starts with a module outside the project, as
-/// settled before them. A module part (`pkg.shop:json.load`) names one of the project.
+/// settled before them.
 pub(crate) fn settled_outside(config: &HekiConfig, entry: &DottedPattern) -> bool {
     let outside = &config.sources.modules_outside;
-    entry.module().is_none()
-        && (entry.name().text().split_once('.')).is_some_and(|(first, _)| outside.contains(first))
+    (entry.name().text().split_once('.')).is_some_and(|(first, _)| outside.contains(first))
 }
 
 /// What [`modules_outside`] is likely to find in an index of `modules`, of a project with the
