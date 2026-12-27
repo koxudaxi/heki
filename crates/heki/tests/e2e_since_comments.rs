@@ -1,6 +1,7 @@
-//! `heki check --since <ref>` and the suppression comments the code had at the ref: one for other
-//! tools that moved, was indented, or stands on an edited line is no report, and a new one is. One
-//! that heki obeys is a report on every changed line, as it can hide a new report.
+//! `heki check --since <ref>` and suppression comments. Without a setting only those that silence
+//! heki are reports. Under `deny = "all"` one for other tools that the code had at the ref and that
+//! moved, was indented, or stands on an edited line is no report, and a new one is. One that heki
+//! obeys is a report on every changed line, as it can hide a new report.
 
 mod common;
 
@@ -19,10 +20,13 @@ fn git(p: &Project, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {stderr}");
 }
 
-/// A repository whose `HEAD` holds `text` as `app.py`.
+/// Denies the comments of every tool.
+const DENY_ALL: &str = "[lint]\ninline-suppressions = { deny = \"all\" }\n";
+
+/// A repository whose `HEAD` holds `text` as `app.py` and denies the comments of every tool.
 fn committed(name: &str, text: &str) -> Project {
     let p = Project::new(&format!("since_comments_{name}"));
-    p.write("app.py", text);
+    p.write("app.py", text).write("heki.toml", DENY_ALL);
     git(&p, &["init", "-b", "main"]);
     git(&p, &["add", "-A"]);
     git(&p, &["commit", "-m", "initial"]);
@@ -183,12 +187,14 @@ fn an_old_comment_that_heki_obeys_is_reported_on_a_changed_line() {
     .into_iter()
     .enumerate()
     {
-        let p = sleeps_under(&format!("obeyed_{n}"), "", comment);
-        shows(&p, &[("app.py:5:24", comment)], 0);
+        for config in ["", DENY_ALL] {
+            let p = sleeps_under(&format!("obeyed_{n}"), config, comment);
+            shows(&p, &[("app.py:5:24", comment)], 0);
+        }
     }
     // One for other tools alone hides none of heki's reports.
     for (n, comment) in ["# type: ignore", "# noqa: BLE001"].into_iter().enumerate() {
-        let p = sleeps_under(&format!("others_{n}"), "", comment);
+        let p = sleeps_under(&format!("others_{n}"), DENY_ALL, comment);
         let (code, stdout, stderr) =
             p.heki(&["check", "--since", "HEAD", "--output-format", "concise"]);
         assert_eq!(code, 1, "{stdout}{stderr}");
@@ -207,12 +213,12 @@ fn an_old_comment_that_heki_obeys_is_reported_on_a_changed_line() {
 fn of_two_comments_on_a_line_the_one_heki_obeys_is_reported() {
     let both = "# noqa  # type: ignore";
     shows(
-        &sleeps_under("both", "", both),
+        &sleeps_under("both", DENY_ALL, both),
         &[("app.py:5:24", "# noqa")],
         1,
     );
     let both = "# type: ignore  # heki: ignore[EFF101]";
-    let p = sleeps_under("both_turned", "", both);
+    let p = sleeps_under("both_turned", DENY_ALL, both);
     shows(&p, &[("app.py:5:40", "# heki: ignore[EFF101]")], 1);
 }
 
@@ -248,4 +254,88 @@ fn an_old_comment_that_heki_obeys_is_reported_under_every_policy() {
     let (code, _, stderr) = p.heki(&["check", "--since", "HEAD", "--fix"]);
     let fixed = "def f(a):\n    if a:\n        return a.b\n";
     assert_eq!((code, p.read("app.py").as_str()), (0, fixed), "{stderr}");
+}
+
+/// One comment of each kind on an added line: for other tools, for heki, and a bare `# noqa`, which
+/// is both.
+const ADDED: &str = "\
+import time
+
+
+async def handler(a):
+    x = a.b  # type: ignore
+    x = a.c  # noqa: E501
+    x = a.d  # pylint: disable=no-member
+    x = a.e  # pragma: no cover
+    x = a.f  # noqa
+    time.sleep(1)  # noqa
+    x = a.g  # noqa: EFF101
+    x = a.h  # heki: ignore
+    time.sleep(1)  # heki: ignore[EFF101]
+    return x
+";
+
+#[test]
+fn a_new_comment_for_other_tools_passes_unless_the_configuration_denies_it() {
+    let own = [
+        ("app.py:10:20", "# noqa"),
+        ("app.py:11:14", "# noqa: EFF101"),
+        ("app.py:12:14", "# heki: ignore"),
+        ("app.py:13:20", "# heki: ignore[EFF101]"),
+    ];
+    let others = [
+        ("app.py:5:14", "# type: ignore"),
+        ("app.py:6:14", "# noqa: E501"),
+        ("app.py:7:14", "# pylint: disable=no-member"),
+        ("app.py:8:14", "# pragma: no cover"),
+        ("app.py:9:14", "# noqa"),
+    ];
+    let every = [&others[..], &own[..]].concat();
+    let p = committed("added", "x = 1\n");
+    p.write("app.py", ADDED);
+    for (setting, denied) in [
+        ("", &own[..]),
+        ("\"report\"", &own),
+        ("{ deny = [\"heki\"] }", &own),
+        (
+            "{ deny = [\"heki\", \"type-checkers\"] }",
+            &[&others[..1], &own].concat(),
+        ),
+        ("{ deny = \"all\" }", &every),
+        ("\"allow\"", &[]),
+    ] {
+        let set = format!("[lint]\ninline-suppressions = {setting}\n");
+        p.write("heki.toml", if setting.is_empty() { "" } else { &set });
+        shows(&p, denied, 0);
+    }
+}
+
+/// A bare `# noqa` hides a report of heki only where the run would show one.
+#[test]
+fn a_bare_noqa_is_heki_s_only_where_it_hides_a_report_of_the_run() {
+    // `OPT121` runs only when it is selected.
+    let front_insert = "def f(n: int) -> list[int]:\n    out: list[int] = []\n    for i in range(n):\n        out.insert(0, i)  # noqa\n    return out\n";
+    let p = committed("opt_in", "x = 1\n");
+    p.write("app.py", front_insert).write("heki.toml", "");
+    shows(&p, &[], 0);
+    p.write("heki.toml", "[lint]\nextend-select = [\"OPT121\"]\n");
+    shows(&p, &[("app.py:4:27", "# noqa")], 0);
+
+    for config in [
+        "[lint]\nignore = [\"EFF101\"]\n",
+        "[lint.per-file-ignores]\n\"app.py\" = [\"EFF101\"]\n",
+    ] {
+        shows(&sleeps_under("ignored_rule", config, "# noqa"), &[], 0);
+    }
+
+    // A heuristic report the run withholds, and shows when asked to.
+    let p = committed("withheld", "x = 1\n");
+    p.write(
+        "app.py",
+        "import time\n\n\nasync def handler(delay):\n    time.sleep(delay)  # noqa\n",
+    );
+    p.write("heki.toml", "");
+    shows(&p, &[], 0);
+    p.write("heki.toml", "[lint]\nheuristic = true\n");
+    shows(&p, &[("app.py:5:24", "# noqa")], 0);
 }

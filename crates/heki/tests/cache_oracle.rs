@@ -1738,6 +1738,39 @@ fn a_cached_run_counts_the_withheld_reports_of_each_edit() {
     assert_eq!(count(&p), None);
 }
 
+/// A bare `# noqa` is a report under `"report"` while it hides one, which an edit of another file
+/// brings and takes away.
+#[test]
+fn a_cached_run_reports_a_bare_noqa_while_it_hides_a_report() {
+    let p = Project::new("cache_oracle_bare_noqa");
+    p.write("heki.toml", "[lint]\ninline-suppressions = \"report\"\n")
+        .write("hub.py", HUB)
+        .write(
+            "app.py",
+            "from hub import wait\n\n\nasync def run() -> None:\n    wait()  # noqa\n",
+        );
+    let cache = p.dir.join(".heki_cache");
+    let check = ["check", "--output-format", "concise"];
+    for (n, (hub, code)) in [
+        (HUB.to_owned(), 1),
+        (HUB.replace("time.sleep(1)", "pass"), 0),
+        (HUB.to_owned(), 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        p.write("hub.py", &hub);
+        let ((exit, out, err), way) = p.heki_incrementally(&cache, &check);
+        assert_eq!(exit, code, "{out}{err}");
+        let reported = "app.py:5:13: inline-suppression [error] `# noqa`";
+        assert_eq!(out.starts_with(reported), code == 1, "{out}");
+        assert!(
+            way.starts_with(if n == 0 { "cold" } else { "warm" }),
+            "{way}"
+        );
+    }
+}
+
 /// The entry of each file of a module name holds pass 1 of the module. When the implementation
 /// goes, the stub left beside it holds the pass 1 the module has now, though the stub does not
 /// parse and no edit reaches it: a later run reading the module completes against it.
