@@ -458,11 +458,11 @@ const PLAIN_BASES: &str = r#"from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from pkg.model import Field, noop
+from pkg.model import Field, noop, require
 
 
 class Named:
-    label = "pass"
+    title = "pass"
 
     def __init__(self, label: str) -> None:
         self.label = label
@@ -470,6 +470,7 @@ class Named:
 
 class Ranked(Named):
     rank: int
+    run: Callable[[Field], bool]
 
 
 class After:
@@ -511,6 +512,31 @@ class _Between(_Plain):
 
 
 @dataclass(frozen=True)
+class _Labeled(Named):
+    label: str
+    run: Callable[[Field], bool]
+
+
+@dataclass
+class Root:
+    run: Callable[[Field], bool] = noop
+
+
+class Inheriting(Root):
+    pass
+
+
+@dataclass
+class Replacing(Root):
+    run: Callable[[Field], bool] = require
+
+
+@dataclass
+class _Joined(Inheriting, Replacing):
+    pass
+
+
+@dataclass(frozen=True)
 class _After(After):
     run: Callable[[Field], bool]
 
@@ -537,12 +563,14 @@ class _Registered(Registered):
 
 const PLAIN_BASE_PASSES: &str = r#"from __future__ import annotations
 
-from pkg.defs import _After, _Between, _Given, _Made, _Plain, _Registered, _Uninitialized
+from pkg.defs import _After, _Between, _Given, _Joined, _Labeled, _Made, _Plain, _Registered
+from pkg.defs import _Uninitialized
 from pkg.model import Field, noop, require
 
 ITEMS = (
     _Plain(require),
     _Between(noop, more=require),
+    _Labeled("a", require),
     _After(require),
     _Made(require),
     _Given(require),
@@ -558,6 +586,15 @@ def plain(item: _Plain, field: Field) -> None:
 
 def between(item: _Between, field: Field) -> None:
     item.more(field)  # writes
+
+
+def labeled(item: _Labeled, field: Field) -> None:
+    item.run(field)  # writes
+
+
+def joined(field: Field) -> None:
+    run = _Joined().run
+    run(field)  # unresolved
 
 
 def after(item: _After, field: Field) -> None:
@@ -580,9 +617,10 @@ def registered(item: _Registered, field: Field) -> None:
     item.run(field)  # unresolved
 "#;
 
-/// A base that is no dataclass adds no field, and the generated `__init__` replaces its own. Its
-/// `__post_init__` and `__new__` still run, a name of it that a field has is the default of the
-/// field, and a decorator may have made it another class.
+/// A base that is no dataclass adds no field, and the generated `__init__` replaces its own,
+/// with what that one stores. Its `__post_init__` and `__new__` still run, a name its body binds
+/// is the default of the field of that name, a decorator may have made it another class, and
+/// Python reads the fields it inherits from a dataclass again, over those of a sibling.
 #[test]
 fn a_plain_base_leaves_the_constructor_of_a_dataclass() {
     check_marks(

@@ -132,7 +132,10 @@ impl<'t> Signature<'t> {
             let Some((head, inner)) = subscript(text) else {
                 return Self::Name(text);
             };
-            let args = split_top_level(inner, ',');
+            let mut args = split_top_level(inner, ',');
+            if args.len() > 1 && args.last().is_some_and(|last| last.is_empty()) {
+                args.pop();
+            }
             let first = unquote(args.first().copied().unwrap_or(inner));
             match decls.typing_name(head, &locals).as_deref() {
                 Some("Optional" | "Annotated") => {

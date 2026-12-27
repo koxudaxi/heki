@@ -51,8 +51,9 @@ impl ProjectDecls {
     /// not known; for a specifier the transform does not list, whose signature heki does not read
     /// or leaves the field out of the constructor ([`Self::specifier_defaults`]), or two fields
     /// one keyword binds; for a dataclass with an undecorated project base that may change what
-    /// the constructor binds ([`leaves_constructor`]) or defines a name a field has, which is the
-    /// default of the field; and for a protocol, which makes no instances.
+    /// the constructor binds ([`leaves_constructor`]), derives from a dataclass itself, or binds a
+    /// name a field has, which is the default of the field; and for a protocol, which makes no
+    /// instances.
     pub(crate) fn constructor_fields(&self, class: &str) -> Option<Vec<Cow<'_, InitField>>> {
         let class = self.canonical(class);
         self.read(|k| k.note(KeyKind::ClassFact, &class));
@@ -78,6 +79,11 @@ impl ProjectDecls {
             self.read(|k| k.note(KeyKind::ClassFact, c));
             let d = self.class(c)?;
             if matches!(own.by, Generated::Dataclass { .. }) && leaves_constructor(d) {
+                // Python reads the fields a plain class inherits again at its own place.
+                let adds_none = |b: &String| self.class(b).is_none_or(leaves_constructor);
+                if !self.mro(c).iter().all(adds_none) {
+                    return None;
+                }
                 plain.push(d);
                 continue;
             }
@@ -134,7 +140,7 @@ impl ProjectDecls {
                 }
             }
         }
-        if (out.iter()).any(|f| plain.iter().any(|d| d.members.contains(&*f.name))) {
+        if (out.iter()).any(|f| plain.iter().any(|d| d.body_binds(&f.name))) {
             return None;
         }
         let mut keywords: Vec<&str> = out.iter().map(|f| f.keyword()).collect();
