@@ -33,7 +33,7 @@ mod write_limit {
     /// its coverage profile when the process exits, and the limit would cut that file, so the
     /// profile of this run goes to `/dev/null`: the save's lines are covered by the runs without
     /// a limit.
-    fn check_with_small_files(p: &Project, args: &[&str]) -> (i32, String, String) {
+    fn small_files(p: &Project, args: &[&str]) -> Command {
         let heki = heki_command();
         let mut command = Command::new("sh");
         command
@@ -49,7 +49,11 @@ mod write_limit {
                 None => command.env_remove(key),
             };
         }
-        output(&mut command)
+        command
+    }
+
+    fn check_with_small_files(p: &Project, args: &[&str]) -> (i32, String, String) {
+        output(&mut small_files(p, args))
     }
 
     fn names(p: &Project) -> Vec<String> {
@@ -59,6 +63,19 @@ mod write_limit {
             .collect();
         names.sort();
         names
+    }
+
+    /// The write that meets the limit is a short one, and only the next one fails.
+    #[test]
+    fn a_report_past_the_file_size_limit_is_an_error() {
+        let p = Project::new("save_report_limit");
+        p.write("a.py", &fixable(40));
+        let report = std::fs::File::create(p.dir.join("report.json")).unwrap();
+        let mut check = small_files(&p, &["--select", "OPT101", "--output-format", "json"]);
+        let (code, _, stderr) = output(check.stdout(report));
+        assert_eq!(code, 2, "{stderr}");
+        let lost = "error: cannot write the output: File too large";
+        assert!(stderr.contains(lost), "{stderr}");
     }
 
     #[test]
