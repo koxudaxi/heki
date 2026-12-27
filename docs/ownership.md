@@ -327,7 +327,7 @@ def extend(name: str) -> None:
     s["fields"].append("extra")
 ```
 
-heki reports: `extend` mutates the shared object returned by read-only producer `registry.schema` through `app.m.schema_of`. Change a `copy.deepcopy` of the value instead.
+heki reports: `extend` mutates the shared object returned by read-only producer `registry.schema` through `app.m.schema_of`, which `readonly-returns` contract `schemas` forbids. Change a `copy.deepcopy` of the value instead.
 
 ### A shallow copy shares its items
 

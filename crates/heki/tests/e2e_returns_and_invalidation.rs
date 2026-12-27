@@ -417,7 +417,7 @@ fn mut202_follows_protected_values_through_returns() {
     assert_eq!(reader["target"], "pkg.graph.Graph.schema");
     assert_eq!(
         reader["message"],
-        "`reader` mutates the shared object returned by read-only producer `pkg.graph.Graph.schema` through `pkg.readers.schema_of`"
+        "`reader` mutates the shared object returned by read-only producer `pkg.graph.Graph.schema` through `pkg.readers.schema_of`, which `readonly-returns` contract `shared-schema` forbids"
     );
     // The chain goes from the wrapper's call down to the producer's call.
     assert_eq!(
@@ -4669,4 +4669,121 @@ fn each_definition_of_a_function_has_handlers_of_its_own_up_to_the_most() {
     let written = |first: u64| (0..40).map(move |i| first + 6 * i);
     let expected: Vec<u64> = written(8).chain(written(8 + 6 * 40 + 2)).collect();
     assert_eq!(lines, expected, "{diags:#?}");
+}
+
+/// `load` is of a contract covering the result alone and one covering what is below it, and
+/// `other` of a contract of its own.
+const TWO_CONTRACTS: &str = r#"[[readonly-returns]]
+name = "shallow"
+producers = ["shop.load"]
+
+[[readonly-returns]]
+producers = ["shop.loa*"]
+deep = true
+
+[[readonly-returns]]
+name = "of-other"
+producers = ["shop.other"]
+"#;
+
+const CHANGES: &str = r#"_KEPT = {"x": {"currency": "EUR"}}
+
+
+def load() -> dict[str, dict[str, str]]:
+    return _KEPT
+
+
+def other() -> dict[str, dict[str, str]]:
+    return _KEPT
+
+
+def change_both(inner: dict[str, str], outer: dict[str, dict[str, str]]) -> None:
+    inner["currency"] = "USD"
+    outer["x"] = {}
+
+
+def below() -> None:
+    load()["x"]["currency"] = "USD"
+
+
+def at_the_top() -> None:
+    load()["x"] = {}
+
+
+def folded() -> None:
+    d = load()
+    change_both(d["x"], d)
+
+
+def of_either(preview: bool) -> None:
+    d = load() if preview else other()
+    d["x"] = {}
+"#;
+
+/// The message of a change names each contract it breaks, as the messages of the other contract
+/// rules do: of the reports folded into one, the contracts of all, and of a value that comes
+/// from one of two producers, those of both. A contract without a `name` is named by its first
+/// producer. A contract the change does not break is not named.
+#[test]
+fn a_changed_shared_result_names_the_contracts_that_forbid_it() {
+    let p = Project::new("ro_message_names_contracts");
+    p.write("shop.py", CHANGES)
+        .write("heki.toml", TWO_CONTRACTS);
+    let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let found: Vec<(&str, &str)> = (stdout.lines())
+        .filter(|line| line.contains(": MUT202 "))
+        .map(|line| {
+            let caller = line.split('`').nth(1).unwrap();
+            (caller, line.split_once(", which ").unwrap().1)
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("below", "`readonly-returns` contract `shop.loa*` forbids"),
+            (
+                "at_the_top",
+                "`readonly-returns` contracts `shallow` and `shop.loa*` forbid"
+            ),
+            (
+                "folded",
+                "`readonly-returns` contracts `shallow` and `shop.loa*` forbid"
+            ),
+            (
+                "of_either",
+                "`readonly-returns` contracts `shallow` and `shop.loa*` and `of-other` forbid"
+            ),
+        ],
+        "{stdout}"
+    );
+}
+
+/// A table with a name in braces gives one contract for each value, and the message names those
+/// the change breaks.
+#[test]
+fn a_changed_shared_result_names_each_value_of_a_table_that_forbids_it() {
+    let p = Project::new("ro_message_names_values");
+    p.write(
+        "heki.toml",
+        "[[readonly-returns]]\nname = \"shared\"\nproducers = [\"org.{domain}.load\"]\n",
+    )
+    .write("org/__init__.py", "")
+    .write("app.py", "from org import a, b\n\n\ndef either(billing: bool) -> None:\n    d = b.load() if billing else a.load()\n    d[\"x\"] = 1\n\n\ndef one() -> None:\n    b.load()[\"x\"] = 1\n");
+    for module in ["org/a.py", "org/b.py", "org/c.py"] {
+        p.write(
+            module,
+            "_KEPT = {}\n\n\ndef load() -> dict[str, int]:\n    return _KEPT\n",
+        );
+    }
+    let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    for (line, forbidden) in [
+        (6, "contracts `shared[a]` and `shared[b]` forbid"),
+        (10, "contract `shared[b]` forbids"),
+    ] {
+        let report = (stdout.lines()).find(|l| l.starts_with(&format!("app.py:{line}:")));
+        let ending = format!(", which `readonly-returns` {forbidden}");
+        assert!(report.is_some_and(|r| r.ends_with(&ending)), "{stdout}");
+    }
 }
