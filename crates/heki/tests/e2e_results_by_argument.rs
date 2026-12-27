@@ -376,6 +376,61 @@ fn a_configured_result_names_an_argument() {
     check_shapes(&p, &format!("{CONFIGURED_SHAPES}{HOLDER}"));
 }
 
+const TUPLES: &str = r#"from collections.abc import Sequence
+from typing import TypeVar
+
+T = TypeVar("T")
+
+
+def frozen(items: Sequence[T]) -> tuple[T, ...]:
+    return tuple(items)
+
+
+def head(items: tuple[T, ...]) -> T:
+    return items[0]
+
+
+def pair(items: Sequence[T]) -> tuple[T, int]:
+    return items[0], len(items)
+"#;
+
+const TUPLE_SHAPES: &str = r#"from app.models import Order
+from app.tuples import frozen, head, pair
+
+
+def finds_an_item_of_the_tuple(orders: list[Order]) -> None:
+    frozen(orders)[0].status = "a"
+
+
+def finds_in_a_loop(orders: list[Order]) -> None:
+    for order in frozen(orders):
+        order.status = "a"
+
+
+def finds_the_item_of_a_tuple(orders: tuple[Order, ...]) -> None:
+    head(orders).status = "a"
+
+
+def finds_the_item_of_a_display() -> None:
+    head((Order(), Order())).status = "a"
+
+
+def of_unknown_items(orders) -> None:
+    frozen(orders)[0].status = "a"
+
+
+def of_a_tuple_of_two_kinds(orders: list[Order]) -> None:
+    pair(orders)[0].status = "a"
+"#;
+
+/// A tuple of any length holds one kind of item, as a list does.
+#[test]
+fn a_tuple_of_any_length_passes_on_its_items() {
+    let p = configured("results_tuples");
+    p.write("app/tuples.py", TUPLES);
+    check_shapes(&p, TUPLE_SHAPES);
+}
+
 /// A result of another class writes an attribute the contract does not name: no report.
 #[test]
 fn a_result_of_another_class_is_no_order() {

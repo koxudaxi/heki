@@ -452,3 +452,142 @@ fn a_call_stored_on_a_class_object_leaves_the_metaclass_classes_unknown() {
         );
     }
 }
+
+const PLAIN_BASES: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from pkg.model import Field, noop
+
+
+class Named:
+    label = "pass"
+
+    def __init__(self, label: str) -> None:
+        self.label = label
+
+
+class Ranked(Named):
+    rank: int
+
+
+class After:
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "run", noop)
+
+
+class Made:
+    def __new__(cls, *args: object) -> Made:
+        return object.__new__(cls)
+
+
+class Given:
+    run = noop
+
+
+@dataclass(init=False)
+class Uninitialized:
+    order: int
+
+
+def registered(cls: type) -> type:
+    return cls
+
+
+@registered
+class Registered:
+    pass
+
+
+@dataclass(frozen=True)
+class _Plain(Ranked):
+    run: Callable[[Field], bool]
+
+
+@dataclass(frozen=True)
+class _Between(_Plain):
+    more: Callable[[Field], bool]
+
+
+@dataclass(frozen=True)
+class _After(After):
+    run: Callable[[Field], bool]
+
+
+@dataclass(frozen=True)
+class _Made(Made):
+    run: Callable[[Field], bool]
+
+
+@dataclass(frozen=True)
+class _Given(Given):
+    run: Callable[[Field], bool]
+
+
+@dataclass(frozen=True)
+class _Uninitialized(Uninitialized):
+    run: Callable[[Field], bool]
+
+
+@dataclass(frozen=True)
+class _Registered(Registered):
+    run: Callable[[Field], bool]
+"#;
+
+const PLAIN_BASE_PASSES: &str = r#"from __future__ import annotations
+
+from pkg.defs import _After, _Between, _Given, _Made, _Plain, _Registered, _Uninitialized
+from pkg.model import Field, noop, require
+
+ITEMS = (
+    _Plain(require),
+    _Between(noop, more=require),
+    _After(require),
+    _Made(require),
+    _Given(require),
+    _Uninitialized(require),
+    _Registered(require),
+)
+TYPED = _Plain(lambda field: setattr(field, "required", True))  # writes
+
+
+def plain(item: _Plain, field: Field) -> None:
+    item.run(field)  # writes
+
+
+def between(item: _Between, field: Field) -> None:
+    item.more(field)  # writes
+
+
+def after(item: _After, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def made(item: _Made, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def given(item: _Given, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def uninitialized(item: _Uninitialized, field: Field) -> None:
+    item.run(field)  # unresolved
+
+
+def registered(item: _Registered, field: Field) -> None:
+    item.run(field)  # unresolved
+"#;
+
+/// A base that is no dataclass adds no field, and the generated `__init__` replaces its own. Its
+/// `__post_init__` and `__new__` still run, a name of it that a field has is the default of the
+/// field, and a decorator may have made it another class.
+#[test]
+fn a_plain_base_leaves_the_constructor_of_a_dataclass() {
+    check_marks(
+        "dataclass_plain_bases",
+        &[("pkg/defs.py", PLAIN_BASES)],
+        PLAIN_BASE_PASSES,
+    );
+}

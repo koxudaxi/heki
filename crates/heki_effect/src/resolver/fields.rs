@@ -7,6 +7,7 @@
 //! `object.__setattr__`, which the stores of its class show; a field of any other such class
 //! holds it while no code of the project stores it ([`ProjectDecls::field_holds_given`]).
 
+mod constructor;
 mod names_read;
 
 use super::binding::{self, Arguments, Bound};
@@ -21,16 +22,15 @@ use crate::ModuleInput;
 use crate::infer::Inferred;
 use crate::readonly::ContainerFamily;
 use crate::types::Ty;
+use constructor::CONSTRUCTION_HOOKS;
 use heki_ir::small::{SmallMap, SmallSet};
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{
     ConstLiteral, GlobalStores, InstKind, IrFunction, LastBindings, ModuleConstants, VarId,
 };
-use heki_kb::LiteralValue;
 use names_read::{GETATTR, MayRecord, NamesRead};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
 
 /// The owner of the budget of resolving the parameters the join names
 /// ([`ProjectDecls::resolve_passed`]).
@@ -102,14 +102,6 @@ pub struct Specifier {
     /// The `alias=` string literal it passes: the keyword binding the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<Box<str>>,
-}
-
-/// The literal defaults a field specifier's signature gives `init` and `kw_only`
-/// ([`ProjectDecls::specifier_defaults`]).
-#[derive(Debug, Clone, Copy, Default)]
-struct OmittedFlags {
-    init: Option<bool>,
-    kw_only: Option<bool>,
 }
 
 /// The keywords of a field specifier call heki reads; any other (`converter=`) may change what
@@ -235,17 +227,6 @@ fn init_params(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
         }
     }
 }
-
-/// The methods whose definition in the class makes its constructor bind something other than
-/// its fields, or its instances hold something else in them.
-const CONSTRUCTION_HOOKS: &[&str] = &[
-    "__init__",
-    "__new__",
-    "__post_init__",
-    "__setattr__",
-    "__getattr__",
-    "__getattribute__",
-];
 
 /// The fields of the class whose body is `body`, when a generated constructor binds them
 /// ([`init_fields`]).
@@ -510,145 +491,6 @@ fn default_of(
 }
 
 impl ProjectDecls {
-    /// The fields calling exactly the class `class` binds, in the order its positions bind
-    /// them, the keyword-only ones after them: a `NamedTuple` class's own, or those of a
-    /// dataclass and its dataclass bases, or of a class a `dataclass_transform` builds
-    /// (`ProjectDecls::built`) and its bases it builds, a base's first and a field the class declares
-    /// again keeping the base's place ([`super::ClassDecl::init_fields`]). Each class's own
-    /// fields are keyword-only as its own setting says, a base's whatever the class's. The class
-    /// carrying a transform for the classes deriving from it adds no fields, and has none of its
-    /// own. A field bound to a field specifier call ([`Specifier`]) is one where the transform
-    /// building its class lists the callee: its `kw_only=` wins over the class's setting, and its
-    /// `alias=` is the keyword binding it. `None` when another constructor runs: a base that is
-    /// no such class or plain base, or a metaclass other than one carrying the transform
-    /// ([`Self::metaclass_runs_code`]); when whether a built class's fields are keyword-only is
-    /// not known; for a specifier the transform does not list, whose signature heki does not read
-    /// or leaves the field out of the constructor ([`Self::specifier_defaults`]), or two fields
-    /// one keyword binds;
-    /// and for a protocol, which makes no instances.
-    pub(crate) fn constructor_fields(&self, class: &str) -> Option<Vec<Cow<'_, InitField>>> {
-        let class = self.canonical(class);
-        self.read(|k| k.note(KeyKind::ClassFact, &class));
-        let decl = self.class(&class)?;
-        let own = decl.init_fields.as_deref()?;
-        let unbuilt = own.by == Generated::Transform && !self.built.contains_key(&class);
-        if self.metaclass_runs_code(decl) || unbuilt || self.is_protocol(&class) {
-            return None;
-        }
-        if own.by == Generated::NamedTuple {
-            let plain = decl
-                .bases
-                .iter()
-                .all(|b| PLAIN_BASES.contains(&self.canonical(b).as_str()));
-            return plain.then(|| own.fields.iter().map(Cow::Borrowed).collect());
-        }
-        let mut out: Vec<Cow<'_, InitField>> = Vec::new();
-        for c in self.mro(&class).iter().rev() {
-            if PLAIN_BASES.contains(&c.as_str()) && !NAMED_TUPLE_BASES.contains(&c.as_str()) {
-                continue;
-            }
-            self.read(|k| k.note(KeyKind::ClassFact, c));
-            let d = self.class(c)?;
-            let fields = d.init_fields.as_deref()?;
-            let joins = match (own.by, fields.by) {
-                (Generated::Dataclass { .. }, Generated::Dataclass { .. }) => true,
-                (Generated::Transform, Generated::Transform) => {
-                    self.built.contains_key(c.as_str())
-                        || d.transform.is_some() && fields.fields.is_empty()
-                }
-                _ => false,
-            };
-            if !joins || self.metaclass_runs_code(d) {
-                return None;
-            }
-            let built = match fields.by {
-                Generated::Transform if !fields.fields.is_empty() => Some(self.built.get(c)?),
-                _ => None,
-            };
-            for f in &fields.fields {
-                let f = match built {
-                    Some(built) => {
-                        let (mut init, mut kw_only) = (None, None);
-                        if let Some(s) = f.specifier.as_deref() {
-                            let callee = self.canonical(&s.callee);
-                            if built.field_specifiers.binary_search(&callee).is_err() {
-                                return None;
-                            }
-                            let omitted = self.specifier_defaults(&callee)?;
-                            init = s.init.or(omitted.init);
-                            kw_only = s.kw_only.or(omitted.kw_only);
-                        }
-                        if init == Some(false) {
-                            return None;
-                        }
-                        let kw_only = match kw_only {
-                            Some(kw_only) => kw_only,
-                            None => built.kw_only?,
-                        };
-                        if kw_only == f.kw_only {
-                            Cow::Borrowed(f)
-                        } else {
-                            Cow::Owned(InitField {
-                                kw_only,
-                                ..f.clone()
-                            })
-                        }
-                    }
-                    None => Cow::Borrowed(f),
-                };
-                match out.iter_mut().find(|o| o.name == f.name) {
-                    Some(o) => *o = f,
-                    None => out.push(f),
-                }
-            }
-        }
-        let mut keywords: Vec<&str> = out.iter().map(|f| f.keyword()).collect();
-        keywords.sort_unstable();
-        if keywords.windows(2).any(|w| w[0] == w[1]) {
-            return None;
-        }
-        let (positional, keyword): (Vec<_>, Vec<_>) = out.into_iter().partition(|f| !f.kw_only);
-        Some(positional.into_iter().chain(keyword).collect())
-    }
-
-    /// What the signature of the field specifier `callee` makes of a call omitting `init=` or
-    /// `kw_only=`: the `True` / `False` literal default of its parameter of that name, as PEP 681
-    /// lets a signature say (else the field is a parameter, keyword-only as the class says).
-    /// `None` where heki does not read the signature: a project function with `typing.overload`
-    /// signatures (the one a call matches decides), definitions that differ or have other
-    /// literal `init` / `kw_only` defaults ([`FunctionDecl::flag_defaults_differ`]), a decorator
-    /// that may replace it, or a method (a specifier called through a class or an object); a class; and a callable outside the project other than
-    /// `dataclasses.field`, whose `kw_only` default is no literal.
-    fn specifier_defaults(&self, callee: &str) -> Option<OmittedFlags> {
-        let decl = match self.symbol(callee) {
-            Symbol::Function(_, decl) => decl,
-            Symbol::External if callee == "dataclasses.field" => {
-                return Some(OmittedFlags::default());
-            }
-            _ => return None,
-        };
-        if decl.overloaded
-            || decl.definitions_differ
-            || decl.flag_defaults_differ
-            || decl.is_method
-            || !decl.called_as_defined
-        {
-            return None;
-        }
-        let literal = |name: &str| {
-            let at = decl.keyword_param(name)?;
-            let (_, fact) = (decl.defaults.iter()).find(|(i, _)| usize::from(*i) == at)?;
-            match fact.literal {
-                Some(LiteralValue::Bool(flag)) => Some(flag),
-                _ => None,
-            }
-        };
-        Some(OmittedFlags {
-            init: literal("init"),
-            kw_only: literal("kw_only"),
-        })
-    }
-
     /// Whether an instance of exactly the class `class` holds in its field `attr` what the call
     /// constructing it bound ([`Self::constructor_fields`]): the field is one; along the MRO,
     /// every class binding the name binds it as a field of its own, to a default that is no

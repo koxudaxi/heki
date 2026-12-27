@@ -115,7 +115,7 @@ enum Signature<'t> {
     Name(&'t str),
     /// `type[T]`.
     Class(&'t str),
-    /// A container of one kind of item, and the item.
+    /// A container of one kind of item (`list[T]`, `tuple[T, ...]`), and the item.
     Items(String, &'t str),
 }
 
@@ -142,10 +142,15 @@ impl<'t> Signature<'t> {
                 _ if decls.is_type_form(head, &locals) => return Self::Class(first),
                 _ => {}
             }
+            let one_kind = |class: &String| match generic(class) {
+                Some(Generic::Items) => true,
+                Some(Generic::Tuple) => matches!(args[..], [_, "..."]),
+                _ => false,
+            };
             let class = decls
                 .resolve_annotation_ty(text)
                 .and_then(|t| t.obj().map(|o| o.class.clone()))
-                .filter(|class| generic(class) == Some(Generic::Items));
+                .filter(one_kind);
             return match class {
                 Some(class) => Self::Items(class, first),
                 None => Self::Name(text),
