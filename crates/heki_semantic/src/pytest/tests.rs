@@ -629,6 +629,70 @@ fn a_mark_that_is_not_read_leaves_the_marks_open() {
 }
 
 #[test]
+fn a_case_that_is_written_elsewhere_keeps_its_unread_marks() {
+    let slow = PytestFilterExpr::parse("slow").unwrap();
+    for (before, case, expected) in [
+        ("case = pytest.param(1, marks=MARK)", "case", true),
+        ("case = pytest.param(1, **{'marks': MARK})", "case", true),
+        (
+            "ALL = [pytest.mark.db, MARK]\ncase = pytest.param(1, marks=ALL)",
+            "case",
+            true,
+        ),
+        (
+            "class Cases:\n    one = pytest.param(1, marks=MARK)",
+            "Cases.one",
+            true,
+        ),
+        (
+            "case = pytest.param(1, marks=MARK)\nother = case",
+            "other if other else 1",
+            true,
+        ),
+        ("from shared import param", "param(1)", true),
+        ("case = pytest.param(MARK, id='x')", "case", false),
+        (
+            "case = pytest.param(1, marks=pytest.mark.db)",
+            "case",
+            false,
+        ),
+        ("case = 1", "case", false),
+        ("case = pytest.param(1, marks=MARK)", "(case, 1)", false),
+    ] {
+        let source = format!(
+            "import pytest\nfrom shared import MARK\n{before}\n\
+             @pytest.mark.parametrize('v', [{case}])\ndef test_a(v): ...\n"
+        );
+        let module = read(&source);
+        let found = module.eval_mark_expr(&slow, true) != ThreeValued::False;
+        assert_eq!(found, expected, "{source}");
+        assert!(module.may_have_case_ids, "{source}");
+    }
+}
+
+#[test]
+fn a_fixture_with_unpacked_options_may_have_params() {
+    let special = PytestFilterExpr::parse("special").unwrap();
+    for (options, asked, expected) in [
+        ("**OPTIONS", "value", ThreeValued::Unknown),
+        ("scope='module', **OPTIONS", "value", ThreeValued::Unknown),
+        // It may be an `autouse` one, or have another name.
+        ("**OPTIONS", "", ThreeValued::Unknown),
+        ("**OPTIONS", "other", ThreeValued::Unknown),
+        ("scope='module'", "value", ThreeValued::False),
+    ] {
+        let source = format!(
+            "import pytest\nOPTIONS = {{'params': [pytest.param(1, id='special')]}}\n\
+             @pytest.fixture({options})\ndef value(): ...\ndef test_a({asked}): ...\n"
+        );
+        let module = read(&source);
+        let by_keyword = module.eval_keyword_expr("tests/test_x.py", &special);
+        let by_mark = module.eval_mark_expr(&special, true);
+        assert_eq!((by_keyword, by_mark), (expected, expected), "{source}");
+    }
+}
+
+#[test]
 fn a_parametrize_without_values_gives_a_mark() {
     let skip = PytestFilterExpr::parse("skip or xfail").unwrap();
     for (values, expected) in [

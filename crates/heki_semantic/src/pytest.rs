@@ -56,7 +56,7 @@ pub struct PytestFixture {
     pub scope: String,
     /// Also for an `autouse` that is computed.
     pub autouse: bool,
-    /// Tests run once for each of its `params`.
+    /// Tests run once for each of its `params`. Also when these may be among unpacked options.
     pub has_params: bool,
     pub is_async: bool,
     /// The line of its first decorator.
