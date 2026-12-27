@@ -1,16 +1,22 @@
 //! The module names and relative paths a module passes to what loads modules and opens files.
 
+mod file_paths;
+
 use crate::SemanticModel;
 use crate::module_loads::ByName;
 use heki_ast::raw_ast::visitor::{self, Visitor};
 use heki_ast::raw_ast::{self as ast, Expr, Operator, Stmt};
-use heki_ast::{ParsedModule, Ranged, Span, TextRange, dotted_name, fstring_head, fstring_known};
+use heki_ast::{
+    ParsedModule, Ranged, Span, TextRange, dotted_name, fstring_head, fstring_known, is_dotted_name,
+};
+use heki_env::pytest_plugins::PATCH_METHODS;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 /// What a [`LoadHint`] is passed to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum LoadKind {
     /// `importlib.import_module(...)`, `importlib.__import__(...)` or `__import__(...)`: the text
     /// is a module name, with the dots of a relative one.
@@ -23,6 +29,22 @@ pub enum LoadKind {
     /// and `.joinpath(...)` add to it, or a function that takes a package and names in it
     /// (`read_text("pkg", "data.txt")`). The text is a path in the package.
     Resource,
+    /// A path made from `__file__`: `Path(__file__).parent / "data"`, or `HERE / "data"` with
+    /// `HERE = os.path.dirname(__file__)`. The text is a path from the folder of the module's
+    /// file, with `..` in front only. That folder (the empty text) or one above it (`..`) is
+    /// listed where it is used in another way (`HERE.glob("*.json")`), which may read anything in
+    /// it.
+    ///
+    /// Whatever else becomes of `__file__` gives an empty [`HintText::Prefix`]: the module may
+    /// name any file, most often one below its folder (`HERE / name`, `load(__file__, "a.csv")`).
+    /// Only what reads the file itself or its name gives none (`Path(__file__).read_text()`).
+    PathFromFile,
+    /// `unittest.mock.patch(...)`, `patch.dict(...)`, `patch.multiple(...)`, and the methods of
+    /// `monkeypatch` and `mocker` that replace what a string names. The text is a dotted name: a
+    /// module, which is the longest start of it that names one, and what is replaced in it (for
+    /// `patch.multiple` it may be the module alone).
+    /// `patch.object` is none of them: it takes the object, and raises a `TypeError` for a string.
+    PatchTarget,
 }
 
 /// The text a call passes, as far as it is written in the source.
@@ -31,8 +53,9 @@ pub enum LoadKind {
 pub enum HintText {
     /// All of it.
     Literal(String),
-    /// What it starts with, never empty: the text of an f-string before its first field, or the
-    /// parts of a path before one that is no literal (`data/` of `Path("data") / name`).
+    /// What it starts with: the text of an f-string before its first field, or the parts of a path
+    /// before one that is no literal (`data/` of `Path("data") / name`). Empty only for a
+    /// [`LoadKind::PathFromFile`] that is not known.
     Prefix(String),
 }
 
@@ -50,7 +73,7 @@ pub struct LoadHint {
 }
 
 /// The functions that take a module name or a path, by kind.
-const FUNCTIONS: [(&str, LoadKind); 13] = [
+const FUNCTIONS: [(&str, LoadKind); 23] = [
     ("builtins.__import__", LoadKind::Import),
     ("importlib.__import__", LoadKind::Import),
     ("importlib.import_module", LoadKind::Import),
@@ -64,6 +87,16 @@ const FUNCTIONS: [(&str, LoadKind); 13] = [
     ("importlib.resources.path", LoadKind::Resource),
     ("importlib.resources.read_binary", LoadKind::Resource),
     ("importlib.resources.read_text", LoadKind::Resource),
+    ("builtins.str", LoadKind::PathFromFile),
+    ("os.path.abspath", LoadKind::PathFromFile),
+    ("os.path.basename", LoadKind::PathFromFile),
+    ("os.path.dirname", LoadKind::PathFromFile),
+    ("os.path.join", LoadKind::PathFromFile),
+    ("os.path.normpath", LoadKind::PathFromFile),
+    ("os.path.realpath", LoadKind::PathFromFile),
+    ("unittest.mock.patch", LoadKind::PatchTarget),
+    ("unittest.mock.patch.dict", LoadKind::PatchTarget),
+    ("unittest.mock.patch.multiple", LoadKind::PatchTarget),
 ];
 
 impl SemanticModel {
@@ -78,13 +111,16 @@ impl SemanticModel {
     /// that a call is listed too often rather than missed: `open` and `__import__` count wherever
     /// they are called, and every other function by each name an import anywhere in the module
     /// binds it or its module to. A name that is bound to something else as well can give a hint
-    /// that is none.
+    /// that is none. A name or an attribute (`HERE`, `self.here`) that an assignment anywhere in
+    /// the module binds to a path made from `__file__` counts as that path; where assignments give
+    /// it several, as one that is not known.
     ///
     /// No hint does not prove that nothing is loaded. Left out are calls by any other name (`load =
     /// import_module`, a name from `import *`, one another module hands on), texts that do not
     /// start with a literal or an f-string that does (`"a" + name`, `os.path.join("a", name)`),
     /// paths that are absolute on Linux, macOS or Windows, `__import__` with a `level`, and code
-    /// under `if TYPE_CHECKING:`.
+    /// under `if TYPE_CHECKING:`; and what becomes of a path that is handed on (`load(HERE / "a",
+    /// ".json")`), or that another module takes from this one.
     pub fn load_hints(&self, module: &ParsedModule) -> Vec<LoadHint> {
         let mut found = Vec::new();
         self.visit_places(module, |place| {
@@ -92,6 +128,10 @@ impl SemanticModel {
                 found.extend(hint(call));
             }
         });
+        let mut reads = self.scopes.iter().flat_map(|scope| &scope.reads);
+        if reads.any(|(name, _)| name == file_paths::OWN_FILE) {
+            found.extend(file_paths::hints(Functions::of(self), module));
+        }
         found.sort_by_key(|hint| hint.span);
         let mut listed = FxHashSet::default();
         found.retain(|hint| !self.in_type_checking(hint.span.start) && listed.insert(hint.clone()));
@@ -100,28 +140,33 @@ impl SemanticModel {
 
     /// Calls `read` with every [`Place`] of `module`, one before those inside it.
     pub(crate) fn visit_places<'a>(&self, module: &'a ParsedModule, read: impl FnMut(Place<'a>)) {
-        let imported = self.imported_loaders();
-        Places { imported, read }.visit_body(module.suite());
+        let functions = Functions::of(self);
+        Places { functions, read }.visit_body(module.suite());
     }
+}
 
-    /// The names that may lead to one of [`FUNCTIONS`], each with the dotted names imports give
-    /// it: of the function, or of a module around it.
-    fn imported_loaders(&self) -> FxHashMap<&str, Vec<String>> {
+/// The names that may lead to one of [`FUNCTIONS`], each with the dotted names imports give it: of
+/// the function, or of a module around it.
+struct Functions<'m>(FxHashMap<&'m str, Vec<String>>);
+
+impl<'m> Functions<'m> {
+    fn of(model: &'m SemanticModel) -> Self {
         let mut loaders: FxHashMap<&str, Vec<String>> = FxHashMap::default();
-        for builtin in ["open", "__import__"] {
+        for builtin in ["open", "__import__", "str"] {
             loaders.insert(builtin, vec![format!("builtins.{builtin}")]);
         }
-        for import in self.imports.iter().filter(|import| import.level == 0) {
+        for import in model.imports.iter().filter(|import| import.level == 0) {
             let dotted = match &import.module {
                 Some(module) => format!("{module}.{}", import.imported_name),
                 None if import.has_alias => import.imported_name.clone(),
                 None => import.bound_name.clone(),
             };
-            // The backport has the functions of the standard library under their names.
-            let dotted = match dotted.strip_prefix("importlib_resources") {
-                Some(rest) => format!("importlib.resources{rest}"),
-                None => dotted,
-            };
+            // The backports have the functions of the standard library under their names.
+            let backport =
+                |name: &str, own: &str| Some(format!("{own}{}", dotted.strip_prefix(name)?));
+            let dotted = backport("importlib_resources", "importlib.resources")
+                .or_else(|| backport("mock", "unittest.mock"))
+                .unwrap_or(dotted);
             let leads = |function: &str| {
                 (function.strip_prefix(&dotted)).is_some_and(|r| r.is_empty() || r.starts_with('.'))
             };
@@ -132,8 +177,39 @@ impl SemanticModel {
                 }
             }
         }
-        loaders
+        Self(loaders)
     }
+
+    /// Those of [`FUNCTIONS`] that `callee` may be.
+    fn called(&self, callee: &Expr) -> Vec<(&'static str, LoadKind)> {
+        // No name of a function has more than three attributes, and that of a long chain is long.
+        let inner = |expr, _| Some(&*Expr::as_attribute_expr(expr)?.value);
+        let is_long = (0..4).try_fold(callee, inner).is_some();
+        let dotted = (!is_long).then(|| dotted_name(callee)).flatten();
+        let dotted = dotted.unwrap_or_default();
+        let name = dotted.split('.').next().unwrap_or_default();
+        let imported = self.0.get(name).map_or(&[][..], |names| names);
+        let attributes = &dotted[name.len()..];
+        let is = |function: &str| {
+            (imported.iter()).any(|i| function.strip_prefix(i.as_str()) == Some(attributes))
+        };
+        let mut functions: Vec<_> = FUNCTIONS.into_iter().filter(|(f, _)| is(f)).collect();
+        if functions.is_empty() {
+            functions.extend(patch_method(callee));
+        }
+        functions
+    }
+}
+
+/// The one of [`FUNCTIONS`] that `callee` patches like, when it ends as one of [`PATCH_METHODS`] of
+/// any object: a fixture has the name its parameter gives it.
+fn patch_method(callee: &Expr) -> Option<(&'static str, LoadKind)> {
+    let method = callee.as_attribute_expr()?;
+    let object = file_paths::name_of(&method.value).unwrap_or_default();
+    let dotted = format!("unittest.mock.{object}.{}", method.attr);
+    let of_patch = FUNCTIONS.into_iter().find(|(f, _)| *f == dotted);
+    let is_method = PATCH_METHODS.contains(&method.attr.as_str());
+    of_patch.or_else(|| is_method.then_some(("unittest.mock.patch", LoadKind::PatchTarget)))
 }
 
 /// A place of a module that may say what the module loads.
@@ -157,8 +233,7 @@ pub(crate) struct LoaderCall<'a> {
 
 /// Goes over the [`Place`]s of a module.
 struct Places<'m, F> {
-    /// [`SemanticModel::imported_loaders`].
-    imported: FxHashMap<&'m str, Vec<String>>,
+    functions: Functions<'m>,
     read: F,
 }
 
@@ -193,7 +268,7 @@ impl<'a, F: FnMut(Place<'a>)> Places<'_, F> {
         }
         joins.reverse();
         if let Expr::Call(call) = base {
-            let functions = self.functions(&call.func);
+            let functions = self.functions.called(&call.func);
             let is_import = functions.iter().any(|(_, kind)| *kind == LoadKind::Import);
             for (function, kind) in functions {
                 (self.read)(Place::Call(LoaderCall {
@@ -215,28 +290,6 @@ impl<'a, F: FnMut(Place<'a>)> Places<'_, F> {
             parts.iter().for_each(|part| self.visit_expr(part));
             keywords.iter().for_each(|k| self.visit_keyword(k));
         }
-    }
-
-    /// Those of [`FUNCTIONS`] that `callee` may be.
-    fn functions(&self, callee: &Expr) -> Vec<(&'static str, LoadKind)> {
-        // No name of a function has more than two attributes, and that of a long chain is long.
-        let within = |expr: &Expr| {
-            expr.as_attribute_expr()
-                .is_none_or(|a| a.value.is_name_expr())
-        };
-        if !within(callee) && !callee.as_attribute_expr().is_some_and(|a| within(&a.value)) {
-            return Vec::new();
-        }
-        let dotted = dotted_name(callee).unwrap_or_default();
-        let name = dotted.split('.').next().unwrap_or_default();
-        let Some(imported) = self.imported.get(name) else {
-            return Vec::new();
-        };
-        let attributes = &dotted[name.len()..];
-        let is = |function: &str| {
-            (imported.iter()).any(|i| function.strip_prefix(i.as_str()) == Some(attributes))
-        };
-        FUNCTIONS.into_iter().filter(|(f, _)| is(f)).collect()
     }
 }
 
@@ -277,6 +330,13 @@ fn hint(loader: LoaderCall<'_>) -> Option<LoadHint> {
             text_of(by_name.name)
         }
         LoadKind::Open => path(argument(&["file"], 0).into_iter())?,
+        LoadKind::PatchTarget => {
+            let is_dict = function.ends_with(".dict");
+            let target = argument(&[if is_dict { "in_dict" } else { "target" }], 0)?;
+            patched(target, function.ends_with(".multiple"))?
+        }
+        // [`file_paths`] reads them, from what is passed to the call.
+        LoadKind::PathFromFile => return None,
         LoadKind::Path => {
             hint.span = Span::from(loader.whole);
             path(arguments.args.iter().chain(loader.parts))?
@@ -328,6 +388,15 @@ fn path<'e>(parts: impl Iterator<Item = &'e Expr>) -> Option<HintText> {
     } else {
         HintText::Literal(path)
     })
+}
+
+/// The dotted name of what a patch replaces: an attribute, which needs a module in front of it, or
+/// with `is_module` what has the attributes.
+fn patched(target: &Expr, is_module: bool) -> Option<HintText> {
+    let text = text_of(target);
+    let (HintText::Literal(name) | HintText::Prefix(name)) = &text;
+    let is_target = is_module || name.contains('.');
+    (is_target && is_dotted_name(name.trim_end_matches('.'))).then_some(text)
 }
 
 /// The text of a string literal or of an f-string without fields, else the text an f-string starts
@@ -496,6 +565,304 @@ files(\"pkg\"), files(\"pkg\") / name, resources.contents(\"pkg\")
                 resource("m", Some("pkg")),
             ]
         );
+    }
+
+    /// The texts of `source` below imports of what it uses, for the one `kind` it has.
+    fn texts_of(kind: LoadKind, source: &str) -> Vec<String> {
+        let imports = "import os, pathlib, unittest.mock\nfrom pathlib import Path\nfrom unittest import mock\nfrom unittest.mock import patch, patch as p\n";
+        let found = hints(&format!("{imports}{source}\n"));
+        assert!(found.iter().all(|hint| hint.0 == kind && hint.2.is_none()));
+        found.into_iter().map(|(_, text, _)| text).collect()
+    }
+
+    #[test]
+    fn paths_made_from_the_modules_own_file() {
+        for (path, expected) in [
+            (
+                "Path(__file__).parent / \"data\" / \"case.json\"",
+                "data/case.json",
+            ),
+            ("Path(__file__).resolve().parent.parent / \"a\"", "../a"),
+            ("Path(__file__).parents[0] / \"a/\"", "a"),
+            ("Path(__file__).parents[2] / \"./a//b\"", "../../a/b"),
+            (
+                "pathlib.Path(__file__).absolute().parent.joinpath(\"a\", \"b\")",
+                "a/b",
+            ),
+            ("Path(__file__).with_name(\"a.json\")", "a.json"),
+            ("Path(__file__).with_name(name=\"a\") / \"b\"", "a/b"),
+            (
+                "os.path.join(os.path.dirname(__file__), \"a\", \"b/c\")",
+                "a/b/c",
+            ),
+            (
+                "os.path.join(os.path.dirname(os.path.abspath(path=__file__)), \"a\")",
+                "a",
+            ),
+            (
+                "os.path.normpath(os.path.join(__file__, \"../../a\"))",
+                "../a",
+            ),
+            (
+                "Path(os.path.dirname(os.path.realpath(__file__)), \"a\")",
+                "a",
+            ),
+            ("str(Path(__file__).parent / \"..\" / \"a\")", "../a"),
+            ("(Path(__file__).parent / \"a/b\").parent / \"c\"", "a/c"),
+            // A `..` counts as the last part of a path until it is resolved.
+            ("(Path(__file__).parent / \"..\").parent / \"a\"", "..."),
+            ("(Path(__file__).parent / \"a/../b\").parent", "..."),
+            (
+                "os.path.dirname(os.path.join(os.path.dirname(__file__), \"a/\"))",
+                "...",
+            ),
+            (
+                "(Path(__file__).parent / \"..\").resolve().parent / \"a\"",
+                "../../a",
+            ),
+            (
+                "os.path.dirname(os.path.abspath(os.path.dirname(__file__) + \"/..\"))",
+                "...",
+            ),
+            // More follows what is known.
+            (
+                "Path(__file__).parents[1] / f\"a/b{name}.json\"",
+                "../a/b...",
+            ),
+            (
+                "os.path.join(os.path.dirname(__file__), \"a\", *names)",
+                "a/...",
+            ),
+            (
+                "Path(__file__).parent / f\"../a/{name}\" / \"b\"",
+                "../a/...",
+            ),
+            ("str(Path(__file__).parent / \"a\") + \".json\"", "a..."),
+            ("f\"{Path(__file__).parent / 'a'}.{name}\"", "a..."),
+            ("Path(__file__).parents[1] / name", "../..."),
+            // Nothing is known.
+            ("Path(__file__).parent / name / \"a\"", "..."),
+            ("(Path(__file__).parents[1] / \"a\" / name).parent", "..."),
+            ("Path(__file__).parent / \"a\" / name / \"../../b\"", "..."),
+            ("Path(__file__).parent / f\"..{name}\"", "..."),
+            (
+                "(Path(__file__).parent / \"a\").with_suffix(\".json\")",
+                "...",
+            ),
+            ("Path(__file__).parents[n] / \"a\"", "..."),
+            (
+                "next(p for p in Path(__file__).parents if p.name == \"a\")",
+                "...",
+            ),
+            ("os.path.dirname(__file__) + \"/a\"", "..."),
+            ("load(__file__, \"a\")", "..."),
+            ("os.path.splitext(__file__)[0] + \".json\"", "..."),
+            ("__file__ + \".json\"", "..."),
+            ("Path(__file__) / \"a\"", "..."),
+            // The folder itself, for a call that may read all of it.
+            ("os.listdir(Path(__file__).parent)", ""),
+            ("Path(__file__).parent.parent.glob(\"*.json\")", ".."),
+            // An absolute part takes the place of all before it.
+            ("Path(__file__).parent / \"/a\"", ""),
+        ] {
+            assert_eq!(texts_of(LoadKind::PathFromFile, path), [expected], "{path}");
+        }
+        for path in [
+            "open(__file__), open(file=__file__), Path(__file__).open()",
+            "Path(__file__).read_text(encoding=\"utf-8\"), Path(__file__).read_bytes()",
+            "Path(__file__).stem, Path(__file__).resolve().name, os.path.basename(__file__)",
+            "NAME = Path(__file__).name\nf\"{NAME}.a\", NAME + \"a\", NAME[0]",
+            "Path(name).parent / \"a\"",
+            "__file__ = \"a\"",
+            "if mock.TYPE_CHECKING: Path(__file__).parent / \"a\"",
+        ] {
+            let source = path.replace("mock.TYPE", "TYPE");
+            let source = format!("from typing import TYPE_CHECKING\n{source}");
+            assert_eq!(texts_of(LoadKind::PathFromFile, &source), [""; 0], "{path}");
+        }
+    }
+
+    /// What is not read to its end gives a hint that is open, never one with a part of the path.
+    #[test]
+    fn long_paths_made_from_the_modules_own_file() {
+        for (path, expected) in [
+            (
+                format!("Path(__file__).parent{}", " / \"a\"".repeat(40)),
+                "...",
+            ),
+            (format!("Path(__file__){}", ".parent".repeat(40)), "..."),
+            (
+                format!(
+                    "A = Path(__file__).parent / \"{}\"\nA / \"b\"",
+                    "a".repeat(2000)
+                ),
+                "...",
+            ),
+        ] {
+            let found = texts_of(LoadKind::PathFromFile, &path);
+            assert_eq!(found.last().unwrap(), expected, "{path}");
+        }
+        let long = format!("a{}, open(__file__)", ".strip()".repeat(40));
+        assert_eq!(texts_of(LoadKind::PathFromFile, &long), [""; 0]);
+    }
+
+    #[test]
+    fn names_of_paths_made_from_the_modules_own_file() {
+        for (source, expected) in [
+            // The constant stands below the function that reads it.
+            (
+                "def f(): return HERE / \"a\"\nHERE = Path(__file__).parent",
+                vec!["a"],
+            ),
+            (
+                "class A:\n    def a(self): self.root / \"a\"\n    def b(self): self.root = THERE\nTHERE = HERE\nHERE = Path(__file__).parent",
+                vec!["a"],
+            ),
+            (
+                "a / \"x\"\na = b\nb = c\nc = d\nd = e\ne = Path(__file__).parent",
+                vec!["...", ""],
+            ),
+            // A path is listed where it is made, a folder around the file where its name is read.
+            (
+                "HERE: Path = Path(__file__).parent\nDATA = HERE / \"data\"\nopen(DATA / \"b\"), DATA",
+                vec!["data", "data/b"],
+            ),
+            (
+                "HERE = os.path.dirname(__file__)\nos.path.join(HERE, \"a\"), os.listdir(HERE)",
+                vec!["a", ""],
+            ),
+            (
+                "THIS = Path(__file__)\nTHIS.with_name(\"a\"), load(THIS)",
+                vec!["a", "..."],
+            ),
+            // One that no code here reads.
+            ("HERE = THERE = Path(__file__).parents[1]", vec![".."]),
+            ("a[0] = Path(__file__).parent", vec![""]),
+            // Several paths.
+            (
+                "a = Path(__file__).parent / \"b\"\na = Path(__file__).parents[1]\na / \"c\"",
+                vec!["b", "..."],
+            ),
+            (
+                "a = Path(__file__).parent\na = a.parent\nos.listdir(a)",
+                vec!["...", "..."],
+            ),
+            (
+                "a = os.path.dirname(__file__)\na += \"/b\"\nopen(a)",
+                vec!["...", "..."],
+            ),
+            (
+                "a = Path(__file__).parent / \"b\"\na /= \"c\"\nopen(str(a)), a / \"d\"",
+                vec!["b", "...", "..."],
+            ),
+            ("a = Path(__file__).parent / b\nopen(a)", vec!["..."]),
+            (
+                "HERE = THERE = Path(__file__).parent\nHERE / (THERE / \"a\").read_text()",
+                vec!["...", "a"],
+            ),
+            // Attributes.
+            (
+                "class A:\n    b = Path(__file__).parent\n    def f(self):\n        self.c = self.b / \"d\"\n        self.c / \"e\"",
+                vec!["d", "d/e"],
+            ),
+            (
+                "self.parent = Path(__file__).parent\nself.parent / \"a\"",
+                vec!["a"],
+            ),
+            (
+                "root = Path(__file__).parent\nLayout(root).root / \"a\"",
+                vec!["a", ""],
+            ),
+            // The name of a path, and the module.
+            (
+                "path = os.path.dirname(__file__)\nos.path.join(path, \"a\"), os.path.exists(b)",
+                vec!["a"],
+            ),
+            // The functions of several imports.
+            (
+                "def f(): from os.path import abspath as g\ndef h(): from os.path import dirname as g\nos.path.join(g(__file__), \"a\")",
+                vec!["..."],
+            ),
+            ("HERE: Path\nHERE / \"a\"", vec![]),
+        ] {
+            assert_eq!(
+                texts_of(LoadKind::PathFromFile, source),
+                expected,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_a_patch_replaces() {
+        for (call, expected) in [
+            ("patch(\"a.b.c\")", vec!["a.b.c"]),
+            ("mock.patch(target=\"a.b\")", vec!["a.b"]),
+            ("unittest.mock.patch.multiple(\"a.b\", c=1)", vec!["a.b"]),
+            // It takes what has the attributes, the others an attribute.
+            (
+                "p.multiple(\"a\", b=1), mocker.patch.multiple(target=\"a\", b=1), p(\"a\")",
+                vec!["a", "a"],
+            ),
+            ("p.dict(in_dict=\"a.B\", x=1)", vec!["a.B"]),
+            // An entry of the dictionary.
+            (
+                "p.dict(\"a.B\", target=\"c.d\"), mocker.patch.dict(target=\"c.d\")",
+                vec!["a.B"],
+            ),
+            ("monkeypatch.setattr(\"a.b\", 1)", vec!["a.b"]),
+            ("self.patches.delattr(\"a.b\")", vec!["a.b"]),
+            (
+                "mocker.patch(\"a.b\"), mocker.patch.dict(\"c.d\")",
+                vec!["a.b", "c.d"],
+            ),
+            (
+                "find(patch(\"a.b\")).x.y.z.patch(\"c.d\")",
+                vec!["c.d", "a.b"],
+            ),
+            (
+                "patch(f\"a.b.{name}\"), patch(f\"{name}.b\"), patch(f\"a{name}\")",
+                vec!["a.b...."],
+            ),
+            // The object, no name of it.
+            (
+                "patch.object(a, \"b.c\"), monkeypatch.setattr(a, \"b\", 1)",
+                vec![],
+            ),
+            (
+                "setattr(a, \"b.c\", 1), monkeypatch.setitem(a, \"b.c\", 1)",
+                vec![],
+            ),
+            // Requests of a web client.
+            (
+                "client.patch(\"/a.b\"), client.patch(\"a\"), client.patch(f\"/a/{b}\")",
+                vec![],
+            ),
+            ("patch(name), patch(), patch.dict(os.environ)", vec![]),
+        ] {
+            assert_eq!(texts_of(LoadKind::PatchTarget, call), expected, "{call}");
+        }
+    }
+
+    #[test]
+    fn the_written_form_of_a_hint() {
+        let source = "from importlib import import_module, resources\nfrom pathlib import Path\nfrom unittest.mock import patch\nimport_module(\".a\", \"b\"), open(\"c\"), Path(f\"d/{x}\"), resources.files(\"e\") / \"f\", Path(__file__).parent / \"g\", patch(\"h.i\")\n";
+        let module = parse_module(source).unwrap();
+        let model = analyze_module(&module, source, PythonVersion::PY315.into());
+        let found = model.load_hints(&module);
+        let written = |hint: &LoadHint| serde_json::to_string(hint).unwrap();
+        let written: Vec<String> = found.iter().map(written).collect();
+        let expected = [
+            r#"{"kind":"import","span":{"start":104,"end":128},"text":{"literal":".a"},"anchor":"b"}"#,
+            r#"{"kind":"open","span":{"start":130,"end":139},"text":{"literal":"c"},"anchor":null}"#,
+            r#"{"kind":"path","span":{"start":141,"end":155},"text":{"prefix":"d/"},"anchor":null}"#,
+            r#"{"kind":"resource","span":{"start":157,"end":183},"text":{"literal":"f"},"anchor":"e"}"#,
+            r#"{"kind":"path_from_file","span":{"start":185,"end":212},"text":{"literal":"g"},"anchor":null}"#,
+            r#"{"kind":"patch_target","span":{"start":214,"end":226},"text":{"literal":"h.i"},"anchor":null}"#,
+        ];
+        assert_eq!(written, expected);
+        let read = expected.map(|hint| serde_json::from_str::<LoadHint>(hint).unwrap());
+        assert_eq!(read[..], found);
     }
 
     #[test]

@@ -116,7 +116,8 @@ Its premises:
   Open: one path is enough.
 - **Same object**: the changed object is the returned one, or an object below it, not a copy. Open:
   a value that is the shared one on one path counts.
-- **Changed in place**: a store, a mutator, an in-place operator, or a helper changing its argument.
+- **Changed in place**: a store, a mutator, an in-place operator, a function of the standard
+  library that changes its argument (`random.shuffle(rows)`), or a helper changing its argument.
   The memo fills listed above are left out. A memo fill heki does not recognize does change the
   object.
 

@@ -275,7 +275,7 @@ impl<'s> Scope<'s> {
         let via = self.writes_via(summary, sites);
         // The facts differ in the objects written too, which are not shown.
         let mut reached: BTreeSet<WriteIn<'_>> = BTreeSet::new();
-        for w in &summary.typed_field_writes {
+        for w in summary.typed_field_writes.iter() {
             let of = (write_of(w), w.fresh);
             let calls = via.get(&of).cloned().unwrap_or_default();
             let own_only = calls.is_empty() && made_here.contains(&of);
@@ -283,8 +283,8 @@ impl<'s> Scope<'s> {
                 continue;
             }
             out.push(AttrWrite {
-                class: w.class_qualname.clone(),
-                attr: w.attr.clone(),
+                class: w.class_qualname.to_string(),
+                attr: w.attr.to_string(),
                 kind: w.kind.as_str(),
                 key: None,
                 fresh: w.fresh,
@@ -317,7 +317,7 @@ impl<'s> Scope<'s> {
                     candidates: callees.len(),
                     at: (self.at)(site.span),
                 };
-                for w in &facts.typed_field_writes {
+                for w in facts.typed_field_writes.iter() {
                     let (_, fresh) = w.in_caller(self.key, summary, bc);
                     let calls = out.entry((write_of(w), fresh)).or_default();
                     calls.insert(call.clone());
@@ -410,7 +410,7 @@ type WriteOf<'w> = (&'w str, &'w str, WriteKind);
 type WriteIn<'w> = (WriteOf<'w>, bool);
 
 fn write_of(w: &TypedFieldWrite) -> WriteOf<'_> {
-    (w.class_qualname.as_str(), w.attr.as_str(), w.kind)
+    (&w.class_qualname, &w.attr, w.kind)
 }
 
 /// Summarize entry keys and whether any whole-container write exists for `(class, attr, kind)`.
@@ -430,7 +430,7 @@ pub(super) fn write_entry_keys(
         (None, heki_effect::EntryKey::Unknown) => Some("?".to_owned()),
         (None, heki_effect::EntryKey::Written) => None,
     };
-    let same = |c: &str, a: &str, k| c == w.class_qualname && a == w.attr && k == w.kind;
+    let same = |c: &str, a: &str, k| (c, a, k) == write_of(w);
     let own = (sites.own.iter()).filter(|t| same(&t.class_qualname, &t.attr, t.kind));
     let del = (sites.delegated.iter()).filter(|t| same(&t.class_qualname, &t.attr, t.kind));
     let keys: BTreeSet<String> = (own.clone().filter_map(|t| entry(&t.key, t.key_from)))

@@ -18,6 +18,11 @@ pub fn plugin_names(text: &str) -> impl Iterator<Item = &str> {
     text.split(',').filter(|name| !name.is_empty())
 }
 
+/// The methods of pytest's `monkeypatch` and of pytest-mock's `mocker` whose first argument may be
+/// the dotted name of the attribute they replace. `mocker.patch` has `dict` and `multiple` too, as
+/// that of `unittest.mock`.
+pub const PATCH_METHODS: [&str; 3] = ["delattr", "patch", "setattr"];
+
 /// What pytest has registered when it comes to the installed plugins: `default_plugins` of
 /// `_pytest/config/__init__.py`, the same in pytest 9.0 to 9.2, and its configuration.
 const REGISTERED: [&str; 31] = [
