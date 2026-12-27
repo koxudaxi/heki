@@ -901,6 +901,42 @@ fn lsp_keeps_open_documents_through_reloads_and_deletions_until_they_close() {
     lsp.stop(true);
 }
 
+/// Such a file changes no summary of another one: they are checked again, and only where a rule
+/// runs that rewrites uses of builtins.
+#[test]
+fn lsp_analyzes_no_file_again_for_one_that_may_patch_builtins() {
+    let grow = "def grow(n):\n    out = list()\n    for i in range(n):\n        out = out + [i]\n    return out\n";
+    for (rule, checked) in [("OPT101", true), ("EFF101", false)] {
+        let p = Project::new(&format!("lsp_may_patch_{rule}"));
+        p.write("heki.toml", &format!("[lint]\nselect = [\"{rule}\"]\n"))
+            .write("grow.py", grow);
+        let unread = p.dir.join("unread.py");
+        std::fs::write(&unread, b"\xff\xfe").unwrap();
+        let mut lsp = ready_server(
+            &p,
+            json!({"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}}),
+        );
+        let grow_uri = uri(&p.dir.join("grow.py"));
+        lsp.open(&grow_uri, grow);
+        let before = lsp.settle();
+        for text in ["# coding: cp1252\n", "NAME = 1\n"] {
+            let published = lsp.publications.len();
+            std::fs::write(&unread, text).unwrap();
+            lsp.notify(
+                "workspace/didChangeWatchedFiles",
+                json!({"changes": [{"uri": uri(&unread), "type": 2}]}),
+            );
+            let after = lsp.settle();
+            assert_eq!(
+                after["dependent_reanalyses"],
+                before["dependent_reanalyses"]
+            );
+            assert_eq!(lsp.publications[published..].contains(&grow_uri), checked);
+        }
+        lsp.stop(true);
+    }
+}
+
 // Unix only: symbolic links to files need no privilege there.
 #[cfg(unix)]
 #[test]

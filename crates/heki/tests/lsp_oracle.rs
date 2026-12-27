@@ -884,6 +884,7 @@ const BLOB_LOADER_GETTING: &str = "from pkg.blob_side import Side\n\n\nclass Loa
 // size-dependent rewrites that rely on them (`OPT110` builds a `set(...)`) are not proven.
 const LOOPS: &str = "def member(n):\n    allowed = list(range(0, 50, 3))\n    hits = []\n    for p in range(n):\n        if p in allowed:\n            hits.append(p)\n    return hits\n";
 const COMPAT: &str = "import builtins\n\nbuiltins.len = len\n";
+const LEGACY: &str = "# coding: cp1252\nNAME = 1\n";
 // A stub never runs: its `import builtins` patches nothing.
 const SPELLED_STUB: &str = "import builtins\n\n\ndef name(x: builtins.str) -> None: ...\n";
 
@@ -21164,6 +21165,44 @@ fn steps_project_assumptions() -> Vec<Step> {
         Step::new(
             "a typing stub imports builtins for its annotations",
             vec![Action::Create("pkg/spelled.pyi", SPELLED_STUB.to_owned())],
+        )
+        .present(&[("pkg/loops.py", "OPT110")]),
+        Step::new(
+            "a module declares an encoding heki does not read, and may patch builtins",
+            vec![Action::Write("pkg/legacy.py", LEGACY.to_owned())],
+        )
+        .absent(&[("pkg/loops.py", "OPT110")]),
+        Step::new(
+            "the editor opens that module",
+            vec![Action::Open("pkg/legacy.py", LEGACY.to_owned())],
+        )
+        .absent(&[("pkg/loops.py", "OPT110")]),
+        Step::new(
+            "the open module is saved in that encoding",
+            vec![save("pkg/legacy.py", &format!("{LEGACY}OTHER = 2\n"))],
+        )
+        .absent(&[("pkg/loops.py", "OPT110")]),
+        Step::new(
+            "the project is loaded again with that module open",
+            vec![Action::Configure(format!("{CONFIG}\n"))],
+        )
+        .absent(&[("pkg/loops.py", "OPT110")]),
+        Step::new(
+            "the open module is in an encoding heki reads",
+            vec![save("pkg/legacy.py", "NAME = 1\n")],
+        )
+        .present(&[("pkg/loops.py", "OPT110")]),
+        Step::new(
+            "the open module declares the other encoding again",
+            vec![save("pkg/legacy.py", LEGACY)],
+        )
+        .absent(&[("pkg/loops.py", "OPT110")]),
+        Step::new(
+            "the closed module is in an encoding heki reads",
+            vec![
+                Action::Close("pkg/legacy.py"),
+                Action::Write("pkg/legacy.py", "NAME = 1\n".to_owned()),
+            ],
         )
         .present(&[("pkg/loops.py", "OPT110")]),
         Step::new(

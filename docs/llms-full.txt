@@ -10420,7 +10420,7 @@ deliberately conservative:
 | The object is created in the function and never escapes | heki counts anything it cannot see as shared: parameters, globals, attributes, values passed to unknown functions, names captured by closures, the subject of a `match` class pattern (the metaclass's `__instancecheck__` receives it) | `sink(rows)` inside the loop blocks `rows.append(...)` |
 | Access is exclusive: no other variable, iterator, or view still refers to the old object after the statement | an in-place update would change what they see | `for v in x: x = x + [v]` ends, but `x.append(v)` would loop forever, so heki reports nothing |
 | Evaluation order and exceptions are kept | a rewrite must not call anything earlier or later | `{**d, f(): g()}` becomes `d.update({f(): g()})`, not `d[f()] = g()`, which would call `g` first |
-| Builtin names are the builtins | the module can rebind them | trusted only while nothing rebinds them: an assignment, a `global` store, `from m import *`, any call of `globals()`, or a module that patches `builtins` (a `.pyi` stub never runs, so its `import builtins` does not count) |
+| Builtin names are the builtins | the module can rebind them | trusted only while nothing rebinds them: an assignment, a `global` store, `from m import *`, any use of `globals` or `sys.modules[__name__]`, or a module that patches `builtins` (a `.pyi` stub never runs, so its `import builtins` does not count). A file heki cannot open, or whose encoding it does not read, may do so |
 | Locals change only through the code | `eval`, `exec`, `locals()`, `sys._getframe`, and frame attributes can change them behind any analysis | candidates in such functions are always blocked. `heki assumptions` lists these places in a project |
 
 The scope analysis is checked against CPython's `symtable`, and adversarial programs that break a
@@ -15697,7 +15697,8 @@ oldest version `requires-python` admits.
 heki reads the encoding a PEP 263 declaration names: UTF-8 (with or without a BOM), Latin-1, and
 ASCII. A file declaring any other encoding is reported as an error and not checked. Unlike a file
 that does not parse, such a file runs: what it defines and does stays unknown to the analysis of
-the other files.
+the other files, and it may patch `builtins`, as may a file heki cannot open. Until heki reads it, no
+fix in the project trusts a builtin name ([What a fix must prove](https://heki.koxudaxi.dev/fixes/#what-a-fix-must-prove)).
 
 ### Sizes known only at run time
 
