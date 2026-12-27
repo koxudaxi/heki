@@ -500,7 +500,7 @@ impl FunctionMatchers {
         context: &'static str,
     ) -> Result<Self, RuleConfigError> {
         let outside: Vec<usize> = (0..matchers.len())
-            .filter(|&i| matchers[i].names_outside_only())
+            .filter(|&i| matchers[i].names_any_holder())
             .collect();
         let wholes = || {
             (matchers.iter().map(FunctionMatcher::whole).enumerate())
@@ -655,7 +655,7 @@ impl FunctionMatchers {
     /// a literal name ([`crate::NamePart::literal_last`]): a definition one of them names ends in
     /// one of these names, spelled either way.
     fn literal_lasts(&self) -> Option<Vec<&str>> {
-        let project = self.matchers.iter().filter(|m| !m.names_outside_only());
+        let project = self.matchers.iter().filter(|m| !m.names_any_holder());
         project.map(|m| m.whole().name().literal_last()).collect()
     }
 
