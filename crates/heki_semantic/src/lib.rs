@@ -11,14 +11,17 @@ use serde::{Deserialize, Serialize};
 
 mod fingerprint;
 mod guards;
+mod hazards;
 mod load_hints;
 pub mod mangling;
 mod module_loads;
 mod top_level;
+mod walk;
 
 pub use fingerprint::semantic_fingerprint;
 pub use guards::{DeadClause, Guard, GuardKind};
 use guards::{is_main_guard, sorted_guards};
+pub use hazards::{FunctionHazards, Hazards, ModuleHazardFlags, ModuleHazards};
 pub use load_hints::{HintText, LoadHint, LoadKind};
 pub use module_loads::{ImportStatement, LoadTarget, ModuleLoad, absolute_module_name};
 pub use top_level::TopLevel;
@@ -69,6 +72,10 @@ pub struct Binding {
     pub is_parameter: bool,
     /// True when bound by Python 3.15 PEP 810 `lazy import` / `lazy from ... import ...`.
     pub is_lazy_import: bool,
+    /// Bound by comprehensions alone that PEP 709 inlines into the scope: a local of it for CPython's
+    /// `symtable`, which code outside them does not see.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_comprehension: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -390,6 +397,7 @@ impl ScopeBuilder {
                 span,
                 is_parameter,
                 is_lazy_import,
+                in_comprehension: false,
             });
         }
     }
@@ -460,6 +468,7 @@ impl ScopeBuilder {
                 span: *cspan,
                 is_parameter: false,
                 is_lazy_import: false,
+                in_comprehension: true,
             });
         }
         (effective_bindings, effective_comp_locals)
@@ -1390,12 +1399,7 @@ impl<'a> Analyzer<'a> {
     }
 
     fn visit_param_defaults(&mut self, params: &ast::Parameters) {
-        for p in params
-            .posonlyargs
-            .iter()
-            .chain(params.args.iter())
-            .chain(params.kwonlyargs.iter())
-        {
+        for p in params.iter_non_variadic_params() {
             if let Some(def) = &p.default {
                 self.visit_expr(def);
             }
@@ -1403,34 +1407,10 @@ impl<'a> Analyzer<'a> {
     }
 
     fn bind_parameters(&mut self, params: &ast::Parameters) {
-        for p in params
-            .posonlyargs
-            .iter()
-            .chain(params.args.iter())
-            .chain(params.kwonlyargs.iter())
-        {
-            self.cur_scope_mut().add_binding(
-                p.parameter.name.as_str(),
-                Span::from(p.parameter.name.range),
-                true,
-                false,
-            );
-        }
-        if let Some(v) = &params.vararg {
-            self.cur_scope_mut().add_binding(
-                v.name.as_str(),
-                Span::from(v.name.range),
-                true,
-                false,
-            );
-        }
-        if let Some(k) = &params.kwarg {
-            self.cur_scope_mut().add_binding(
-                k.name.as_str(),
-                Span::from(k.name.range),
-                true,
-                false,
-            );
+        for p in params.iter() {
+            let name = p.name();
+            self.cur_scope_mut()
+                .add_binding(name.as_str(), Span::from(name.range), true, false);
         }
     }
 
