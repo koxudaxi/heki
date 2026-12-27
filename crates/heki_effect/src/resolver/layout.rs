@@ -73,26 +73,24 @@ impl ModuleLayout {
     }
 
     /// Module name of `rel` (the normalized project-relative path `rel_posix` produces) below
-    /// the deepest source root or member holding it, else below the project root
-    /// ([`module_name_for_path`]).
+    /// [`Self::named_below`], else below the project root ([`module_name_for_path`]).
     pub fn module_name(&self, rel: &Path) -> Option<(String, bool)> {
-        let below_member = self
-            .member_packages
-            .iter()
-            .map(Path::new)
-            .filter(|package| rel.starts_with(package))
-            .filter_map(|package| rel.strip_prefix(package.parent()?).ok());
-        let below_root = self
-            .source_root_of(rel)
-            .and_then(|r| rel.strip_prefix(r).ok())
-            .into_iter()
-            .chain(below_member)
-            .min_by_key(|rest| rest.components().count())
+        let root = self.named_below(rel).unwrap_or(Path::new(""));
+        module_name_for_path(rel.strip_prefix(root).unwrap_or(rel))
+    }
+
+    /// The directory [`Self::module_name`] names `rel` below: the deepest source root or member
+    /// holding it, `None` for the project root.
+    pub fn named_below(&self, rel: &Path) -> Option<&Path> {
+        let packages = self.member_packages.iter().map(Path::new);
+        let members = packages.filter(|package| rel.starts_with(package));
+        (self.source_root_of(rel).map(Path::new).into_iter())
+            .chain(members.filter_map(Path::parent))
+            .max_by_key(|root| root.components().count())
             // pytest imports a `conftest.py` outside a package by the bare name `conftest`,
             // which the project root's and the one directly in each source root share: such a
             // file keeps its path below the project root (`src.conftest`), one module each.
-            .filter(|rest| *rest != Path::new("conftest.py"));
-        module_name_for_path(below_root.unwrap_or(rel))
+            .filter(|root| rel != root.join("conftest.py"))
     }
 
     /// The deepest source root holding `rel` (a path as for [`Self::module_name`]), `None` when

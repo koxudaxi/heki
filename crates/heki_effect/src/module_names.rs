@@ -2,6 +2,7 @@
 
 use crate::{FileSummary, is_stub};
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeMap;
 use std::collections::hash_map::Entry;
 use std::path::Path;
 
@@ -66,6 +67,30 @@ impl<'a, F> ModuleNames<'a, F> {
     pub fn into_owners(self) -> impl Iterator<Item = (&'a str, F)> {
         (self.owners.into_iter()).map(|(name, (_, file))| (name, file))
     }
+}
+
+/// Each name that modules of several source roots have among `files`, each with its module: the
+/// file that defines the module here and the first one of another root, `root` being the source
+/// root of a file. Python imports the one whose root its path names first; a stub, which it never
+/// runs, is none of them.
+pub fn names_between_roots<'a, R: PartialEq>(
+    files: &[(&'a Path, &'a str)],
+    root: impl Fn(&Path) -> R,
+) -> BTreeMap<&'a str, [&'a Path; 2]> {
+    let names = ModuleNames::of(files.iter().map(|&(path, name)| (name, path, path)));
+    let mut between = BTreeMap::new();
+    let runs = |(path, _): &&(&Path, &str)| !is_stub(path);
+    for &(path, name) in files
+        .iter()
+        .filter(runs)
+        .filter(|(_, n)| names.shared.contains(n))
+    {
+        let owner = names.owners[name].0;
+        if root(path) != root(owner) {
+            between.entry(name).or_insert([owner, path]);
+        }
+    }
+    between
 }
 
 impl<'a> ModuleNames<'a, &'a FileSummary> {

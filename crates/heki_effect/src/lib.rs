@@ -129,7 +129,7 @@ pub use iterations::{
 };
 pub use lambdas::PassedFunctions;
 pub use locks::{LockAcquire, LockFacts, ObjRef, Reached, SiteLock, StateTests};
-pub use module_names::{ModuleNames, owners_last};
+pub use module_names::{ModuleNames, names_between_roots, owners_last};
 pub use one_at_a_time::ExclusiveUse;
 pub use ownership::{LocalOrigins, Origins, ResultOf, ReturnOrigins};
 pub use query::{CallerSite, Callers, CallsByCaller, ChangeChain, HandedChange, ParamChange};

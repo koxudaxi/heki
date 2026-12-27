@@ -48,7 +48,7 @@ pub use left_out::{
     paths_leave_out,
 };
 use left_out::{module_in, modules_beside};
-pub use modules::{module_of, unread_module};
+pub use modules::{module_of, shared_names_message, unread_module};
 use names::modules_of;
 use places::{RulesRead, place_in, restored_files};
 pub use {places::own_path, settings::Settings};
