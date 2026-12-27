@@ -26,6 +26,7 @@ pub struct ModuleLoad {
 /// What a [`ModuleLoad`] names, relative names made absolute. Python loads every package above a
 /// module before it: `a` and `a.b` for `a.b.c`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum LoadTarget {
     /// `import a.b`, `import_module("a.b")`, an entry of `pytest_plugins`: the module.
@@ -108,14 +109,15 @@ impl SemanticModel {
         module: &ParsedModule,
         identity: ModuleIdentity<'_>,
     ) -> Vec<ModuleLoad> {
-        let globals = self.scopes.first().map_or(&[][..], |scope| &scope.bindings);
         let renamed = (self.imports.iter())
             .filter(|import| IMPORTERS.contains(&&*import.imported_name))
             .map(|import| &*import.bound_name);
         let mut loads = Loads {
             model: self,
+            // Whose binding a use reads is not looked up: one of a function hides the module's.
             names: LazyNames::of(Some(identity), !self.star_imports.is_empty(), |name| {
-                globals.iter().any(|binding| binding.name == name)
+                let mut bindings = self.scopes.iter().flat_map(|scope| &scope.bindings);
+                bindings.any(|binding| binding.name == name)
             }),
             loaders: IMPORTERS.into_iter().chain(renamed).collect(),
             plugins: FxHashSet::default(),
@@ -560,7 +562,9 @@ def f():
         for (before, expected) in [
             ("", "app.web.views"),
             ("__name__ = b\n", "?"),
-            ("def f():\n    __name__ = b\n", "app.web.views"),
+            ("def f():\n    __name__ = b\n", "?"),
+            ("def f(__name__): ...\n", "?"),
+            ("def f(__package__): ...\n", "app.web.views"),
         ] {
             assert_eq!(loads(&format!("{before}{load}")), [expected], "{before}");
         }
@@ -707,7 +711,7 @@ if __name__ == \"__main__\":
     }
 
     #[test]
-    fn loads_are_the_same_once_saved_and_read() {
+    fn the_written_form_of_a_load() {
         let source = "import a\nfrom b import *\nfrom c import d\nif __name__ == \"__main__\":\n    __import__(f\"e.{x}\"), __import__(x), \"f.g\"\n";
         let identity = ModuleIdentity {
             name: "app",
@@ -715,12 +719,19 @@ if __name__ == \"__main__\":
             root_is_package: false,
         };
         let found = loads_in(source, identity);
-        assert_eq!(found.len(), 6);
-        let saved = serde_json::to_string(&found).unwrap();
-        assert_eq!(
-            serde_json::from_str::<Vec<ModuleLoad>>(&saved).unwrap(),
-            found
-        );
+        let written = |load: &ModuleLoad| serde_json::to_string(load).unwrap();
+        let written: Vec<String> = found.iter().map(written).collect();
+        let expected = [
+            r#"{"span":{"start":7,"end":8},"target":{"module":"a"},"guard":null}"#,
+            r#"{"span":{"start":9,"end":24},"target":{"star":"b"},"guard":null}"#,
+            r#"{"span":{"start":39,"end":40},"target":{"from":{"module":"c","name":"d"}},"guard":null}"#,
+            r#"{"span":{"start":72,"end":92},"target":{"under":"e."},"guard":"main_guard"}"#,
+            r#"{"span":{"start":94,"end":107},"target":"open","guard":"main_guard"}"#,
+            r#"{"span":{"start":109,"end":114},"target":{"spelled":"f.g"},"guard":"main_guard"}"#,
+        ];
+        assert_eq!(written, expected);
+        let read = expected.map(|load| serde_json::from_str::<ModuleLoad>(load).unwrap());
+        assert_eq!(read[..], found);
     }
 
     #[test]

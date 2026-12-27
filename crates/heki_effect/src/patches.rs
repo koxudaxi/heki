@@ -288,3 +288,31 @@ fn namespace_text(text: &str) -> bool {
     let text = text.trim();
     text.ends_with(".__dict__") || text.starts_with("vars(") && text.ends_with(')')
 }
+
+#[cfg(test)]
+mod tests {
+    use heki_kb::EffectiveEcosystemKb;
+    use heki_semantic::{LoadKind, analyze_module};
+
+    /// `heki_semantic` reads a module without the catalog, and lists the same calls.
+    #[test]
+    fn the_patches_of_a_dotted_name_are_the_ones_of_the_load_hints() {
+        let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
+        for patch in kb.patches.values() {
+            // A method is called on any object, a function or a class by its name.
+            let (module, _) = patch.symbol.split_once('.').unwrap();
+            let methods = ["MonkeyPatch.", "MockerFixture."];
+            let method = methods
+                .iter()
+                .find_map(|class| patch.symbol.split_once(class));
+            let called = method.map_or(patch.symbol.clone(), |(_, name)| format!("x.{name}"));
+            let called = called.replace("_Patcher", "patch");
+            let source = format!("import {module}\n{called}(\"a.b\")\n");
+            let module = heki_ast::parse_module(&source).unwrap();
+            let model = analyze_module(&module, &source, heki_env::PythonVersion::PY315.into());
+            let hints = model.load_hints(&module);
+            let is_listed = hints.iter().any(|hint| hint.kind == LoadKind::PatchTarget);
+            assert_eq!(is_listed, patch.dotted.is_some(), "{source}");
+        }
+    }
+}

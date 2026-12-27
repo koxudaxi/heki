@@ -29896,6 +29896,34 @@ fn the_loads_of_one_module_take_linear_time() {
     assert_eq!(found, NAMES + 2 * NAMES + 1 + 2 * NAMES);
 }
 
+/// `n` names bound to paths in one folder and `n` to the folder above the last, one name bound `n`
+/// times to a path in what it is bound to, a path joined of `n` parts and one `n` folders up, and
+/// `n` patches of a dotted name.
+#[test]
+fn the_paths_a_module_makes_from_its_own_take_linear_time() {
+    const NAMES: usize = 16_000;
+    const PARTS: usize = 2_000;
+    const FOLLOWED: usize = 343;
+    let source = [
+        "from pathlib import Path\nHERE = there = Path(__file__).parent\n",
+        &line_for_each(NAMES, "path{} = HERE / \"a\" / \"{}\"\n"),
+        &line_for_each(NAMES, "there = there / \"a\"\n"),
+        "above0 = Path(__file__)\n",
+        &((1..NAMES).map(|i| format!("above{i} = above{}.parent\n", i - 1))).collect::<String>(),
+        "folder = Path(__file__).parent",
+        &" / \"a\"".repeat(PARTS),
+        "\nroot = Path(__file__)",
+        &".parent".repeat(PARTS),
+        "\n",
+        &line_for_each(NAMES, "monkeypatch.setattr(\"a.b{}\", None)\n"),
+    ]
+    .concat();
+    let found = asked_of_one_module(&source, |module, model| model.load_hints(module).len());
+    // A folder a name is bound to is listed where that is read, and those too far up to be followed
+    // where they are made. Of an expression with more steps than are read, the part with few enough.
+    assert_eq!(found, 3 * NAMES + (NAMES - 1 - FOLLOWED) + 2);
+}
+
 fn line_for_each(count: usize, line: &str) -> String {
     let lines = (0..count).map(|i| line.replace("{}", &i.to_string()));
     lines.collect()
