@@ -19,12 +19,14 @@
 //! table is judged as the passed-to table it names, as one in the `scopes` of an effect boundary
 //! is.
 
+mod attribute_tables;
 mod definitions;
 mod entries;
 mod migration;
 mod modules;
 mod outside;
 pub(crate) mod reached;
+use attribute_tables::{NewKeys, alternatives};
 use definitions::bound_names;
 pub(crate) use definitions::matched_definitions;
 use entries::{judge_entry, keys_of, missed_by_all};
@@ -50,7 +52,7 @@ use crate::outside_names::TopLevelModules;
 use crate::patterns::ProjectModules;
 use crate::selection::RuleSelection;
 use crate::selector::{
-    ATTRIBUTES, CLASSES_EXCLUDE, FunctionSelector, Part, Selection, TableSelector, selected_methods,
+    CLASSES_EXCLUDE, FunctionSelector, Part, Selection, TableSelector, selected_methods,
 };
 use crate::{
     CheckContext, DottedPattern, GLOB_SYNTAX, RuleConfigError, def_spellings, has_glob_syntax,
@@ -60,7 +62,6 @@ use heki_effect::{
     Access, AccessKind, ContractClass, FuncKey, ProjectDecls, ProjectIndex, ReadKind, Unresolved,
     UnresolvedAccessSite, resolver::FromImport,
 };
-use heki_env::glob::AnyGlob;
 use heki_env::{
     AttributeEntry, AttributeTable, CallOwnerTarget, ClassEntry, ClassTable, ConfigSources,
     EntryPlace, FunctionEntry, FunctionTable, HekiConfig, ImportExclusion, Layer, LayerTable,
@@ -851,6 +852,7 @@ struct ProjectNames<'a> {
     /// The attributes and constant `__dict__` keys the code writes, and the target names it reads
     /// or calls, on objects heki cannot type: each may be any class's.
     on_unknown: FxHashSet<&'a str>,
+    new_keys: NewKeys<'a>,
     /// The classes (fqn) the code writes attributes named at run time on.
     computed: FxHashSet<&'a str>,
     /// `unmatched-contract-entries = "error"`: an entry naming none of the known names of a
@@ -986,6 +988,7 @@ impl<'a> ProjectNames<'a> {
         let mut accessed: FxHashMap<&str, FxHashSet<&str>> = FxHashMap::default();
         let mut dict_read: FxHashMap<&str, FxHashSet<&str>> = FxHashMap::default();
         let (mut on_unknown, mut computed) = (FxHashSet::default(), FxHashSet::default());
+        let mut new_keys = NewKeys::of(cx.config);
         let mut fqns = Vec::with_capacity(defined.len());
         // `heki inspect --contracts` keeps the accesses its counts need too, of which no contract
         // reports any.
@@ -1000,6 +1003,7 @@ impl<'a> ProjectNames<'a> {
             let unseen = s.unresolved_access_sites.iter().filter(reported);
             on_unknown.extend(unseen.map(|a| a.name.as_str()));
             for w in &s.unresolved_write_sites {
+                new_keys.add(w);
                 match &w.what {
                     Unresolved::Receiver(attr) => {
                         on_unknown.insert(attr.as_str());
@@ -1092,6 +1096,7 @@ impl<'a> ProjectNames<'a> {
             accessed,
             dict_read,
             on_unknown,
+            new_keys,
             computed,
             strict: cx.config.lint.unmatched_contract_entries == Some(UnmatchedEntries::Error),
             names: Default::default(),
@@ -1583,23 +1588,6 @@ fn own_module_of(shape: Shape, entry: &str) -> (Shape, &str) {
     }
 }
 
-/// The alternatives of the brace groups of an `attributes` glob, as written (their first form).
-/// Each names members by itself, as a scope's alternatives do ([`unmatched_names`]): one naming
-/// none is a misspelt name the others hide.
-fn alternatives(glob: Option<&str>, names_some: impl Fn(&AnyGlob) -> bool) -> Vec<Part> {
-    let listed = glob
-        .and_then(heki_env::glob::alternatives)
-        .filter(|listed| listed.len() > 1);
-    let names_some = |form: &String| AnyGlob::new(form).is_ok_and(|glob| names_some(&glob));
-    (listed.into_iter().flatten().enumerate())
-        .map(|(position, mut forms)| Part {
-            at: (ATTRIBUTES, position),
-            used: forms.iter().any(names_some),
-            text: forms.swap_remove(0),
-        })
-        .collect()
-}
-
 /// Why the selector table `table` of the list of classes `context` selects nothing, or one of
 /// its `exclude` entries removes nothing.
 fn unmatched_classes(
@@ -1693,7 +1681,8 @@ fn attribute_writes<'t, 'a>(
             named_at_run_time = true;
             continue;
         }
-        if selected.is_empty() {
+        let one = std::slice::from_ref(target);
+        if selected.is_empty() && !names.new_keys.any(one, |t, key| t.names_new(key)) {
             let count = target.classes.len();
             let classes = if count == 1 { "class" } else { "classes" };
             return Collected::Early(format!(
@@ -1763,9 +1752,11 @@ fn unmatched_attributes<'a>(
         (writes.as_ref()).is_none_or(|writes| writes.iter().any(matches))
     };
     // What the table selects after all its `exclude` entries.
-    let selects = any(&|&(t, c, n, k)| t.matches_entry(c, n, k));
+    let selects = any(&|&(t, c, n, k)| t.matches_entry(c, n, k))
+        || names.new_keys.any(&targets, ContractTarget::gains);
     parts.extend(alternatives(table.attributes_glob(), |glob| {
-        any(&|(_, _, name, _)| glob.is_match(name))
+        let is_named = |t: &ContractTarget, key: &str| glob.is_match(key) && t.names_new(key);
+        any(&|(_, _, name, _)| glob.is_match(name)) || names.new_keys.any(&targets, is_named)
     }));
     // Each target holds the table's `exclude` entries, in order. An `attributes` list is written
     // out as one table per entry, so an `exclude` entry is judged over the writes of all of them.
@@ -1798,6 +1789,12 @@ fn unmatched_attributes<'a>(
         );
         if let Collected::Writes(writes) = collected {
             mark(&writes);
+        }
+    }
+    for targets in (others.iter().map(|(targets, _)| targets)).chain([&targets]) {
+        for (j, removed) in removed.iter_mut().enumerate() {
+            let takes = |t: &ContractTarget, key: &str| t.loses(&t.exclude[j], key);
+            *removed = *removed || names.new_keys.any(targets, takes);
         }
     }
     let exclude = table.exclude.iter().map(AttributeEntry::text).zip(removed);

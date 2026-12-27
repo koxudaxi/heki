@@ -1978,6 +1978,157 @@ fn a_failure_in_an_application_is_exact_when_its_own_imports_name_the_modules() 
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+const TWO_ROOTS: &str = "src = [\"a\", \"b\"]\n";
+const APP: &str = "from work import go\n\nX = 1\n";
+const WORK: &str = "from app import X\n\n\ndef go() -> None:\n    print(X)\n";
+const QUIET: &str = "def go() -> None:\n    pass\n";
+
+/// Whether `import module` completes in CPython with the directories `roots` of `p` on its path.
+fn imports(p: &Project, roots: [&str; 2], module: &str) -> bool {
+    let path = std::env::join_paths(roots.map(|root| p.dir.join(root))).unwrap();
+    let out = std::process::Command::new(common::python())
+        .args(["-B", "-c", &format!("import {module}")])
+        .env("PYTHONPATH", path)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() || err.contains("partially initialized module"),
+        "{err}"
+    );
+    out.status.success()
+}
+
+/// `work` is a module of two source roots, and Python takes the one its path names first: with
+/// the order of `src`, no import fails. The failure of the other order is no exact report, and
+/// does not fail a run.
+#[test]
+fn a_module_of_two_source_roots_leaves_the_plain_run_open() {
+    let files = [("a/app.py", APP), ("a/work.py", QUIET), ("b/work.py", WORK)];
+    let p = application("circular_imports_two_roots", &files);
+    p.write("heki.toml", TWO_ROOTS);
+    for module in ["app", "work"] {
+        assert!(imports(&p, ["a", "b"], module), "{module}");
+        assert!(!imports(&p, ["b", "a"], module), "{module}");
+    }
+    assert_eq!(
+        open_premises(&p),
+        [
+            "a/app.py:1 [Plain run: shared-module-name (work)]",
+            "b/work.py:1 [Plain run: shared-module-name (work)]"
+        ]
+    );
+    let (code, out, _) = p.heki(&["check"]);
+    assert_eq!((code, out.as_str()), (0, ""));
+}
+
+/// The premise is open for each module a run executes or loads, and only for these: a name two
+/// source roots have elsewhere in the project, or two files of one root, changes no run.
+#[test]
+fn only_a_run_through_a_module_of_two_source_roots_leaves_its_premise_open() {
+    type Files = Vec<(&'static str, &'static str)>;
+    const SHARED: &[&str] = &["Plain run: shared-module-name (work)"];
+    let common = [("heki.toml", TWO_ROOTS), ("a/pkg/__init__.py", "")];
+    let ring = |a: &'static str| [("a/pkg/a.py", a), ("a/pkg/b.py", TIER_B)];
+    let through = "import work\nfrom pkg.b import helper_b\n\n\ndef helper_a():\n    return 1\n";
+    let behind = "import behind\nfrom pkg.b import helper_b\n\n\ndef helper_a():\n    return 1\n";
+    let called = "from behind import load\n\nload()\nfrom pkg.b import helper_b\n\n\ndef helper_a():\n    return 1\n";
+    let shapes: &[(&str, Files, &[&str])] = &[
+        (
+            "a shared name the run does not load",
+            [
+                &ring(TIER_A)[..],
+                &[
+                    ("a/work.py", QUIET),
+                    ("b/work.py", QUIET),
+                    ("a/main.py", "import work\n"),
+                ],
+            ]
+            .concat(),
+            &[],
+        ),
+        (
+            "a module the run loads",
+            [
+                &ring(through)[..],
+                &[("a/work.py", QUIET), ("b/work.py", QUIET)],
+            ]
+            .concat(),
+            SHARED,
+        ),
+        (
+            "a module whose other file does not parse",
+            [
+                &ring(through)[..],
+                &[("a/work.py", "def go(:\n"), ("b/work.py", QUIET)],
+            ]
+            .concat(),
+            SHARED,
+        ),
+        (
+            "a module that one of them loads",
+            [
+                &ring(behind)[..],
+                &[
+                    ("a/behind.py", "import work\n"),
+                    ("a/work.py", QUIET),
+                    ("b/work.py", QUIET),
+                ],
+            ]
+            .concat(),
+            SHARED,
+        ),
+        (
+            "a module that a function the run may call loads",
+            [
+                &ring(called)[..],
+                &[
+                    ("a/behind.py", "def load():\n    import work\n"),
+                    ("a/work.py", QUIET),
+                    ("b/work.py", QUIET),
+                ],
+            ]
+            .concat(),
+            &["Plain run: run-not-plain (pkg.a)"],
+        ),
+        (
+            "a package above the modules of the cycle",
+            [&ring(TIER_A)[..], &[("b/pkg/__init__.py", "")]].concat(),
+            &["Plain run: shared-module-name (pkg)"],
+        ),
+        (
+            "a module beside its package in one root",
+            [
+                &ring(through)[..],
+                &[("a/work.py", WORK), ("a/work/__init__.py", QUIET)],
+            ]
+            .concat(),
+            &[],
+        ),
+        (
+            "a stub in the other root",
+            [
+                &ring(through)[..],
+                &[("a/work.py", QUIET), ("b/work.pyi", QUIET)],
+            ]
+            .concat(),
+            &[],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (shape, files, open) in shapes {
+        let p = application("circular_imports_shared_names", &common);
+        for (path, text) in common.iter().chain(files) {
+            p.write(path, text);
+        }
+        let found = open_premises(&p);
+        if found != [format!("a/pkg/b.py:5 [{}]", open.join(", "))] {
+            wrong.push(format!("{shape}: {found:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// In a project root that is a package, an import by the root's own name loads the module under
 /// that longer name, a second copy beside the one a bare name loads: the cycle the two names
 /// close does not fail for certain. The same cycle by bare names does.
