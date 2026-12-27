@@ -70,6 +70,7 @@ pub(crate) mod fixtures;
 pub use fixtures::{
     CalledFixture, CollectedTest, FixtureCaller, FixtureCallers, RequestedBy, TestBinding, TestRun,
 };
+mod foreign_globals;
 mod forwarded;
 mod getattr_exports;
 mod handed;
@@ -123,6 +124,7 @@ pub(crate) mod tables {
         pub(crate) GrownElsewhere = "index ProjectDecls::grown_elsewhere";
         pub(crate) ReboundElsewhere = "index ProjectDecls::rebound_elsewhere";
         pub(crate) ReboundInTests = "index ProjectDecls::rebound_in_tests";
+        pub(crate) StatedGlobals = "index ProjectDecls::stated_globals";
         pub(crate) GetattrCalled = "index ProjectDecls::getattr_called";
         pub(crate) GetattrOpen = "index ProjectDecls::getattr_open";
         pub(crate) ReboundOwners = "index ProjectDecls::rebound_owners";
@@ -212,6 +214,7 @@ struct Indexes {
     grown_elsewhere: Metered<FxHashSet<String>, tables::GrownElsewhere>,
     rebound_elsewhere: Metered<FxHashSet<String>, tables::ReboundElsewhere>,
     rebound_in_tests: Metered<FxHashSet<String>, tables::ReboundInTests>,
+    stated_globals: Metered<foreign_globals::StatedGlobals, tables::StatedGlobals>,
     getattr_called: Metered<FxHashSet<String>, tables::GetattrCalled>,
     getattr_open: Metered<FxHashSet<String>, tables::GetattrOpen>,
     changed_paths: Metered<BTreeMap<String, PathChange>, tables::ChangedPaths>,
@@ -3203,6 +3206,10 @@ pub struct SparseDecls {
     /// (such as replacing an earlier runtime import), sorted.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub multi_store_aliases: Box<[Box<str>]>,
+    /// Those of [`ModuleDecls::rebound_globals`] a statement binds or deletes
+    /// ([`ProjectDecls::stated_elsewhere`]).
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub stated_globals: SmallSet<String>,
     /// The module functions a call through which runs the function they decorate, sorted by
     /// qualname. Completion finds them ([`TypeCtx::wrappers`]), so pass 1 has none
     /// ([`ModuleDecls::structural`]).
@@ -5456,6 +5463,7 @@ pub struct ProjectDecls {
     /// cannot read, or rebinds or stores into a global the hook reads
     /// ([`GetattrExports::globals`]).
     getattr_open: Metered<FxHashSet<String>, tables::GetattrOpen>,
+    stated_globals: Metered<foreign_globals::StatedGlobals, tables::StatedGlobals>,
     /// The dotted prefixes of the names in `rebound_elsewhere` and `rebound_in_tests` (`pkg.mod.C` of
     /// `pkg.mod.C.run.__code__`): another module rebinds no attribute of a class not among them.
     rebound_owners: Metered<FxHashSet<String>, tables::ReboundOwners>,
@@ -6039,6 +6047,7 @@ impl ProjectDecls {
                     grown_elsewhere,
                     rebound_elsewhere,
                     rebound_in_tests,
+                    stated_globals,
                     getattr_called,
                     getattr_open,
                     changed_paths,
@@ -6074,6 +6083,7 @@ impl ProjectDecls {
             grown_elsewhere,
             rebound_elsewhere,
             rebound_in_tests,
+            stated_globals,
             getattr_called,
             getattr_open,
             rebound_owners,
@@ -6230,6 +6240,7 @@ impl ProjectDecls {
             &before.rebound_owners,
             &self.rebound_owners,
         );
+        self.stated_changes(before, &mut out);
         for module in names_in_one(&before.getattr_open, &self.getattr_open) {
             out.insert(KeyKind::GrownGlobal, &format!("{module}.__getattr__"));
         }
@@ -6304,6 +6315,7 @@ impl ProjectDecls {
             grown_elsewhere: self.grown_elsewhere.clone(),
             rebound_elsewhere: self.rebound_elsewhere.clone(),
             rebound_in_tests: self.rebound_in_tests.clone(),
+            stated_globals: self.stated_globals.clone(),
             getattr_called: self.getattr_called.clone(),
             getattr_open: self.getattr_open.clone(),
             changed_paths: self.changed_paths.clone(),
@@ -6425,6 +6437,7 @@ impl ProjectDecls {
         self.rebound_elsewhere =
             Metered::new(self.globals_rebound(|m| m.rebound_globals_if(false)));
         self.rebound_in_tests = Metered::new(self.globals_rebound(|m| m.rebound_globals_if(true)));
+        self.stated_globals = Metered::new(self.globals_stated());
         self.forget_class_reads();
         self.getattr_called = (self
             .globals_changed_elsewhere(|m| &m.getattr_loads)
@@ -15944,11 +15957,10 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         globals: &decls.imports,
         statements: &import_targets,
     };
-    let (grown, rebound, getattr_loads, by_calls) =
-        foreign_grown_globals(input, &names, &decls, kb);
-    decls.stores_elsewhere = (!by_calls.is_empty()).then(|| {
+    let foreign = foreign_globals::foreign_globals(input, &names, &decls, kb);
+    decls.stores_elsewhere = (!foreign.by_calls.is_empty()).then(|| {
         Box::new(StoresElsewhere {
-            unfollowed: by_calls,
+            unfollowed: foreign.by_calls,
             ..StoresElsewhere::default()
         })
     });
@@ -15957,7 +15969,10 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         decls.grown_globals,
         decls.rebound_globals,
         decls.getattr_loads,
-    ) = (grown, rebound, getattr_loads);
+    ) = (foreign.grown, foreign.rebound, foreign.getattr_loads);
+    if !foreign.by_statements.is_empty() {
+        (decls.sparse.get_or_insert_with(Box::default)).stated_globals = foreign.by_statements;
+    }
     decls.getattr_rebinds = input.ir.constants.getattr_rebinds;
     decls.path_changes = (!path_changes.is_empty()).then(|| Box::new(path_changes));
     attr_displays(input, &mut decls);
@@ -15994,99 +16009,6 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     returns::record_return_facts(input, &mut decls, kb);
     getattr_exports::record(input, &mut decls, kb);
     decls
-}
-
-/// `ModuleDecls::grown_globals`: the loads of an imported module's global (`cfg.QUEUE`, or
-/// `QUEUE` after `from cfg import QUEUE`) whose object a function may grow, and the globals
-/// it stores into or deletes on an imported module (`cfg.QUEUE = []`, also through a call:
-/// [`attr_calls`]), decided by the shared `heki_ir` facts ([`FnIndex::grown_vars`]); those
-/// stores and deletes alone (`ModuleDecls::rebound_globals`, which a test module's leave out of
-/// the first); the loads of an imported
-/// module's `__getattr__` (`ModuleDecls::getattr_loads`); and every name such a call binds or
-/// deletes, whatever holds it ([`StoresElsewhere::unfollowed`]).
-fn foreign_grown_globals(
-    input: &ModuleInput<'_>,
-    imports: &ImportNames<'_>,
-    module: &ModuleDecls,
-    kb: &EffectiveEcosystemKb,
-) -> (
-    SmallSet<String>,
-    SmallSet<String>,
-    SmallSet<String>,
-    SmallSet<String>,
-) {
-    let mut out = SmallSet::new();
-    let mut by_calls = SmallSet::new();
-    let mut rebound = SmallSet::new();
-    let mut getattr_loads = SmallSet::new();
-    for f in &input.ir.functions {
-        let ix = FnIndex::new(f, &input.ir.constants);
-        let mut loads: Vec<(VarId, String)> = Vec::new();
-        for (holder, attr) in attr_calls(input, &ix, imports, module, kb) {
-            let holder = match holder {
-                CallHolder::Var(obj) => imported_fqn(&ix, imports, obj, 0),
-                CallHolder::Dotted(holder) => Some(holder),
-            };
-            if let Some(holder) = holder {
-                rebound.insert(format!("{holder}.{attr}"));
-            }
-            by_calls.insert(attr);
-        }
-        for inst in f.blocks.iter().flat_map(|b| &b.insts) {
-            match &inst.kind {
-                InstKind::AttrStore { obj, attr, .. } | InstKind::AttrDelete { obj, attr } => {
-                    if let Some(module) = imported_fqn(&ix, imports, *obj, 0) {
-                        rebound.insert(format!("{module}.{attr}"));
-                    }
-                }
-                InstKind::MethodCall { recv, method, .. }
-                    if method == "__getattr__" || method == "register" =>
-                {
-                    if let Some(module) = imported_fqn(&ix, imports, *recv, 0) {
-                        getattr_loads.insert(format!("{module}.{method}"));
-                    }
-                }
-                kind => {
-                    if let Some(dst) = kind.dst()
-                        && matches!(
-                            kind,
-                            InstKind::LoadGlobal { .. }
-                                | InstKind::LoadName { .. }
-                                | InstKind::Import { .. }
-                                | InstKind::AttrLoad { .. }
-                        )
-                        && let Some(fqn) = imported_fqn(&ix, imports, dst, 0)
-                    {
-                        if fqn.ends_with(".__getattr__") {
-                            getattr_loads.insert(fqn.clone());
-                        }
-                        loads.push((dst, fqn));
-                    }
-                }
-            }
-        }
-        if loads.is_empty() {
-            continue;
-        }
-        let grown = ix.grown_vars();
-        out.extend(
-            loads
-                .into_iter()
-                .filter(|(v, _)| grown.contains(v))
-                .map(|(_, fqn)| fqn),
-        );
-    }
-    // A store by the own name of the project root binds the project's object too.
-    let own = |fqn: &String| input.root_package.as_ref()?.own_object(fqn);
-    for names in [&mut out, &mut rebound] {
-        let by_own_name: Vec<String> = names.iter().filter_map(own).collect();
-        names.extend(by_own_name);
-    }
-    // A test's store or patch never runs in production: the display stays fixed there.
-    if !input.test_module {
-        out.extend(rebound.iter().cloned());
-    }
-    (out, rebound, getattr_loads, by_calls)
 }
 
 /// The attributes the function of `ix` binds again or deletes by name through a call, by
@@ -21448,7 +21370,7 @@ pub struct TypeCtx<'a> {
     /// The module's sort key definitions and what distinguishes their results, on first use.
     pub(crate) sort_keys: crate::order_flow::SortKeys,
     /// What the path facts read of the module, built on first use.
-    pub(crate) path_facts: std::cell::OnceCell<crate::paths::ModuleFacts>,
+    pub(crate) module_facts: std::cell::OnceCell<crate::paths::ModuleFacts>,
     /// [`Self::applied`] of every function of the module, read on first use.
     applied: OnceCell<applied::AppliedByFunction>,
     /// [`Self::validators_run`] by class, asked once per module as [`Self::taken`] is.
@@ -21591,7 +21513,7 @@ impl<'a> TypeCtx<'a> {
             scopes: crate::infer::Scopes::default(),
             captured: std::sync::OnceLock::new(),
             sort_keys: crate::order_flow::SortKeys::default(),
-            path_facts: std::cell::OnceCell::new(),
+            module_facts: std::cell::OnceCell::new(),
             applied: OnceCell::new(),
             validators_run: RefCell::default(),
             repeated: std::cell::OnceCell::new(),

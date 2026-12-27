@@ -13,7 +13,6 @@ use crate::ThroughDecorators;
 use crate::decorators::{self, Decorator};
 use crate::fs_paths::call_operands;
 use crate::lambdas::name_path;
-use crate::paths::own_lasting_constants;
 use crate::types::Ty;
 use heki_ir::walk::{Answer, Budget, Def, FnShape, Use, Visit, reach};
 use heki_ir::{
@@ -191,7 +190,6 @@ impl<'a> TypeCtx<'a> {
     fn wrappers(&self) -> Box<[Wrapper]> {
         let ir = self.ir;
         let mut cells = Cells::new(ir);
-        let constants = std::cell::LazyCell::new(|| own_lasting_constants(self.module, ir));
         let own = |f: &&'a IrFunction| {
             f.enclosing == Some(ir.module_fn)
                 && f.decorators.is_empty()
@@ -203,7 +201,7 @@ impl<'a> TypeCtx<'a> {
                     (w.decorators.iter()).all(|d| d.ends_with(&format!("({name})")))
                         && self.only_wraps(w)
                 });
-                let runs = one.map(|(w, name)| runs_wrapped(w, name, &constants));
+                let runs = one.map(|(w, name)| runs_wrapped(w, name, self.lasting_constants()));
                 let (runs_plain, runs_coroutine) = runs.unwrap_or_default();
                 let on_loop = self.leaves_on_loop(f);
                 let given = |w: &Option<&_>| w.is_some_and(|w| self.leaves_on_loop(w));

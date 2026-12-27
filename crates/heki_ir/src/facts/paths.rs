@@ -382,6 +382,12 @@ impl ModuleBindings {
         out
     }
 
+    /// These but `name`, which code outside the module binds again or deletes.
+    pub fn forget(&mut self, name: &str) {
+        self.once.remove(name);
+        self.modules.remove(name);
+    }
+
     /// Whether the module binds `name` once, on every path through its body, and nothing else
     /// binds or deletes it: whenever one of its functions runs, the name holds what that binding
     /// bound (an import a rewrite can reuse, say).
