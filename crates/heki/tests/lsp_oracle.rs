@@ -26928,18 +26928,34 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
         )
         .absent(&[("pkg/cache.py", "IMP302")]),
         Step::new(
-            "it only looks for the extra",
+            "it only reads a setting",
             vec![save(
                 "pkg/clock.py",
-                "from importlib.util import find_spec\nif not find_spec(\"redis\"):\n    print(\"pip install pkg[redis]\")\n",
+                "import os\nif \"PKG_REDIS\" not in os.environ:\n    print(\"pip install pkg[redis]\")\n",
             )],
         )
         .leaves_open("pkg/cache.py", &[]),
         Step::new(
-            "it raises after the look",
+            "it raises after the read",
             vec![save(
                 "pkg/clock.py",
-                "from importlib.util import find_spec\nif not find_spec(\"redis\"):\n    raise ImportError(\"pip install pkg[redis]\")\n",
+                "import os\nif \"PKG_REDIS\" not in os.environ:\n    raise ImportError(\"pip install pkg[redis]\")\n",
+            )],
+        )
+        .leaves_open("pkg/cache.py", &["Not refused before: earlier-refusal"]),
+        Step::new(
+            "a function of it reads the setting",
+            vec![save(
+                "pkg/clock.py",
+                "import os\n\n\ndef asked():\n    return os.getenv(\"PKG_REDIS\")\n",
+            )],
+        )
+        .leaves_open("pkg/cache.py", &[]),
+        Step::new(
+            "the function looks for the extra",
+            vec![save(
+                "pkg/clock.py",
+                "import importlib.util\n\n\ndef asked():\n    return importlib.util.find_spec(\"redis\")\n",
             )],
         )
         .leaves_open("pkg/cache.py", &["Not refused before: earlier-refusal"]),

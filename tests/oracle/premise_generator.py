@@ -2095,7 +2095,7 @@ IMP302_WAYS = {
     "Base module": ["unloaded", "plugin", "command"],
     "Load chain": ["function", "branch", "type-checking", "left-out"],
     "Unhandled failure": ["module-not-found", "import-error", "suppress"],
-    "Not refused before": ["raised-again", "own-error", "exits", "system-exit", "of-the-extra", "checking-module", "on-a-branch", "in-a-function", "in-a-class-body", "of-no-extra", "after-a-look", "after-a-flag", "around-a-call"],
+    "Not refused before": ["raised-again", "own-error", "exits", "system-exit", "of-the-extra", "checking-module", "on-a-branch", "in-a-function", "in-a-class-body", "of-no-extra", "after-a-look", "in-a-called-look", "of-no-metadata", "after-a-flag", "around-a-call"],
     "Distribution": ["mapped", "unknown"],
     "No copy": ["vendored"],
     "Known dependencies": ["dynamic"],
@@ -2216,6 +2216,15 @@ def _imp302_refusal(rng, way, module):
         # A look for a submodule would import the package holding it.
         top = module.split(".")[0]
         code = ["import importlib.util"] + block(f'if importlib.util.find_spec("{top}") is None:', [ending])
+    elif way == "in-a-called-look":
+        top = module.split(".")[0]
+        asks = "import importlib.util", "def missing(name):", "    return importlib.util.find_spec(name) is None", ""
+        ending = 'raise ImportError("install app[more]")'
+        code = [*asks, *block("def needs_more():", block(f'if missing("{top}"):', [ending])), "", "needs_more()"]
+    elif way == "of-no-metadata":
+        # The program's interpreter has no metadata of the distribution, and `version` raises there.
+        ending = "return metadata.version(name)"
+        code = ["from importlib import metadata", *block("def needs_more(name):", [ending]), "", 'needs_more("app-more")']
     elif way == "after-a-flag":
         code = block("try:", [guarded, "more = True"]) + block(f"except {caught}:", ["more = False"]) + block("if not more:", [ending])
     elif way == "around-a-call":

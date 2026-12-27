@@ -3,7 +3,7 @@
 //! of which one whose body may end without raising takes it, and the handlers its exception
 //! reaches when no clause takes it or a clause raises again.
 
-use super::may_run_code;
+use super::{ImportSite, may_run_code};
 use crate::handlers::with_exit;
 use heki_ir::walk::{Budget, FnShape, Visit, reach};
 use heki_ir::{BlockId, CaughtTypes, InstKind, IrFunction, ModuleIr, Terminator};
@@ -277,6 +277,22 @@ fn goes_on(ir: &ModuleIr, shape: &FnShape<'_>, body: BlockId) -> bool {
             Terminator::Jump(to) => shape.dominators().common(to, body) != body,
             ref end => matches!(end, Terminator::Return(_)),
         }
+}
+
+/// The functions that tell whether a module is there: their caller may refuse to go on without it.
+pub(crate) const LOOKS: [&str; 5] = [
+    "importlib.find_loader",
+    "importlib.metadata.distribution",
+    "importlib.metadata.version",
+    "importlib.util.find_spec",
+    "pkgutil.find_loader",
+];
+
+/// The calls of a function importing a module by name, and where those of one of [`LOOKS`] start.
+#[derive(Default)]
+pub(crate) struct ByNameCalls {
+    pub(crate) sites: Vec<ImportSite>,
+    pub(crate) looks: Vec<u32>,
 }
 
 /// Where `f` first may refuse what the project lacks, whatever asked for it: at a clause that

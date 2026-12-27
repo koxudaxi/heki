@@ -3117,6 +3117,85 @@ module-distributions = { toolkit = ["typer"], "toolkit.ext" = ["toolkit-ext"] }
             "exact",
         ),
         (
+            "a function the module calls looks for the extra and raises",
+            &[(
+                "acme/__init__.py",
+                "import importlib.util\n\ndef needs(name):\n    if importlib.util.find_spec(name) is None:\n        raise RuntimeError(\"install acme[cli]\")\n\nneeds(\"typer\")\nimport rich\n",
+            )],
+            "acme/__init__.py:8",
+            "open",
+        ),
+        (
+            "a function of another module looks, and one of a third raises",
+            &[
+                (
+                    "acme/__init__.py",
+                    "from .app import needs\nneeds()\nimport rich\n",
+                ),
+                (
+                    "acme/app.py",
+                    "from .show import has\n\ndef needs():\n    if not has(\"typer\"):\n        raise RuntimeError(\"install acme[cli]\")\n",
+                ),
+                (
+                    "acme/show.py",
+                    "from importlib.util import find_spec as look\n\ndef has(name):\n    return look(name) is not None\n",
+                ),
+            ],
+            "acme/__init__.py:3",
+            "open",
+        ),
+        (
+            "a function asks for the version of the distribution",
+            &[(
+                "acme/__init__.py",
+                "from importlib import metadata\n\ndef needs(name):\n    if not metadata.version(name).startswith(\"1.\"):\n        raise RuntimeError(\"install acme[cli]\")\n\nneeds(\"typer\")\nimport rich\n",
+            )],
+            "acme/__init__.py:8",
+            "open",
+        ),
+        (
+            "a method of a class asks for the distribution",
+            &[(
+                "acme/__init__.py",
+                "from importlib.metadata import distribution\n\nclass Needs:\n    def __init__(self, name):\n        self.found = distribution(name)\n\nNeeds(\"typer\")\nimport rich\n",
+            )],
+            "acme/__init__.py:8",
+            "open",
+        ),
+        (
+            "a function looks for the loader of the module",
+            &[(
+                "acme/__init__.py",
+                "import pkgutil\n\ndef needs(name):\n    if pkgutil.find_loader(name) is None:\n        raise RuntimeError(\"install acme[cli]\")\n\nneeds(\"typer\")\nimport rich\n",
+            )],
+            "acme/__init__.py:8",
+            "open",
+        ),
+        (
+            "a look comes later",
+            &[(
+                "acme/__init__.py",
+                "import rich\nfrom importlib.util import find_spec\nHAS_TYPER = find_spec(\"typer\") is not None\n",
+            )],
+            "acme/__init__.py:1",
+            "exact",
+        ),
+        (
+            "a function of the project has the name of a look",
+            &[
+                (
+                    "acme/__init__.py",
+                    "from .app import find_spec, version\nfind_spec(\"typer\")\nversion(\"typer\")\nimport rich\n",
+                ),
+                (
+                    "acme/app.py",
+                    "def find_spec(name):\n    return name\n\ndef version(name):\n    return name\n",
+                ),
+            ],
+            "acme/__init__.py:4",
+            "exact",
+        ),
+        (
             "a function raises",
             &[(
                 "acme/__init__.py",

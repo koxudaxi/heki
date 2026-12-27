@@ -27,7 +27,7 @@ pub use distributions::{DeclaredOnly, Distributions, Unsettled};
 pub use established::Unproved;
 use established::namespace_submodule;
 pub use handlers::ImportFailure;
-pub(crate) use handlers::{Around, ImportHandlers};
+pub(crate) use handlers::{Around, ByNameCalls, ImportHandlers, LOOKS};
 pub use imported::{ImportedModule, ImportedModules, ImportedName, MAX_IMPORTED, STATEMENT};
 use loading::{AnnotationLoads, LoadReads, read_by_annotations};
 pub use modules::ProjectModules;
@@ -313,8 +313,8 @@ pub struct ModuleImports {
     /// does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_before: Option<u32>,
-    /// The first site before which the module, anywhere in it, has code that may refuse what the
-    /// project lacks ([`handlers::first_refusal`]), as [`Self::code_before`] counts.
+    /// As [`Self::code_before`], of code anywhere in the module that may refuse what the project
+    /// lacks ([`handlers::first_refusal`], [`handlers::LOOKS`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refuses_before: Option<u32>,
     /// What the module reads of the namespaces of the modules its statements import, by dotted
@@ -891,7 +891,7 @@ fn handles(f: &IrFunction, from: BlockId, to: BlockId) -> bool {
 pub(crate) fn module_imports(
     input: &ModuleInput<'_>,
     cx: &crate::resolver::TypeCtx<'_>,
-    mut by_name: Vec<ImportSite>,
+    mut by_name: Vec<ByNameCalls>,
     calls: &[CallSite],
     (change, modules_placed): (ImportChange, SmallSet<Named>),
 ) -> Option<ModuleImports> {
@@ -939,16 +939,18 @@ pub(crate) fn module_imports(
             .collect();
         reads().names_read(input.ir, cx.project, &statements)
     };
-    for site in &mut by_name {
+    for site in by_name.iter_mut().flat_map(|calls| &mut calls.sites) {
         for (class, handled) in &placements.handled_classes {
             if class.start <= site.span.start && site.span.end <= class.end {
                 site.handled = site.handled.max(*handled);
             }
         }
     }
+    let looks = by_name.iter().flat_map(|calls| &calls.looks).min().copied();
+    let by_name = by_name.into_iter().flat_map(|calls| calls.sites);
     let sites = placed.into_iter().map(|(_, site)| site).chain(by_name);
     let sites = modules::stored(sites.collect(), input.semantic);
-    let order = BodyOrder::of(input.ir, &sites);
+    let order = BodyOrder::of(input.ir, &sites, looks);
     Some(ModuleImports {
         bound_before: order.bound_before,
         any_bound_before: order.any_bound_before,
@@ -974,7 +976,7 @@ struct BodyOrder {
 }
 
 impl BodyOrder {
-    fn of(ir: &ModuleIr, sites: &[ImportSite]) -> Self {
+    fn of(ir: &ModuleIr, sites: &[ImportSite], looks: Option<u32>) -> Self {
         // The first site starting after `offset`: what happens at `offset` happens before it.
         let first_after = |offset: u32| sites.partition_point(|s| s.span.start <= offset) as u32;
         let body = ir.function(ir.module_fn);
@@ -1021,7 +1023,7 @@ impl BodyOrder {
             bound_before,
             any_bound_before,
             code_before: code.min().map(first_after),
-            refuses_before: (refusals.min()).map(first_after),
+            refuses_before: (refusals.chain(looks).min()).map(first_after),
         }
     }
 }

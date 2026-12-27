@@ -7,8 +7,8 @@ use super::statements::{Text, Walk};
 use super::{Call, Extractor, Passed, Val, is_dotted_name};
 use crate::environment::absolute_module_name;
 use crate::imports::{
-    ImportChange, ImportForm, ImportHandlers, ImportSite, ImportedName, Named, STATEMENT, Spelling,
-    Timing,
+    ImportChange, ImportForm, ImportHandlers, ImportSite, ImportedName, LOOKS, Named, STATEMENT,
+    Spelling, Timing,
 };
 use crate::patches;
 use heki_ast::Span;
@@ -753,8 +753,10 @@ impl Extractor<'_> {
     }
 
     /// Record the import site of a call of `symbol` in block `bb` when the catalog says it
-    /// loads a module by name (`heki_kb::EcosystemEntry::loads_module`).
+    /// loads a module by name (`heki_kb::EcosystemEntry::loads_module`), and one that looks for it.
     pub(super) fn import_by_name(&mut self, bb: BlockId, symbol: &str, call: &Call<'_>) {
+        let look = LOOKS.contains(&symbol).then_some(call.span.start);
+        self.imports.looks.extend(look);
         let Some(loads) = self
             .cx
             .catalog(symbol)
@@ -898,7 +900,7 @@ impl Extractor<'_> {
         let handlers =
             (self.import_handlers).get_or_init(|| ImportHandlers::new(self.shape, self.cx.ir()));
         let around = handlers.around(bb);
-        self.imports.push(ImportSite {
+        self.imports.sites.push(ImportSite {
             span: call.span,
             qualname: self.key.qualname.as_str().into(),
             form,
