@@ -5,7 +5,14 @@
 #[cfg(test)]
 pub(crate) mod mirror;
 
-use super::{ArgCase, ArgFact, EcosystemEntry};
+use super::{ArgCase, ArgFact, EcosystemEntry, EffectiveEcosystemKb};
+
+impl EffectiveEcosystemKb {
+    /// The name the catalog lists the class `name` by ([`EcosystemEntry::aliases`]).
+    pub fn listed_class<'a>(&'a self, name: &'a str) -> &'a str {
+        self.class_aliases.get(name).map_or(name, String::as_str)
+    }
+}
 
 impl EcosystemEntry {
     /// The call returns the coroutine of an `async def` that hands back what the callable it is

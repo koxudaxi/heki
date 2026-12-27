@@ -95,25 +95,6 @@ impl ProjectDecls {
         // The key this notes changes with both ([`Self::module_found`]).
         self.module(name).is_some() || self.modules.any_below(name)
     }
-
-    /// The one name `class` is known by among the classes of the project and of libraries: for a
-    /// library class with several public names, the one the catalog lists it by.
-    pub(super) fn listed_class<'c>(&self, class: &'c str) -> &'c str {
-        let listed = heki_kb::listed_class(class);
-        if listed != class && self.in_project_module(class) {
-            return class;
-        }
-        listed
-    }
-
-    /// Whether `a` and `b` name one member of a library class, by whichever of its names.
-    pub(super) fn same_member(&self, a: &str, b: &str) -> bool {
-        let member = |symbol| {
-            let (class, name) = str::rsplit_once(symbol, '.')?;
-            Some((self.listed_class(class), name))
-        };
-        a == b || member(a).is_some_and(|a| member(b) == Some(a))
-    }
 }
 
 /// `a`, `a.b`, and `a.b.c` of `a.b.c`.

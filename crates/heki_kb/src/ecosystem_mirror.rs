@@ -1127,6 +1127,7 @@ pub(super) fn pydantic_models() -> Vec<(Vec<String>, EcosystemEntry)> {
         (
             s(&["pydantic.BaseModel"]),
             EcosystemEntry {
+                aliases: vec!["pydantic.main.BaseModel".to_owned()],
                 keeps_hashable_defaults: true,
                 class_vars: vec!["model_config".to_owned()],
                 ..entry(&[])
@@ -1134,7 +1135,10 @@ pub(super) fn pydantic_models() -> Vec<(Vec<String>, EcosystemEntry)> {
         ),
         (
             s(&["pydantic.v1.BaseModel"]),
-            EcosystemEntry { ..entry(&[]) },
+            EcosystemEntry {
+                aliases: vec!["pydantic.v1.main.BaseModel".to_owned()],
+                ..entry(&[])
+            },
         ),
         (
             s(&["pydantic.BaseModel.model_copy"]),

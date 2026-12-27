@@ -2,7 +2,7 @@
 //! (`sqlite3.connect(file)`, `httpx.Client(local transport)`), and the names the library gives
 //! them.
 
-use crate::{EffectiveEcosystemKb, listed_class};
+use crate::EffectiveEcosystemKb;
 use std::borrow::Cow;
 
 impl EffectiveEcosystemKb {
@@ -26,7 +26,6 @@ impl EffectiveEcosystemKb {
     /// The catalog classes of the library class `library`: its instances in the states the
     /// catalog knows ([`Self::api_class`]).
     pub fn states_of<'k>(&'k self, library: &'k str) -> impl Iterator<Item = &'k str> + 'k {
-        let library = listed_class(library);
         self.api_classes
             .iter()
             .filter(move |(_, l)| *l == library)

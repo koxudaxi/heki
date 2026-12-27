@@ -255,7 +255,7 @@ impl TypeCtx<'_> {
     /// What an instance of a library class the catalog gives the items of holds
     /// ([`EcosystemEntry::item_type`]).
     pub(super) fn held_item(&self, o: &Obj) -> Elem {
-        let row = self.catalog(&o.class);
+        let row = self.catalog(self.kb.listed_class(&o.class));
         let text = row.and_then(|row| row.item_type.as_deref());
         let held = Ty::Inst(o.clone());
         let on = Some((o.class.as_str(), &held));

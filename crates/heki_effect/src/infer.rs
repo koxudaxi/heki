@@ -5557,8 +5557,9 @@ impl<'e, 'a> Engine<'e, 'a> {
             Ty::Inst(o) => &o.excluded,
             _ => Excluded::NONE,
         };
+        let listed = cx.kb.listed_class(class);
         let callee =
-            (cx.project).method_targets(class, method, skip_self, excluded, cx.kb, cx.asker());
+            (cx.project).method_targets(listed, method, skip_self, excluded, cx.kb, cx.asker());
         let entry = match &callee {
             Callee::External(symbol) => cx.catalog(symbol),
             _ => None,

@@ -209,6 +209,7 @@ opaque_to_layer3 = true
 # model binds it again in its body.
 [[entries]]
 symbol = "pydantic.BaseModel"
+aliases = ["pydantic.main.BaseModel"]
 effects = []
 keeps_hashable_defaults = true
 opaque_to_layer3 = true
@@ -282,6 +283,7 @@ opaque_to_layer3 = true
 # not follow from them.
 [[entries]]
 symbol = "pydantic.v1.BaseModel"
+aliases = ["pydantic.v1.main.BaseModel"]
 effects = []
 opaque_to_layer3 = true
 
@@ -5766,6 +5768,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "django.db.models.query.QuerySet"
 effects = []
+aliases = ["django.db.models.QuerySet"]
 delegates_to = ["_db", "_for_write", "_hints", "model"]
 item_type = "~0"
 opaque_to_layer3 = true
@@ -5954,6 +5957,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "django.db.models.Manager"
 effects = []
+aliases = ["django.db.models.manager.Manager"]
 delegates_to = ["__init__", "get_queryset", "_queryset_class", "model", "_db", "_hints"]
 opaque_to_layer3 = true
 
