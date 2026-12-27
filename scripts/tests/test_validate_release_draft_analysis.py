@@ -338,11 +338,6 @@ def test_malformed_output_writes_nothing(artifacts: Artifacts, raw: str, message
             id="mention",
         ),
         pytest.param(
-            "### Default Rule Changes\n* Title - Uses ``x`` (#42)\n",
-            "inline code span",
-            id="double backticks",
-        ),
-        pytest.param(
             "### Default Rule Changes\n* Title - ```x``` (#42)\n", "fenced code block", id="fence"
         ),
         pytest.param(
@@ -436,6 +431,118 @@ def test_inline_code_may_hold_brackets(artifacts: Artifacts) -> None:
     )
     result, _ = artifacts.validate(output(content=content))
     assert result.returncode == 0, result.stderr
+
+
+DOUBLE_BACKTICK_DETAILS = [
+    pytest.param(
+        "Reports such as `` `f` reads `pkg.mod._helper` by value `` are new", id="a heki message"
+    ),
+    pytest.param("Uses ``x`` and `y`", id="without a backtick in the code"),
+    pytest.param("Uses `y`, then `` ` ``, then ``a`b``", id="one backtick in the code"),
+    pytest.param("Prints `` <a href=`x`> [y](z) @w // ``", id="inert inside the code"),
+]
+
+
+@pytest.mark.parametrize("details", DOUBLE_BACKTICK_DETAILS)
+def test_code_that_holds_a_backtick_may_stand_between_double_backticks(
+    artifacts: Artifacts, details: str
+) -> None:
+    artifacts.complete_run()
+    item = f"* Title - {details} (#42)\n"
+    value = output(
+        content=f"### Default Rule Changes\n{item}",
+        experimental=item,
+        reasoning="Reports such as `` `f` reads `x` `` are new.",
+    )
+    result, analysis = artifacts.validate(value)
+    assert result.returncode == 0, result.stderr
+    assert analysis == value
+
+
+@pytest.mark.parametrize("field", ["content", "experimental", "reasoning"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("a `` b", id="double run never closed"),
+        pytest.param("a ``b` c", id="double run closed by a single one"),
+        pytest.param("a `b`` c", id="single run closed by a double one"),
+        pytest.param("a `b``c` d", id="double run inside single backticks"),
+        pytest.param("a `b ``c`` d` e", id="double span inside single backticks"),
+        pytest.param("a ``b `c`` d` e", id="single run left over after a double span"),
+        pytest.param("a `b ``c` d`` e", id="crossed runs"),
+        pytest.param("a ``b`` c` d", id="odd run after a span"),
+        pytest.param("a ` b ``c``", id="odd run before a span"),
+        pytest.param("a ``b`` ``c", id="odd double run"),
+        pytest.param("a `` `` `` b", id="three double runs"),
+        pytest.param("a \\`` b `` c", id="escaped opening run"),
+        pytest.param("a `` b \\`` c", id="backslash before the closing run"),
+        pytest.param("a \\\\`b` c", id="escaped backslash before a run"),
+    ],
+)
+def test_backticks_that_do_not_pair_write_nothing(
+    artifacts: Artifacts, field: str, text: str
+) -> None:
+    artifacts.complete_run()
+    item = f"* Title - {text} (#42)\n"
+    result, analysis = artifacts.validate(
+        output(
+            content=f"### Default Rule Changes\n{item}" if field == "content" else VALID_CONTENT,
+            experimental=item if field == "experimental" else "",
+            reasoning=text if field == "reasoning" else "The option is renamed.",
+        )
+    )
+    assert result.returncode == 1
+    assert "invalid inline code span" in result.stderr
+    assert analysis is None
+
+
+@pytest.mark.parametrize(
+    "active", ["[x](y)", "<img src=x>", "@someone", "https://example.com", "www.example.com"]
+)
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        pytest.param("``a`` ", " ``b``", id="between double spans"),
+        pytest.param("`a` ", " `` b ` c ``", id="between a single and a double span"),
+        pytest.param("`` a ` b `` ", " `` c ` d ``", id="between spans that hold a backtick"),
+        pytest.param("``a``", "``b``", id="touching the spans"),
+        pytest.param("`` a ", " `b", id="after a double run closed by nothing"),
+        pytest.param("``a` ", " `b``c`", id="where the runs count even"),
+        pytest.param("`a`` ", " ``b`", id="between mismatched runs that count even"),
+        pytest.param("`a``b` ", " `c``d`", id="between single spans that hold a double run"),
+    ],
+)
+def test_backticks_never_hide_active_markdown(
+    artifacts: Artifacts, before: str, after: str, active: str
+) -> None:
+    artifacts.complete_run()
+    item = f"* Title - {before}{active}{after} (#42)\n"
+    result, analysis = artifacts.validate(output(breaking=False, content="", experimental=item))
+    assert result.returncode == 1
+    assert "active Markdown" in result.stderr or "invalid inline code span" in result.stderr
+    assert analysis is None
+
+
+@pytest.mark.parametrize("url", ["http://e.com", "HTTPS://e.com", "ftp://e.com", "www.e.com"])
+@pytest.mark.parametrize("before", ["", "_", "__", "*", "**", "~", "~~", "(", "1", "é", "a_", '"'])
+def test_a_url_is_refused_whatever_stands_before_it(
+    artifacts: Artifacts, before: str, url: str
+) -> None:
+    artifacts.complete_run()
+    item = f"* Title - See {before}{url} here (#42)\n"
+    result, analysis = artifacts.validate(output(breaking=False, content="", experimental=item))
+    assert result.returncode == 1
+    assert "active Markdown" in result.stderr
+    assert analysis is None
+
+
+def test_a_code_span_does_not_reach_into_the_next_item(artifacts: Artifacts) -> None:
+    artifacts.complete_run()
+    items = "* Title - Opens `` here (#42)\n* Other - Closes `` here (#42)\n"
+    result, analysis = artifacts.validate(output(breaking=False, content="", experimental=items))
+    assert result.returncode == 1
+    assert "invalid inline code span" in result.stderr
+    assert analysis is None
 
 
 def test_a_non_breaking_analysis_has_no_items(artifacts: Artifacts) -> None:

@@ -1010,10 +1010,21 @@ change to an experimental feature separately. The workflow then:
   again keeps one comment, which is updated, and loses `breaking-change` when it is no longer
   found breaking.
 
+The answer is checked before anything is written: its fields, its evidence of having read the whole
+diff, and its items, which may hold no link, HTML or mention outside a code span. A code span
+stands between single backticks, or between double backticks when the code itself holds one
+(``` `` `f` reads `x` `` ```). A line with a backtick that belongs to no such span is refused.
+
+An analysis that fails or is refused stops no other. The draft is updated with the pull requests
+whose analysis passed, and then the run ends red: the job `update the draft release` names the
+pull requests the draft lacks. [Replays and dry runs](#replays-and-dry-runs) says how to add them.
+
 The draft's tag is the version after the newest published release: a breaking change bumps the
 minor version (0.1.x to 0.2.0), anything else the patch, and manifests that already name a
-later version win (a pull request that sets a later version in them picks a larger bump). Text
-added to the draft by hand is kept. Pull requests that change only tests, documentation,
+later version win (a pull request that sets a later version in them picks a larger bump). A draft
+whose version is later than its changes need keeps it, also when the manifests go back to an
+earlier one: change the tag and the title of the draft by hand then. Text added to the draft by
+hand is kept. Pull requests that change only tests, documentation,
 development scripts, or the CI workflows skip Claude and count as not breaking. While no release is published, the workflow does nothing: the notes of the first
 release come from `CHANGELOG.md`.
 
@@ -1026,7 +1037,8 @@ a corpus run, and a check of every report it adds or changes in an exact rule.
    `## [<version>] - Unreleased`, with the version of the draft's tag: the sync dates that
    section.
 2. Wait until no Release Draft run is queued or in progress
-   (`gh run list --workflow release-draft.yml`), then reload the draft and publish it on GitHub.
+   (`gh run list --workflow release-draft.yml`) and that the draft is complete: a red run names
+   the pull requests the draft lacks. Then reload the draft and publish it on GitHub.
    Publish after the CI run of the release commit on `main` has passed
    (`gh run list --workflow ci.yml --branch main`): while it is still running, the release runs
    the whole CI a second time.
@@ -1072,6 +1084,11 @@ $ gh workflow run release-draft.yml --ref main -f pr_number=123
 $ gh workflow run release-draft.yml --ref <branch> -f pr_number=123 -f dry_run=true
 ```
 
+- A red run is completed by running its failed jobs again (`gh run rerun <run-id> --failed`), before
+  the draft is published. Only the failed analyses are repeated. The draft gets the pull requests it
+  lacked, and those already labeled `breaking-change-analyzed` are left as they are. Such a rerun
+  uses the workflow and the scripts of the commit that was pushed, so when these had to be fixed
+  first, replay each missing pull request instead.
 - A replay on `main` analyzes one merged pull request again, for example after a failed run. A
   pull request labeled `breaking-change-analyzed` is skipped: remove the label first. One that a
   published release already holds is skipped too, so that its changes are not listed again in
