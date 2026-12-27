@@ -6205,8 +6205,8 @@ def test_other(run): ...
 - `mocker` is typed where the project declares the `pytest-mock` distribution (or annotates the
   parameter `pytest_mock.MockerFixture`). Without either, `mocker.patch.object(obj, "name")`
   has no known receiver and writes nothing. A parameter annotated `Any` or `object`
-  (`mocker: Any`, `monkeypatch: Any`) is typed as an unannotated one, unless a module of the
-  project defines or imports a fixture of the name.
+  (`mocker: Any`, `monkeypatch: Any`) is typed as an unannotated one, where pytest's lookup gives
+  it this fixture and none of the project.
 - A patcher of `unittest.mock` used in a `with` writes where the `with` runs. One used as a
   decorator writes in the function it decorates. `mocker.patch*` writes where it is called.
 - A patch heki cannot tie to a target (an object of unknown class, a computed name, a string
@@ -14489,10 +14489,10 @@ Exact claims hold in every run consistent with ten assumptions:
   pytest's own fixtures. A parameter of a test pytest collects by default, or of a fixture, with
   no annotation and no default reads as annotated with the type of the fixture pytest binds to
   its name: its return annotation or what its body gives, for a generator fixture what it
-  yields. pytest reads no annotation: a parameter annotated `Any` or `object` reads as annotated with
-  the type of pytest's own fixture, or of a catalog plugin's, where no module of the project defines or
-  imports a fixture of the name. pytest's lookup decides the fixture: the test's class and each class enclosing it
-  (with their bases), its module, the nearest
+  yields. pytest reads no annotation: a parameter annotated `Any` or `object` reads as annotated
+  with the type of pytest's own fixture, or of a catalog plugin's, where the lookup finds that
+  one. A test left out by `__test__ = False` is not collected. pytest's lookup decides the
+  fixture: the test's class and each class enclosing it (with their bases), its module, the nearest
   `conftest.py` up to the project root (by the file's directory: in a `src` layout
   `src/conftest.py`, the module `src.conftest`, covers only the tests below `src/`, and the
   project root's `conftest.py` the others), the plugins any `pytest_plugins` of
