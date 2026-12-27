@@ -12,8 +12,12 @@ const KEPT_PARSED: usize = 64;
 /// What a re-analysis finds at the path of a file.
 pub(super) enum Found {
     Text(Box<FoundText>),
-    /// A module heki knows nothing about: it cannot read or parse the file.
-    Unread(UnreadModule),
+    /// A module heki knows nothing about: it cannot read or parse the file, which may patch
+    /// `builtins` all the same ([`FileError::may_patch_builtins`]).
+    Unread {
+        module: UnreadModule,
+        patches_builtins: bool,
+    },
     /// No file any more.
     Gone,
 }
@@ -67,7 +71,7 @@ impl Found {
     fn now<'a>(&'a self, env: &'a ProjectEnv) -> FileNow<'a, Parsing<'a>> {
         match self {
             Self::Text(text) => FileNow::Text(Parsing { text, env }),
-            Self::Unread(module) => FileNow::Unread(module),
+            Self::Unread { module, .. } => FileNow::Unread(module),
             Self::Gone => FileNow::Gone,
         }
     }
@@ -75,7 +79,7 @@ impl Found {
     fn module(&self) -> Option<&str> {
         match self {
             Self::Text(text) => Some(&text.module_name),
-            Self::Unread(module) => Some(&module.module_name),
+            Self::Unread { module, .. } => Some(&module.module_name),
             Self::Gone => None,
         }
     }
@@ -84,6 +88,16 @@ impl Found {
         match self {
             Self::Text(text) => Some(text),
             _ => None,
+        }
+    }
+
+    fn patches_builtins(&self) -> bool {
+        match self {
+            Self::Text(text) => text.patches_builtins,
+            Self::Unread {
+                patches_builtins, ..
+            } => *patches_builtins,
+            Self::Gone => false,
         }
     }
 
@@ -132,8 +146,7 @@ impl Workspace {
             Err(e) => {
                 return EditOutcome {
                     diagnostics: self.file_report(&e),
-                    affected: self.unreadable(path, texts),
-                    ..EditOutcome::default()
+                    ..self.unreadable(path, &e, texts)
                 };
             }
         };
@@ -156,22 +169,36 @@ impl Workspace {
     }
 
     /// Drop a deleted file; returns the files it affects.
-    pub fn remove(&mut self, path: &Path, texts: &RunTexts<'_>) -> Vec<PathBuf> {
+    pub fn remove(&mut self, path: &Path, texts: &RunTexts<'_>) -> EditOutcome {
         self.put_facts_out(path, Found::Gone, texts)
     }
 
     /// Keep a file of the project that heki cannot read or parse as a module it knows nothing
     /// about, as `heki check` does: a name under it resolves to nothing, not to the catalog.
     /// Returns the files it affects.
-    pub fn unreadable(&mut self, path: &Path, texts: &RunTexts<'_>) -> Vec<PathBuf> {
-        self.put_facts_out(path, Found::Unread(self.unread(path)), texts)
+    pub fn unreadable(
+        &mut self,
+        path: &Path,
+        error: &FileError,
+        texts: &RunTexts<'_>,
+    ) -> EditOutcome {
+        self.put_facts_out(path, self.found_unread(path, error), texts)
     }
 
-    fn put_facts_out(&mut self, path: &Path, now: Found, texts: &RunTexts<'_>) -> Vec<PathBuf> {
+    fn found_unread(&self, path: &Path, error: &FileError) -> Found {
+        Found::Unread {
+            module: self.unread(path),
+            patches_builtins: error.may_patch_builtins(),
+        }
+    }
+
+    fn put_facts_out(&mut self, path: &Path, now: Found, texts: &RunTexts<'_>) -> EditOutcome {
         let (affected, _) = self.put(&[(path.to_path_buf(), now)], false, texts);
-        let mut files = [affected.reanalyzed, affected.rechecked].concat();
-        files.sort();
-        files
+        EditOutcome {
+            affected: affected.reanalyzed,
+            rechecked: affected.rechecked,
+            ..EditOutcome::default()
+        }
     }
 
     /// The module of the file at `path` when heki cannot read it.
@@ -398,10 +425,12 @@ impl Workspace {
         if examples_moved {
             affected.extend(self.example_reports.iter().cloned());
         }
-        affected.extend(self.note_builtins(files.iter().map(|(path, found)| {
-            let patches = found.text().is_some_and(|text| text.patches_builtins);
-            (path.as_path(), patches)
-        })));
+        let patching =
+            (files.iter()).map(|(path, found)| (path.as_path(), found.patches_builtins()));
+        let trusting = self.note_builtins(patching);
+        if self.selection.trusts_builtins() {
+            affected.extend(trusting);
+        }
         resting.extend(files.iter().map(|(path, _)| path.clone()));
         affected.extend(self.note_sentinel_tests(&resting));
         affected
@@ -439,7 +468,7 @@ impl Workspace {
                     text_digest: Some(text_digest(&text.source)),
                 })
             }
-            Found::Unread(module) => Some(FileMeta {
+            Found::Unread { module, .. } => Some(FileMeta {
                 module_name: module.module_name.clone(),
                 shown_places: Some(no_places()),
                 example_digest: 0,
@@ -624,12 +653,12 @@ impl Workspace {
                 let (found, outcome) = match source {
                     Source::Text(text) => match self.found_text(&path, text, at < KEPT_PARSED) {
                         Ok(text) => (Found::Text(Box::new(text)), Some(EditOutcome::default())),
-                        Err(e) => (Found::Unread(self.unread(&path)), Some(report(&e))),
+                        Err(e) => (self.found_unread(&path, &e), Some(report(&e))),
                     },
                     Source::Unreadable(cause) => {
                         let error = FileError::unreadable(&path, &cause);
                         let reported = error.kind.is_report().then(|| report(&error));
-                        (Found::Unread(self.unread(&path)), reported)
+                        (self.found_unread(&path, &error), reported)
                     }
                     Source::Gone => (Found::Gone, None),
                 };

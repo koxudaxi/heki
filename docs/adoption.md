@@ -6,10 +6,8 @@ commands, run in the project root, then show today's findings, record them and a
 ([Set up a repository](getting-started.md#set-up-a-repository-heki-init)):
 
 1. `uvx heki check` runs the default rules, with no configuration.
-2. `uvx heki init --contracts high` writes `heki.toml` with
-   `inline-suppressions = { deny = "all" }` (so a new `# noqa`, `# type: ignore`, or
-   `# heki: ignore[...]` fails the run while existing ones enter the baseline) and at most three
-   contracts the code keeps today, [import walls](recommend.md#import-walls) first, plus a
+2. `uvx heki init --contracts high` writes `heki.toml` with at most three contracts the code
+   keeps today, [import walls](recommend.md#import-walls) first, plus a
    [Ratchet baseline](#ratchet-baselines) of today's findings, so that heki fails only on new ones.
    Run `heki recommend --all` to inspect the other candidates (or pass `--contracts all` to
    enable the ready ones too).
@@ -160,9 +158,10 @@ contracts too ([From import-linter](contracts/migrating.md#from-import-linter),
 [From tach](contracts/migrating.md#from-tach)). With fewer than three walls and converted contracts
 that hold, it adds one contract that keeps the writes of a shared public attribute in the module that
 writes it today. Declare the rest of the architecture as contracts, whose reports fail the run, and
-give the file an owner, so that a wall moves only in a reviewed change. To give the denied comments a
-message of your own, replace the `inline-suppressions` line that `heki init` wrote under `[lint]`
-with `[lint.inline-suppressions]` (keeping both is a duplicate TOML key):
+give the file an owner, so that a wall moves only in a reviewed change. To fail on a new suppression
+comment of any tool, as `heki init` sets it up for a coding agent, replace the `inline-suppressions`
+line that it wrote under `[lint]` with `[lint.inline-suppressions]` (keeping both is a duplicate TOML
+key), where the reports can have a message of your own:
 
 ```toml
 # heki.toml
@@ -207,7 +206,7 @@ forbid-imports = ["app.web.*"]
   shows.
 - The `message` is the help of every report of the contract: write it as an instruction.
 - A baseline does not stop a new `# heki: ignore[...]`, `# noqa`, or `# type: ignore` from hiding
-  a report. The `lint.inline-suppressions` table makes a new suppression comment fail the run, a
+  a report. The `lint.inline-suppressions` table above makes a new suppression comment fail the run, a
   linter's, a type checker's, or coverage's as well as heki's, except where its `allow` tables
   allow it ([Denying inline suppressions](configuration.md#denying-inline-suppressions)). The
   baseline records the comments the code has today, by their text and scope, so a comment that
@@ -399,7 +398,10 @@ shown, and a baseline records every report of what a run covers.
 
 A run that leaves a rule off (not selected, `per-file-ignores`) updates only the entries of the rules it ran:
 `heki check --select OPT101 --update-baseline` keeps the `EFF101` entries as they are, and updates
-those of the declared contracts, which `--select` does not turn off. Of an entry
+those of the declared contracts, which `--select` does not turn off. It also keeps the entries of
+bare `# noqa` comments that count only where they hide a report
+([`inline-suppressions`](configuration.md#denying-inline-suppressions)): such an entry does not name
+the rule, so only a run with every rule of the configuration updates it. Of an entry
 of the other code of a family, it keeps what the reports of the run did not take.
 [`--fix` and `--diff`](fixes.md#fix-commands) rewrite only what a check shows: a report the
 baseline holds is not fixed.
@@ -431,7 +433,8 @@ entry, are an error, because the upgrade would stamp the new release on entries 
 So is a rule selection that leaves out the rule of an entry: `--select`, `--ignore` or
 `--no-heuristic` that runs fewer rules than the configuration does is an error that names the
 entries, because the upgrade would remove them as matching no report. A `--select` that keeps
-every rule the entries name, or `--extend-select`, upgrades. An entry of a rule the
+every rule the entries name, or `--extend-select`, upgrades. An entry of a bare `# noqa` that counts
+only where it hides a report names no rule and needs them all. An entry of a rule the
 configuration itself turns off (`select`, `per-file-ignores`, `lint.heuristic`), and one of a
 rule heki no longer has, are removed as before.
 For the same reason, an entry that holds reports of a file that does not parse or decode is an error: an entry
@@ -1007,22 +1010,23 @@ directory for heki, or none in a sparse checkout. A change that moves it to anot
 no file of the project, so the findings `<ref>` had stay old ones. heki checks the code in a
 submodule only when it is checked out, with and without `--since`.
 
-`--since` also denies the suppression comments of every tool on added and modified lines, as
-[`lint.inline-suppressions = { deny = "all" }`](configuration.md#denying-inline-suppressions) does,
-so a new `# type: ignore`, `# noqa: E501`, or `# heki: ignore` in a pull request fails the run. A
-comment on a line the change leaves alone is not reported. One that silences heki (`# heki: ignore`,
-a bare `# noqa`, a `# noqa` that names a heki rule) is reported on every added and modified line,
-also when the code had it at `<ref>`, as it can hide a new heki report there. A comment for other
-tools that the code had at `<ref>` is not reported again when its line moves within the function or
-is reformatted, or when the code beside it changes. heki compares the text of these comments and
+`--since` also denies the comments that silence heki on added and modified lines, as
+[`lint.inline-suppressions = "report"`](configuration.md#denying-inline-suppressions) does: a
+`# heki: ignore`, a `# noqa` that names a heki rule, and a bare `# noqa` that hides a report heki
+would show there. Each is reported also when the code had it at `<ref>`, as it can hide a new report.
+A comment on a line the change leaves alone is not reported. A new `# type: ignore` or `# noqa: E501`
+hides no heki report, so it passes.
+
+To fail on the new suppression comments of every tool, for example where coding agents write code,
+set `lint.inline-suppressions = { deny = "all" }`, which `heki init --agent` writes. A comment for
+other tools that the code had at `<ref>` is not reported again when its line moves within the
+function or is reformatted, or when the code beside it changes. heki compares the text of these comments and
 counts them in each function, and for the code outside functions in each class body and file. So one
 more comment of the same text in a function is new, and so is one with another code in its list, one
 that went to another function, or a comment that now holds for the whole file or the lines below it.
 Of `# noqa: BLE001  # nosec B110`, only `# nosec B110` is new when the line had the first. A comment
 for other tools that takes the place of a removed one with the same text in the same function is not
-reported, whatever it silences. A project that wants only heki's own comments checked sets
-`lint.inline-suppressions = { deny = ["heki"] }`, and with `lint.inline-suppressions = "allow"` no
-comment is reported.
+reported, whatever it silences. With `lint.inline-suppressions = "allow"` no comment is reported.
 
 On a project with no heki configuration, run without a baseline, the line
 `Not shown: N heuristic report(s)` counts the heuristic reports `<ref>` did not have. With `--since`
@@ -1152,8 +1156,8 @@ variable before it is tested, so the test holds under `set -o pipefail` too:
 A baseline, `report-unused-suppressions`, and `require-suppression-codes` do not stop a new
 `# heki: ignore[EFF101]`, `# noqa: EFF101`, or bare `# noqa` from hiding a report, and the run
 still exits 0. [`inline-suppressions = "report"`](configuration.md#denying-inline-suppressions)
-makes each such comment a report of its own, for a project that keeps every exception in the
-baseline. Its table form, with `deny`, makes a new suppression comment fail the run, other tools'
+makes each such comment a report of its own (a bare `# noqa` where it hides a report), for a project
+that keeps every exception in the baseline. Its table form, with `deny`, makes a new suppression comment fail the run, other tools'
 comments included, where no `allow` table allows it. A baseline that records the comments keeps
 one entry per text and scope, so a comment that replaces a recorded one with the same text in the
 same function, on another call, does not fail: the heki reports the comments hide tell it. What

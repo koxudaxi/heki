@@ -151,13 +151,20 @@ impl Engine<'_, '_> {
             Part::Instance => self.instance_of(&argument)?,
             Part::Element => self.items(Some(&argument)).ty()?,
         };
+        let project = self.cx.project;
+        let declared = (decl.return_type.as_ref()).and_then(|t| project.declared_ty(t));
         let Some(class) = &read.container else {
-            let project = self.cx.project;
-            let declared = (decl.return_type.as_ref()).and_then(|t| project.declared_ty(t));
             let more = declared.is_none_or(|d| project.narrower(&given, &d, self.cx.kb));
             return more.then(|| decl.call_type(given));
         };
-        Some(decl.call_type(Ty::container(class, Args::items(Elem::Of(given)))))
+        // An argument need not derive from the bound of the variable (a protocol, a union).
+        let bound = self.items(declared.as_ref()).ty();
+        let says_as_much = |(bound, given): (&Obj, &Obj)| match bound.class == given.class {
+            true => given.args == Args::None || given.args == bound.args,
+            false => project.is_subclass(&bound.class, &given.class),
+        };
+        let kept = (bound.as_ref().and_then(Ty::obj).zip(given.obj())).is_some_and(says_as_much);
+        (!kept).then(|| decl.call_type(Ty::container(class, Args::items(Elem::Of(given)))))
     }
 
     /// What `call`, a call of the library function or method of `row`, gives where its row names a

@@ -27,6 +27,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::Path;
 use std::sync::Arc;
 
+mod cached_properties;
+
 /// What the own sites of one write share: each class's site of a write through a protocol has
 /// them (`TypedFieldWriteSite::through_protocol`).
 type WriteOf<'s> = (&'s str, WriteKind, Span, &'s [SharedHop], u64);
@@ -824,6 +826,7 @@ pub(crate) fn mut201(
         .collect();
     let names_protocols = rules.iter().any(|r| r.allowance.names_protocols());
     let has_guarded = rules.iter().any(|r| r.allowance.guarded_by().is_some());
+    let kept_values = cached_properties::kept_values(cx, rules);
     let mut state = JudgeState {
         keys_by_fqn,
         views: CallViews::default(),
@@ -836,6 +839,9 @@ pub(crate) fn mut201(
         has_guarded,
         accessor_writes: rules.iter().map(|_| AccessorWrites::default()).collect(),
     };
+    for kept in &kept_values {
+        state.judge_kept_value(cx, rules, kept);
+    }
     for path in paths {
         let file = &cx.index.files()[path];
         let mut funcs: Vec<_> = file.functions.iter().collect();

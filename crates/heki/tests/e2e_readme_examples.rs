@@ -226,17 +226,11 @@ fn project_to_set_up(name: &str) -> Project {
 
 /// What the quick start says a check fails on, each as a new file: what it is, the file, its
 /// text, and the rule of its report.
-const NEW_PROBLEMS: [(&str, &str, &str, &str); 4] = [
+const NEW_PROBLEMS: [(&str, &str, &str, &str); 3] = [
     (
-        "a new `# type: ignore`",
-        "app/web/total.py",
-        "total: int = \"1\"  # type: ignore\n",
-        "inline-suppression",
-    ),
-    (
-        "a new `# noqa`",
-        "app/web/unused.py",
-        "import os  # noqa: F401\n",
+        "a new comment that silences heki",
+        "app/web/quiet.py",
+        "import time\n\n\nasync def quiet() -> None:\n    time.sleep(1)  # heki: ignore\n",
         "inline-suppression",
     ),
     (
@@ -253,6 +247,32 @@ const NEW_PROBLEMS: [(&str, &str, &str, &str); 4] = [
         "IMP201",
     ),
 ];
+
+/// The comments for other tools, which fail a check where heki is set up for a coding agent.
+const COMMENTS_FOR_OTHERS: [(&str, &str, &str, &str); 2] = [
+    (
+        "a new `# type: ignore`",
+        "app/web/total.py",
+        "total: int = \"1\"  # type: ignore\n",
+        "inline-suppression",
+    ),
+    (
+        "a new `# noqa`",
+        "app/web/unused.py",
+        "import os  # noqa: F401\n",
+        "inline-suppression",
+    ),
+];
+
+/// `heki <args>` passes with each of `problems`, which it does not look at.
+fn assert_passes(p: &Project, args: &[&str], problems: &[(&str, &str, &str, &str)]) {
+    for (what, path, text, _) in problems {
+        p.write(path, text);
+        let (code, stdout, stderr) = p.heki(args);
+        assert_eq!(code, 0, "{args:?} on {what}: {stdout}{stderr}");
+        std::fs::remove_file(p.dir.join(path)).unwrap();
+    }
+}
 
 /// `heki <args>` fails on each of `problems` alone, with one report, and passes without them.
 fn assert_stops(p: &Project, args: &[&str], problems: &[(&str, &str, &str, &str)]) {
@@ -274,8 +294,9 @@ fn assert_stops(p: &Project, args: &[&str], problems: &[(&str, &str, &str, &str)
     }
 }
 
-/// The commands of the quick start, run as it gives them: afterwards a new suppression comment, a
-/// bug across files, and a crossed wall each fail the run, and what the project held does not.
+/// The commands of the quick start, run as it gives them: afterwards a comment that silences heki, a
+/// bug across files, and a crossed wall each fail the run, and what the project held does not. A new
+/// comment for another tool fails it where the command sets a coding agent up.
 #[test]
 fn the_quick_start_stops_what_it_says() {
     let readme = repo_file("README.md");
@@ -292,7 +313,8 @@ fn the_quick_start_stops_what_it_says() {
     // The gate needs no configuration, and a project without one has no wall.
     let p = project_to_set_up("quick_start_since");
     commit_as_origin_main(&p);
-    assert_stops(&p, &since, &NEW_PROBLEMS[..3]);
+    assert_stops(&p, &since, &NEW_PROBLEMS[..2]);
+    assert_passes(&p, &since, &COMMENTS_FOR_OTHERS);
 
     let whole = between(&readme, "\n### Check the whole repository\n", Some("\n## "));
     let commands = quick_start_commands(whole);
@@ -308,6 +330,11 @@ fn the_quick_start_stops_what_it_says() {
         commit_as_origin_main(&p);
         for args in [&check[..], &since[..]] {
             assert_stops(&p, args, &NEW_PROBLEMS);
+            if name == "quick_start_agents" {
+                assert_stops(&p, args, &COMMENTS_FOR_OTHERS);
+            } else {
+                assert_passes(&p, args, &COMMENTS_FOR_OTHERS);
+            }
         }
     }
 }

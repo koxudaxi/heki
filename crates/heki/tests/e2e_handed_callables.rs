@@ -3,7 +3,8 @@
 //! or by handing it on (by name, through an import's attribute, or to a method of its own
 //! receiver), runs the function the call binds there (EFF101, effect boundaries), and so does a
 //! helper calling a member of the module it is handed (`c.name(f)`); an effect boundary judges
-//! the parameter's call once every followed call binds it to known functions or modules.
+//! the parameter's call once every followed call binds it to known functions, or to modules and
+//! tuples whose member or item is among those the helper calls.
 
 mod common;
 
@@ -1155,5 +1156,162 @@ forbid = ["pure"]
             r("predicate_given", "unresolved keep"),
             r("truthy", "unresolved a value computed in place"),
         ]
+    );
+}
+
+const BESIDE_CORE: &str = r#"class State:
+    def __init__(self) -> None:
+        self.seen = 0
+
+
+STATE = State()
+
+
+def takes(count: int) -> bool:
+    return count > 1
+
+
+def writes(count: int) -> bool:
+    STATE.seen = count
+    return True
+"#;
+
+/// Helpers that hand what they are handed on to a method of an object they read off another one,
+/// which heki does not follow the handed functions into.
+const BESIDE: &str = r#"from collections.abc import Callable
+from types import ModuleType
+
+from pkg import core as core_module
+
+Step = Callable[[int], bool]
+
+
+class Node:
+    def change(self, core: ModuleType) -> bool:
+        return core.writes(1)
+
+    def test(self, core: ModuleType) -> bool:
+        return core.takes(1)
+
+    def first(self, steps: tuple[Step, Step]) -> bool:
+        return steps[0](1)
+
+    def second(self, steps: tuple[Step, Step]) -> bool:
+        return steps[1](1)
+
+    def maybe(self, core: ModuleType | None) -> bool:
+        return core is not None and core.writes(1)
+
+
+class Owner:
+    def __init__(self) -> None:
+        self.node = Node()
+
+
+def alone(owner: Owner, core: ModuleType) -> bool:
+    return owner.node.change(core)
+
+
+def member(owner: Owner, core: ModuleType) -> bool:
+    return core.takes(1) and owner.node.change(core)
+
+
+def same_member(owner: Owner, core: ModuleType) -> bool:
+    return core.takes(1) and owner.node.test(core)
+
+
+def item(owner: Owner, steps: tuple[Step, Step]) -> bool:
+    return steps[0](1) and owner.node.second(steps)
+
+
+def same_item(owner: Owner, steps: tuple[Step, Step]) -> bool:
+    return steps[0](1) and owner.node.first(steps)
+
+
+def optional(owner: Owner, core: ModuleType | None) -> bool:
+    return owner.node.maybe(core)
+
+
+def handed_further(owner: Owner, core: ModuleType) -> bool:
+    return core.takes(1) and member(owner, core)
+
+
+def forwards(owner: Owner, core: ModuleType) -> bool:
+    return owner.node.test(core)
+
+
+def through(owner: Owner, core: ModuleType) -> bool:
+    return core.takes(1) and forwards(owner, core)
+
+
+def runs_through(owner: Owner) -> bool:
+    return through(owner, core_module)
+
+
+def runs_alone(owner: Owner) -> bool:
+    return alone(owner, core_module)
+
+
+def runs_member(owner: Owner) -> bool:
+    return member(owner, core_module)
+
+
+def runs_same_member(owner: Owner) -> bool:
+    return same_member(owner, core_module)
+
+
+def runs_item(owner: Owner) -> bool:
+    return item(owner, (core_module.takes, core_module.writes))
+
+
+def runs_same_item(owner: Owner) -> bool:
+    return same_item(owner, (core_module.takes, core_module.writes))
+
+
+def runs_further(owner: Owner) -> bool:
+    return handed_further(owner, core_module)
+
+
+def runs_none(owner: Owner) -> bool:
+    return optional(owner, None)
+"#;
+
+/// The functions the call of a helper runs for the module or the tuple it hands over are those of
+/// the members and items the helper itself lists. A method that calls another one of what the
+/// helper hands on runs a function no call follows, which the boundary says. `None` handed on runs
+/// nothing, whatever the method calls of it.
+#[test]
+fn a_member_only_the_method_a_helper_hands_the_module_to_calls_is_open() {
+    let p = Project::new("handed_beside");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "no-state-writes"
+scopes = ["pkg.beside.runs_*"]
+forbid-writes = ["State.*"]
+unresolved = "report"
+"#,
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/core.py", BESIDE_CORE)
+    .write("pkg/beside.py", BESIDE);
+    let (code, stdout, stderr) = p.check(&["--output-format", "json", "pkg"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let mut open: Vec<&str> = (diags.iter())
+        .map(|d| d["message"].as_str().unwrap())
+        .inspect(|message| assert!(message.contains("cannot resolve"), "{message}"))
+        .map(|message| message.split('`').nth(1).unwrap())
+        .collect();
+    open.sort_unstable();
+    assert_eq!(
+        open,
+        ["runs_alone", "runs_further", "runs_item", "runs_member"]
     );
 }

@@ -14,13 +14,16 @@ use super::call_owners::{CallOwnerRule, CallTargetPattern, calls_of};
 use super::call_views::{CallViews, Made};
 use super::{
     Accessed, Allowance, AllowedExamples, ClassMembers, ContractTarget, Entering, FamilyMembers,
-    MemberNames, Membership, MergedReports, Named, OwnerRule, ReadOwnerRule, placed_functions,
-    project_classes, runs_inside_allowed, write_hits,
+    MemberNames, MemberPattern, Membership, MergedReports, Named, OwnerRule, ReadOwnerRule,
+    placed_functions, project_classes, runs_inside_allowed, write_hits,
 };
 use crate::{CheckContext, SitesByCaller};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
-use heki_effect::{Access, ClassObjectOf, FuncKey, NameEnds, Unresolved};
+use heki_effect::{
+    Access, ClassObjectOf, EntriesRead, FuncKey, NameEnds, Unresolved, UnresolvedWriteSite,
+    WriteKind,
+};
 use heki_env::modes::{self, UNRESOLVED_OWNERS};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
@@ -76,7 +79,9 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
     let globs = std::cell::RefCell::new(GlobFamilies::default());
     let membership = |at: ((usize, usize), Made), t: &ContractTarget, member: &str| {
         let mut globs = globs.borrow_mut();
-        let family = globs.of(cx, at, |members| t.family_members(members, cx.decls));
+        let family = globs.of(cx, at, |m| {
+            t.family_members(m, cx.decls, &t.keys_told_apart())
+        });
         family.membership(member)
     };
     // Whether a write of an attribute name on an object of unknown class may be one of the
@@ -84,6 +89,14 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
     let mut unique: FxHashMap<(usize, &str), bool> = FxHashMap::default();
     // Whether each target may hold a function, by the place [`GlobFamilies`] goes by.
     let mut functions: FxHashMap<(usize, usize), bool> = FxHashMap::default();
+    // The targets of each rule that gain keys, and whether one gains a key its glob names.
+    let gaining = |table: &Strict<'_, OwnerRule>| {
+        let targets = table.all.targets.iter().enumerate();
+        let gaining = targets.filter(|(_, t)| t.is_wildcard() && !t.classes.is_empty());
+        gaining.map(|(k, _)| k).collect::<Vec<_>>()
+    };
+    let gaining: Vec<_> = strict.iter().map(gaining).collect();
+    let mut gained: FxHashMap<(usize, usize, &str), bool> = FxHashMap::default();
     let mut reports = MergedReports::default();
     for (key, s) in cx.defined_functions() {
         for w in &s.unresolved_write_sites {
@@ -98,6 +111,20 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                     })
                     .map(|(k, _)| k)
                     .collect();
+                // A key that no class of a target may have: only `"report"` names the write, the
+                // other modes pass it over.
+                let reports_new = table.all.unresolved == UnresolvedMode::Report;
+                let is_new = hits.is_empty();
+                if let Some(key) = dict_key(w).filter(|_| is_new || reports_new) {
+                    let gains = |k: &usize| {
+                        let t = &table.all.targets[*k];
+                        t.names_new(key)
+                            && *(gained.entry((r, *k, key))).or_insert_with(|| t.gains(key))
+                    };
+                    hits.extend(gaining[r].iter().copied().filter(gains));
+                    hits.sort_unstable();
+                    hits.dedup();
+                }
                 if hits.is_empty() {
                     continue;
                 }
@@ -141,7 +168,7 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                         let globs = &mut globs.borrow_mut();
                         unique_to(rule.unresolved, globs, cx, (attr, named), in_family)
                     });
-                    if !is_unique {
+                    if !is_unique || is_new && !reports_new {
                         rule.allowance.marks.pass_over((cx, "MUT205", key), || {
                             named && !allowed() && counts(&no_class, Callers::TieEveryClass)
                         });
@@ -285,6 +312,42 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
     });
 }
 
+/// The constant key `w` writes in the `__dict__` of an object of unknown class.
+pub(crate) fn dict_key(w: &UnresolvedWriteSite) -> Option<&str> {
+    match &w.what {
+        Unresolved::Receiver(attr) if w.kind == WriteKind::DictDirect => Some(attr),
+        _ => None,
+    }
+}
+
+/// A store in the `__dict__` of an object of unknown class ([`dict_key`]) adds what its class does
+/// not declare, so a glob names its key though no class has the name. An assignment of such a name
+/// (`obj.new = v`) is what any object gets ([`ContractTarget::matches_on_unknown`]).
+impl ContractTarget {
+    /// Whether the target names whole attributes by a glob.
+    pub(super) fn is_wildcard(&self) -> bool {
+        self.key.is_none() && self.attr.as_ref().is_some_and(MemberPattern::is_glob)
+    }
+
+    /// Whether the glob of the target names `key`, before its exclusions.
+    pub(crate) fn names_new(&self, key: &str) -> bool {
+        self.is_wildcard() && self.matches_attr(key)
+    }
+
+    /// Whether the target takes `key` as a member an object of its family gets. The classes that
+    /// have the name are those the exclusions name with it, so one that does leaves none.
+    pub(crate) fn gains(&self, key: &str) -> bool {
+        let excluded = || self.exclude.iter().any(|entry| self.loses(entry, key));
+        self.names_new(key) && !self.classes.is_empty() && !excluded()
+    }
+
+    /// Whether `entry`, one of the exclusions, names `key` as a member of a class of the family.
+    pub(crate) fn loses(&self, entry: &ContractTarget, key: &str) -> bool {
+        let names = |class: &String| entry.matches_entry(class, key, None);
+        self.names_new(key) && entry.matches_attr(key) && self.classes.iter().any(names)
+    }
+}
+
 /// What heki knows of a computed name (`UnresolvedWriteSite::name_ends`, `names_function`), which
 /// with the rule decides the targets it may write.
 type NameText<'s> = (Option<&'s NameEnds>, bool);
@@ -317,6 +380,10 @@ type MatchedPatterns<'r> = (&'r CallOwnerRule<'r>, Vec<usize>, Vec<usize>, [bool
 /// of one name in one function share it, and each would walk the same callers.
 type Classified<'k, N> = FxHashMap<(usize, &'k FuncKey, u64, N), bool>;
 
+/// The name of an attribute read on an object of unknown class, with the entries the read may
+/// read: what decides the targets it may be one of.
+type ReadName<'s> = (&'s str, &'s EntriesRead);
+
 /// `MUT206`: reads of an attribute named like a target of a strict `read-owners` contract on
 /// an object of unknown class.
 pub(super) fn mut206(
@@ -334,9 +401,12 @@ pub(super) fn mut206(
     let no_class = FxHashSet::default();
     // The targets of each rule an attribute name matches, and the classes they cover, found once
     // per rule and name rather than once per read.
-    let mut matched: FxHashMap<(usize, &str), MatchedTargets<'_>> = FxHashMap::default();
+    let mut matched: FxHashMap<(usize, ReadName<'_>), MatchedTargets<'_>> = FxHashMap::default();
     let mut globs = GlobFamilies::default();
-    let mut classified: Classified<'_, &str> = Classified::default();
+    // The place of each target in `globs` by the keys a read tells apart, which decide the
+    // classes that have the member.
+    let mut places: FxHashMap<(usize, usize, Vec<Option<&str>>), usize> = FxHashMap::default();
+    let mut classified: Classified<'_, ReadName<'_>> = Classified::default();
     let mut reports = MergedReports::default();
     for (key, s) in cx.defined_functions() {
         for a in &s.unresolved_access_sites {
@@ -346,16 +416,22 @@ pub(super) fn mut206(
             for (r, table) in strict.iter().enumerate() {
                 // The classes of the targets an access of the name is one of through
                 // ([`ContractTarget::keeps`]).
-                let kept_by =
-                    |hits: &[&ContractTarget], c: &str| hits.iter().any(|t| t.keeps(c, &a.name));
-                let of_name = matched.entry((r, a.name.as_str()));
+                let keeps = |t: &ContractTarget, c: &str| t.keeps_read(c, &a.name, &a.entries);
+                let kept_by = |hits: &[&ContractTarget], c: &str| hits.iter().any(|t| keeps(t, c));
+                let read: ReadName<'_> = (&a.name, &a.entries);
+                let of_name = matched.entry((r, read));
                 let &mut (rule, ref hits, [named, passed]) = of_name.or_insert_with(|| {
                     let mut named = false;
                     let mut hits: Vec<usize> = (table.all.targets.iter().enumerate())
+                        .filter(|(_, t)| t.may_read_entries(&a.name, &a.entries))
                         .filter(|(k, t)| {
                             let membership = t.matches_on_unknown(&a.name, || {
-                                let at = ((r, *k), table.all.allowance.made);
-                                let family = globs.of(cx, at, |m| t.family_members(m, cx.decls));
+                                let keys = t.keys_read(&a.entries);
+                                let next = places.len();
+                                let place = places.entry((r, *k, keys.clone())).or_insert(next);
+                                let at = ((r, *place), table.all.allowance.made);
+                                let family =
+                                    globs.of(cx, at, |m| t.family_members(m, cx.decls, &keys));
                                 family.membership(&a.name)
                             });
                             named |= membership == Membership::Has;
@@ -388,7 +464,7 @@ pub(super) fn mut206(
                 if hits.is_empty()
                     || through_allowed_protocol(cx, &rule.allowance, a.protocol.as_deref(), &a.name)
                     || !*classified
-                        .entry((r, owner, a.obj_params, a.name.as_str()))
+                        .entry((r, owner, a.obj_params, read))
                         .or_insert_with(|| {
                             let reported = counts(named);
                             if passed && !reported {

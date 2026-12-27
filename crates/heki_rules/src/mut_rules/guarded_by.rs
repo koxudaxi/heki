@@ -4,18 +4,23 @@
 use super::call_views::Made;
 use super::held_by_callers::{HeldLock, LockedCall, every_call_holds};
 use super::is_private;
-use crate::mut_rules::{ContractClasses, namespace_form};
+use crate::mut_rules::{ContractClasses, ContractTarget, namespace_form};
 use crate::{CheckContext, DottedPattern, RuleConfigError};
 use heki_ast::Span;
 use heki_effect::guarded::{self, Conditions, LockKey, LockedAccess, StateKey};
 use heki_effect::{
-    ArgOrigin, Asker, BoundCallee, CallHop, CallSite, FuncKey, ProjectDecls, PropagatedFieldWrite,
-    PropagatedLock, SharedHop, SiteRole, TypedFieldReadSite, TypedFieldWriteSite,
+    ArgOrigin, Asker, BoundCallee, CallHop, CallSite, EntriesRead, FuncKey, ProjectDecls,
+    PropagatedFieldWrite, PropagatedLock, SharedHop, SiteRole, TypedFieldReadSite,
+    TypedFieldWriteSite,
 };
 use heki_env::HekiConfig;
 use heki_ir::walk::Budget;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::borrow::Cow;
 use std::cell::RefCell;
+
+/// A read of an attribute, with the target it is judged under.
+type ReadOf<'r> = (&'r TypedFieldReadSite, &'r ContractTarget);
 
 /// Whether the check runs a `write-owners` contract naming a lock (`MUT201` with `guarded-by`):
 /// the locks held at writes and calls are then computed ([`heki_effect::OptInFacts::guarded`]).
@@ -442,25 +447,45 @@ impl<'k> HeldLocks<'k> {
         cx: &CheckContext<'k>,
         lock: &LockSpec,
         (reader, span): (&FuncKey, Span),
-        read: Option<&TypedFieldReadSite>,
+        read: Option<ReadOf<'_>>,
     ) -> bool {
         let class = guarded::defining_class(reader);
-        self.access_of(cx, (reader, span)).is_some_and(|access| {
-            let held: Vec<LockKey> = (access.locks.iter())
-                .map(|l| self.conditions.lock_of(cx.decls, class.as_deref(), l))
-                .collect();
-            let through_self = read.is_some() && access.param == Some(0);
-            read.is_some_and(|r| self.owns_held(cx, lock, &r.class_qualname, access))
-                || (self.keys(cx, lock, class.as_deref(), through_self)).any(|w| held.contains(&w))
-        })
+        self.access_of(cx, (reader, span), read)
+            .is_some_and(|access| {
+                let held: Vec<LockKey> = (access.locks.iter())
+                    .map(|l| self.conditions.lock_of(cx.decls, class.as_deref(), l))
+                    .collect();
+                let through_self = read.is_some() && access.param == Some(0);
+                read.is_some_and(|(r, _)| self.owns_held(cx, lock, &r.class_qualname, &access))
+                    || (self.keys(cx, lock, class.as_deref(), through_self))
+                        .any(|w| held.contains(&w))
+            })
     }
 
+    /// The access of `function` at `span`: for a read of a target that tells entries apart, what
+    /// each lookup of one it names holds.
     fn access_of(
         &self,
         cx: &CheckContext<'k>,
         (function, span): (&FuncKey, Span),
-    ) -> Option<&'k LockedAccess> {
-        cx.index.summary(function)?.guarded.as_deref()?.access(span)
+        read: Option<ReadOf<'_>>,
+    ) -> Option<Cow<'k, LockedAccess>> {
+        let facts = cx.index.summary(function)?.guarded.as_deref()?;
+        match read.filter(|(_, target)| target.reads_entries()) {
+            Some((read, target)) => {
+                let asker = cx.decls.asker_of(function);
+                let names = |entries: &EntriesRead| {
+                    let entries = entries.clone();
+                    let lookup = TypedFieldReadSite {
+                        entries,
+                        ..read.clone()
+                    };
+                    target.matches_read(cx.decls, asker, &lookup)
+                };
+                facts.entry_access(span, names).map(Cow::Owned)
+            }
+            None => facts.access(span).map(Cow::Borrowed),
+        }
     }
 
     /// Whether a read of `reader` that does not hold `lock` itself holds it through the calls
@@ -469,11 +494,11 @@ impl<'k> HeldLocks<'k> {
         &self,
         cx: &CheckContext<'k>,
         lock: &LockSpec,
-        (reader, read): (&FuncKey, Option<&TypedFieldReadSite>),
+        (reader, read): (&FuncKey, Option<ReadOf<'_>>),
         (top, chain): (&FuncKey, &[CallHop]),
     ) -> bool {
-        let param = read.and_then(|r| self.access_of(cx, (reader, r.span))?.param);
-        if read.is_some_and(|read| self.own_held_along(cx, lock, (read, param), chain)) {
+        let param = read.and_then(|r| self.access_of(cx, (reader, r.0.span), read)?.param);
+        if read.is_some_and(|(read, _)| self.own_held_along(cx, lock, (read, param), chain)) {
             return true;
         }
         let class = guarded::defining_class(reader);

@@ -86,8 +86,9 @@ pub struct LintConfig {
     #[schemars(extend("default" = false))]
     pub require_suppression_codes: Option<bool>,
     /// Which inline suppression comments are reported: `"allow"` (the default) none, `"report"`
-    /// those that suppress heki rules, and a table the comments of the tools its `deny` names,
-    /// heki's and other tools', except where an `allow` table allows them.
+    /// those that suppress heki rules (a bare `# noqa` where it hides a report of heki), and a
+    /// table the comments of the tools its `deny` names, heki's and other tools', except where an
+    /// `allow` table allows them. With `heki check --since`, unset is `"report"`.
     #[schemars(extend("default" = InlineSuppressions::default()))]
     pub inline_suppressions: Option<InlineSuppressions>,
     /// What `heki check` does with a path it is given to report on (`--touched`, a file among

@@ -508,7 +508,7 @@ impl Rule<'_, '_> {
             return;
         };
         let recorded = call.callee.typed_field_writes.iter().any(|t| {
-            t.attr == attr
+            *t.attr == *attr
                 && !t.fresh
                 && self
                     .protected(&t.class_qualname, &t.attr, t.kind)
@@ -553,7 +553,7 @@ impl Rule<'_, '_> {
             .callee
             .typed_field_writes
             .iter()
-            .any(|t| t.attr == attr && t.obj_params & (1u64 << k) != 0);
+            .any(|t| *t.attr == *attr && t.obj_params & (1u64 << k) != 0);
         if typed || self.initializes(&call.site.caller, class, obj) {
             return;
         }
