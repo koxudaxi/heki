@@ -4,8 +4,8 @@ mod common;
 
 use common::{Project, repo_file, run_python};
 
-/// Every name `SemanticModel::hazards` looks for is one of the standard library: a name misspelled
-/// in the table would never be found. Some names no other system than Linux has.
+/// Every name `SemanticModel::module_hazards` looks for is one of the standard library: a name
+/// misspelled in the table would never be found. Some names no other system than Linux has.
 #[test]
 fn every_name_of_the_hazards_is_in_the_standard_library() {
     let table = repo_file("crates/heki_semantic/src/hazards/names.rs");
