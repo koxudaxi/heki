@@ -543,11 +543,13 @@ const INLINE_REPORTED: &str =
 #[test]
 fn inline_suppressions_report_each_comment_that_suppresses_a_heki_rule() {
     let source = "\
-def fill(items: list[int]) -> None:
-    for i in range(3):
+def fill(n: int) -> list[int]:
+    items: list[int] = []
+    for i in range(n):
         items.insert(0, i)  # heki: ignore[OPT121]
         items.insert(0, -i)  # noqa
         items.append(i)  # noqa: E501
+    return items
 ";
     let p = project("inline_reported", INLINE_REPORTED, source);
     let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
@@ -557,8 +559,8 @@ def fill(items: list[int]) -> None:
     assert_eq!(
         found(&reports),
         [
-            (3, "inline-suppression", "# heki: ignore[OPT121]"),
-            (4, "inline-suppression", "# noqa"),
+            (4, "inline-suppression", "# heki: ignore[OPT121]"),
+            (5, "inline-suppression", "# noqa"),
         ],
         "{stdout}"
     );
@@ -580,6 +582,98 @@ def fill(items: list[int]) -> None:
         let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
         assert_eq!(code, 0, "{stderr}");
         assert!(json_reports(&stdout).is_empty(), "{config}: {stdout}");
+    }
+}
+
+/// `"report"` counts a bare `# noqa` where it hides a report. An entry an older baseline has for
+/// another one matches nothing: the run passes with a note, `report-unused-suppressions` and
+/// `baseline-exact` fail on it, and `--update-baseline` removes it.
+#[test]
+fn a_baseline_entry_of_a_bare_noqa_that_hides_nothing_matches_no_report() {
+    let source = "import time\n\n\nasync def handler():\n    y = 1  # noqa\n    time.sleep(1)  # noqa\n    return y\n";
+    let entry = |qualname: &str| {
+        format!(
+            "[[entries]]\npath = \"a.py\"\nqualname = \"{qualname}\"\nrule_code = \"inline-suppression\"\ntarget = \"# noqa\"\ncount = 1\n\n"
+        )
+    };
+    let old = format!("version = 2\n\n{}{}", entry("<module>"), entry("handler"));
+    let update = ["check", "--baseline", "b.toml", "--update-baseline"];
+    for (name, setting, fails) in [
+        ("noqa_entry_off", "", false),
+        (
+            "noqa_entry_unused",
+            "report-unused-suppressions = true\n",
+            true,
+        ),
+        ("noqa_entry_exact", "baseline-exact = true\n", true),
+    ] {
+        let lint = format!("[tool.heki.lint]\ninline-suppressions = \"report\"\n{setting}");
+        let p = project(name, &lint, source);
+        p.write("b.toml", &old);
+        let (code, stdout, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
+        assert_eq!((code, stdout.as_str()), (i32::from(fails), ""), "{stderr}");
+        let entry = "baseline entry a.py::<module> inline-suppression `# noqa`";
+        assert!(stderr.contains(entry), "{stderr}");
+        let (code, _, stderr) = p.heki(&update);
+        assert_eq!(code, 0, "{stderr}");
+        let updated = p.read("b.toml");
+        assert_eq!(updated.matches("# noqa").count(), 1, "{updated}");
+        assert!(updated.contains("handler"), "{updated}");
+        assert_eq!(p.heki(&["check", "--baseline", "b.toml"]).0, 0);
+    }
+}
+
+/// An entry for a bare `# noqa` does not say which rule's report the comment hides: a run whose
+/// command line leaves out rules of the configuration keeps it, and one with them all decides it.
+#[test]
+fn a_run_with_fewer_rules_keeps_the_baseline_entry_of_a_bare_noqa() {
+    let hiding = "import time\n\n\nasync def handler(delay):\n    time.sleep(1)  # noqa\n    time.sleep(delay)  # noqa\n";
+    let old = "version = 2\n\n[[entries]]\npath = \"a.py\"\nqualname = \"handler\"\nrule_code = \"inline-suppression\"\ntarget = \"# noqa\"\ncount = 2\n";
+    let config = "[tool.heki.lint]\ninline-suppressions = \"report\"\nheuristic = true\n";
+    let p = project("noqa_entry_narrowed", config, hiding);
+    let check = ["check", "--baseline", "b.toml"];
+    let update = [&check[..], &["--update-baseline"]].concat();
+    assert_eq!(p.heki(&update).0, 0);
+    let recorded = p.read("b.toml");
+    assert!(recorded.contains("count = 2"), "{recorded}");
+    let narrowings: [&[&str]; 4] = [
+        &["--select", "OPT101"],
+        &["--ignore", "EFF101"],
+        &["--ignore", "OPT101", "--select", "EFF"],
+        &["--no-heuristic"],
+    ];
+    for narrowing in narrowings {
+        p.write("b.toml", &recorded);
+        let (code, _, stderr) = p.heki(&[&update[..], narrowing].concat());
+        assert_eq!(code, 0, "{narrowing:?}: {stderr}");
+        assert_eq!(p.read("b.toml"), recorded, "{narrowing:?}");
+        assert_eq!(p.heki(&check).0, 0, "{narrowing:?}");
+
+        p.write("b.toml", old);
+        let upgrade = ["baseline", "upgrade", "--baseline", "b.toml"];
+        let (code, _, stderr) = p.heki(&[&upgrade[..], narrowing].concat());
+        assert_eq!(code, 2, "{narrowing:?}: {stderr}");
+        assert!(
+            stderr.contains("has 1 entry(ies) of rules this run leaves out: a.py::handler inline-suppression `# noqa`"),
+            "{narrowing:?}: {stderr}"
+        );
+        assert_eq!(p.read("b.toml"), old, "{narrowing:?}");
+    }
+    // The rules of the configuration, and more: the run decides the entry.
+    p.write("a.py", &hiding.replace("sleep(1)", "sleep"));
+    for widening in [
+        &[][..],
+        &["--extend-select", "OPT121"],
+        &["--select", "ALL"],
+    ] {
+        p.write("b.toml", &recorded);
+        let (code, _, stderr) = p.heki(&[&update[..], widening].concat());
+        assert_eq!(code, 0, "{widening:?}: {stderr}");
+        let updated = p.read("b.toml");
+        assert!(
+            updated.contains("# noqa") && !updated.contains("count = 2"),
+            "{widening:?}: {updated}"
+        );
     }
 }
 

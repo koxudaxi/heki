@@ -5,6 +5,8 @@
 //! All downstream crates consume `heki_ast`'s stable span, AST, and PEP 810
 //! lazy-import abstractions.
 
+mod calls;
+mod literal;
 mod save;
 mod source;
 pub mod text;
@@ -15,6 +17,12 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use thiserror::Error;
 
+pub use calls::{
+    Applied, Argument, DecoratorBranch, DecoratorUse, KeywordString, Passed, call_arguments,
+    calls_in, decorator_branches, decorator_uses, dotted_name, keyword_string, keyword_strings,
+    parse_decorator, passed_arguments,
+};
+pub use literal::{LiteralFloat, LiteralValue, literal_value};
 pub use save::{create_private, may_run, save, write_atomically};
 pub use source::{
     SourceEncoding, SourceError, decode_source, encode_like, encode_source, read_source,
@@ -482,18 +490,18 @@ impl ParsedModule {
     /// end with a `\` continuation, which the comment would swallow, so that the next line
     /// stops continuing this one.
     pub fn takes_comment_at(&self, source: &str, offset: u32) -> bool {
-        let token_around = |starts_before: &dyn Fn(u32) -> bool, at: u32| {
-            self.parsed
-                .tokens()
-                .iter()
-                .any(|t| starts_before(t.start().to_u32()) && at < t.end().to_u32())
+        let tokens = self.parsed.tokens();
+        // Tokens stand in order and none overlaps another, so only the first one to end past `at`
+        // can hold it.
+        let token_over = |at: u32| {
+            let next = tokens.partition_point(|token| token.end().to_u32() <= at);
+            (tokens.get(next)).is_some_and(|token| token.start().to_u32() < offset)
         };
         // A backslash inside a token (a comment, a string) continues nothing.
         let continued = offset.checked_sub(1).is_some_and(|before| {
-            source.as_bytes().get(before as usize) == Some(&b'\\')
-                && !token_around(&|start| start <= before, before)
+            source.as_bytes().get(before as usize) == Some(&b'\\') && !token_over(before)
         });
-        !continued && !token_around(&|start| start < offset, offset)
+        !continued && !token_over(offset)
     }
 
     /// Extract top-level import records (used to verify PEP 810 `is_lazy` support).
@@ -656,162 +664,6 @@ pub fn parse_expression(source: &str) -> Option<ruff_python_ast::Expr> {
         .map(ruff_python_parser::Parsed::into_expr)
 }
 
-/// A call in a statement that passes a string literal as one keyword argument
-/// ([`keyword_strings`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeywordString {
-    /// The callee as a dotted name (`Field`, `pydantic.Field`).
-    pub callee: String,
-    /// The value of the literal, its parts joined (`r"a" "b"` is `ab`).
-    pub value: String,
-    /// Where the literal is, from the start of the statement text.
-    pub at: Span,
-}
-
-/// Every call in the statement `text` whose callee is a dotted name and whose `keyword`
-/// argument is a string literal (`tag: str = Field(pattern=r"^a")`, also inside an annotation:
-/// `Annotated[str, StringConstraints(pattern="b")]`). An f-string or bytes is no string literal.
-/// Text that is no statement gives none.
-pub fn keyword_strings(text: &str, keyword: &str) -> Vec<KeywordString> {
-    use ruff_python_ast::visitor::{Visitor, walk_expr};
-    struct Finder<'k> {
-        keyword: &'k str,
-        found: Vec<KeywordString>,
-    }
-    impl<'a> Visitor<'a> for Finder<'_> {
-        fn visit_expr(&mut self, expr: &'a ruff_python_ast::Expr) {
-            if let ruff_python_ast::Expr::Call(call) = expr
-                && let Some(callee) = dotted_name(&call.func)
-            {
-                let literal = (call.arguments.keywords.iter())
-                    .filter(|k| k.arg.as_ref().is_some_and(|a| a.as_str() == self.keyword))
-                    .find_map(|k| k.value.as_string_literal_expr());
-                if let Some(literal) = literal {
-                    self.found.push(KeywordString {
-                        callee,
-                        value: literal.value.to_str().to_owned(),
-                        at: Span::from(literal.range),
-                    });
-                }
-            }
-            walk_expr(self, expr);
-        }
-    }
-    let Ok(parsed) = parse_module(text) else {
-        return Vec::new();
-    };
-    let mut finder = Finder {
-        keyword,
-        found: Vec::new(),
-    };
-    finder.visit_body(parsed.suite());
-    finder.found
-}
-
-/// What a call passes for one parameter of what it calls ([`call_arguments`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Argument {
-    /// Left out: the parameter takes its default.
-    Absent,
-    /// The literal `None`.
-    None,
-    /// A boolean literal.
-    Bool(bool),
-    /// An integer literal (`0`, `1_000`, `0x40`), `u64::MAX` for one past it.
-    Int(u64),
-    /// Any other expression (a name, `-1`, `size + 1`): only a run gives its value.
-    Other,
-}
-
-/// How a decorator expression applies what its dotted name names ([`call_arguments`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Applied {
-    /// As it is (`@cache`): no call passes anything.
-    Directly,
-    /// Called, with what the call passes for each asked parameter, in their order.
-    Called(Vec<Argument>),
-}
-
-/// How the expression `text`, a dotted name or a call of one, applies what it names, with what
-/// the call passes for each of `params`, the callee's parameters in their order, matched by
-/// position and keyword in the parsed call (a comment or a line break inside it passes nothing).
-/// An unpacked argument (`*args`, `**options`) may pass any parameter the call does not pass by
-/// name or by position before it: [`Argument::Other`], unless the mapping is a name whose keys
-/// `mapping_keys` gives: it passes those parameters alone. `None` for any other expression, and for
-/// a call that passes more positional arguments than `params` holds, a keyword not among them,
-/// or one parameter twice.
-pub fn call_arguments(
-    text: &str,
-    params: &[&str],
-    mapping_keys: &dyn Fn(&str) -> Option<Vec<String>>,
-) -> Option<Applied> {
-    use ruff_python_ast::Expr;
-    let call = match parse_expression(text)? {
-        Expr::Call(call) if dotted_name(&call.func).is_some() => call,
-        other => return dotted_name(&other).map(|_| Applied::Directly),
-    };
-    let value = |e: &Expr| match e {
-        Expr::NoneLiteral(_) => Argument::None,
-        Expr::BooleanLiteral(b) => Argument::Bool(b.value),
-        Expr::NumberLiteral(n) => (n.value.as_int()).map_or(Argument::Other, |i| {
-            Argument::Int(i.as_u64().unwrap_or(u64::MAX))
-        }),
-        _ => Argument::Other,
-    };
-    let (args, keywords) = (&call.arguments.args, &call.arguments.keywords);
-    let starred = args
-        .iter()
-        .position(Expr::is_starred_expr)
-        .unwrap_or(args.len());
-    let mut passed = vec![Argument::Absent; params.len()];
-    for (at, arg) in args[..starred].iter().enumerate() {
-        *passed.get_mut(at)? = value(arg);
-    }
-    for (name, arg) in keywords
-        .iter()
-        .filter_map(|k| Some((k.arg.as_ref()?, &k.value)))
-    {
-        let at = params.iter().position(|p| *p == name.as_str())?;
-        *passed.get_mut(at).filter(|a| **a == Argument::Absent)? = value(arg);
-    }
-    let mut open = starred < args.len();
-    for mapping in keywords.iter().filter(|k| k.arg.is_none()) {
-        let keys = (mapping.value.as_name_expr()).and_then(|name| mapping_keys(name.id.as_str()));
-        let Some(keys) = keys else {
-            open = true;
-            continue;
-        };
-        // A key the call passes by name too, or no parameter takes, changes nothing here: it is
-        // an error at run time, and what the call passes by name stays.
-        let open_keys = keys
-            .iter()
-            .filter_map(|k| params.iter().position(|p| p == k));
-        for at in open_keys {
-            if let Some(a) = passed.get_mut(at).filter(|a| **a == Argument::Absent) {
-                *a = Argument::Other;
-            }
-        }
-    }
-    if open {
-        let open = passed.iter_mut().filter(|a| **a == Argument::Absent);
-        open.for_each(|a| *a = Argument::Other);
-    }
-    Some(Applied::Called(passed))
-}
-
-/// The dotted name an expression spells (`a`, `a.b.c`), or `None` for any other expression.
-pub fn dotted_name(expr: &ruff_python_ast::Expr) -> Option<String> {
-    match expr {
-        ruff_python_ast::Expr::Name(n) => Some(n.id.to_string()),
-        ruff_python_ast::Expr::Attribute(a) => {
-            let mut name = dotted_name(&a.value)? + ".";
-            name.push_str(&a.attr);
-            Some(name)
-        }
-        _ => None,
-    }
-}
-
 /// Whether `text` is a dotted name (`get`, `handler`, `self.on_done`).
 pub fn is_dotted_name(text: &str) -> bool {
     text.split('.').all(|part| {
@@ -820,43 +672,6 @@ pub fn is_dotted_name(text: &str) -> bool {
             .is_some_and(|c| c == '_' || c.is_alphabetic())
             && part.chars().all(|c| c == '_' || c.is_alphanumeric())
     })
-}
-
-/// A branch of a decorator expression ([`decorator_uses`]): its dotted name, whether it is
-/// called, and its own source text.
-pub type DecoratorUse = (String, bool, String);
-
-/// What a decorator expression decorates with, by branch: a dotted name is itself (`@a.b`), a
-/// call of one is what calling it returns (`@a.b(x)`), and a conditional expression is either
-/// branch's (`@a() if c else b`), so it holds both. A branch of another kind (a lambda, a
-/// subscript) is `None`. The text is read inside parentheses: the decorator's own may let it
-/// span lines.
-pub fn decorator_uses(text: &str) -> Vec<Option<DecoratorUse>> {
-    use ruff_python_ast::Expr;
-    fn uses(source: &str, expr: Option<&Expr>, out: &mut Vec<Option<DecoratorUse>>) {
-        let written = |e: &Expr| {
-            (source.get(usize::from(Ranged::start(e))..usize::from(Ranged::end(e))))
-                .map(str::to_owned)
-        };
-        match expr {
-            Some(Expr::If(i)) => {
-                uses(source, Some(&i.body), out);
-                uses(source, Some(&i.orelse), out);
-            }
-            Some(call @ Expr::Call(c)) => {
-                let name = dotted_name(&c.func);
-                out.push(
-                    name.zip(written(call))
-                        .map(|(name, text)| (name, true, text)),
-                );
-            }
-            other => out.push(other.and_then(|e| Some((dotted_name(e)?, false, written(e)?)))),
-        }
-    }
-    let source = format!("({text})");
-    let mut out = Vec::new();
-    uses(&source, parse_expression(&source).as_ref(), &mut out);
-    out
 }
 
 /// How a fact read from a decorator takes a conditional one (`@a if c else b`), which decorates
@@ -1859,6 +1674,40 @@ def nested():
         );
         assert!(fits("e = (1,"), "comments are fine inside brackets");
         assert!(fits("y\"\"\""));
+    }
+
+    /// Whether a comment fits, asked of every token of the module.
+    fn takes_comment_by_every_token(module: &ParsedModule, source: &str, offset: u32) -> bool {
+        let holds = |at: u32| {
+            (module.parsed.tokens().iter())
+                .any(|t| t.start().to_u32() < offset && at < t.end().to_u32())
+        };
+        let continued = offset > 0
+            && source.as_bytes().get(offset as usize - 1) == Some(&b'\\')
+            && !holds(offset - 1);
+        !continued && !holds(offset)
+    }
+
+    #[test]
+    fn a_comment_fits_at_each_offset_as_every_token_says() {
+        let source = "\u{feff}# first \\\n\
+            def f(a, *, b='x\\\ny'):\n\
+            \tif a and \\\n\t\tb:\n\
+            \t\treturn f\"\"\"{a!r:>{b}}\n{{}} é {f'{b}\\n'}\n\"\"\"  # end\n\x0c\n\
+            \tt = t'''{\n a }\\\n'''\n\n\
+            class C: x = [1,\n\n  # in\n 2]; y = b\"\"\"\\\n\"\"\"\n\
+            z = r'\\w' \\\n  'q'";
+        let sources = [source.to_owned(), source.replace('\n', "\r\n")];
+        for source in (sources.iter().map(String::as_str)).chain(["", "x", "\n"]) {
+            let module = parse_module(source).unwrap();
+            for offset in 0..=u32::try_from(source.len()).unwrap() + 2 {
+                assert_eq!(
+                    module.takes_comment_at(source, offset),
+                    takes_comment_by_every_token(&module, source, offset),
+                    "at {offset} of {source:?}"
+                );
+            }
+        }
     }
 
     #[test]

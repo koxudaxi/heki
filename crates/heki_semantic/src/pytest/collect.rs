@@ -14,6 +14,12 @@ use std::collections::BTreeSet;
 /// it may list: each class of a chain has all tests of the ones above it.
 const MOST_INHERITED: usize = 200_000;
 
+/// The bytes of the names of a test that cost as much as one name.
+const BYTES_PER_NAME: usize = 32;
+
+/// The classes in classes a test may stand in: a name for a class of a class can lead on for ever.
+const MOST_NESTED: usize = 20;
+
 /// The marks one name may stand for: each use of the name takes them all over.
 const MOST_MARKS: usize = 100;
 
@@ -138,6 +144,8 @@ struct Marks<'a> {
     arguments: Vec<&'a str>,
     cases: usize,
     has_dynamic_cases: bool,
+    /// The test may have an id in brackets.
+    has_ids: bool,
     /// A `parametrize` among them may have no values.
     may_lack_cases: bool,
     /// There may be others.
@@ -152,6 +160,7 @@ impl Default for Marks<'_> {
             arguments: Vec::new(),
             cases: 1,
             has_dynamic_cases: false,
+            has_ids: false,
             may_lack_cases: false,
             is_open: false,
         }
@@ -169,6 +178,7 @@ impl<'a> Marks<'a> {
         self.arguments.extend(&other.arguments);
         self.cases = self.cases.saturating_mul(other.cases);
         self.has_dynamic_cases |= other.has_dynamic_cases;
+        self.has_ids |= other.has_ids;
         self.may_lack_cases |= other.may_lack_cases;
         self.is_open |= other.is_open;
     }
@@ -177,6 +187,7 @@ impl<'a> Marks<'a> {
     fn or(mut self, other: &Self) -> Self {
         self.names.retain(|name| other.names.contains(name));
         self.has_dynamic_cases |= other.has_dynamic_cases || self.cases != other.cases;
+        self.has_ids |= other.has_ids;
         self.fixtures.extend(&other.fixtures);
         self.arguments.extend(&other.arguments);
         self.may_lack_cases |= other.may_lack_cases;
@@ -198,15 +209,23 @@ struct Class<'a> {
     /// Its own and those it inherits.
     names: Names<'a>,
     marks: Marks<'a>,
+    /// How many arguments `mock.patch` gives the methods in its own body.
     patched: usize,
     is_unittest: bool,
-    /// Tests or marks of it may come from another module.
+    /// It has a base of this module.
+    is_derived: bool,
+    /// One of these has a base of this module too.
+    has_derived_base: bool,
+    /// Tests or marks of it may come from another module, or its bases are not read in the order
+    /// Python looks through them.
     is_open: bool,
 }
 
 /// What the classes around a test and the module give it.
 struct Around<'a, 'm> {
     path: String,
+    /// How many classes that are.
+    depth: usize,
     marks: &'m Marks<'a>,
     patched: usize,
     class: Option<bool>,
@@ -226,6 +245,8 @@ struct Collector<'a> {
     marks: Vec<Marks<'a>>,
     functions: Vec<Function<'a>>,
     classes: Vec<Class<'a>>,
+    /// The names of the fixtures that every test of the module can ask for.
+    fixtures: FxHashSet<String>,
     keywords: BTreeSet<&'a str>,
     /// What is left of [`MOST_INHERITED`].
     left: usize,
@@ -255,6 +276,7 @@ pub(super) fn collect<'a>(
         marks: Vec::new(),
         functions: Vec::new(),
         classes: Vec::new(),
+        fixtures: FxHashSet::default(),
         keywords: BTreeSet::new(),
         left: MOST_INHERITED,
         may_lack_cases: false,
@@ -435,15 +457,24 @@ impl<'a> Collector<'a> {
         let callee = self.value_of(&call.func);
         let given: Vec<Value> = arguments(call).map(|value| self.value_of(value)).collect();
         if let Expr::Attribute(method) = &*call.func
-            && let Expr::Name(name) = &*method.value
-            && self.value_of(&method.value) == Value::Plain
             && given.iter().any(|value| value.is_foreign())
         {
-            self.bind(name.id.as_str(), Value::Holder, at);
+            self.fill(&method.value, at);
         }
         let is_test = |value: &Value| matches!(value, Value::Function(_) | Value::Class(_));
         if callee.is_foreign() && given.iter().any(is_test) {
             self.out.may_hold_unlisted_tests = true;
+        }
+    }
+
+    /// Something of another module goes into what the name `holder` stands for.
+    fn fill(&mut self, holder: &'a Expr, at: u32) {
+        let Expr::Name(name) = holder else { return };
+        match self.value_of(holder) {
+            Value::Plain => self.bind(name.id.as_str(), Value::Holder, at),
+            // It was empty, or has marks.
+            Value::Marks(_) => self.bind(name.id.as_str(), Value::Unread, at),
+            _ => {}
         }
     }
 
@@ -460,6 +491,10 @@ impl<'a> Collector<'a> {
         let old = self.here().get(name).map(|bound| bound.value);
         let value = match old {
             Some(old) if self.is_conditional => self.either(old, value),
+            // The module or the class may go without this setting.
+            None if self.is_conditional && ["__test__", "pytestmark"].contains(&name) => {
+                self.either(Value::Plain, value)
+            }
             _ => value,
         };
         self.here().insert(name, Bound { value, at });
@@ -472,11 +507,14 @@ impl<'a> Collector<'a> {
             _ if old == new => new,
             (Unread | Module, _) | (_, Unread | Module) => Unread,
             (Function(old), Function(new_one)) => {
-                // The last one is listed, and the first may have been another kind of test.
+                // The last one is listed, and the first may have been another kind of test, with
+                // other cases and fixtures.
                 let marks = self.functions[old].marks.clone();
                 let new = &mut self.functions[new_one].marks;
                 new.has_dynamic_cases |= marks.has_dynamic_cases || marks.cases != new.cases;
+                new.may_lack_cases |= marks.may_lack_cases;
                 new.is_open |= marks.is_open;
+                new.has_ids = true;
                 Function(new_one)
             }
             (Class(_), Class(_)) => {
@@ -543,8 +581,8 @@ impl<'a> Collector<'a> {
         let given = expr.and_then(elements);
         match given.filter(|given| given.len() == elts.len() && !has_star(given)) {
             Some(given) if !has_star(elts) => {
-                for (target, expr) in elts.iter().zip(given) {
-                    let value = self.assigned(expr);
+                let values: Vec<Value> = given.iter().map(|expr| self.assigned(expr)).collect();
+                for ((target, expr), value) in elts.iter().zip(given).zip(values) {
                     self.assign(target, value, Some(expr), at);
                 }
             }
@@ -594,6 +632,7 @@ impl<'a> Collector<'a> {
                     _ => {}
                 }
             }
+            Expr::Subscript(item) if value.is_foreign() => self.fill(&item.value, at),
             _ => {}
         }
     }
@@ -831,21 +870,21 @@ impl<'a> Collector<'a> {
             None => ids.is_none_literal_expr(),
         });
         marks.has_dynamic_cases |= !has_written_ids;
-        let values = argument("argvalues", 1);
-        match values.and_then(elements) {
-            Some(values) => {
-                // Without a value pytest makes one case, which it skips.
-                marks.cases = marks.cases.saturating_mul(values.len().max(1));
-                marks.has_dynamic_cases |= values.iter().any(Expr::is_starred_expr);
-                marks.may_lack_cases |= values.iter().all(Expr::is_starred_expr);
-            }
-            None => {
-                marks.has_dynamic_cases = true;
-                marks.may_lack_cases = true;
-            }
+        marks.add(&self.cases_of(argument("argvalues", 1)));
+    }
+
+    /// What `values`, those of a `parametrize` or the `params` of a fixture, do to a test.
+    fn cases_of(&self, values: Option<&Expr>) -> Marks<'static> {
+        let written = values.and_then(elements);
+        Marks {
+            // Without a value pytest makes one case, which it skips.
+            cases: written.map_or(1, |values| values.len().max(1)),
+            has_dynamic_cases: written.is_none_or(|v| v.iter().any(Expr::is_starred_expr)),
+            has_ids: true,
+            may_lack_cases: written.is_none_or(|v| v.iter().all(Expr::is_starred_expr)),
+            is_open: values.is_none_or(|values| self.value_of(values).is_foreign()),
+            ..Marks::default()
         }
-        let is_foreign = values.is_none_or(|values| self.value_of(values).is_foreign());
-        marks.is_open |= is_foreign;
     }
 
     /// How many arguments the decorators from `mock.patch` give a test.
@@ -904,6 +943,17 @@ impl<'a> Collector<'a> {
         };
         if let Some(call) = fixture {
             let fixture = self.fixture(&function, call);
+            if fixture.has_params {
+                // Before pytest 6 the arguments had places.
+                let params = call.and_then(|call| call.arguments.find_argument_value("params", 1));
+                let cases = self.cases_of(params);
+                self.may_lack_cases |= cases.may_lack_cases;
+                self.out.has_unread_marks |= cases.is_open;
+            }
+            // One in a class is for the tests of the class.
+            if self.scopes.len() == 1 && !self.is_conditional {
+                self.fixtures.insert(fixture.name.clone());
+            }
             self.out.fixtures.push(fixture);
         }
         if fixture.is_some() || is_property {
@@ -971,6 +1021,8 @@ impl<'a> Collector<'a> {
             marks: Marks::default(),
             patched: self.patches(&class.decorator_list),
             is_unittest: false,
+            is_derived: false,
+            has_derived_base: false,
             is_open: false,
         };
         let given = class.arguments.as_deref();
@@ -1022,23 +1074,29 @@ impl<'a> Collector<'a> {
     fn inherit(&mut self, base: usize, class: &mut Class<'a>) {
         let from = &self.classes[base];
         class.is_unittest |= from.is_unittest;
-        class.is_open |= from.is_open;
+        // Two bases that may share one: what comes from it is found after both of them.
+        let may_share = class.is_derived && (class.has_derived_base || from.is_derived);
+        class.has_derived_base |= from.is_derived;
+        class.is_derived = true;
+        class.is_open |= from.is_open || may_share;
+        class.marks.has_dynamic_cases |= may_share;
         let size = from.names.len() + from.marks.len();
         if self.spend(size) {
             let from = &self.classes[base];
             class.names.extend(&from.names);
             class.marks.add(&from.marks);
-            class.patched += from.patched;
         } else {
             class.is_open = true;
         }
     }
 
+    fn names_tests(&self, name: &str) -> bool {
+        self.conventions.matches_function(name) || self.conventions.matches_class(name)
+    }
+
     /// Whether an object of this name is likely one that holds tests, when nothing else tells.
     fn may_name_tests(&self, name: &str) -> bool {
-        self.conventions.matches_function(name)
-            || self.conventions.matches_class(name)
-            || name.to_ascii_lowercase().contains("test")
+        self.names_tests(name) || name.to_ascii_lowercase().contains("test")
     }
 
     /// List what pytest collects from the names the module has after its import.
@@ -1056,6 +1114,7 @@ impl<'a> Collector<'a> {
         }
         let around = Around {
             path: String::new(),
+            depth: 0,
             marks: &marks,
             patched: 0,
             class: None,
@@ -1081,9 +1140,11 @@ impl<'a> Collector<'a> {
             Value::Class(class) if around.class != Some(true) => {
                 self.list_class(name, class, around);
             }
-            Value::Unread => {
+            Value::Unread | Value::Library => {
                 self.out.may_hold_unlisted_tests |= match around.class {
                     Some(true) => name.starts_with("test"),
+                    // A function of the standard library may have the name of a test.
+                    _ if value == Value::Library => self.names_tests(name),
                     _ => self.may_name_tests(name),
                 };
             }
@@ -1100,13 +1161,15 @@ impl<'a> Collector<'a> {
         } = &self.classes[class];
         let (is_unittest, is_open) = (*is_unittest, *is_open);
         let flag = names.get("__test__").map(|bound| bound.value);
+        let is_undecided = flag.is_some_and(|flag| !matches!(flag, Value::Flag(_)));
         let is_chosen =
             is_unittest || flag == Some(Value::Flag(true)) || self.conventions.matches_class(name);
         let has_init = ["__init__", "__new__"]
             .iter()
             .any(|init| names.contains_key(init));
-        let size = names.len();
-        if !self.spend(1 + size) {
+        let size = names.len() + around.marks.len() + self.classes[class].marks.len();
+        if around.depth == MOST_NESTED || !self.spend(size + size_of(around, name)) {
+            self.out.may_hold_unlisted_tests = true;
             return;
         }
         let Class {
@@ -1118,7 +1181,7 @@ impl<'a> Collector<'a> {
         let names = in_order(names);
         if !is_chosen {
             // It may derive from a `TestCase` of another module.
-            let may_be_chosen = is_open || flag.is_some_and(Value::is_foreign);
+            let may_be_chosen = is_open || is_undecided;
             self.out.may_hold_unlisted_tests |= may_be_chosen
                 && (self.may_name_tests(name)
                     || names
@@ -1133,11 +1196,12 @@ impl<'a> Collector<'a> {
         all.add(marks);
         let around = Around {
             path: format!("{}{name}::", around.path),
+            depth: around.depth + 1,
             marks: &all,
             patched: *patched,
             class: Some(is_unittest),
         };
-        self.out.may_hold_unlisted_tests |= is_open || flag.is_some_and(Value::is_foreign);
+        self.out.may_hold_unlisted_tests |= is_open || is_undecided;
         let before = self.out.tests.len();
         for (name, value) in &names {
             self.list_one(name, *value, &around);
@@ -1151,7 +1215,10 @@ impl<'a> Collector<'a> {
     }
 
     fn list_function(&mut self, name: &str, function: usize, around: &Around<'a, '_>) {
-        if self.left == 0 {
+        let of_function = &self.functions[function];
+        let parameters = of_function.def.parameters.len();
+        let size = around.marks.len() + of_function.marks.len() + parameters;
+        if !self.spend(size + size_of(around, name)) {
             return;
         }
         let function = &self.functions[function];
@@ -1169,8 +1236,9 @@ impl<'a> Collector<'a> {
         let is_async = function.def.is_async;
         self.out.has_unread_marks |= marks.is_open;
         self.may_lack_cases |= marks.may_lack_cases;
-        self.out.may_have_case_ids |= marks.names.contains(&"parametrize");
-        if self.spend(marks.len()) {
+        self.out.may_have_case_ids |= marks.has_ids;
+        let bytes: usize = fixtures.iter().map(|fixture| fixture.len()).sum();
+        if self.spend(bytes / BYTES_PER_NAME) {
             self.out.tests.push(PytestTestItem {
                 node_path: format!("{}{name}", around.path),
                 is_async,
@@ -1184,38 +1252,43 @@ impl<'a> Collector<'a> {
         }
     }
 
-    /// Whether a listed test asks, by other fixtures too, for one that has `params`, or for one the
-    /// module does not define, which may have some.
+    /// Whether a listed test asks, by other fixtures too, for one that has `params`, or for one that
+    /// may be of another module, which may have some: the module has none of the name, or only in a
+    /// class or under a condition, or its own asks for one of the same name.
     fn asks_for_params(&self) -> bool {
         let mut known: FxHashMap<&str, Vec<&PytestFixture>> = FxHashMap::default();
         for fixture in &self.out.fixtures {
             known.entry(&fixture.name).or_default().push(fixture);
         }
-        let used = (self.out.fixtures.iter())
+        let mut used: Vec<&PytestFixture> = (self.out.fixtures.iter())
             .filter(|fixture| fixture.autouse)
-            .map(|fixture| &fixture.name);
+            .collect();
         let asked = self.out.tests.iter().flat_map(|test| &test.fixtures);
-        let mut open: Vec<&str> = used.chain(asked).map(String::as_str).collect();
+        let mut names: Vec<&str> = asked.map(String::as_str).collect();
         let mut seen = FxHashSet::default();
-        while let Some(name) = open.pop() {
-            if !seen.insert(name) {
-                continue;
-            }
-            let Some(fixtures) = known.get(name) else {
-                if OWN_FIXTURES.contains(&name) {
-                    continue;
-                }
-                return true;
-            };
-            for fixture in fixtures {
-                if fixture.has_params {
+        loop {
+            for fixture in used.drain(..) {
+                if fixture.has_params || fixture.dependencies.contains(&fixture.name) {
                     return true;
                 }
-                open.extend(fixture.dependencies.iter().map(String::as_str));
+                names.extend(fixture.dependencies.iter().map(String::as_str));
+            }
+            let Some(name) = names.pop() else {
+                return false;
+            };
+            if seen.insert(name) {
+                if !self.fixtures.contains(name) && !OWN_FIXTURES.contains(&name) {
+                    return true;
+                }
+                used.extend(known.get(name).into_iter().flatten());
             }
         }
-        false
     }
+}
+
+/// What the path of `name` in `around` costs.
+fn size_of(around: &Around<'_, '_>, name: &str) -> usize {
+    1 + (around.path.len() + name.len()) / BYTES_PER_NAME
 }
 
 /// The names with what they stand for, by the place of the statement that binds them.

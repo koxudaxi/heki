@@ -19,6 +19,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
+use std::iter;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -335,8 +336,11 @@ pub(crate) struct WidenedWriteBuckets {
     /// Intersected lock sets per `(facts, bucket, lock_group)` once a partition widens.
     locks: FxHashMap<(Facts, BucketKey, LockGroupKey), Arc<[PropagatedLock]>>,
     /// Widened `obj_params` masks in `EffectSummary::typed_field_writes`.
-    facts: FxHashMap<(Facts, String, String, WriteKind, bool), u64>,
+    facts: FxHashMap<WrittenField, u64>,
 }
+
+/// Class and attribute of a write a body or its result runs, its kind, and whether the object is fresh.
+type WrittenField = (Facts, Arc<str>, Arc<str>, WriteKind, bool);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum LockObj {
@@ -348,6 +352,39 @@ enum LockObj {
 struct LockGroupKey {
     obj: LockObj,
     fresh_yes: bool,
+}
+
+impl EffectSummary {
+    /// Add the facts of this summary's typed write sites to `typed_field_writes`; `initializes`:
+    /// the function is an initializer, whose writes of what may be its `self` are fresh. Then
+    /// join the objects of each write past `WRITTEN_OBJECTS_KEPT_APART`.
+    pub(crate) fn add_site_facts(
+        &mut self,
+        initializes: bool,
+        facts: Facts,
+        widened: Option<&mut WidenedWriteBuckets>,
+    ) {
+        let sites = &self.typed_field_write_sites;
+        let own = (sites.own.iter()).map(|s| {
+            let fresh = s.fresh_in(initializes);
+            (&s.class_qualname, &s.attr, s.kind, fresh, s.obj_params)
+        });
+        let delegated = (sites.delegated.iter()).map(|s| {
+            let fresh = s.fresh_in(initializes);
+            (&s.class_qualname, &s.attr, s.kind, fresh, s.obj.mask())
+        });
+        let writes = Arc::make_mut(&mut self.typed_field_writes);
+        for (class, attr, kind, fresh, obj_params) in own.chain(delegated) {
+            writes.insert(TypedFieldWrite {
+                class_qualname: class.as_str().into(),
+                attr: attr.as_str().into(),
+                kind,
+                fresh,
+                obj_params,
+            });
+        }
+        join_facts_in(writes, facts, widened);
+    }
 }
 
 /// Join the objects of each write run in `writes` past [`WRITTEN_OBJECTS_KEPT_APART`], keeping
@@ -430,6 +467,7 @@ pub(crate) struct OwnTemplates {
     /// `FileSummary::reference_sites`): strict contracts keep their writes in them instead of
     /// delegating past them, so buckets keep paths through them apart from delegating siblings.
     escaping: FxHashSet<String>,
+    pub(super) reached: SharedWrites,
 }
 
 impl OwnTemplates {
@@ -478,6 +516,12 @@ impl OwnTemplates {
         chain[..prefix_len.min(end)]
             .iter()
             .any(|h| self.escaping.contains(&h.callee))
+    }
+
+    /// Take in the stored summary of `func`, which this propagation does not change again.
+    pub(super) fn settle(&mut self, index: &mut ProjectIndex, func: &FuncKey) {
+        self.reached.keep(index, func);
+        self.update_func(index, func);
     }
 
     /// Recompute the cached templates of `func` (both `Body` and `Result` if present) after its
@@ -1605,20 +1649,68 @@ pub(super) fn transfer_typed_writes(
         }
     }
 
-    for w in &facts.typed_field_writes {
+    for w in facts.typed_field_writes.iter() {
         let (obj_params, fresh) = w.in_caller(caller, t, bc);
         if fresh == w.fresh && obj_params == w.obj_params {
             if !t.typed_field_writes.contains(w) {
-                t.typed_field_writes.insert(w.clone());
+                Arc::make_mut(&mut t.typed_field_writes).insert(w.clone());
             }
         } else {
-            t.typed_field_writes.insert(TypedFieldWrite {
+            Arc::make_mut(&mut t.typed_field_writes).insert(TypedFieldWrite {
                 fresh,
                 obj_params,
                 ..w.clone()
             });
         }
     }
+}
+
+/// The sets of writes ([`EffectSummary::typed_field_writes`]) of the functions one propagation
+/// has settled, each once. Most callers reach what their callees reach and nothing else, so
+/// sets of their own would take the functions times the writes.
+#[derive(Default)]
+pub(super) struct SharedWrites(FxHashSet<Arc<SmallSet<TypedFieldWrite>>>);
+
+impl SharedWrites {
+    /// Let `s` hold the sets kept here that equal its own.
+    pub(super) fn reuse(&self, s: &mut EffectSummary) {
+        for writes in sets_of_writes(s) {
+            if let Some(kept) = self.0.get(writes) {
+                *writes = Arc::clone(kept);
+            }
+        }
+    }
+
+    /// Keep the sets of the settled summary of `func`, or let it hold those kept here.
+    pub(super) fn keep(&mut self, index: &mut ProjectIndex, func: &FuncKey) {
+        let file = index.files.get_mut(&index.func_files[func]);
+        let summary = file.and_then(|file| file.functions.get_mut(func));
+        // A summary held elsewhere too is the function's local one.
+        let Some(s) = summary.and_then(Arc::get_mut) else {
+            return;
+        };
+        for writes in sets_of_writes(s) {
+            // One held elsewhere too is kept already, or is the function's local one.
+            if Arc::get_mut(writes).is_none() {
+                continue;
+            }
+            if let Some(kept) = self.0.get(writes) {
+                *writes = Arc::clone(kept);
+            } else {
+                self.0.insert(Arc::clone(writes));
+            }
+        }
+    }
+}
+
+/// The sets of writes of a function's body and of what iterating its result runs.
+fn sets_of_writes(
+    s: &mut EffectSummary,
+) -> impl Iterator<Item = &mut Arc<SmallSet<TypedFieldWrite>>> {
+    let iterated = s.iterated.as_deref_mut();
+    iter::once(&mut s.typed_field_writes)
+        .chain(iterated.map(|i| &mut i.typed_field_writes))
+        .filter(|writes| !writes.is_empty())
 }
 
 /// Function holding the original write of an own site (`None` = the summary owner itself).

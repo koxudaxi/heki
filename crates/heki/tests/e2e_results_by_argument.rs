@@ -376,6 +376,186 @@ fn a_configured_result_names_an_argument() {
     check_shapes(&p, &format!("{CONFIGURED_SHAPES}{HOLDER}"));
 }
 
+const TUPLES: &str = r#"from collections.abc import Hashable, Sequence
+from typing import Protocol, TypeVar
+
+from app.models import Invoice, Order
+
+
+class Stated(Protocol):
+    status: str
+
+
+T = TypeVar("T")
+S = TypeVar("S", bound=Stated)
+H = TypeVar("H", bound=Hashable)
+E = TypeVar("E", bound=Order | Invoice)
+
+
+def stated(items: list[S]) -> list[S]:
+    return items[1:]
+
+
+def hashed(items: list[H]) -> list[H]:
+    return items[1:]
+
+
+def either(items: list[E]) -> list[E]:
+    return items[1:]
+
+
+def stated_tuple(items: list[S]) -> tuple[S, ...]:
+    return tuple(items)
+
+
+def frozen(items: Sequence[T]) -> tuple[T, ...]:
+    return tuple(items)
+
+
+def head(items: tuple[T, ...]) -> T:
+    return items[0]
+
+
+def split(
+    items: tuple[
+        T,
+        ...,
+    ],
+) -> tuple[T, ...,]:
+    return items
+
+
+def pair(items: Sequence[T]) -> tuple[T, int]:
+    return items[0], len(items)
+"#;
+
+const TUPLE_SHAPES: &str = r#"from app.models import Order
+from app.tuples import either, frozen, hashed, head, pair, split, stated, stated_tuple
+
+
+def finds_an_item_of_the_tuple(orders: list[Order]) -> None:
+    frozen(orders)[0].status = "a"
+
+
+def finds_in_a_loop(orders: list[Order]) -> None:
+    for order in frozen(orders):
+        order.status = "a"
+
+
+def finds_the_item_of_a_tuple(orders: tuple[Order, ...]) -> None:
+    head(orders).status = "a"
+
+
+def finds_the_item_of_a_display() -> None:
+    head((Order(), Order())).status = "a"
+
+
+def finds_past_a_trailing_comma(orders: tuple[Order, ...]) -> None:
+    split(orders)[0].status = "a"
+
+
+def finds_what_fits_a_protocol(orders: list[Order]) -> None:
+    stated(orders)[0].status = "a"
+
+
+def finds_what_fits_a_protocol_in_a_tuple(orders: list[Order]) -> None:
+    stated_tuple(orders)[0].status = "a"
+
+
+def finds_what_fits_a_library_protocol(orders: list[Order]) -> None:
+    hashed(orders)[0].status = "a"
+
+
+def finds_one_class_of_a_union(orders: list[Order]) -> None:
+    either(orders)[0].status = "a"
+
+
+def of_unknown_items(orders) -> None:
+    frozen(orders)[0].status = "a"
+
+
+def of_a_tuple_of_two_kinds(orders: list[Order]) -> None:
+    pair(orders)[0].status = "a"
+"#;
+
+/// A tuple of any length holds one kind of item, as a list does. The class of an argument that
+/// only fits the bound of the type variable (a protocol, a union) says more than the bound.
+#[test]
+fn a_tuple_of_any_length_passes_on_its_items() {
+    let p = configured("results_tuples");
+    p.write("app/tuples.py", TUPLES);
+    check_shapes(&p, TUPLE_SHAPES);
+}
+
+const BOUNDED: &str = r#"import time
+from collections.abc import Sequence
+from typing import TypeVar
+
+
+class Job:
+    def run(self) -> None:
+        time.sleep(1)
+
+
+class Late(Job):
+    def run(self) -> None:
+        time.sleep(2)
+
+
+T = TypeVar("T", bound=Job)
+
+
+def frozen(items: Sequence[T]) -> tuple[T, ...]:
+    return tuple(items)
+
+
+def listed(items: Sequence[T]) -> list[T]:
+    return list(items)
+
+
+async def tuple_of_the_bound(jobs: list[Job]) -> None:
+    frozen(jobs)[0].run()
+
+
+async def list_of_the_bound(jobs: list[Job]) -> None:
+    listed(jobs)[0].run()
+
+
+async def of_unknown_items(jobs) -> None:
+    frozen(jobs)[0].run()
+
+
+async def narrower(jobs: list[Late]) -> None:
+    frozen(jobs)[0].run()
+"#;
+
+/// The bound of the type variable types the items by itself: an argument that says no more leaves
+/// them as certain as it does, and one of a subclass gives a candidate.
+#[test]
+fn a_bound_types_the_items_an_argument_says_no_more_of() {
+    let p = Project::new("results_bounded");
+    p.write("pyproject.toml", "[project]\nname = \"app\"\n")
+        .write("app/__init__.py", "")
+        .write("app/jobs.py", BOUNDED);
+    let args = ["--output-format", "json", "--select", "EFF101"];
+    let (code, stdout, stderr) = p.check(&args);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let found: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let judged: Vec<(&str, &str)> = (found.iter())
+        .map(|d| {
+            let text = |key: &str| d[key].as_str().unwrap();
+            (text("qualname"), text("certainty"))
+        })
+        .collect();
+    let expected = [
+        ("tuple_of_the_bound", "exact"),
+        ("list_of_the_bound", "exact"),
+        ("of_unknown_items", "exact"),
+        ("narrower", "heuristic"),
+    ];
+    assert_eq!(judged, expected);
+}
+
 /// A result of another class writes an attribute the contract does not name: no report.
 #[test]
 fn a_result_of_another_class_is_no_order() {

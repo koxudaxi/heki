@@ -11,7 +11,7 @@ boundary your project declares. It is written in Rust, never runs your code, and
 100,000-line project in about a second.
 
 `uvx heki check` needs no configuration. `heki check --since origin/main` fails a pull request only
-on what it adds: a new bug across files, a crossed boundary, or a new `# type: ignore` or `# noqa`.
+on what it adds: a new bug across files, a crossed boundary, or a comment that silences heki.
 
 📚 [Documentation](https://heki.koxudaxi.dev/) · 🚀 [Getting started](https://heki.koxudaxi.dev/getting-started/) · 📏 [Rules](https://heki.koxudaxi.dev/rules/) · 📜 [Contracts](https://heki.koxudaxi.dev/contracts/) · 🤖 [Coding agents](https://heki.koxudaxi.dev/coding-agents/)
 
@@ -94,10 +94,14 @@ app/checkout.py:6:21: EFF101 (async-blocking-call) [error] `app.rates.exchange_r
 
 ### A pull request that crosses a boundary and silences the type checker
 
-This project keeps its domain package free of the web layer:
+This project keeps its domain package free of the web layer, and denies the suppression comments of
+every tool:
 
 ```toml
 # heki.toml
+[lint]
+inline-suppressions = { deny = "all" }
+
 [[import-boundaries]]
 name = "domain without web"
 importers = ["app.domain.*"]
@@ -168,8 +172,10 @@ jobs:
 
 It needs no baseline and no configuration. heki compares the project with the base of the pull
 request and fails on what is new: a bug across files, also in a file the change did not touch, and a
-new `# type: ignore`, `# noqa` or other suppression comment. Old problems do not fail it.
-`uvx heki check --since origin/main` runs the same check on your machine.
+comment that silences heki, such as `# heki: ignore`. Old problems do not fail it.
+`uvx heki check --since origin/main` runs the same check on your machine. To fail on a new
+`# type: ignore` or `# noqa: F401` too, set
+[`inline-suppressions = { deny = "all" }`](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions).
 
 ### Check the whole repository
 
@@ -180,13 +186,14 @@ $ uvx heki check
 
 `heki init` writes a short `heki.toml` with at most three contracts the code already keeps: import
 [walls](#walls-from-the-code) first, and with fewer than three of them, one on who writes a shared
-attribute. It denies suppression comments and records today's reports and comments in a
-Ratchet baseline. From then on `heki check` fails on a new bug across files, a broken contract, and a
-new `# type: ignore` or `# noqa`. Look over `heki.toml` before you commit it. Each contract is a
-decision once you keep it.
+attribute. It records today's reports in a Ratchet baseline. From then on `heki check` fails on a new
+bug across files, a broken contract, and a new comment that silences heki. Look over `heki.toml`
+before you commit it. Each contract is a decision once you keep it.
 
 For a coding agent, this command also writes the heki section of `AGENTS.md` and installs the
-[Agent Skill](https://heki.koxudaxi.dev/coding-agents/#agent-skill-experimental) (experimental):
+[Agent Skill](https://heki.koxudaxi.dev/coding-agents/#agent-skill-experimental) (experimental). It
+denies the suppression comments of every tool, so that a new `# type: ignore` or `# noqa` fails
+`heki check` too:
 
 ```console
 $ uvx heki init --yes --contracts high --agents-md --skill claude-code

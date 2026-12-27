@@ -497,7 +497,7 @@ app.jobs.Box.refresh app/jobs.py 8 []
 app.jobs.bump app/jobs.py 12 []
   writes/attrs {"at":{"column":5,"line":13},"attr":"x","class":"app.jobs.Box","direct":true,"fresh":false,"key":null,"kind":"direct_attr","via":[]}
 app.jobs.submitted app/jobs.py 16 []
-  reads/attrs {"at":{"column":21,"line":20},"attr":"refresh","class":"app.jobs.Box","class_object":false,"kind":"direct_attr","through_protocol":false}
+  reads/attrs {"at":{"column":21,"line":20},"attr":"refresh","class":"app.jobs.Box","class_object":false,"keys":null,"kind":"direct_attr","through_protocol":false}
   reads/globals {"at":{"column":21,"line":19},"module":"app.jobs","name":"bump"}
   reads/globals {"at":{"column":18,"line":21},"module":"app.jobs","name":"bump"}
   writes/attrs {"at":{"column":5,"line":17},"attr":"x","class":"app.jobs.Box","direct":true,"fresh":false,"key":null,"kind":"direct_attr","via":[]}

@@ -186,7 +186,8 @@ pub enum InlineSuppressionWord {
     #[default]
     Allow,
     /// Every comment that suppresses heki rules is reported, as `deny = ["heki"]` does: the
-    /// exceptions belong in the baseline.
+    /// exceptions belong in the baseline. A bare `# noqa`, which linters obey too, is one where it
+    /// hides a report of heki.
     Report,
 }
 

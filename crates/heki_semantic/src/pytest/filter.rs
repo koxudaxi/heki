@@ -41,14 +41,21 @@ pub enum PytestFilterExpr {
     Or(Box<PytestFilterExpr>, Box<PytestFilterExpr>),
 }
 
+/// The parentheses and the words `not`, `and` and `or` an expression may have: each of them can
+/// put the rest one level deeper.
+const MOST_NESTED: usize = 500;
+
 impl PytestFilterExpr {
-    /// `None` for an empty expression, which filters nothing, for one pytest refuses, and for one
-    /// that asks for the arguments of a mark (`device(serial="1")`).
+    /// `None` for an empty expression, which filters nothing, for one pytest refuses, for one that
+    /// asks for the arguments of a mark (`device(serial="1")`), and for one with more than 500
+    /// parentheses and operators.
     pub fn parse(input: &str) -> Option<Self> {
-        let mut parser = Parser {
-            tokens: tokens(input)?,
-            at: 0,
-        };
+        let tokens = tokens(input)?;
+        let nests = |token: &&&str| ["(", "not", "and", "or"].contains(*token);
+        if tokens.iter().filter(nests).count() > MOST_NESTED {
+            return None;
+        }
+        let mut parser = Parser { tokens, at: 0 };
         let expr = parser.any_of()?;
         (parser.at == parser.tokens.len()).then_some(expr)
     }

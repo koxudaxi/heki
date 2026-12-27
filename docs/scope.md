@@ -479,10 +479,10 @@ Missed findings close as heki learns more:
   attribute annotated in `__init__` or the class body, read in a subclass too), and, in a
   `finally` body, what the annotations say before the `try`.
 - A call that names its result by an argument gives one candidate (heuristic) of that class: an
-  instance of the class passed as `type[T]`, or an item of the `list[T]` passed, of a function
-  returning `T`, `T | None`, or a container of `T`; and what the catalog says so of a library's
-  call (`session.get(Order, 1)`, `contextlib.closing(x)`). The contracts read its class, and no
-  exact report rests on it.
+  instance of the class passed as `type[T]`, or an item of the `list[T]` or `tuple[T, ...]`
+  passed, of a function returning `T`, `T | None`, or a container of `T`; and what the catalog
+  says so of a library's call (`session.get(Order, 1)`, `contextlib.closing(x)`). The contracts
+  read its class, and no exact report rests on it.
 - Not typed: values declared `Any` or `types.ModuleType`, generics substituted otherwise through
   unbounded `TypeVar`s and type parameters, also of a class (`class Repo(Generic[T])`; a bounded
   or constrained one, `def f[T: C]` too, gives its bound or constraints), names a module binds to
@@ -787,7 +787,8 @@ oldest version `requires-python` admits.
 heki reads the encoding a PEP 263 declaration names: UTF-8 (with or without a BOM), Latin-1, and
 ASCII. A file declaring any other encoding is reported as an error and not checked. Unlike a file
 that does not parse, such a file runs: what it defines and does stays unknown to the analysis of
-the other files.
+the other files, and it may patch `builtins`, as may a file heki cannot open. Until heki reads it, no
+fix in the project trusts a builtin name ([What a fix must prove](fixes.md#what-a-fix-must-prove)).
 
 ### Sizes known only at run time
 

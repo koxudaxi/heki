@@ -14664,7 +14664,9 @@ fn a_builtin_called_on_its_module_stores_as_the_builtin() {
 }
 
 /// A store reading another attribute (`self.active = self.client`) binds what reading it gives
-/// once every store is joined: the join over the class's family, here and in another module.
+/// once every store is joined: the join over the class's family, here and in another module. A
+/// subclass that swaps `client` leaves `active` one candidate: `Extended` binds it to the client
+/// `__init__` made, which no swap replaces, so the report on it is right.
 const READ_ATTRS: &str = r#"import httpx
 
 
@@ -14703,7 +14705,7 @@ class Extended:
         self.active = self.client
 
     async def handle(self) -> None:
-        self.active.get("https://example.com")
+        self.active.get("https://example.com")  # EFF101 [heuristic]
 "#;
 
 const EXTENDING: &str = r#"import httpx

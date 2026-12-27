@@ -76,7 +76,9 @@ count as writes:
 - an assignment, an augmented assignment, or a `del` of the attribute, and `setattr` or `delattr`
   with a constant name.
 - a change in place of what the attribute holds (`order.tags.append(t)`,
-  `order.meta["k"] = v`, `order.meta |= other`), also through a local alias.
+  `order.meta["k"] = v`, `order.meta |= other`), also through a local alias, or by a function of
+  the standard library that changes its argument (`random.shuffle(order.tags)`,
+  `heapq.heappush(order.queue, t)`).
 - a change that a helper with an unannotated parameter makes to the typed object its caller
   hands it, reported at the call (`set_status(order)` with `def set_status(x): x.status = "paid"`).
 - a test's patch of the attribute (`monkeypatch.setattr(order, "status", v)`,
@@ -98,6 +100,8 @@ count as writes:
   initialization, `own-receiver = "allow"`, and `fresh-objects` allow none of these changes. A
   change in the initialization of the object handing the container on, through its own `self`,
   comes before it hands it on and writes its own attribute alone.
+- the value a `cached_property` keeps, for a target that names attributes by a wildcard
+  ([below](#every-attribute-of-a-class)).
 
 These are allowed without an entry:
 
@@ -178,6 +182,8 @@ removed form and key.
   the `writes.attrs` of its record from `heki inspect --project`. A test that imports the classes
   reads what each class and its subclasses declare (`__annotations__`, `vars(cls)`), a
   `functools.cached_property` or the cached property decorator the project uses among them.
+  A target over [every attribute of a class](#every-attribute-of-a-class) reports the writes of
+  the cached properties and `__dict__` keys no contract lists without a test.
 
 ## Locks
 
@@ -284,6 +290,9 @@ allowed-readers = ["Cache.snapshot"]     # one builtin copy, `dict(self._entries
 - A private helper's read is reported at the calls of the first non-private functions above it,
   as without a lock; it holds the lock when one of the calls between that function and the
   helper holds it.
+- An entry (`Cache._entries["key"]`) is read where the code looks it up: with `entries =
+  self._entries` inside the lock and `entries["key"]` after it, the read holds no lock. A target
+  of the whole attribute is read where the attribute is loaded.
 - A read in a generator holds the locks held where it is iterated, as a write does.
 - A read in a lambda, nested function, comprehension, or generator expression runs when that
   scope is called, not where it is written: a lambda made inside `with self._lock:` holds no lock
@@ -297,6 +306,41 @@ allowed-readers = ["Cache.snapshot"]     # one builtin copy, `dict(self._entries
   `pkg.cache.Cache._lock`, the lock of `cache-entries-reads``, with the help "hold
   `pkg.cache.Cache._lock`" or the contract's `message`.
 - What counts as not holding the lock (Open) is as for writes.
+
+## Every attribute of a class
+
+A wildcard names the attributes a class has and those code adds to it later:
+
+```toml
+[[tool.heki.write-owners]]
+name = "graph"
+targets = [{ classes = { subclasses-of = ["pkg.graph.Node"] }, attributes = "*", exclude = ["pkg.graph.Node.label"] }]
+allowed-writers = ["pkg.graph.Store.*"]
+unresolved = "report"
+```
+
+- A `cached_property` stores the value its getter returns in the instance's `__dict__`, so its
+  getter writes the attribute of that name. The report is at the definition of the property. To
+  allow it, name the property in the target's `exclude`, or its getter in `allowed-writers`
+  (`pkg.graph.Node.*` allows those of the class, as its other methods). The getters of
+  `functools`, Django, Werkzeug and every other decorator named `cached_property` count, also
+  under another name in the module (`from functools import cached_property as kept`). The getter
+  is judged by itself, private or not, and is allowed when only allowed code reads the property.
+  A target that writes the name out (`pkg.graph.Node.order`) does not count it: such a contract is
+  about who replaces or drops the value. Neither does one with `guarded-by`, for which
+  `heki inspect --contracts` still counts the property as a place it checks. heki does not see a
+  read through `hasattr` or `object.__getattribute__`, an `abstractmethod` imported under another
+  name, or that a class has no place for the value (`__slots__ = ()`), and of two definitions in
+  the branches of a condition it reports the first.
+- With `unresolved = "report"`, a constant key written in the `__dict__` of an object of unknown
+  class (`node.__dict__["cache"] = v`, `vars(node)["cache"] = v`, `node.__dict__.update(cache=v)`,
+  `del node.__dict__["cache"]`) is `MUT205` when the wildcard matches the key, also when no class
+  has an attribute of that name. To allow it, name the function in `allowed-writers`, or the key in
+  the target's `exclude` as an attribute of a class the target selects (`pkg.graph.Node.cache`):
+  that says which class has it. An assignment of such a name (`node.cache = v`) is not reported:
+  it is what any object gets ([below](#globs-on-objects-of-unknown-class)).
+- What a class statement binds is a definition, no write: a subclass that defines a method, a
+  property or a class attribute of the same name is not reported.
 
 ## Items of a container class
 
@@ -364,7 +408,8 @@ of a base class.
 With `unresolved = "report"`, `MUT205` reports:
 
 - an attribute named like a target, written on an object of unknown class (for a glob target, a
-  name its classes have, [below](#globs-on-objects-of-unknown-class)).
+  name its classes have, [below](#globs-on-objects-of-unknown-class), or any constant key of the
+  object's `__dict__`, [above](#every-attribute-of-a-class)).
 - a computed attribute name (`setattr(obj, name, v)`, `obj.__dict__[name] = v`,
   `obj.__dict__.update(other)`, `vars(obj) |= other`, `obj.__dict__.clear()`) written on an
   instance of a target class, on the class itself with `setattr` or `delattr`
@@ -471,7 +516,7 @@ typed with it included (see [How contracts report](#how-contracts-report)).
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | its first target | The contract's name in reports ([Naming a contract](index.md#naming-a-contract)). |
-| `targets` | `[]` | `Class.attr` attributes. A container entry (`Class.attr["key"]`) and the items of a class (`Class[*]`) are write targets only, and a configuration error here. An entry can also name the names of a module's namespace (`pkg.api.LIMIT`, [below](#names-of-a-modules-namespace)) and attributes of modules outside the project ([below](#symbols-outside-the-project)). [Attribute tables](advanced.md#attribute-tables) are taken as for `write-owners`, without `key`. |
+| `targets` | `[]` | `Class.attr` attributes, or `Class.attr["key"]` for the reads of one entry of the mapping an attribute holds ([below](#reads-of-one-entry)). The items of a class (`Class[*]`) are a write target only, and a configuration error here. An entry can also name the names of a module's namespace (`pkg.api.LIMIT`, [below](#names-of-a-modules-namespace)) and attributes of modules outside the project ([below](#symbols-outside-the-project)). [Attribute tables](advanced.md#attribute-tables) are taken as for `write-owners`. |
 | `allowed-readers` | `[]` | Functions allowed to read the targets. With `guarded-by`, the functions that may read without the lock: an empty list then allows every read that holds it. |
 | `guarded-by` | none | The thread lock every read of the targets holds, named as in `write-owners`. A read holding it is allowed, and `allowed-readers` names the functions that may read without it. See [Reads under a lock](#reads-under-a-lock). |
 | `forbidden-readers` | `[]` | When set, only reads by these functions are reported. |
@@ -523,6 +568,37 @@ by a name computed at run time (`getattr(obj, name)`) is outside it, with these:
 These are not seen by default:
 
 - a name loaded only to be called (`api.run()`). That is a call, which `call-owners` judges.
+- for an entry target, the key a caller hands to a helper that looks it up
+  (`def look(order, key): return order.meta[key]`): the read in the helper may read any key,
+  whatever constants its callers pass.
+
+### Reads of one entry
+
+```toml
+[[tool.heki.read-owners]]
+name = "discount"
+targets = ['shop.model.Order.meta["discount"]']
+allowed-readers = ["shop.pricing.*"]
+```
+
+`Class.attr["key"]` names the reads of one constant key of the mapping the attribute holds:
+
+```python
+order.meta["discount"]          # reported
+order.meta.get("discount", 0)   # reported
+"discount" in order.meta        # reported
+order.meta["currency"]          # another key: not reported
+order.meta["discount"] = 5      # a write: not reported
+if order.meta: ...              # whether there is any entry: not reported
+order.meta[name]                # reported: it may read any key
+dict(order.meta)                # reported: it may read any key
+```
+
+A read that may read any key says so in its message. Each load of the attribute is judged by
+itself, by what the function does with the value it gives ([`MUT203`](../rules/read-owner-violation.md)
+lists the uses). In an [attribute table](advanced.md#attribute-tables), `key` names the entry of
+every member the table selects, and an `exclude` entry with a key leaves out the reads of that
+key alone.
 
 ## `call-owners`
 
@@ -770,7 +846,9 @@ def test_other(run): ...
   (`"requests.sessions.Session.request"`).
 - `mocker` is typed where the project declares the `pytest-mock` distribution (or annotates the
   parameter `pytest_mock.MockerFixture`). Without either, `mocker.patch.object(obj, "name")`
-  has no known receiver and writes nothing.
+  has no known receiver and writes nothing. A parameter annotated `Any` or `object`
+  (`mocker: Any`, `monkeypatch: Any`) is typed as an unannotated one, where pytest's lookup gives
+  it this fixture and none of the project.
 - A patcher of `unittest.mock` used in a `with` writes where the `with` runs. One used as a
   decorator writes in the function it decorates. `mocker.patch*` writes where it is called.
 - A patch heki cannot tie to a target (an object of unknown class, a computed name, a string
@@ -808,6 +886,11 @@ forbidden-readers = ["pkg.parser.*"]
   (`*._getframe`), or a module part names project code only. A leading glob names project
   definitions by their qualified names (`*.split` names `pkg.refs.split` and
   `pkg.refs.Cutter.split`).
+- A `call-owners` target that starts with a module outside the project (`resource.*`, a module of
+  the standard library or one an analyzed `.py` file imports) names the members of that module
+  only. A method `Planner.resource` is none, nor is a function `resource` or what is nested in it:
+  name them as `Planner.resource` or `resource`. When the project has a class or a top-level
+  module of the name, the target names its code too.
 - A library class an import gives more than one name is one class under each of them: the name
   its package exports and that of the module defining it. `json.decoder.JSONDecoder.decode` also
   names the calls through `json.JSONDecoder`, `openpyxl.Workbook.s*` those on a parameter annotated
@@ -825,8 +908,8 @@ forbidden-readers = ["pkg.parser.*"]
   `"pytest_mock.MockerFixture._Patcher.*"`, and `"pytest_mock.MockerFixture.spy"`, and for
   `unittest.mock`, `"unittest.mock.patch"` and `"unittest.mock.patch.*"`. The fixtures
   `class_mocker`, `module_mocker`, `package_mocker`, and `session_mocker` have the same class. As in
-  [Patch calls](#patch-calls), an unannotated `mocker` has it where the project declares the
-  `pytest-mock` distribution.
+  [Patch calls](#patch-calls), a `mocker` that is unannotated or annotated `Any` has it where the project
+  declares the `pytest-mock` distribution.
 - `<external>.<name>` names the members of every module and class outside the project whose last
   name `<name>` matches: `<external>._*` the private ones. A glob there leaves out the names that
   are public API although they start with an underscore: dunder (`__name__`) and sunder
@@ -901,6 +984,8 @@ is that base's API, which any object may have: with `targets = ["Context._*"]` a
 - `_*` matches the dunder names a class has too (`__iter__`, `__len__`), which any object may
   have. `_[!_]*` names only the private ones, an `_` and a character other than `_` first: a name
   written `__name` in a class body is held as `_Class__name`, which it matches.
+- A constant key written in the object's `__dict__` (`obj.__dict__["_zzz"] = 1`) is one of a
+  `write-owners` glob that matches it, whatever names the classes have, unless `exclude` names it.
 - A glob naming no holder (`_*` among the `call-owners` targets) matches the names of every
   project class. One naming only modules (`pkg.util.*`) or symbols outside the project matches
   none: no object of unknown class has them as members.
