@@ -770,16 +770,18 @@ fn lsp_positions_and_suppressions_in_documents_with_cr_line_breaks() {
 #[test]
 fn lsp_withholds_suppressions_that_would_land_in_a_continuation_or_a_string() {
     let p = Project::new("lsp_suppress_where");
-    let text = "import time\n\n\nasync def a():\n    return time.sleep(1) \\\n        or 0\n\n\nasync def b():\n    return time.sleep(2) or \"\"\"x\n    y\"\"\"\n\n\nasync def c():\n    return (time.sleep(3),\n            0)\n";
+    let text = "import time\n\n\nasync def a():\n    return time.sleep(1) \\\n        or 0\n\n\nasync def b():\n    return time.sleep(2) or \"\"\"x\n    y\"\"\"\n\n\nasync def c():\n    return (time.sleep(3),\n            0)\n\n\nasync def d(x):\n    return time.sleep(4) or f\"\"\"{x}\n    y\"\"\"\n\n\nasync def e(x):\n    return t\"\"\"{\n        time.sleep(5)\n    }\"\"\" or time.sleep(6)\n";
     p.write("a.py", text);
     let a = uri(&p.dir.join("a.py"));
     let mut lsp = ready_server(&p, json!({}));
     lsp.open(&a, text);
-    let diags = lsp.diagnostics(&a, |d| d.len() == 3);
-    assert_eq!(codes(&diags), vec!["EFF101", "EFF101", "EFF101"]);
+    let diags = lsp.diagnostics(&a, |d| d.len() == 6);
+    assert_eq!(codes(&diags), vec!["EFF101"; 6]);
     // A comment after the `\` would end the statement there; one on the `"""` line would be
-    // part of the string. Inside brackets a comment is fine.
-    for (d, offered) in diags.iter().zip([false, false, true]) {
+    // part of the string, also of an f-string, whose replacement fields take none either. Inside
+    // brackets and after the end of a string a comment is fine.
+    let expected = [false, false, true, false, false, true];
+    for (d, offered) in diags.iter().zip(expected) {
         let actions = lsp.code_actions(&a, &d["range"], std::slice::from_ref(d));
         assert_eq!(!actions.is_empty(), offered, "{d}: {actions:#?}");
     }

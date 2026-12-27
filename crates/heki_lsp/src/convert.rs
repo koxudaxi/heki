@@ -188,8 +188,9 @@ pub fn touching<'d>(
 
 /// Where `# heki: ignore[CODE]` goes to suppress a diagnostic on 1-based `line`: the end of the
 /// line, when a comment fits there (`ParsedModule::takes_comment_at`). `None` when it does not:
-/// the line ends inside a string or with a `\` continuation, or the text does not parse. A
-/// suppression applies to its own line only, so no other place would do.
+/// the line ends inside a string, also in a field of an f-string, or with a `\` continuation, or
+/// the text does not parse. A suppression applies to its own line only, so no other place would
+/// do.
 fn suppression_point(
     text: &str,
     lines: &LineIndex,

@@ -15,6 +15,7 @@ mod tokens;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 use thiserror::Error;
 
 pub use calls::{
@@ -179,6 +180,8 @@ pub struct ImportRecord {
 
 pub struct ParsedModule {
     parsed: ruff_python_parser::Parsed<ruff_python_ast::ModModule>,
+    /// [`Self::interpolated_strings`].
+    interpolated: OnceLock<Box<[Span]>>,
 }
 
 /// A node of the module body, or a part of a compound statement, that holds a comment
@@ -484,24 +487,55 @@ impl ParsedModule {
         out
     }
 
+    /// The f-strings and t-strings no other one holds, in order.
+    fn interpolated_strings(&self) -> &[Span] {
+        use ruff_python_ast::token::TokenKind::{
+            FStringEnd, FStringStart, TStringEnd, TStringStart,
+        };
+        self.interpolated.get_or_init(|| {
+            let mut open = Vec::new();
+            let mut outer = Vec::new();
+            for token in self.parsed.tokens() {
+                match token.kind() {
+                    FStringStart | TStringStart => open.push(token.start().to_u32()),
+                    FStringEnd | TStringEnd => {
+                        let start = open.pop();
+                        if let Some(start) = start.filter(|_| open.is_empty()) {
+                            let end = token.end().to_u32();
+                            outer.push(Span { start, end });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            outer.into()
+        })
+    }
+
     /// Whether a `#` comment inserted at byte `offset` of `source`, the end of a line before its
     /// line break, is a comment of that line and changes nothing else: the offset is inside no
-    /// token (a string or f-string spanning lines would take the text in), and the line does not
-    /// end with a `\` continuation, which the comment would swallow, so that the next line
-    /// stops continuing this one.
+    /// token and no string spanning lines, and the line does not end with a `\` continuation,
+    /// which the comment would swallow, so that the next line stops continuing this one.
+    ///
+    /// A comment fits nowhere in an f-string or t-string, not even in a replacement field:
+    /// Python 3.11 and older refuse it there, and the blanks before it become part of the text
+    /// `{x=}` prints and of `Interpolation.expression`.
     pub fn takes_comment_at(&self, source: &str, offset: u32) -> bool {
         let tokens = self.parsed.tokens();
+        let strings = self.interpolated_strings();
         // Tokens stand in order and none overlaps another, so only the first one to end past `at`
-        // can hold it.
+        // can hold it. The strings stand the same way.
         let token_over = |at: u32| {
             let next = tokens.partition_point(|token| token.end().to_u32() <= at);
             (tokens.get(next)).is_some_and(|token| token.start().to_u32() < offset)
         };
+        let next = strings.partition_point(|string| string.end <= offset);
+        let in_string = (strings.get(next)).is_some_and(|string| string.start < offset);
         // A backslash inside a token (a comment, a string) continues nothing.
         let continued = offset.checked_sub(1).is_some_and(|before| {
             source.as_bytes().get(before as usize) == Some(&b'\\') && !token_over(before)
         });
-        !continued && !token_over(offset)
+        !in_string && !continued && !token_over(offset)
     }
 
     /// Extract top-level import records (used to verify PEP 810 `is_lazy` support).
@@ -648,7 +682,10 @@ pub fn parse_module(source: &str) -> Result<ParsedModule, Vec<ParseError>> {
     let parsed = ruff_python_parser::parse_unchecked(source, options)
         .try_into_module()
         .expect("Python source type always parses into ModModule");
-    let wrapper = ParsedModule { parsed };
+    let wrapper = ParsedModule {
+        parsed,
+        interpolated: OnceLock::new(),
+    };
     let errs = wrapper.errors();
     if errs.is_empty() {
         Ok(wrapper)
@@ -1217,6 +1254,7 @@ pub fn class_setting(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ruff_python_ast::token::TokenKind;
 
     #[test]
     fn a_field_whose_text_is_another_is_not_asked_for() {
@@ -1676,37 +1714,111 @@ def nested():
         assert!(fits("y\"\"\""));
     }
 
-    /// Whether a comment fits, asked of every token of the module.
-    fn takes_comment_by_every_token(module: &ParsedModule, source: &str, offset: u32) -> bool {
-        let holds = |at: u32| {
-            (module.parsed.tokens().iter())
-                .any(|t| t.start().to_u32() < offset && at < t.end().to_u32())
-        };
-        let continued = offset > 0
-            && source.as_bytes().get(offset as usize - 1) == Some(&b'\\')
-            && !holds(offset - 1);
-        !continued && !holds(offset)
+    /// What `source` says without its comments: its tokens, an f-string or t-string as one with
+    /// its text. `None` where it does not parse.
+    fn read_without_comments(source: &str) -> Option<Vec<(TokenKind, &str)>> {
+        let module = parse_module(source).ok()?;
+        let strings = module.interpolated_strings();
+        let mut out = Vec::new();
+        for token in module.parsed.tokens() {
+            let (mut start, mut end) = (token.start().to_u32(), token.end().to_u32());
+            // The line break the parser adds at the end of a file has no width: right after a
+            // string it is no part of it.
+            let holds = |s: &&Span| s.start <= start && start < s.end;
+            if let Some(whole) = strings.iter().find(holds) {
+                if start != whole.start {
+                    continue;
+                }
+                (start, end) = (whole.start, whole.end);
+            }
+            if token.kind() != TokenKind::Comment {
+                out.push((token.kind(), &source[start as usize..end as usize]));
+            }
+        }
+        Some(out)
+    }
+
+    /// The numbers of the lines of `source` that take a comment, after comparing the answer for
+    /// each with what the source says once the comment is there.
+    fn lines_taking_a_comment(source: &str) -> Vec<u32> {
+        let module = parse_module(source).unwrap();
+        let read = read_without_comments(source);
+        let index = LineIndex::from_source(source);
+        let lines = (1..).map_while(|line| Some((line, index.line_text(source, line)?)));
+        let taking = lines.filter(|(line, text)| {
+            let end = index.line_start(*line).unwrap() as usize + text.len();
+            let commented = format!("{}  # c{}", &source[..end], &source[end..]);
+            let fits = module.takes_comment_at(source, u32::try_from(end).unwrap());
+            let same = read_without_comments(&commented) == read;
+            assert_eq!(fits, same, "line {line} of {source:?}");
+            fits
+        });
+        taking.map(|(line, _)| line).collect()
     }
 
     #[test]
-    fn a_comment_fits_at_each_offset_as_every_token_says() {
+    fn a_comment_fits_at_no_line_end_inside_a_string() {
+        // Each spans lines 2 to 4 of the source.
+        let strings = [
+            "\"\"\"\na\nb\"\"\"",
+            "rb'''\\\n\\\n'''",
+            "'a\\\nb\\\nc'",
+            "f\"\"\"\na\nb\"\"\"",
+            "f\"\"\"{y}\n{y}\n{y}\"\"\"",
+            "f'''a\\\n{y}\\\n'''",
+            "f'a\\\n{y}\\\nb'",
+            "rf\"\"\"\\\n{{\n}}\"\"\"",
+            "t\"\"\"\n{y}\n\"\"\"",
+            "tr'''{y}\\\n\n{y}'''",
+            "f'''{\ny\n}'''",
+            "f'{\ny\n}'",
+            "f'''{y +\ny\n= }'''",
+            "f'''{y + \\\ny\n}'''",
+            "f'''{y!r\n:>5}\n'''",
+            "f'''{y:\n>{y}\n}'''",
+            "f'''{ # why {\ny # }\n}'''",
+            "t'''{\ny # why\n}'''",
+            "f'''{f\"\"\"\n{y}\"\"\"}\n'''",
+            "f'''{ {'k': \"\"\"\n}\"\"\"}\n}'''",
+            "f'''{t\"{f'{\ny}'}\"\n}'''",
+            "f'''a\n''' f'''\nb'''",
+            "t'''a\n''' t'''\nb'''",
+            "'a' f'''{y}\\\nb\n''' 'c'",
+            "f'a' \\\n  'b' \\\n  f'{y}'",
+        ];
+        for string in strings {
+            let source = format!("y = 1\nx = {string}\nz = 2  # f'''\nw = f\"{{y}}\"\n");
+            for source in [source.replace('\n', "\r\n"), source] {
+                assert_eq!(lines_taking_a_comment(&source), [1, 4, 5, 6, 7], "{string}");
+            }
+            let at_the_end = format!("y = 1\nx = {string}");
+            for source in [at_the_end.replace('\n', "\r\n"), at_the_end] {
+                assert_eq!(lines_taking_a_comment(&source), [1, 4], "{string}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_comment_fits_between_the_strings_of_one_expression() {
         let source = "\u{feff}# first \\\n\
             def f(a, *, b='x\\\ny'):\n\
             \tif a and \\\n\t\tb:\n\
-            \t\treturn f\"\"\"{a!r:>{b}}\n{{}} é {f'{b}\\n'}\n\"\"\"  # end\n\x0c\n\
-            \tt = t'''{\n a }\\\n'''\n\n\
-            class C: x = [1,\n\n  # in\n 2]; y = b\"\"\"\\\n\"\"\"\n\
-            z = r'\\w' \\\n  'q'";
-        let sources = [source.to_owned(), source.replace('\n', "\r\n")];
-        for source in (sources.iter().map(String::as_str)).chain(["", "x", "\n"]) {
-            let module = parse_module(source).unwrap();
-            for offset in 0..=u32::try_from(source.len()).unwrap() + 2 {
-                assert_eq!(
-                    module.takes_comment_at(source, offset),
-                    takes_comment_by_every_token(&module, source, offset),
-                    "at {offset} of {source:?}"
-                );
-            }
+            \t\treturn (f\"\"\"{a!r:>{b}}\"\"\"\n\n\t\t\tf'{b}' # in\n\t\t\t'c' \\\n\t\t\t f'')\n\x0c\n\
+            class C: x = [1,\n\n 2]; y = f'' \\\n  f'q'";
+        assert_eq!(
+            lines_taking_a_comment(source),
+            [1, 3, 5, 6, 7, 8, 10, 11, 12, 13, 15]
+        );
+        let one_line = [
+            "",
+            "f'q'",
+            "t'q'",
+            "f\"\"\"q\"\"\"",
+            "t'''{y}'''",
+            "'q' f'{y}'",
+        ];
+        for source in one_line {
+            assert_eq!(lines_taking_a_comment(source), [1], "{source}");
         }
     }
 
