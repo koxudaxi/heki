@@ -826,6 +826,11 @@ on, and a pipe gets the text alone.
 | `1` | an error found, or any report with `--fail-on warning` (`lint.fail-on = "warning"`), among the Ratchet regressions when a baseline is used. Also when `--update-baseline` refuses a grown entry, a baseline entry matched nothing with [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions), or `--diff` would change files. A file that does not parse or decode is such an error: an `invalid-syntax` report of its own, as in Ruff, which a baseline records and `extend-exclude` leaves out |
 | `2` | configuration error, unknown rule, or a file that cannot be read. With files given (`heki check src/app.py`, `--touched`), only one of those files fails the run, and the others are named in a note |
 
+The exit code is the same whoever reads the output: `heki check | head` prints the first lines,
+ends without a message about the closed pipe, and fails when the check found an error. `--watch`
+ends at the next report it cannot print. Output that cannot be written (a full disk) is an error
+with exit code `2`.
+
 
 ---
 
@@ -3799,7 +3804,7 @@ A `call-owners` target may also name a class outside the project. With `referenc
 
 A `write-owners` target can also name the items of a project class that derives from a builtin `dict`, `list`, or `set`: `Imports[*]` names every item of its instances and `Imports["typing"]` one entry. An item store or deletion, a mutating method or in-place operator the class inherits (`imports |= other`), and a change in place of an item are writes of them, also through an attribute that holds the instance and through a helper it is handed to ([Items of a container class](https://heki.koxudaxi.dev/contracts/ownership/#items-of-a-container-class), `MUT201`, heuristic, contract).
 
-A container that two attributes hold is written through either of them. A class whose `__init__` binds an attribute to a parameter as passed (`self.abbrs = abbrs`) holds the container a construction hands it from a typed attribute (`AbbrProcessor(self.abbrs)`), so `self.abbrs[k] = v` in the processor writes a target on `AbbrExtension.abbrs`, also for the `forbid-writes` of an effect boundary, and the report names the attribute written through. Instances of one class that share a container change it for each other, and their own initialization, `own-receiver = "allow"`, and `fresh-objects = "allow"` do not allow that change ([`MUT201`](https://heki.koxudaxi.dev/rules/write-owner-violation/), heuristic, contract).
+A container that two attributes hold is written through either of them. A class whose `__init__` binds an attribute to a parameter as passed (`self.abbrs = abbrs`) holds the container a construction hands it from a typed attribute (`AbbrProcessor(self.abbrs)`), so `self.abbrs[k] = v` in the processor writes a target on `AbbrExtension.abbrs`, also for the `forbid-writes` of an effect boundary, and the report names the attribute written through. An attribute `__init__` binds to an attribute of an object of known class (`self.symbols = facts.symbols`) has the type of that attribute, so a read or a write through an item of it (`self.symbols[name].kind`) names the class of the item. Instances of one class that share a container change it for each other, and their own initialization, `own-receiver = "allow"`, and `fresh-objects = "allow"` do not allow that change ([`MUT201`](https://heki.koxudaxi.dev/rules/write-owner-violation/), heuristic, contract).
 
 A `write-owners` or `read-owners` target can also name a name of a module's namespace: `app.api.run` is the `run` that `app.api` binds, and `app.api.*` every name it binds and the modules below it. An assignment, `del`, `setattr`, or `delattr` through the module object, a change in place of the container it holds through the module object (`api.HANDLERS.append(f)`), and a store in a function that declares the name `global`, write it. `app.api.LIMIT`, `getattr(api, "LIMIT")`, and an import of the name with each use of what it binds read it ([Names of a module's namespace](https://heki.koxudaxi.dev/contracts/ownership/#names-of-a-modules-namespace), `MUT201`, `MUT203`, heuristic, contract). A `write-owners` target also names an attribute of a module or class outside the project by its full name, such as `sys.stdin`, `pathlib.Path.*`, or the entries `sys.modules["app.*"]`, so one contract keeps tests from patching them ([Symbols outside the project](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project)). A target without a key, such as `os.environ`, counts every change of the mapping in place: item stores and `del`, `os.environ.update(...)`, `pop`, `setdefault`, `clear`, and `popitem`, so `targets = ["os.environ"]` with `allowed-writers = ["app.cli.main"]` names the one function that sets environment variables. A patch call writes what it replaces, as the assignment it stands for: `monkeypatch.setattr(api, "run", f)`, `monkeypatch.setattr("pkg.api.run", f)`, `mock.patch("pkg.api.run")` in a `with` or as a decorator, `mocker.patch.object(api.Client, "send")`, `monkeypatch.setitem(sys.modules, "pkg.api", m)`, `monkeypatch.setenv("DEBUG", "1")` (writes `os.environ["DEBUG"]`) ([Patch calls](https://heki.koxudaxi.dev/contracts/ownership/#patch-calls), `MUT201`, heuristic, contract). A store or deletion through a project class object writes the class attribute the same way: `Client.send = f`, `setattr(Client, "send", f)`, `del Client.send`, and `delattr(Client, "send")`, through an import or a local, and also through a class object that is the class or a subclass, such as `cls.send = f` in a class method, a parameter typed `type[Client]`, `type(client).send = f`, or `client.__class__.send = f` (`MUT201`, heuristic, contract).
 
@@ -4240,7 +4245,7 @@ The same holds for the subclasses of a project class. A call through a class may
 
 A class the module defines in more than one `class` statement it runs (both branches of an `if`, an `ImportError` fallback, also with the same bases) is the class the statement that ran made, with that statement's body, and heki reads the body of the last statement only. A method call, a property read, a property's value, a call of the class, and what a method returns on an instance of it, or of a class deriving from it, are followed only where every MRO the class may have finds the name in the same class defined once, as for a subclass that defines the method itself. An instance of a base may be the class another statement derives from it. A statement under `if TYPE_CHECKING:` never runs, but heki reads its body as well, so after a statement that runs the class counts as defined twice. Tier: heuristic for the calls and reads that are not followed.
 
-A call through an attribute read on an instance (`self.client.send()`) runs what the project's stores into the instances bind only where nothing else can reach the read. Where a class body of the instance's family binds the name to a call or a function (`client = Quiet()`), a binding on the class object after its body or `__getattr__` gives a value for it, or a module stores the name through a receiver heki cannot type or through an instance of a library class that an instance of the family may be (one a class of the family derives from; a builtin type, a metaclass, a protocol, an ABC, a class the stubs do not hold, or a standard-library proxy such as `weakref.proxy`; not `threading.local()` or `argparse.Namespace` for a class deriving from neither), or through a receiver read from an attribute without an annotation that more than the constructor of one class stores, or from a global another module stores into, or from either where a store binds it to more than an object made there, an annotated parameter or a literal (`self.target.client = v` where a helper does `h.target = s`, or where `self.target` is `other.target`), an instance holding no value of its own (one whose `__init__` stores it on some paths only, one after a `del`, one `__new__` made alone) reads something else. Such a call, and one through what is read from or returned by the value in turn, is a heuristic report. The value keeps its class for everything else, such as locks, queues and contracts. Tier: heuristic ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/)).
+A call through an attribute read on an instance (`self.client.send()`) runs what the project's stores into the instances bind only where nothing else can reach the read. Where a class body of the instance's family binds the name to a call or a function (`client = Quiet()`), a binding on the class object after its body or `__getattr__` gives a value for it, or a module stores the name through a receiver heki cannot type or through an instance of a library class that an instance of the family may be (one a class of the family derives from; a builtin type, a metaclass, a protocol, an ABC, a class the stubs do not hold, or a standard-library proxy such as `weakref.proxy`; not `threading.local()` or `argparse.Namespace` for a class deriving from neither), or through a receiver read from an attribute without an annotation that more than the constructor of one class stores, or from a global another module stores into, or from either where a store binds it to more than an object made there, an annotated parameter or a literal (`self.target.client = v` where a helper does `h.target = s`, or where `self.target` is `other.target`), an instance holding no value of its own (one whose `__init__` stores it on some paths only, one after a `del`, one `__new__` made alone) reads something else. Such a call, and one through what is read from or returned by the value in turn, is a heuristic report. An attribute `__init__` binds to an attribute of a parameter (`self.client = holder.client`) holds what that attribute holds, also where another module defines the class of the parameter, and a call through it is as certain as one through `holder.client`; bound to an attribute of anything else (`self.holder.client`), it is a heuristic report. The value keeps its class for everything else, such as locks, queues and contracts. Tier: heuristic ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/)).
 
 A loop that calls a method on each of its items (the target, or a part of it the target unpacks: `for _, hook in hooks.items()`) runs on each iteration the implementation of that item's class. A heuristic `EFF102` or `EFF103` report through such a call needs the implementation of the class the item is typed with to make the client or send the query, or every override of it in a subclass to. A list of capabilities of which one subclass writes to a database is not reported as writing on every iteration. A call on an object that stays the same across the loop keeps counting one override that leads on. Tier: unchanged, only which heuristic reports exist changes.
 
@@ -5432,7 +5437,9 @@ count as writes:
 - an assignment, an augmented assignment, or a `del` of the attribute, and `setattr` or `delattr`
   with a constant name.
 - a change in place of what the attribute holds (`order.tags.append(t)`,
-  `order.meta["k"] = v`, `order.meta |= other`), also through a local alias.
+  `order.meta["k"] = v`, `order.meta |= other`), also through a local alias, or by a function of
+  the standard library that changes its argument (`random.shuffle(order.tags)`,
+  `heapq.heappush(order.queue, t)`).
 - a change that a helper with an unannotated parameter makes to the typed object its caller
   hands it, reported at the call (`set_status(order)` with `def set_status(x): x.status = "paid"`).
 - a test's patch of the attribute (`monkeypatch.setattr(order, "status", v)`,
@@ -5454,6 +5461,8 @@ count as writes:
   initialization, `own-receiver = "allow"`, and `fresh-objects` allow none of these changes. A
   change in the initialization of the object handing the container on, through its own `self`,
   comes before it hands it on and writes its own attribute alone.
+- the value a `cached_property` keeps, for a target that names attributes by a wildcard
+  ([below](https://heki.koxudaxi.dev/contracts/ownership/#every-attribute-of-a-class)).
 
 These are allowed without an entry:
 
@@ -5534,6 +5543,8 @@ removed form and key.
   the `writes.attrs` of its record from `heki inspect --project`. A test that imports the classes
   reads what each class and its subclasses declare (`__annotations__`, `vars(cls)`), a
   `functools.cached_property` or the cached property decorator the project uses among them.
+  A target over [every attribute of a class](https://heki.koxudaxi.dev/contracts/ownership/#every-attribute-of-a-class) reports the writes of
+  the cached properties and `__dict__` keys no contract lists without a test.
 
 ## Locks
 
@@ -5654,6 +5665,41 @@ allowed-readers = ["Cache.snapshot"]     # one builtin copy, `dict(self._entries
   `pkg.cache.Cache._lock`" or the contract's `message`.
 - What counts as not holding the lock (Open) is as for writes.
 
+## Every attribute of a class
+
+A wildcard names the attributes a class has and those code adds to it later:
+
+```toml
+[[tool.heki.write-owners]]
+name = "graph"
+targets = [{ classes = { subclasses-of = ["pkg.graph.Node"] }, attributes = "*", exclude = ["pkg.graph.Node.label"] }]
+allowed-writers = ["pkg.graph.Store.*"]
+unresolved = "report"
+```
+
+- A `cached_property` stores the value its getter returns in the instance's `__dict__`, so its
+  getter writes the attribute of that name. The report is at the definition of the property. To
+  allow it, name the property in the target's `exclude`, or its getter in `allowed-writers`
+  (`pkg.graph.Node.*` allows those of the class, as its other methods). The getters of
+  `functools`, Django, Werkzeug and every other decorator named `cached_property` count, also
+  under another name in the module (`from functools import cached_property as kept`). The getter
+  is judged by itself, private or not, and is allowed when only allowed code reads the property.
+  A target that writes the name out (`pkg.graph.Node.order`) does not count it: such a contract is
+  about who replaces or drops the value. Neither does one with `guarded-by`, for which
+  `heki inspect --contracts` still counts the property as a place it checks. heki does not see a
+  read through `hasattr` or `object.__getattribute__`, an `abstractmethod` imported under another
+  name, or that a class has no place for the value (`__slots__ = ()`), and of two definitions in
+  the branches of a condition it reports the first.
+- With `unresolved = "report"`, a constant key written in the `__dict__` of an object of unknown
+  class (`node.__dict__["cache"] = v`, `vars(node)["cache"] = v`, `node.__dict__.update(cache=v)`,
+  `del node.__dict__["cache"]`) is `MUT205` when the wildcard matches the key, also when no class
+  has an attribute of that name. To allow it, name the function in `allowed-writers`, or the key in
+  the target's `exclude` as an attribute of a class the target selects (`pkg.graph.Node.cache`):
+  that says which class has it. An assignment of such a name (`node.cache = v`) is not reported:
+  it is what any object gets ([below](https://heki.koxudaxi.dev/contracts/ownership/#globs-on-objects-of-unknown-class)).
+- What a class statement binds is a definition, no write: a subclass that defines a method, a
+  property or a class attribute of the same name is not reported.
+
 ## Items of a container class
 
 A target `Class[*]` names the items of the instances of a project class deriving from a builtin
@@ -5720,7 +5766,8 @@ of a base class.
 With `unresolved = "report"`, `MUT205` reports:
 
 - an attribute named like a target, written on an object of unknown class (for a glob target, a
-  name its classes have, [below](https://heki.koxudaxi.dev/contracts/ownership/#globs-on-objects-of-unknown-class)).
+  name its classes have, [below](https://heki.koxudaxi.dev/contracts/ownership/#globs-on-objects-of-unknown-class), or any constant key of the
+  object's `__dict__`, [above](https://heki.koxudaxi.dev/contracts/ownership/#every-attribute-of-a-class)).
 - a computed attribute name (`setattr(obj, name, v)`, `obj.__dict__[name] = v`,
   `obj.__dict__.update(other)`, `vars(obj) |= other`, `obj.__dict__.clear()`) written on an
   instance of a target class, on the class itself with `setattr` or `delattr`
@@ -6164,6 +6211,11 @@ forbidden-readers = ["pkg.parser.*"]
   (`*._getframe`), or a module part names project code only. A leading glob names project
   definitions by their qualified names (`*.split` names `pkg.refs.split` and
   `pkg.refs.Cutter.split`).
+- A `call-owners` target that starts with a module outside the project (`resource.*`, a module of
+  the standard library or one an analyzed `.py` file imports) names the members of that module
+  only. A method `Planner.resource` is none, nor is a function `resource` or what is nested in it:
+  name them as `Planner.resource` or `resource`. When the project has a class or a top-level
+  module of the name, the target names its code too.
 - A library class an import gives more than one name is one class under each of them: the name
   its package exports and that of the module defining it. `json.decoder.JSONDecoder.decode` also
   names the calls through `json.JSONDecoder`, `openpyxl.Workbook.s*` those on a parameter annotated
@@ -6257,6 +6309,8 @@ is that base's API, which any object may have: with `targets = ["Context._*"]` a
 - `_*` matches the dunder names a class has too (`__iter__`, `__len__`), which any object may
   have. `_[!_]*` names only the private ones, an `_` and a character other than `_` first: a name
   written `__name` in a class body is held as `_Class__name`, which it matches.
+- A constant key written in the object's `__dict__` (`obj.__dict__["_zzz"] = 1`) is one of a
+  `write-owners` glob that matches it, whatever names the classes have, unless `exclude` names it.
 - A glob naming no holder (`_*` among the `call-owners` targets) matches the names of every
   project class. One naming only modules (`pkg.util.*`) or symbols outside the project matches
   none: no object of unknown class has them as members.
@@ -6880,7 +6934,7 @@ forbid = ["reads-environment", "import-probes"]
 | `forbid-calls` | `[]` | Functions, methods, or classes the scope functions must not call, matched as the `targets` of `call-owners`. Building a dataclass runs the `__post_init__` its generated `__init__` calls, and `User.model_validate_json(text)` an `__init__` the model defines. A pydantic validator runs where a call validates the input of its model (`User(...)`, `User.model_validate(...)`), also a call that a library makes of what it is handed (`pool.submit(User, row)`): the effects, writes and calls in it count there, for the first 64 validators of a model. An entry naming the validator itself matches only the code that names it. An entry can also name a function or class outside the project by its full name (`os.getenv`, `platform.*`, below). |
 | `allow-writes` | `[]` | `Class.attr` writes (and `Class[*]` items) or attribute tables the boundary allows of those `forbid-writes` names. Needs `forbid-writes`. |
 | `allow-reads` | `[]` | `Class.attr` reads, attribute tables, names of a project module, or attributes of a module outside the project, the boundary allows of those `forbid-reads` names. Needs `forbid-reads`. |
-| `allow-calls` | `[]` | Functions, classes, modules, or ecosystem symbols whose effects are allowed: paths through them are not followed, and calls of them are no `forbid-calls` violation. A [function table](https://heki.koxudaxi.dev/contracts/advanced/#function-tables) names a method and its overrides in the project subclasses of a class (`{ subclasses-of = ["pkg.Base"], methods = "run" }`). A method of a protocol or of a base class allows the calls through a value typed with it ([Calls through a protocol or a base class](https://heki.koxudaxi.dev/contracts/effects/#calls-through-a-protocol-or-a-base-class)). |
+| `allow-calls` | `[]` | Functions, classes, modules, or ecosystem symbols whose effects are allowed: paths through them are not followed, calls of them are no `forbid-calls` violation, and what a function of the standard library changes of its argument (`random.shuffle(order.tags)`) is no violation where the entry names it. A [function table](https://heki.koxudaxi.dev/contracts/advanced/#function-tables) names a method and its overrides in the project subclasses of a class (`{ subclasses-of = ["pkg.Base"], methods = "run" }`). A method of a protocol or of a base class allows the calls through a value typed with it ([Calls through a protocol or a base class](https://heki.koxudaxi.dev/contracts/effects/#calls-through-a-protocol-or-a-base-class)). |
 | `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes (as in `write-owners`) counts as a write of the boundary, and for `mutates-params` whether an initializer filling its own `self` changes a parameter. |
 | `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"all"`, as for `call-owners`: whether a reference handing a `forbid-calls` entry on (and a class statement naming one among its bases, and any other use of its value) counts as a call of it. |
 | `unresolved` | `"ignore"`, with `pure` in `forbid` `"report"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function (also a function a worker or a builtin is handed to run), a function it does not model (`eval`, a body too large) or whose body only a stub declares, a call of an abstract method no project class implements, a write of an attribute `forbid-writes` names on an object of unknown class or under a name computed at run time, and a read of one `forbid-reads` names on an object of unknown class, or under a name computed at run time (`getattr(x, name)`, a `__dict__` key heki cannot read, the `__dict__` used whole) on an object that may be of one of their classes. On an object of unknown class an entry ending in a glob (`Live._*`) matches only the names its classes have from project code, as an ownership target does ([Globs on objects of unknown class](https://heki.koxudaxi.dev/contracts/ownership/#globs-on-objects-of-unknown-class)). An access that `allow-writes` or `allow-reads` names for every class it may be of is allowed (`*.updated_at`), and a name computed at run time written in a project module's namespace (`vars(api).clear()`, `setattr(api, name, v)`) when an `allow-writes` entry names every name of that module (`pkg.api.*`). A call that may run more functions than heki follows (eight) is judged when `allow-calls` names every one of them. Each kind is one report per scope function, at the first one with its chain. The JSON output lists every site of a call or write report ([Output Formats](https://heki.koxudaxi.dev/output-formats/#what-an-effect-boundary-cannot-judge)). |
@@ -7182,6 +7236,9 @@ their full dotted name, starting with the top-level module: `os.getenv` matches 
 `sys.platform` a read of `sys.platform` (also `from sys import platform`, or `import sys as s`
 and `s.platform`). A dotted suffix (`getenv`) or a leading glob (`*.getenv`) never
 names a symbol outside the project, so an entry for project functions keeps its meaning.
+An entry of `forbid-calls` or `allow-calls` that starts with a module outside the project names
+its members only (`resource.*` is no method `Planner.resource`, and `time.*` is not the class
+`datetime.time`, [as in the owner contracts](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project)).
 `forbid-reads = ["sys.*"]` with `allow-reads = ["sys.platform"]` reports every read of an
 attribute of `sys` but `sys.platform`, each under the name read (`b:reads:sys.maxsize`). The
 module itself (`import sys`, `sys` in `sys.maxsize`) is no attribute of it.
@@ -10365,7 +10422,7 @@ deliberately conservative:
 | The object is created in the function and never escapes | heki counts anything it cannot see as shared: parameters, globals, attributes, values passed to unknown functions, names captured by closures, the subject of a `match` class pattern (the metaclass's `__instancecheck__` receives it) | `sink(rows)` inside the loop blocks `rows.append(...)` |
 | Access is exclusive: no other variable, iterator, or view still refers to the old object after the statement | an in-place update would change what they see | `for v in x: x = x + [v]` ends, but `x.append(v)` would loop forever, so heki reports nothing |
 | Evaluation order and exceptions are kept | a rewrite must not call anything earlier or later | `{**d, f(): g()}` becomes `d.update({f(): g()})`, not `d[f()] = g()`, which would call `g` first |
-| Builtin names are the builtins | the module can rebind them | trusted only while nothing rebinds them: an assignment, a `global` store, `from m import *`, any call of `globals()`, or a module that patches `builtins` (a `.pyi` stub never runs, so its `import builtins` does not count) |
+| Builtin names are the builtins | the module can rebind them | trusted only while nothing rebinds them: an assignment, a `global` store, `from m import *`, any use of `globals` or `sys.modules[__name__]`, or a module that patches `builtins` (a `.pyi` stub never runs, so its `import builtins` does not count). A file heki cannot open, or whose encoding it does not read, may do so |
 | Locals change only through the code | `eval`, `exec`, `locals()`, `sys._getframe`, and frame attributes can change them behind any analysis | candidates in such functions are always blocked. `heki assumptions` lists these places in a project |
 
 The scope analysis is checked against CPython's `symtable`, and adversarial programs that break a
@@ -11444,14 +11501,15 @@ With `src = ["a", "b"]`, `a/work.py` and `b/work.py` are both the module `work`.
 them for every import of `work`, whichever file imports it: a package before a module file, then the
 path that sorts last. Python takes the one its import path finds first. So reports on these files,
 and on code that imports them, can be wrong or missing. `heki check` warns about it in every format
-(the `json` format has the warning on stderr), and the language server in its log.
+(the `json` format has the warning on stderr), and the language server in its log. With `--since`, the
+warning is about the files as they are now, not about those of the base.
 
 Check one source root at a time: name it in `src`, and leave the others out with `extend-exclude`.
 
 ```toml
 # heki-a.toml, for `heki check --config heki-a.toml`
 src = ["a"]
-extend-exclude = ["b"]
+extend-exclude = ["./b"]
 ```
 
 The file takes the place of the project's configuration, so the contracts and the lint settings go
@@ -15641,7 +15699,8 @@ oldest version `requires-python` admits.
 heki reads the encoding a PEP 263 declaration names: UTF-8 (with or without a BOM), Latin-1, and
 ASCII. A file declaring any other encoding is reported as an error and not checked. Unlike a file
 that does not parse, such a file runs: what it defines and does stays unknown to the analysis of
-the other files.
+the other files, and it may patch `builtins`, as may a file heki cannot open. Until heki reads it, no
+fix in the project trusts a builtin name ([What a fix must prove](https://heki.koxudaxi.dev/fixes/#what-a-fix-must-prove)).
 
 ### Sizes known only at run time
 

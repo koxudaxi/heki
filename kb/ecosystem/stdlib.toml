@@ -7718,6 +7718,415 @@ dotted = { target = 0 }
 patcher = true
 options = ["spec", "spec_set", "create", "autospec", "new_callable"]
 
+# The functions that change an argument in place. `method` is the container method the change
+# amounts to: `heapq.heappush(heap, x)` adds an item as `heap.append(x)` does. An argument only a
+# position can pass needs no `parameters`. Each row runs in `tests/sentinel/change_rows.py`.
+[[patches]]
+symbol = "random.shuffle"
+writes = "items"
+method = "reverse"
+parameters = ["x"]
+object = 0
+
+[[patches]]
+symbol = "random.Random.shuffle"
+writes = "items"
+method = "reverse"
+parameters = ["x"]
+object = 0
+
+[[patches]]
+symbol = "random.SystemRandom.shuffle"
+writes = "items"
+method = "reverse"
+parameters = ["x"]
+object = 0
+
+[[patches]]
+symbol = "heapq.heapify"
+writes = "items"
+method = "sort"
+object = 0
+
+[[patches]]
+symbol = "heapq.heappush"
+writes = "items"
+method = "append"
+object = 0
+
+[[patches]]
+symbol = "heapq.heappop"
+writes = "items"
+method = "pop"
+object = 0
+
+[[patches]]
+symbol = "heapq.heappushpop"
+writes = "items"
+method = "__setitem__"
+object = 0
+
+[[patches]]
+symbol = "heapq.heapreplace"
+writes = "items"
+method = "__setitem__"
+object = 0
+
+[[patches]]
+symbol = "heapq.heapify_max"
+writes = "items"
+method = "sort"
+object = 0
+
+[[patches]]
+symbol = "heapq.heappush_max"
+writes = "items"
+method = "append"
+object = 0
+
+[[patches]]
+symbol = "heapq.heappop_max"
+writes = "items"
+method = "pop"
+object = 0
+
+[[patches]]
+symbol = "heapq.heappushpop_max"
+writes = "items"
+method = "__setitem__"
+object = 0
+
+[[patches]]
+symbol = "heapq.heapreplace_max"
+writes = "items"
+method = "__setitem__"
+object = 0
+
+[[patches]]
+symbol = "bisect.insort"
+writes = "items"
+method = "insert"
+parameters = ["a", "x", "lo", "hi"]
+object = 0
+
+[[patches]]
+symbol = "bisect.insort_left"
+writes = "items"
+method = "insert"
+parameters = ["a", "x", "lo", "hi"]
+object = 0
+
+[[patches]]
+symbol = "bisect.insort_right"
+writes = "items"
+method = "insert"
+parameters = ["a", "x", "lo", "hi"]
+object = 0
+
+[[patches]]
+symbol = "operator.setitem"
+writes = "item"
+parameters = ["a", "b", "c"]
+object = 0
+name = 1
+value = 2
+
+[[patches]]
+symbol = "operator.delitem"
+writes = "item"
+deletes = true
+parameters = ["a", "b"]
+object = 0
+name = 1
+
+[[patches]]
+symbol = "operator.iadd"
+writes = "items"
+method = "__iadd__"
+object = 0
+
+[[patches]]
+symbol = "operator.iconcat"
+writes = "items"
+method = "__iadd__"
+object = 0
+
+[[patches]]
+symbol = "operator.imul"
+writes = "items"
+method = "__imul__"
+object = 0
+
+[[patches]]
+symbol = "operator.ior"
+writes = "items"
+method = "__ior__"
+object = 0
+
+[[patches]]
+symbol = "operator.iand"
+writes = "items"
+method = "__iand__"
+object = 0
+
+[[patches]]
+symbol = "operator.isub"
+writes = "items"
+method = "__isub__"
+object = 0
+
+[[patches]]
+symbol = "operator.ixor"
+writes = "items"
+method = "__ixor__"
+object = 0
+
+[[patches]]
+symbol = "struct.pack_into"
+writes = "items"
+method = "__setitem__"
+object = 1
+
+[[patches]]
+symbol = "struct.Struct.pack_into"
+writes = "items"
+method = "__setitem__"
+object = 0
+
+[[patches]]
+symbol = "io.RawIOBase.readinto"
+writes = "items"
+method = "__setitem__"
+object = 0
+
+[[patches]]
+symbol = "io.FileIO.readinto"
+writes = "items"
+method = "__setitem__"
+object = 0
+
+[[patches]]
+symbol = "io.BufferedIOBase.readinto"
+writes = "items"
+method = "__setitem__"
+object = 0
+
+[[patches]]
+symbol = "io.BufferedIOBase.readinto1"
+writes = "items"
+method = "__setitem__"
+object = 0
+
+[[patches]]
+symbol = "io.BytesIO.readinto"
+writes = "items"
+method = "__setitem__"
+object = 0
+
+[[patches]]
+symbol = "io.BytesIO.readinto1"
+writes = "items"
+method = "__setitem__"
+object = 0
+
+[[patches]]
+symbol = "io.BufferedReader.readinto"
+writes = "items"
+method = "__setitem__"
+object = 0
+
+[[patches]]
+symbol = "io.BufferedReader.readinto1"
+writes = "items"
+method = "__setitem__"
+object = 0
+
+[[patches]]
+symbol = "io.BufferedRandom.readinto"
+writes = "items"
+method = "__setitem__"
+object = 0
+
+[[patches]]
+symbol = "io.BufferedRandom.readinto1"
+writes = "items"
+method = "__setitem__"
+object = 0
+
+[[patches]]
+symbol = "io.BufferedRWPair.readinto"
+writes = "items"
+method = "__setitem__"
+object = 0
+
+[[patches]]
+symbol = "io.BufferedRWPair.readinto1"
+writes = "items"
+method = "__setitem__"
+object = 0
+
+[[patches]]
+symbol = "gzip.GzipFile.readinto"
+writes = "items"
+method = "__setitem__"
+parameters = ["b"]
+object = 0
+
+[[patches]]
+symbol = "gzip.GzipFile.readinto1"
+writes = "items"
+method = "__setitem__"
+parameters = ["b"]
+object = 0
+
+[[patches]]
+symbol = "bz2.BZ2File.readinto"
+writes = "items"
+method = "__setitem__"
+parameters = ["b"]
+object = 0
+
+[[patches]]
+symbol = "lzma.LZMAFile.readinto"
+writes = "items"
+method = "__setitem__"
+object = 0
+
+[[patches]]
+symbol = "lzma.LZMAFile.readinto1"
+writes = "items"
+method = "__setitem__"
+object = 0
+
+[[patches]]
+symbol = "compression.zstd.ZstdFile.readinto"
+writes = "items"
+method = "__setitem__"
+parameters = ["b"]
+object = 0
+
+[[patches]]
+symbol = "compression.zstd.ZstdFile.readinto1"
+writes = "items"
+method = "__setitem__"
+parameters = ["b"]
+object = 0
+
+[[patches]]
+symbol = "zipfile.ZipExtFile.readinto"
+writes = "items"
+method = "__setitem__"
+object = 0
+
+[[patches]]
+symbol = "zipfile.ZipExtFile.readinto1"
+writes = "items"
+method = "__setitem__"
+object = 0
+
+[[patches]]
+symbol = "tempfile.SpooledTemporaryFile.readinto"
+writes = "items"
+method = "__setitem__"
+parameters = ["b"]
+object = 0
+
+[[patches]]
+symbol = "tempfile.SpooledTemporaryFile.readinto1"
+writes = "items"
+method = "__setitem__"
+parameters = ["b"]
+object = 0
+
+[[patches]]
+symbol = "http.client.HTTPResponse.readinto"
+writes = "items"
+method = "__setitem__"
+parameters = ["b"]
+object = 0
+
+[[patches]]
+symbol = "http.client.HTTPResponse.readinto1"
+writes = "items"
+method = "__setitem__"
+object = 0
+
+[[patches]]
+symbol = "socket.SocketIO.readinto"
+writes = "items"
+method = "__setitem__"
+parameters = ["b"]
+object = 0
+
+[[patches]]
+symbol = "socket.socket.recv_into"
+writes = "items"
+method = "__setitem__"
+parameters = ["buffer", "nbytes", "flags"]
+object = 0
+
+[[patches]]
+symbol = "socket.socket.recvfrom_into"
+writes = "items"
+method = "__setitem__"
+parameters = ["buffer", "nbytes", "flags"]
+object = 0
+
+[[patches]]
+symbol = "ssl.SSLSocket.recv_into"
+writes = "items"
+method = "__setitem__"
+parameters = ["buffer", "nbytes", "flags"]
+object = 0
+
+[[patches]]
+symbol = "multiprocessing.connection.Connection.recv_bytes_into"
+writes = "items"
+method = "__setitem__"
+parameters = ["buf", "offset"]
+object = 0
+
+[[patches]]
+symbol = "os.readinto"
+writes = "items"
+method = "__setitem__"
+object = 1
+
+[[patches]]
+symbol = "tty.cfmakeraw"
+writes = "items"
+method = "__setitem__"
+parameters = ["mode"]
+object = 0
+
+[[patches]]
+symbol = "tty.cfmakecbreak"
+writes = "items"
+method = "__setitem__"
+parameters = ["mode"]
+object = 0
+
+[[patches]]
+symbol = "wsgiref.util.setup_testing_defaults"
+writes = "items"
+method = "update"
+parameters = ["environ"]
+object = 0
+
+[[patches]]
+symbol = "wsgiref.util.shift_path_info"
+writes = "items"
+method = "__setitem__"
+parameters = ["environ"]
+object = 0
+
+[[patches]]
+symbol = "pickletools.dis"
+writes = "items"
+method = "__setitem__"
+parameters = ["pickle", "out", "memo", "indentlevel", "annotate"]
+object = 2
+
 # --- Data values (opt-in) ---
 # The loaders build a JSON value: `None`, `bool`, `int`, `float`, `str`, lists and `str`-keyed
 # dicts of them. `true` and `1` stay apart in the data, as a `bool` and an `int`; Python merges

@@ -1905,27 +1905,25 @@ pub struct Patch {
     pub deletes: bool,
     /// The position of the object whose attribute it replaces, or of the container whose items
     /// it changes.
-    #[serde(default)]
     pub object: Option<usize>,
     /// The library container whose item it replaces or deletes, by its dotted name, when the
     /// call takes no container argument (`MonkeyPatch.setenv` changes `os.environ`).
-    #[serde(default)]
     pub container: Option<String>,
     /// The position of the attribute name or of the item key.
-    #[serde(default)]
     pub name: Option<usize>,
     /// The position of the value it stores (of the mapping `patch.dict` updates the container
     /// from). Without a value the call stores an object of a class heki cannot name (a
     /// `MagicMock`, a spy).
-    #[serde(default)]
     pub value: Option<usize>,
+    /// The container method the change of the items of `object` amounts to, of a function that
+    /// changes that argument in place (`append` of `heapq.heappush`).
+    pub method: Option<String>,
     /// The names of its positional parameters, in order, so that an argument passed by keyword
     /// takes its position (`mock.patch(target="pkg.api.run", new=f)`).
     #[serde(default)]
     pub parameters: Vec<String>,
     /// The spelling naming the target by a dotted string, used when the argument at its
     /// `target` is a string (`monkeypatch.setattr("pkg.api.run", f)`).
-    #[serde(default)]
     pub dotted: Option<DottedPatch>,
     /// The call makes a patcher, which replaces the target where it is applied: in a `with`, in
     /// the function it decorates, or from `start()` (`unittest.mock.patch`).
@@ -1937,14 +1935,11 @@ pub struct Patch {
     pub options: Vec<String>,
     /// What the library undoes of the call when the test or the `with` block ends. Only the
     /// rows of `pytest.MonkeyPatch` and the restore scopes of pytest say it.
-    #[serde(default)]
     pub undo: Option<PatchUndo>,
     /// The process state a [`PatchWrites::State`] row changes (`sys.path`, `cwd`).
-    #[serde(default)]
     pub state: Option<String>,
     /// The position of the `raising` parameter. A delete with `raising=False` of a name that is
     /// absent records nothing, so [`PatchUndo::IfPresent`] has nothing to restore.
-    #[serde(default)]
     pub raising: Option<usize>,
 }
 

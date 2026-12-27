@@ -550,6 +550,11 @@ impl RuleSelection {
         self.enabled.contains(code)
     }
 
+    /// Whether a rule runs whose rewrites trust the names of `builtins`.
+    pub fn trusts_builtins(&self) -> bool {
+        (heki_soundness::OptRule::ALL.iter()).any(|rule| self.is_enabled(rule.code()))
+    }
+
     /// `is_enabled` minus `per-file-ignores` matching the project-relative POSIX `rel_path`.
     pub fn is_enabled_for(&self, code: &str, rel_path: &str) -> bool {
         self.is_enabled(code)
