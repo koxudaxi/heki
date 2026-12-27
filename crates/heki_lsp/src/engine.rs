@@ -8,8 +8,8 @@ use heki_diagnostics::{Diagnostic, RatchetBaseline};
 use heki_effect::positions::Relocation;
 use heki_effect::resolver::{AccessorWrites, DerivedPasses};
 use heki_effect::{
-    DeclKeys, DeclPasses, FileSummary, FuncKey, ProjectIndex, ProjectTree, UnreadModule,
-    summarize_project_with_reads,
+    DeclKeys, DeclPasses, FileSummary, FuncKey, ModuleFound, ProjectIndex, ProjectTree,
+    UnreadModule, summarize_project_with_reads,
 };
 pub use heki_rules::Selectors;
 use heki_rules::project::{
@@ -585,6 +585,8 @@ pub struct Restored {
     /// The indexes both passes of the declarations derive from their modules
     /// ([`DeclPasses::of_passes_derived`]).
     pub derived: DerivedPasses,
+    /// The facts about files of the run that restores ([`data_directories`]).
+    pub data_directories: BTreeMap<String, ModuleFound>,
 }
 
 impl Workspace {
@@ -794,6 +796,7 @@ impl Workspace {
             pass1,
             shared,
             derived,
+            data_directories,
         } = restored;
         let exclude = exclude_set(&env.cfg).map_err(EngineError::Project)?;
         let IndexFacts {
@@ -836,9 +839,7 @@ impl Workspace {
             || DeclPasses::of_passes_derived(modules, &pass1, derived),
             || ProjectIndex::of_propagated(summaries, contracts, typed_writes, opt_in),
         );
-        let (modules, tree) = (modules_of(&files), ProjectTree::disk());
-        let found = data_directories(&env, &selection, snapshot.as_ref(), modules, tree);
-        decls.set_data_directories(found);
+        decls.set_data_directories(data_directories);
         let example_owners = ExampleOwners::new(&env.cfg, &selection);
         let completed = decls.completed();
         let tables = SideTables::of(&env, &selection, snapshot.as_ref(), &index, completed)?;
@@ -1693,6 +1694,7 @@ mod tests {
             pass1: ws.decls.pass1_differing().into_iter().collect(),
             shared,
             derived: ws.decls.derived(),
+            data_directories: BTreeMap::new(),
         };
         tamper(&mut restored);
         let paths = [folder.0.clone()];

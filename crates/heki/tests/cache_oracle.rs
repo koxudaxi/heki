@@ -1807,6 +1807,32 @@ fn a_cached_run_judges_the_import_of_a_file_left_out_since() {
     }
 }
 
+/// The modules left out are those of the source roots of today: a package that moves to another
+/// root keeps its name and theirs.
+#[test]
+fn a_cached_run_judges_a_file_left_out_that_moved_with_its_package() {
+    let p = Project::new("cache_oracle_left_out_moved");
+    p.write(
+        "heki.toml",
+        "src = [\"one\", \"two\", \".\"]\n\n[[import-boundaries]]\nname = \"w\"\nlayers = [\"*.api\", \"low\"]\n",
+    )
+    .write(".hekiignore", "api.py\n")
+    .write("one/pkg/__init__.py", "")
+    .write("one/pkg/api.py", "")
+    .write("two/other.py", "")
+    .write("low.py", "");
+    let cache = p.dir.join(".heki_cache");
+    let check = ["check", "--output-format", "concise"];
+    p.heki_incrementally(&cache, &check);
+    std::fs::rename(p.dir.join("one/pkg"), p.dir.join("two/pkg")).unwrap();
+    p.write("low.py", "from pkg import api\n");
+    let ((_, out, _), way) = p.heki_incrementally(&cache, &check);
+    assert!(
+        way.starts_with("warm") && out.contains("IMP201"),
+        "{way}: {out}"
+    );
+}
+
 /// The domains a `{name}` of a contract table stands for are a part of the configuration: a new
 /// one analyzes the whole project, and an edit in a known one does not.
 #[test]
