@@ -1629,19 +1629,22 @@ impl ProjectDecls {
 
 impl TypeCtx<'_> {
     /// The type of parameter `i` of `f` as pytest binds it to a fixture, when `f` is a test
-    /// default discovery collects or a fixture, and the parameter has no annotation and no
-    /// default. A test's parameter gets the fixture the lookup from the test finds (its class,
-    /// the classes enclosing it and their bases, its module, the `conftest.py` of each directory up to the project root,
-    /// the project modules `pytest_plugins` names, then the catalog). A fixture's parameter is
-    /// looked up from each test requesting it, where another fixture of the name may be the
-    /// nearest: the lookup from the fixture's own place, joined with every other fixture of
-    /// the project with that name.
+    /// default discovery collects or a fixture, and the parameter has no default and no annotation
+    /// naming a class. One naming none (`mocker: Any`), which pytest does not read, leaves it the
+    /// catalog's fixture where no module gives the name another. A test's parameter gets the
+    /// fixture the lookup from the test finds (its class, the classes enclosing it and their bases,
+    /// its module, the `conftest.py` of each directory up to the project root, the project modules
+    /// `pytest_plugins` names, then the catalog). A fixture's parameter is looked up from each test
+    /// requesting it, where another fixture of the name may be the nearest: the lookup from the
+    /// fixture's own place, joined with every other fixture of the project with that name.
     pub(crate) fn fixture_param(&self, f: &IrFunction, i: usize) -> Option<Ty> {
-        if f.params[i].annotation.is_some() {
+        let (name, annotation) = (&*f.params[i].name, f.params[i].annotation.as_deref());
+        if annotation.is_some_and(|a| self.annotation_names_class(f, a))
+            || annotation.is_some() && !self.project.pytest_modules(name).is_empty()
+        {
             return None;
         }
         let (own, mut requester) = self.fixture_request(f, i)?;
-        let name = f.params[i].name.as_str();
         requester.overriding = own.filter(|fixture| fixture.name == name);
         let nearest = self.fixture_lookup(name, &requester)?;
         let Some(own) = own else {
@@ -1670,10 +1673,7 @@ impl TypeCtx<'_> {
         i: usize,
     ) -> Option<(Option<&'f Fixture>, Requester<'f>)> {
         let p = &f.params[i];
-        if p.has_default || p.is_vararg || p.is_kwarg {
-            return None;
-        }
-        if !self.kb.pytest_discovery_known() {
+        if !fixture_bindable(p) || !self.kb.pytest_discovery_known() {
             return None;
         }
         let pytest = self.module.pytest.as_deref();

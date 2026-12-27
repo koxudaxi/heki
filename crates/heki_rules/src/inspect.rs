@@ -2290,8 +2290,8 @@ fn changes(
                 let (entries_only, keys) =
                     facts::write_entry_keys(&s.typed_field_write_sites, w, params);
                 ClassAttrWrite {
-                    class: w.class_qualname.clone(),
-                    attr: w.attr.clone(),
+                    class: w.class_qualname.to_string(),
+                    attr: w.attr.to_string(),
                     kind: w.kind.as_str(),
                     fresh: w.fresh,
                     entries_only,
