@@ -23,7 +23,7 @@ use super::{
 };
 use crate::resolver::{Asker, ProjectDecls};
 use heki_ir::walk::{Answer, BitSet, Budget, Closure, Greatest};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -146,7 +146,14 @@ impl ImportGraph<'_> {
     /// whose import loads the group ([`GroupRun::entries`]), is imported first in turn: its
     /// parent packages load first, then the module bodies run in order through their sites, as
     /// the module docs describe. All runs share `budget`; past it, no further run reports.
-    pub fn circular_failures(&self, decls: &ProjectDecls, budget: &Budget) -> Vec<CircularFailure> {
+    /// `shared`: the modules whose name a file of another source root has too
+    /// ([`crate::names_between_roots`]), which Python may load for them.
+    pub fn circular_failures(
+        &self,
+        decls: &ProjectDecls,
+        shared: &FxHashSet<u32>,
+        budget: &Budget,
+    ) -> Vec<CircularFailure> {
         let groups = self.loading_groups();
         if groups.is_empty() {
             return Vec::new();
@@ -160,6 +167,7 @@ impl ImportGraph<'_> {
         let reach = Reach {
             graph: self,
             decls,
+            shared,
             group_of: &group_of,
             any: groups.len(),
             not_plain: groups.len() + 1,
@@ -461,6 +469,7 @@ impl ImportGraph<'_> {
 struct Reach<'r, 'i> {
     graph: &'r ImportGraph<'i>,
     decls: &'r ProjectDecls,
+    shared: &'r FxHashSet<u32>,
     group_of: &'r [Option<u32>],
     any: usize,
     not_plain: usize,
@@ -482,13 +491,16 @@ impl Reach<'_, '_> {
     /// The first site of the body of `m` whose import may do more than a plain step
     /// ([`Self::is_plain`]): site 0 when the module itself makes it so, by an import that may
     /// be lazy, which a read of its name in any module runs, or by what an import of it finds
-    /// ([`ProjectDecls::imports_plainly`]).
+    /// ([`ProjectDecls::imports_plainly`], or a module of another source root).
     fn first_special(&self, m: u32) -> Option<usize> {
         let find = || {
             let mut sites = self.graph.sites(m).into_iter().flatten();
             let module = self.graph.name(ModuleRef::Project(m));
             let lazy = |site: &super::ImportSite| site.lazy || site.timing == Answer::Open;
-            if sites.clone().any(|(site, _)| lazy(site)) || !self.decls.imports_plainly(module) {
+            if sites.clone().any(|(site, _)| lazy(site))
+                || !self.decls.imports_plainly(module)
+                || self.shared.contains(&m)
+            {
                 return Some(0);
             }
             sites.position(|(site, target)| {

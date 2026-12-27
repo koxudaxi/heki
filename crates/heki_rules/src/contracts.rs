@@ -14,11 +14,12 @@ use crate::eff_rules::{
 use crate::gates::tables_of;
 use crate::inspect::ContractRole;
 use crate::mut_rules::{
-    Allowance, AllowanceKeys, ContractClasses, ContractTarget, EXTERNAL, FunctionMatcher,
-    FunctionMatchers, MemberPattern, Overrides, ReadOnlyProducers, References, UnresolvedMode,
-    call_owner_targets, entry_matchers, named_part, namespace_form, overrides_in,
-    parse_read_targets, parse_targets, patterns, places, project_classes, summary_call_target,
+    Allowance, AllowanceKeys, ContractClasses, ContractTarget, FunctionMatcher, FunctionMatchers,
+    MemberPattern, Overrides, ReadOnlyProducers, References, UnresolvedMode, call_owner_targets,
+    entry_matchers, named_part, namespace_form, overrides_in, parse_read_targets, parse_targets,
+    patterns, places, project_classes, summary_call_target,
 };
+use crate::outside_names::EXTERNAL;
 use crate::{
     CheckContext, DottedPattern, NamePart, RuleConfigError, RuleSelection, last_name,
     qualname_spellings, split_last_dot,

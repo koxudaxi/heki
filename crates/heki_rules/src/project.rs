@@ -38,7 +38,7 @@ mod checks;
 mod facts;
 mod file_reports;
 mod left_out;
-mod modules;
+pub(crate) mod modules;
 mod names;
 mod places;
 mod settings;
