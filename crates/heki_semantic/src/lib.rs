@@ -15,6 +15,7 @@ mod hazards;
 mod load_hints;
 pub mod mangling;
 mod top_level;
+mod type_checking;
 mod walk;
 
 pub use fingerprint::semantic_fingerprint;
@@ -24,6 +25,7 @@ pub use hazards::{FunctionHazards, Hazards, ModuleHazardFlags, ModuleHazards};
 pub use load_hints::{HintText, LoadHint, LoadKind};
 pub use top_level::TopLevel;
 use top_level::unconditional_bindings;
+pub use type_checking::TypeCheckingBinding;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ScopeId(pub u32);
@@ -286,7 +288,7 @@ impl SemanticModel {
                 sees_class &= s.kind == ScopeKind::TypeParameters;
                 seen
             })
-            .find(|s| s.bindings.iter().any(|b| b.name == name))
+            .find(|s| (s.bindings.binary_search_by(|b| b.name.as_str().cmp(name))).is_ok())
     }
 }
 
