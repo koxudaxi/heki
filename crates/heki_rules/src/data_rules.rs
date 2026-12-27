@@ -12,7 +12,7 @@ use crate::premises::{self, OpenCause, Told};
 use crate::{CheckContext, FnSites, ModuleUnit};
 use heki_diagnostics::{Certainty, Diagnostic, OpenPremise, OpenRecord};
 use heki_effect::resolver::Val;
-use heki_effect::{CallHop, CallSite, CallTarget, SiteEffect, TypeCtx, with_paths};
+use heki_effect::{CallHop, CallSite, CallTarget, SiteEffect, TypeCtx, with_sure_paths};
 use heki_ir::walk::{Answer, Budget, Def, FnShape, Visit, reach};
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, ConstLiteral, FnIndex, Inst, InstKind, IrFunction,
@@ -218,7 +218,7 @@ fn established_updates(
     let owner = "heki_rules::data_rules::established_updates";
     let budget = Budget::of_function(owner, f);
     let explaining = cx.open_premises.then(|| Budget::of_function(owner, f));
-    with_paths(tcx, f, types, owner, |paths, ix| {
+    with_sure_paths(tcx, f, types, owner, |paths, ix| {
         let decision = UpdateDecision {
             cx,
             unit,

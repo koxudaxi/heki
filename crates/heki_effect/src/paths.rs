@@ -21,9 +21,9 @@ pub struct OnEveryReturn {
     /// _IS_SYNC:` with `_IS_SYNC = False`, a loop over an empty iterable). Set only where the
     /// path facts establish it, so a site they do not place counts as reached.
     pub unreached: bool,
-    /// Only a constant other code binds again decides one of the flags above
-    /// ([`Paths::sure`]), which no exact claim takes then.
-    pub open: bool,
+    /// How far the call ran for an exact claim, with the constants other code binds again left
+    /// open too ([`Paths::sure`]).
+    pub surely: Option<Progress>,
 }
 
 impl OnEveryReturn {
@@ -31,13 +31,13 @@ impl OnEveryReturn {
         let every = |p: &Paths<'_, '_>, progress| {
             p.on_every_return(at, progress) == Answer::Known(Must::Every)
         };
-        let ran = |p: &Paths<'_, '_>| (every(p, Progress::Called), every(p, Progress::Returned));
-        let (called, returned) = ran(paths);
         Self {
-            called,
-            returned,
+            called: every(paths, Progress::Called),
+            returned: every(paths, Progress::Returned),
             unreached,
-            open: !paths.sure(|p| ran(p) == (called, returned)),
+            surely: [Progress::Returned, Progress::Called]
+                .into_iter()
+                .find(|progress| paths.sure(|p| every(p, *progress))),
         }
     }
 
@@ -50,13 +50,13 @@ impl OnEveryReturn {
             called: self.called && body.returned,
             returned: self.returned && body.returned,
             unreached: self.unreached || body.unreached,
-            open: self.open || body.open,
+            surely: self.surely.filter(|_| body.surely_returned()),
         }
     }
 
     /// Whether the call returned for an exact claim.
     pub(crate) fn surely_returned(self) -> bool {
-        self.returned && !self.open
+        self.surely == Some(Progress::Returned)
     }
 }
 
@@ -98,7 +98,8 @@ impl TypeCtx<'_> {
 /// exception: an instance of a class (of each class of a union) whose catalog entry says
 /// `exit_suppresses = false` and that no project subclass it may be gives an exit of its own, or
 /// the result of a call whose entry says so (`types` are the inferred values of `f`). With the
-/// constants another module binds again left open, they are in [`Paths::open`].
+/// constants another module binds again left open, they are in [`Paths::open`], charged to the same
+/// budget: `read` asks them last.
 pub fn with_paths<R>(
     cx: &TypeCtx<'_>,
     f: &IrFunction,
@@ -171,11 +172,25 @@ pub fn with_paths<R>(
         exit_suppresses: &suppresses,
     };
     let budget = Budget::of_function(owner, f);
-    // A budget of its own: the facts without it answer as they would alone.
-    let open_budget = Budget::of_function(owner, f);
     let open_ix = cx.open_constants().map(|c| FnIndex::new(f, c));
-    let open = (open_ix.as_ref()).map(|ix| Paths::new(ix, &reader, &open_budget));
+    let open = (open_ix.as_ref()).map(|ix| Paths::new(ix, &reader, &budget));
     let mut paths = Paths::new(&ix, &reader, &budget);
     paths.open = open.as_ref();
     read(&paths, &ix)
+}
+
+/// [`with_paths`] for a `read` that asks [`Paths::sure`] of one point after the other: it reads the
+/// facts alone first, and again with [`Paths::open`], whose walks so take only what all those of
+/// the facts alone left of the budget.
+pub fn with_sure_paths<R>(
+    cx: &TypeCtx<'_>,
+    f: &IrFunction,
+    types: &FxHashMap<VarId, Val>,
+    owner: &'static str,
+    read: impl Fn(&Paths<'_, '_>, &FnIndex<'_>) -> R,
+) -> R {
+    with_paths(cx, f, types, owner, |paths, ix| {
+        let alone = paths.alone(|| read(paths, ix));
+        paths.open.map_or(alone, |_| read(paths, ix))
+    })
 }

@@ -118,6 +118,33 @@ fn the_store_elsewhere_adds_no_report() {
     );
 }
 
+/// The call was made on every path that returns. The constant decides only whether it returned.
+#[test]
+fn a_call_made_before_the_branch_stays_exact() {
+    let work = r#"from time import sleep
+
+OFFLINE = False
+
+
+def pause():
+    try:
+        sleep(1)
+    except Exception:
+        if not OFFLINE:
+            raise
+
+
+async def show():
+    pause()  # exact EFF101
+"#;
+    let cli = "from app import work\n\n\ndef main():\n    work.OFFLINE = True\n";
+    check_tiers(
+        "constant-called",
+        "EFF101",
+        &[("app/work.py", work), ("app/cli.py", cli)],
+    );
+}
+
 /// The claims about each iteration, a lock taken again, and an implementation that never returns.
 #[test]
 fn the_other_exact_claims_leave_the_constant_open_too() {

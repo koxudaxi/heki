@@ -14183,6 +14183,30 @@ impl<'a> Extractor<'a> {
                     })
                     .map(|bb| bb.id)
                     .collect();
+                let mut must_reads = SmallSet::new();
+                for (attr, points) in &read_points {
+                    let read = |at: &[Position]| {
+                        paths.on_every_return_passes_one_of(at, Progress::Returned)
+                            == Answer::Known(true)
+                    };
+                    if read(&points.whole) {
+                        must_reads.insert(AttrKeyPath {
+                            attr: (*attr).to_owned(),
+                            const_key: None,
+                        });
+                        continue;
+                    }
+                    for (key, at) in &points.keyed {
+                        let either: Vec<Position> =
+                            points.whole.iter().chain(at).copied().collect();
+                        if read(&either) {
+                            must_reads.insert(AttrKeyPath {
+                                attr: (*attr).to_owned(),
+                                const_key: Some((*key).to_owned()),
+                            });
+                        }
+                    }
+                }
                 let mut must_run = FxHashMap::default();
                 let mut class_runs: FxHashMap<FunctionId, OnEveryReturn> = FxHashMap::default();
                 for bb in &f.blocks {
@@ -14210,7 +14234,7 @@ impl<'a> Extractor<'a> {
                                 });
                                 any.called |= run.called;
                                 any.returned |= run.returned;
-                                any.open |= run.open;
+                                any.surely = any.surely.max(run.surely);
                                 any.unreached &= run.unreached;
                             }
                             None => {
@@ -14222,30 +14246,6 @@ impl<'a> Extractor<'a> {
                 let never_returns = stored_values::never_returns(paths, f);
                 let open = never_returns && !paths.sure(|p| stored_values::never_returns(p, f));
                 let never_returns = (never_returns, open);
-                let mut must_reads = SmallSet::new();
-                for (attr, points) in &read_points {
-                    let read = |at: &[Position]| {
-                        paths.on_every_return_passes_one_of(at, Progress::Returned)
-                            == Answer::Known(true)
-                    };
-                    if read(&points.whole) {
-                        must_reads.insert(AttrKeyPath {
-                            attr: (*attr).to_owned(),
-                            const_key: None,
-                        });
-                        continue;
-                    }
-                    for (key, at) in &points.keyed {
-                        let either: Vec<Position> =
-                            points.whole.iter().chain(at).copied().collect();
-                        if read(&either) {
-                            must_reads.insert(AttrKeyPath {
-                                attr: (*attr).to_owned(),
-                                const_key: Some((*key).to_owned()),
-                            });
-                        }
-                    }
-                }
                 (must_run, dead_blocks, class_runs, never_returns, must_reads)
             });
         if !must_reads.is_empty() {
@@ -14286,18 +14286,17 @@ impl<'a> Extractor<'a> {
         let owner = "heki_effect::summary::Extractor::must_through_one_of";
         let established: Vec<ExecEffectKind> =
             crate::with_paths(self.cx, self.f, &self.types, owner, |paths, _| {
-                open.into_iter()
-                    .filter(|e| {
-                        let points: Vec<Position> = (calls.iter())
-                            .filter(|(k, ..)| k == e)
-                            .map(|(_, at, _)| *at)
-                            .collect();
-                        paths.sure(|p| {
-                            p.on_every_return_passes_one_of(&points, Progress::Returned)
-                                == Answer::Known(true)
-                        })
-                    })
-                    .collect()
+                let passes = |p: &heki_ir::Paths<'_, '_>, e: &ExecEffectKind| {
+                    let points: Vec<Position> = (calls.iter())
+                        .filter(|(k, ..)| k == e)
+                        .map(|(_, at, _)| *at)
+                        .collect();
+                    p.on_every_return_passes_one_of(&points, Progress::Returned)
+                        == Answer::Known(true)
+                };
+                open.retain(|e| passes(paths, e));
+                open.retain(|e| paths.open.is_none_or(|p| passes(p, e)));
+                open
             });
         for e in established {
             let hops: Vec<&SharedHop> = (calls.iter())

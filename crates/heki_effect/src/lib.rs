@@ -33,7 +33,7 @@ pub mod capacity;
 pub mod cli_boundary;
 pub mod code_kind;
 mod paths;
-pub use paths::{OnEveryReturn, with_paths};
+pub use paths::{OnEveryReturn, with_paths, with_sure_paths};
 mod construction;
 pub mod consumption;
 mod contracts;
@@ -3958,11 +3958,7 @@ impl CallSite {
     /// Whether the caller has had the call's effect `e` whenever it returns normally, as its
     /// must-facts take it ([`Self::progress_for`]).
     pub fn made_on_every_return(&self, e: ExecEffectKind) -> bool {
-        !self.on_every_return.open
-            && match self.progress_for(e) {
-                heki_ir::Progress::Called => self.on_every_return.called,
-                heki_ir::Progress::Returned => self.on_every_return.returned,
-            }
+        self.on_every_return.surely >= Some(self.progress_for(e))
     }
 
     /// Whether the callees run in another process or interpreter, on copies of the arguments
