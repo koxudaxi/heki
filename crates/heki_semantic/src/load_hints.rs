@@ -1,15 +1,16 @@
 //! The module names and relative paths a module passes to what loads modules and opens files.
 
 use crate::SemanticModel;
+use crate::module_loads::ByName;
 use heki_ast::raw_ast::visitor::{self, Visitor};
-use heki_ast::raw_ast::{self as ast, Expr, Number, Operator, Stmt};
-use heki_ast::{
-    ParsedModule, Ranged, Span, TextRange, dotted_name, fstring_head, interpolated_expressions,
-};
+use heki_ast::raw_ast::{self as ast, Expr, Operator, Stmt};
+use heki_ast::{ParsedModule, Ranged, Span, TextRange, dotted_name, fstring_head, fstring_known};
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
 
 /// What a [`LoadHint`] is passed to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LoadKind {
     /// `importlib.import_module(...)`, `importlib.__import__(...)` or `__import__(...)`: the text
     /// is a module name, with the dots of a relative one.
@@ -25,7 +26,8 @@ pub enum LoadKind {
 }
 
 /// The text a call passes, as far as it is written in the source.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum HintText {
     /// All of it.
     Literal(String),
@@ -35,7 +37,7 @@ pub enum HintText {
 }
 
 /// A module name or a relative path a call passes as a literal ([`SemanticModel::load_hints`]).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct LoadHint {
     pub kind: LoadKind,
     /// The call, or the whole expression that joins a path from it (`Path("a") / "b"`).
@@ -84,16 +86,22 @@ impl SemanticModel {
     /// paths that are absolute on Linux, macOS or Windows, `__import__` with a `level`, and code
     /// under `if TYPE_CHECKING:`.
     pub fn load_hints(&self, module: &ParsedModule) -> Vec<LoadHint> {
-        let mut finder = Finder {
-            model: self,
-            imported: self.imported_loaders(),
-            found: Vec::new(),
-        };
-        finder.visit_body(module.suite());
-        finder.found.sort_by_key(|hint| hint.span);
+        let mut found = Vec::new();
+        self.visit_places(module, |place| {
+            if let Place::Call(call) = place {
+                found.extend(hint(call));
+            }
+        });
+        found.sort_by_key(|hint| hint.span);
         let mut listed = FxHashSet::default();
-        (finder.found).retain(|hint| listed.insert(hint.clone()));
-        finder.found
+        found.retain(|hint| !self.in_type_checking(hint.span.start) && listed.insert(hint.clone()));
+        found
+    }
+
+    /// Calls `read` with every [`Place`] of `module`, one before those inside it.
+    pub(crate) fn visit_places<'a>(&self, module: &'a ParsedModule, read: impl FnMut(Place<'a>)) {
+        let imported = self.imported_loaders();
+        Places { imported, read }.visit_body(module.suite());
     }
 
     /// The names that may lead to one of [`FUNCTIONS`], each with the dotted names imports give
@@ -128,18 +136,36 @@ impl SemanticModel {
     }
 }
 
-struct Finder<'m> {
-    model: &'m SemanticModel,
-    /// [`SemanticModel::imported_loaders`].
-    imported: FxHashMap<&'m str, Vec<String>>,
-    found: Vec<LoadHint>,
+/// A place of a module that may say what the module loads.
+pub(crate) enum Place<'a> {
+    Call(LoaderCall<'a>),
+    Statement(&'a Stmt),
+    /// An expression that is no call and no division, nor the function of a [`LoaderCall`] that
+    /// imports.
+    Expr(&'a Expr),
 }
 
-impl<'a> Visitor<'a> for Finder<'_> {
+/// A call of what may be `function`, one of [`FUNCTIONS`].
+pub(crate) struct LoaderCall<'a> {
+    pub(crate) function: &'static str,
+    pub(crate) kind: LoadKind,
+    pub(crate) call: &'a ast::ExprCall,
+    /// What `/` and `.joinpath(...)` join to its result, in the expression `whole`.
+    parts: Vec<&'a Expr>,
+    whole: TextRange,
+}
+
+/// Goes over the [`Place`]s of a module.
+struct Places<'m, F> {
+    /// [`SemanticModel::imported_loaders`].
+    imported: FxHashMap<&'m str, Vec<String>>,
+    read: F,
+}
+
+impl<'a, F: FnMut(Place<'a>)> Visitor<'a> for Places<'_, F> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        if !self.model.in_type_checking(stmt.start().to_u32()) {
-            visitor::walk_stmt(self, stmt);
-        }
+        (self.read)(Place::Statement(stmt));
+        visitor::walk_stmt(self, stmt);
     }
 
     fn visit_expr(&mut self, expr: &'a Expr) {
@@ -147,14 +173,17 @@ impl<'a> Visitor<'a> for Finder<'_> {
             Expr::Call(_) => self.visit_joined(expr),
             Expr::BinOp(join) if join.op == Operator::Div => self.visit_joined(expr),
             // On its own, so that a long chain of operators takes little stack.
-            _ => visitor::walk_expr(self, expr),
+            _ => {
+                (self.read)(Place::Expr(expr));
+                visitor::walk_expr(self, expr);
+            }
         }
     }
 }
 
-impl Finder<'_> {
+impl<'a, F: FnMut(Place<'a>)> Places<'_, F> {
     /// Visit a call, or an expression with what `/` and `.joinpath(...)` join to it.
-    fn visit_joined(&mut self, expr: &Expr) {
+    fn visit_joined(&mut self, expr: &'a Expr) {
         // What is joined, the last first.
         let mut joins = Vec::new();
         let mut base = expr;
@@ -164,12 +193,24 @@ impl Finder<'_> {
         }
         joins.reverse();
         if let Expr::Call(call) = base {
-            for (function, kind) in self.functions(&call.func) {
-                let parts = joins.iter().flat_map(|(parts, _)| *parts);
-                (self.found).extend(hint(function, kind, call, parts, expr.range()));
+            let functions = self.functions(&call.func);
+            let is_import = functions.iter().any(|(_, kind)| *kind == LoadKind::Import);
+            for (function, kind) in functions {
+                (self.read)(Place::Call(LoaderCall {
+                    function,
+                    kind,
+                    call,
+                    parts: joins.iter().flat_map(|(parts, _)| *parts).collect(),
+                    whole: expr.range(),
+                }));
             }
+            if !is_import {
+                self.visit_expr(&call.func);
+            }
+            self.visit_arguments(&call.arguments);
+        } else {
+            self.visit_expr(base);
         }
-        visitor::walk_expr(self, base);
         for (parts, keywords) in joins {
             parts.iter().for_each(|part| self.visit_expr(part));
             keywords.iter().for_each(|k| self.visit_keyword(k));
@@ -217,43 +258,34 @@ fn joined(expr: &Expr) -> Option<(&Expr, Join<'_>)> {
     }
 }
 
-/// The hint of a call of `function`, whose result `parts` are joined to in the expression `whole`.
-fn hint<'e>(
-    function: &str,
-    kind: LoadKind,
-    call: &'e ast::ExprCall,
-    parts: impl Iterator<Item = &'e Expr>,
-    whole: TextRange,
-) -> Option<LoadHint> {
-    let arguments = &call.arguments;
+fn hint(loader: LoaderCall<'_>) -> Option<LoadHint> {
+    let (function, kind) = (loader.function, loader.kind);
+    let arguments = &loader.call.arguments;
     let argument = |names: &[&str], position: usize| {
         (names.iter()).find_map(|name| arguments.find_argument_value(name, position))
     };
     let mut hint = LoadHint {
         kind,
-        span: Span::from(call.range()),
+        span: Span::from(loader.call.range()),
         text: HintText::Literal(String::new()),
         anchor: None,
     };
     hint.text = match kind {
         LoadKind::Import => {
-            if function.ends_with("import_module") {
-                hint.anchor = argument(&["package"], 1).and_then(literal);
-            } else if !argument(&["level"], 4).is_none_or(is_zero) {
-                return None;
-            }
-            text_of(argument(&["name"], 0)?)
+            let by_name = ByName::of(function, loader.call)?;
+            hint.anchor = by_name.package.and_then(literal);
+            text_of(by_name.name)
         }
         LoadKind::Open => path(argument(&["file"], 0).into_iter())?,
         LoadKind::Path => {
-            hint.span = Span::from(whole);
-            path(arguments.args.iter().chain(parts))?
+            hint.span = Span::from(loader.whole);
+            path(arguments.args.iter().chain(loader.parts))?
         }
         LoadKind::Resource => {
             // The other functions return what is in the file, or a path of the file system.
             let joins = function.ends_with(".files");
             if joins {
-                hint.span = Span::from(whole);
+                hint.span = Span::from(loader.whole);
             }
             hint.anchor = argument(&["anchor", "package"], 0).and_then(literal);
             // Before Python 3.13 the encoding of a text could follow its one name by position.
@@ -263,7 +295,8 @@ fn hint<'e>(
             let names = names.take(if encoded { 1 } else { usize::MAX });
             let named = ["resource", "name"].map(|name| arguments.find_keyword(name));
             let named = named.into_iter().flatten().map(|keyword| &keyword.value);
-            path(names.chain(named).chain(parts.filter(|_| joins)))?
+            let parts = loader.parts.into_iter().filter(|_| joins);
+            path(names.chain(named).chain(parts))?
         }
     };
     let (HintText::Literal(text) | HintText::Prefix(text)) = &hint.text;
@@ -309,12 +342,8 @@ fn text_of(expr: &Expr) -> HintText {
 fn literal(expr: &Expr) -> Option<String> {
     match expr {
         Expr::StringLiteral(string) => Some(string.value.to_str().to_owned()),
-        _ => fstring_head(expr).filter(|_| interpolated_expressions(expr).is_empty()),
+        _ => fstring_known(expr, |_| None).and_then(|(text, whole)| whole.then_some(text)),
     }
-}
-
-fn is_zero(expr: &Expr) -> bool {
-    matches!(expr, Expr::NumberLiteral(n) if matches!(&n.value, Number::Int(i) if *i == 0u8))
 }
 
 /// Whether a path is absolute on some system, or relative to a drive of Windows.

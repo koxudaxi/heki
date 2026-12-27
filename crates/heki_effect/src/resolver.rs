@@ -24298,7 +24298,7 @@ impl<'a> TypeCtx<'a> {
             }),
             _ => return None,
         };
-        let module = crate::environment::absolute_module_name(&name, package.as_deref(), false)?;
+        let module = heki_semantic::absolute_module_name(&name, package.as_deref(), false)?;
         let top_level = |module: String| match module.split_once('.') {
             Some((top, _)) => top.to_owned(),
             None => module,

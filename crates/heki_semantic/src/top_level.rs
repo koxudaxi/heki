@@ -4,9 +4,11 @@
 
 use heki_ast::Span;
 use heki_ast::raw_ast::{self as ast, Expr, Stmt};
+use serde::{Deserialize, Serialize};
 
 /// The statements of a module at the top level of a body ([`crate::SemanticModel::top_level`]).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Empty in a model read from data without it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TopLevel {
     /// The imports at the top level of the module body or of a function body, by the spans
     /// [`crate::ModuleImport`] and [`crate::StarImport`] have, sorted.
@@ -26,6 +28,10 @@ impl TopLevel {
             imports,
             names: names.into_iter().map(str::to_owned).collect(),
         }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.imports.is_empty() && self.names.is_empty()
     }
 
     /// Whether the import with this span stands at the top level of its body.
@@ -131,5 +137,55 @@ pub(crate) fn unconditional_bindings<'s>(stmt: &'s Stmt, out: &mut Vec<&'s str>)
                 .map(|a| a.asname.as_ref().unwrap_or(&a.name).as_str()),
         ),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{RootPackage, SemanticModel, analyze_module};
+    use heki_ast::parse_module;
+    use heki_env::{PythonVersion, RuntimeProfile};
+
+    fn read_back<T: serde::Serialize + serde::de::DeserializeOwned>(value: &T) -> T {
+        serde_json::from_str(&serde_json::to_string(value).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_model_is_read_back_as_it_was_written() {
+        let source = include_str!("../../../tests/corpus/frontend_tour.py");
+        let source = format!(
+            "{source}\nfrom typing import *\nif __name__ == \"__main__\":\n    open(\"a\"), open(f\"b{{c}}\")\n"
+        );
+        let module = parse_module(&source).unwrap();
+        let profile = RuntimeProfile::from(PythonVersion::PY315);
+        let model = analyze_module(&module, &source, profile);
+        let read = read_back(&model);
+        assert_eq!(read, model);
+        assert!(read.top_level.names().len() > 1);
+        assert!(read.top_level.holds_import(read.star_imports[0].span));
+        let hints = read.load_hints(&module);
+        assert_eq!(
+            (hints.len(), read_back(&hints)),
+            (2, model.load_hints(&module))
+        );
+        let root = RootPackage {
+            name: Some("tools".to_owned()),
+            modules: vec!["a".to_owned(), "b".to_owned()],
+            children: vec!["a".to_owned()],
+        };
+        assert_eq!(read_back(&root), root);
+    }
+
+    /// `heki dump-semantic` keeps its form: what is empty is left out, and may be.
+    #[test]
+    fn an_empty_top_level_is_not_written() {
+        let model = SemanticModel::default();
+        let mut written = serde_json::to_value(&model).unwrap();
+        assert_eq!(written.get("top_level"), None);
+        written["scopes"] = serde_json::json!([]);
+        assert_eq!(
+            serde_json::from_value::<SemanticModel>(written).unwrap(),
+            model
+        );
     }
 }

@@ -13199,6 +13199,37 @@ fn an_import_crossing_one_of_many_contracts_makes_no_walk_for_each() {
     assert_eq!(crossed, (1, 1));
 }
 
+/// The constant `__dict__` keys written on objects of unknown class are found once for all the
+/// tables whose `exclude` may name them, not in every function for each table.
+#[test]
+fn tables_leaving_out_a_new_key_do_not_each_read_every_function() {
+    let found = timed_linear(500, 5_000, |n| {
+        let p = Project::new(&format!("bounds_left_out_keys_{n}"));
+        let class = |i| format!("class C{i}:\n    a: int = 0\n\n\n");
+        p.write("pkg/__init__.py", "")
+            .write("pkg/m.py", &(0..n).map(class).collect::<String>())
+            .write(
+                "pkg/mark.py",
+                "def mark(obj):\n    obj.__dict__[\"mark\"] = 1\n",
+            );
+        let function = |i| format!("def f{i}():\n    return {i}\n\n\n");
+        for k in 0..8 {
+            let functions: String = (0..n).map(function).collect();
+            p.write(&format!("pkg/use{k}.py"), &functions);
+        }
+        let contract = |i| {
+            format!(
+                "[[write-owners]]\nname = \"c{i}\"\ntargets = [{{ classes = \"pkg.m.C{i}\", attributes = \"*\", exclude = [\"pkg.m.C{i}.mark\"] }}]\nallowed-writers = []\nunresolved = \"report\"\n\n"
+            )
+        };
+        p.write("heki.toml", &(0..n).map(contract).collect::<String>());
+        let started = std::time::Instant::now();
+        let out = check(&p);
+        (out.len(), started.elapsed())
+    });
+    assert_eq!(found, (0, 0));
+}
+
 /// Each contract that protects a module judges every other module of the package: the trial keeps
 /// how many, and asks once per module which reports the configuration hides.
 #[test]
@@ -15651,33 +15682,26 @@ fn statements_in_loops_over_unknown_items_share_the_types() {
     }
 }
 
-/// Thousands of generator expressions in one function, each over items the function passes it: the
-/// types of the function are read once for all of them. The least time of three runs is compared
-/// with that of the same expressions over a parameter, which reads no types there.
+/// Thousands of generator expressions in one function, each over items the function makes: the
+/// types of the function are inferred once, and each expression reads those of one call alone.
 #[test]
 fn generator_expressions_share_the_types_of_their_function() {
-    let n = 4_000;
-    let timed = |name: &str, items: &str| {
+    let shape = |n: usize| {
         let mut source =
-            "from sqlalchemy.orm import Session\n\n\ndef run(db: Session, ids: list[str], load) -> None:\n"
+            "from sqlalchemy.orm import Session\n\n\ndef run(db: Session, load) -> None:\n"
                 .to_owned();
         for i in 0..n {
             source.push_str(&format!(
-                "    list(db.execute(\"SELECT {i}\", x) for x in {items})\n"
+                "    list(db.execute(\"SELECT {i}\", x) for x in load())\n"
             ));
         }
-        let p = Project::new(name);
+        let p = Project::new(&format!("bounds_expressions_{n}"));
         p.write("m.py", &source);
-        let ((_, stdout, stderr), took) =
-            common::timed(|| p.check(&["--select", "EFF103", "--output-format", "concise", "."]));
-        assert_eq!(stdout.lines().count(), n, "{stderr}");
-        ((), took)
+        p
     };
-    let ((), over_ids) = common::least_time(|| timed("bounds_expressions_over_ids", "ids"));
-    let limit = over_ids * 3 / 2 + std::time::Duration::from_secs(1);
-    let ((), over_unknown) =
-        common::least_time_below(limit, || timed("bounds_expressions_over_unknown", "load()"));
-    assert!(over_unknown < limit, "{over_ids:?} {over_unknown:?}");
+    let found = check_linear(4_000, shape);
+    let queries = found.iter().filter(|d| d["rule_code"] == "EFF103");
+    assert_eq!(queries.count(), 4_000);
 }
 
 /// A module's return facts are decided in a bounded number of passes, each from the facts of
@@ -29695,10 +29719,7 @@ fn what_a_decorator_does_with_a_coroutine_takes_linear_time() {
 #[test]
 fn what_a_caller_asks_of_one_module_takes_linear_time() {
     const NAMES: usize = 16_000;
-    let each = |line: &str| -> String {
-        let lines = (0..NAMES).map(|i| line.replace("{}", &i.to_string()));
-        lines.collect()
-    };
+    let each = |line: &str| line_for_each(NAMES, line);
     let source = [
         "from typing import TYPE_CHECKING\n",
         &each("if TYPE_CHECKING: import a{}\n"),
@@ -29708,10 +29729,57 @@ fn what_a_caller_asks_of_one_module_takes_linear_time() {
         &each("    x{} = live{}(\"a\") / dead{}(\"b\")\n"),
     ]
     .concat();
+    let found = asked_of_one_module(&source, |module, model| {
+        let hash = heki_semantic::semantic_fingerprint(module, &source, model);
+        let dead = model.dead_clauses(module).len();
+        (dead, model.load_hints(module).len(), hash.to_hex())
+    });
+    assert_eq!((found.0, found.1), (NAMES + 1, 2 * NAMES));
+}
+
+/// `n` imports of a function that loads modules by name, each called under its own name with a
+/// string, a sum of as many strings that names one module, and as many plugins.
+#[test]
+fn the_loads_of_one_module_take_linear_time() {
+    const NAMES: usize = 16_000;
+    const PARTS: usize = 2_000;
+    let source = [
+        "def f():\n",
+        &line_for_each(NAMES, "    from importlib import import_module as load{}\n"),
+        &line_for_each(NAMES, "    load{}(\"a.b{}\")\n"),
+        "load0(\"a\"",
+        &" + \"a\"".repeat(PARTS),
+        ")\npytest_plugins = [\n",
+        &line_for_each(NAMES, "    \"c.d{}\",\n"),
+        "]\n",
+    ]
+    .concat();
+    let identity = heki_semantic::ModuleIdentity {
+        name: "app",
+        is_package: false,
+        root_is_package: false,
+    };
+    let found = asked_of_one_module(&source, |module, model| {
+        model.module_loads(module, identity).len()
+    });
+    // Each string of a call and of the list is one more place that spells a module.
+    assert_eq!(found, NAMES + 2 * NAMES + 1 + 2 * NAMES);
+}
+
+fn line_for_each(count: usize, line: &str) -> String {
+    let lines = (0..count).map(|i| line.replace("{}", &i.to_string()));
+    lines.collect()
+}
+
+/// What `ask` answers of the module `source`, in at most ten times the time it takes to build.
+fn asked_of_one_module<T: PartialEq + std::fmt::Debug>(
+    source: &str,
+    ask: impl Fn(&heki_ast::ParsedModule, &heki_semantic::SemanticModel) -> T,
+) -> T {
     let build = || {
-        let module = heki_ast::parse_module(&source).unwrap();
+        let module = heki_ast::parse_module(source).unwrap();
         let profile = heki_env::RuntimeProfile::from(heki_env::PythonVersion::PY315);
-        let model = heki_semantic::analyze_module(&module, &source, profile);
+        let model = heki_semantic::analyze_module(&module, source, profile);
         (module, model)
     };
     let ((), built) = common::least_time(|| {
@@ -29720,13 +29788,34 @@ fn what_a_caller_asks_of_one_module_takes_linear_time() {
     });
     let (module, model) = build();
     let limit = built * 10;
-    let (found, took) = common::least_time_below(limit, || {
-        common::timed(|| {
-            let hash = heki_semantic::semantic_fingerprint(&module, &source, &model);
-            let dead = model.dead_clauses(&module).len();
-            (dead, model.load_hints(&module).len(), hash.to_hex())
-        })
-    });
-    assert_eq!((found.0, found.1), (NAMES + 1, 2 * NAMES));
+    let (found, took) = common::least_time_below(limit, || common::timed(|| ask(&module, &model)));
     assert!(took < limit, "{took:?}, {built:?} to build");
+    found
+}
+
+/// `n` strings with line ends of Windows, each of several lines and with an escape: the hash of the
+/// module reads each of them again, not the module for each.
+#[test]
+fn a_fingerprint_reads_strings_with_other_line_ends_in_linear_time() {
+    const STRINGS: usize = 8_000;
+    let source: String = (0..STRINGS)
+        .map(|i| format!("x{i} = '''a\n\\r{i}''', f'''b\n\\r{{x}}\n'''\n"))
+        .collect();
+    let of = |source: &str| {
+        let build = || {
+            let module = heki_ast::parse_module(source).unwrap();
+            let profile = heki_env::RuntimeProfile::from(heki_env::PythonVersion::PY315);
+            let model = heki_semantic::analyze_module(&module, source, profile);
+            (module, model)
+        };
+        let (_, built) = common::least_time(|| ((), common::timed(build).1));
+        let (module, model) = build();
+        let limit = built * 10;
+        let (hash, took) = common::least_time_below(limit, || {
+            common::timed(|| heki_semantic::semantic_fingerprint(&module, source, &model).to_hex())
+        });
+        assert!(took < limit, "{took:?}, {built:?} to build");
+        hash
+    };
+    assert_eq!(of(&source), of(&source.replace('\n', "\r\n")));
 }

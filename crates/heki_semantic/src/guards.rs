@@ -7,7 +7,7 @@ use heki_ast::{ParsedModule, Ranged, Span, TextRange};
 use serde::{Deserialize, Serialize};
 
 /// What a [`Guard`] clause is guarded by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GuardKind {
     TypeChecking,
@@ -89,7 +89,7 @@ impl SemanticModel {
         self.in_guard(GuardKind::MainGuard, at)
     }
 
-    fn in_guard(&self, kind: GuardKind, at: u32) -> bool {
+    pub(crate) fn in_guard(&self, kind: GuardKind, at: u32) -> bool {
         let from = self.guards.partition_point(|g| g.kind < kind);
         let to = self.guards.partition_point(|g| g.kind <= kind);
         let run = &self.guards[from..to];

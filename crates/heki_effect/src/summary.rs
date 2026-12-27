@@ -60,7 +60,7 @@ use crate::{
     UnresolvedAccessSite, UnresolvedWriteSite, WriteKind,
 };
 use crate::{ClassObjectOf, ClassOwner, ConstArg, PassedFunctions, attempts};
-use heki_ast::{Place, Span};
+use heki_ast::{Place, Span, is_dotted_name};
 use heki_ir::small::{SmallMap, SmallSet};
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, KeySet, Or, Use};
 use heki_ir::{
@@ -99,6 +99,7 @@ mod result_caches;
 mod sentinels;
 mod shared_state;
 pub(crate) mod statements;
+mod stored_values;
 mod unwritten_calls;
 mod validators;
 
@@ -549,6 +550,7 @@ fn extract_module(
         // A definition under `if TYPE_CHECKING:` is never bound when the code runs: no call runs
         // it, so it adds no flow to the definitions a call may run.
         let runs = !input.semantic.in_type_checking(f.span.start);
+        stored_values::keep_stored_value(&cx, (f, runs), &types, &mut summary);
         let cached = (runs
             .then(|| cache_flow::cache_flow(&shape, &key, &sites, &cx, &types, kept)))
         .flatten();
@@ -607,7 +609,7 @@ fn extract_module(
             handoffs.dedup();
         }
         summary.environment_types = used_environment.get();
-        file.file_beside(&key, beside);
+        file.file_beside(&key, beside, crate::code_kind::is_migration(input, f));
         // Same qualname defined twice (conditional definitions): keep the union of facts.
         match file.local_functions.get_mut(&key) {
             Some(existing) => {
@@ -2349,16 +2351,6 @@ fn decorated_as(module: &ModuleDecls, f: &IrFunction, names: &[&str]) -> bool {
     f.decorators
         .iter()
         .any(|d| module.decorator_is(d, names, every))
-}
-
-/// Whether `text` is a dotted name (`get`, `handler`, `self.on_done`).
-fn is_dotted_name(text: &str) -> bool {
-    text.split('.').all(|part| {
-        part.chars()
-            .next()
-            .is_some_and(|c| c == '_' || c.is_alphabetic())
-            && part.chars().all(|c| c == '_' || c.is_alphanumeric())
-    })
 }
 
 impl Extractor<'_> {
@@ -14370,10 +14362,7 @@ impl<'a> Extractor<'a> {
                         }
                     }
                 }
-                let never_returns = f.blocks.first().is_some_and(|entry| {
-                    paths.on_every_return((entry.id, 0), Progress::Called)
-                        == Answer::Known(Must::NeverCompletes)
-                });
+                let never_returns = stored_values::never_returns(paths, f);
                 let mut must_reads = SmallSet::new();
                 for (attr, points) in &read_points {
                     let read = |at: &[Position]| {
