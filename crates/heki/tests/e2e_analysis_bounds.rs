@@ -29843,8 +29843,9 @@ fn what_a_module_may_do_takes_linear_time() {
             let (module, model) = build();
             let lines = heki_ast::LineIndex::from_source(&source);
             let limit = built * 10;
-            let (found, took) =
-                common::least_time_below(limit, || common::timed(|| model.module_hazards(&module, &lines)));
+            let (found, took) = common::least_time_below(limit, || {
+                common::timed(|| model.module_hazards(&module, &lines))
+            });
             assert_eq!(found.functions.len(), NAMES + 1);
             assert!(took < limit, "{took:?}, {built:?} to build");
         };
@@ -29871,6 +29872,7 @@ fn what_a_module_may_do_takes_no_stack_for_a_deep_expression() {
         let module = heki_ast::parse_module(&source).unwrap();
         let profile = heki_env::RuntimeProfile::from(heki_env::PythonVersion::PY315);
         let model = heki_semantic::analyze_module(&module, &source, profile);
+        let lines = heki_ast::LineIndex::from_source(&source);
         std::thread::scope(|scope| {
             let small = std::thread::Builder::new().stack_size(1 << 17);
             let asked = small
