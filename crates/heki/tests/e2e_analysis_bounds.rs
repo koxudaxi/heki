@@ -30080,7 +30080,6 @@ fn the_members_two_helpers_call_are_compared_once() {
     assert_eq!(timed_linear(800, 8_000, timed), (true, true));
 }
 
-
 /// A module of `n` decorated functions, a list of `n` rows, a chain of `n` calls, and a call that
 /// passes `3 * n` parameters by name and may pass as many more by a mapping. What a library caller
 /// reads of the tree (every call, the arguments and branches of the decorators, the values of the
