@@ -1664,6 +1664,29 @@ fn the_counts_of_a_rule_hold_the_comments_it_brings() {
     );
 }
 
+/// A comment that names a rule is reported whichever rules run: it is among the reports now, and
+/// the rule it names brings no other. The bare one beside it counts for the rule it hides.
+#[test]
+fn a_comment_naming_a_rule_is_not_among_those_the_rule_brings() {
+    let p = Project::new("recommend_rules_named_in_a_comment");
+    p.write("heki.toml", "[lint]\ninline-suppressions = \"report\"\n");
+    p.write(
+        "app.py",
+        "async def g(n: int) -> list[int]:\n    out: list[int] = []\n    open(\"data.txt\")  # noqa: E501, async-blocking-fs\n    for i in range(n):\n        out.insert(0, i)  # noqa\n    return out\n",
+    );
+    let (_, report, err) = recommend_json(&p, &["--all"]);
+    let now = checked(&p, &[]);
+    assert_eq!(now.len(), 1, "{now:#?}");
+    assert_eq!(now[0]["target"], "# noqa: E501, async-blocking-fs");
+    assert_eq!(report["reports_now"]["shown"], 1, "{err}{report:#}");
+    for (code, brought) in [("EFF105", 0), ("OPT121", 1)] {
+        let advice = rule(&report, code);
+        assert_eq!(advice["reports"], brought, "{advice:#}");
+        let shown = checked(&p, &["--extend-select", code]);
+        assert_eq!(shown.len(), now.len() + brought, "{shown:#?}");
+    }
+}
+
 /// Two rules each bring a comment of one baseline entry, which allows one: each rule alone adds no
 /// regression, and the command that names both adds two. A comment `heki check` reports already
 /// takes the place, too.
