@@ -16,7 +16,7 @@ const DOCS: &str = "https://heki.koxudaxi.dev/getting-started/#set-up-a-reposito
 const HEADER: &str = "# heki settings: https://heki.koxudaxi.dev/configuration/\n";
 const LINT_SECTION: &str = "\n[lint]\n# To also audit other tools' suppressions (e.g. # noqa: E501, # type: ignore), replace with:\n# inline-suppressions = { deny = \"all\" }\ninline-suppressions = \"report\"\n";
 const PYPROJECT_LINT_SECTION: &str = "\n[tool.heki.lint]\n# To also audit other tools' suppressions (e.g. # noqa: E501, # type: ignore), replace with:\n# inline-suppressions = { deny = \"all\" }\ninline-suppressions = \"report\"\n";
-/// The `[lint]` table of a run that sets up coding agents or enables contracts.
+/// The `[lint]` table of a run that sets up coding agents.
 const DENYING_LINT_SECTION: &str = "\n[lint]\n# A suppression comment of any tool fails heki check, unless the baseline records it.\n# To allow one kind, add it to `allow`: https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions\ninline-suppressions = { deny = \"all\" }\n";
 const NEXT: &str = "\nNext: `heki check`, and `heki recommend` for what else fits the project.\n";
 /// The help of a question left open without a terminal in a run with the options `given`, which
@@ -1777,7 +1777,7 @@ fn all_writes_the_ready_contracts_enabled_and_heki_check_keeps_them() {
         p.read("heki.toml"),
         format!(
             "{HEADER}target-version = \"py311\"  # the oldest Python that `requires-python` allows\n\
-             baseline = \"heki-baseline.toml\"\n{DENYING_LINT_SECTION}"
+             baseline = \"heki-baseline.toml\"\n{LINT_SECTION}"
         )
     );
     assert!(
@@ -1802,7 +1802,7 @@ fn all_writes_the_ready_contracts_enabled_and_heki_check_keeps_them() {
         p.read("heki.toml"),
         format!(
             "{HEADER}target-version = \"py311\"  # the oldest Python that `requires-python` allows\n\
-             baseline = \"heki-baseline.toml\"\n{DENYING_LINT_SECTION}\n{ENABLED}{}",
+             baseline = \"heki-baseline.toml\"\n{LINT_SECTION}\n{ENABLED}{}",
             order_writers("")
         )
     );
@@ -2059,7 +2059,7 @@ fn the_pyproject_table_takes_the_contracts_enabled() {
     assert_eq!(code, 0, "{stderr}");
     let text = p.read("pyproject.toml");
     assert!(
-        text.ends_with(&format!("[tool.heki]\ntarget-version = \"py311\"  # the oldest Python that `requires-python` allows\n{}\n{ENABLED}{}", DENYING_LINT_SECTION.replace("[lint]", "[tool.heki.lint]"), order_writers("tool.heki."))),
+        text.ends_with(&format!("[tool.heki]\ntarget-version = \"py311\"  # the oldest Python that `requires-python` allows\n{}\n{ENABLED}{}", PYPROJECT_LINT_SECTION, order_writers("tool.heki."))),
         "{text}"
     );
     assert_eq!(concise(&p), (0, String::new()));
@@ -2215,7 +2215,7 @@ fn high_enables_the_proposed_src_with_the_contracts_and_the_baseline_is_read_wit
         text.starts_with(&format!(
             "{HEADER}baseline = \"heki-baseline.toml\"\n{BACKEND_SRC}\n# The keys"
         )) && text.ends_with(&format!(
-            "{PROPOSED_END}{}{DENYING_LINT_SECTION}\n{ENABLED}{SHOP_WALL}",
+            "{PROPOSED_END}{}{LINT_SECTION}\n{ENABLED}{SHOP_WALL}",
             &PRICING_BOUNDARY[1..]
         )),
         "{text}"
@@ -2298,7 +2298,7 @@ fn src_stays_commented_out_with_the_contracts_unless_they_are_enabled() {
     let without_baseline = p.read("heki.toml");
     assert!(
         without_baseline.starts_with(&format!("{HEADER}{BACKEND_SRC}"))
-            && without_baseline.ends_with(&format!("{DENYING_LINT_SECTION}\n{ENABLED}{SHOP_WALL}")),
+            && without_baseline.ends_with(&format!("{LINT_SECTION}\n{ENABLED}{SHOP_WALL}")),
         "{without_baseline}"
     );
     assert!(!stderr.contains("heki-baseline.toml"), "{stderr}");
@@ -2329,7 +2329,7 @@ fn src_stays_commented_out_when_no_enabled_contract_needs_it() {
     let text = p.read("heki.toml");
     assert!(
         text.ends_with(&format!(
-            "{PROPOSED_END}# src = [\"backend\"]\n{DENYING_LINT_SECTION}\n{ENABLED}{}",
+            "{PROPOSED_END}# src = [\"backend\"]\n{LINT_SECTION}\n{ENABLED}{}",
             order_writers("")
         )),
         "{text}"
@@ -2478,10 +2478,7 @@ fn effect_boundaries_are_written_commented_out_up_to_three_and_ownership_tables_
     let force = ["init", "--yes", "--force", "--no-baseline", "--contracts"];
     let (code, _, stderr) = p.heki(&[&force[..], &["high"]].concat());
     assert_eq!(code, 0, "{stderr}");
-    assert_eq!(
-        p.read("heki.toml"),
-        commented.replace(LINT_SECTION, DENYING_LINT_SECTION)
-    );
+    assert_eq!(p.read("heki.toml"), commented);
     assert!(
         stderr.contains(
             "fine-grained contract candidate(s): run `heki recommend --all` to inspect them."
@@ -2643,13 +2640,24 @@ fn recommend_counts_enabled_inline_suppression_audit() {
     p.write("app.py", "x = 1\n");
     let (code, _, stderr) = p.heki(&["init", "--yes"]);
     assert_eq!(code, 0, "{stderr}");
-    p.write("app.py", "x = 1  # noqa\n");
-    assert_eq!(concise(&p).0, 1);
-    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
-    assert_eq!(code, 0, "{stderr}");
-    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(rec["reports_now"]["shown"], 1, "{stdout}");
-    assert_eq!(rec["reports_now"]["failing"], 1, "{stdout}");
+    // A bare `# noqa` counts where it hides a report of a rule that `heki check` runs, not one of
+    // a rule that only `heki recommend` runs (`OPT101`).
+    let quadratic = "def f(items):\n    out = []\n    for i in items:\n        out = out + [i]  # noqa\n    return out\n";
+    let blocking = BLOCKING.replace("sleep(1)", "sleep(1)  # noqa");
+    for (text, reports) in [
+        ("x = 1  # heki: ignore\n", 1),
+        ("x = 1  # noqa\n", 0),
+        (quadratic, 0),
+        (&blocking, 1),
+    ] {
+        p.write("app.py", text);
+        assert_eq!(concise(&p).0, reports, "{text}");
+        let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
+        assert_eq!(code, 0, "{stderr}");
+        let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(rec["reports_now"]["shown"], reports, "{text}: {stdout}");
+        assert_eq!(rec["reports_now"]["failing"], reports, "{text}: {stdout}");
+    }
 }
 
 #[test]
@@ -2738,7 +2746,8 @@ fn the_agent_set_up_fails_a_new_suppression_comment() {
         ),
         ("agents_md", &["--agents-md"]),
         ("skill", &["--skill", "codex"]),
-        ("contracts", &["--contracts", "all"]),
+        ("hook", &["--hook", "claude-code"]),
+        ("agent", &["--agent", "codex"]),
     ] {
         let p = Project::new(&format!("init_agent_comments_{name}"));
         p.write(
@@ -2783,6 +2792,32 @@ fn plain_init_still_reports_only_heki_comments() {
     assert_eq!(checked(&p), (1, vec!["new.py:8".to_owned()]));
 }
 
+/// Contracts alone set up no agent: the comments a project has for its linters and type checker,
+/// a bare `# noqa` among them, are no reports, so the baseline holds none of them.
+#[test]
+fn contracts_alone_leave_the_comments_for_other_tools_out_of_the_baseline() {
+    for which in ["high", "all", "commented"] {
+        let p = backend_project(&format!("init_contract_comments_{which}"));
+        for n in 0..5 {
+            p.write(
+                &format!("old{n}.py"),
+                "import os  # noqa\nimport sys  # noqa: F401\nx: int = \"\"  # type: ignore\n",
+            );
+        }
+        p.write("app.py", BLOCKING);
+        let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", which]);
+        assert_eq!(code, 0, "{stderr}");
+        assert!(p.read("heki.toml").contains(LINT_SECTION));
+        let baseline = p.read("heki-baseline.toml");
+        assert!(baseline.contains("EFF101"), "{baseline}");
+        assert!(!baseline.contains("inline-suppression"), "{baseline}");
+        assert_eq!(checked(&p), (0, Vec::new()));
+        // A bare `# noqa` that hides a report of heki is one of the comments to record.
+        p.write("app.py", &BLOCKING.replace("sleep(1)", "sleep(1)  # noqa"));
+        assert_eq!(checked(&p), (1, vec!["app.py:4".to_owned()]));
+    }
+}
+
 #[test]
 fn the_agent_set_up_without_reports_writes_no_baseline() {
     let p = Project::new("init_agent_clean");
@@ -2821,20 +2856,35 @@ fn an_answer_that_sets_up_agents_denies_comments_too() {
     assert!(p.read("heki.toml").contains(DENYING_LINT_SECTION));
     assert_eq!(checked(&p), (0, Vec::new()));
 
+    // The contracts without agents deny the comments of no other tool.
     let p = backend_project("init_contract_answer");
     p.write("old.py", old);
-    // With `src`, which the contract needs, a blocking call is reported too.
+    // With `src`, which the contract needs, a blocking call is reported.
     let args = ["--config", "heki.toml"];
     // No agents, the contracts, the baseline.
     let (code, _, stderr) = answered(&p, &args, "n\ny\n\n");
     assert_eq!(code, 0, "{stderr}");
+    let question = "heki check reports 1 diagnostic(s) now: record them in heki-baseline.toml, so that only new ones fail? [Y/n] ";
     assert!(stderr.contains(question), "{stderr}");
     assert_eq!(stderr.matches("record them in").count(), 1, "{stderr}");
+    let config = p.read("heki.toml");
     assert!(
-        stderr.contains("Created heki-baseline.toml (2 entries, 2 diagnostic(s))\n"),
-        "{stderr}"
+        config.contains(LINT_SECTION) && config.contains(ENABLED),
+        "{config}"
     );
-    assert!(p.read("heki.toml").contains(DENYING_LINT_SECTION));
+    assert_eq!(checked(&p), (0, Vec::new()));
+
+    // Agents without the contracts.
+    let p = backend_project("init_agents_without_contracts");
+    p.write("old.py", old);
+    // Agents, no skill, no skill, the section, no contracts, the baseline.
+    let (code, _, stderr) = answered(&p, &args, "y\nn\nn\ny\nn\n\n");
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    assert!(
+        config.contains(DENYING_LINT_SECTION) && !config.contains(ENABLED),
+        "{config}"
+    );
     assert_eq!(checked(&p), (0, Vec::new()));
 }
 
@@ -2842,7 +2892,7 @@ fn an_answer_that_sets_up_agents_denies_comments_too() {
 fn rule_reports_come_before_comments_in_the_summary() {
     let p = Project::new("init_crowd");
     for n in 0..12 {
-        p.write(&format!("a{n:02}.py"), "import os  # noqa\n");
+        p.write(&format!("a{n:02}.py"), "import os  # heki: ignore\n");
     }
     p.write("z.py", BLOCKING);
     let summary = |options: &[&str]| {

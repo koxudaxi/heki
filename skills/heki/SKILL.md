@@ -34,8 +34,8 @@ its error says why.
   tell the user when it does not hold.
 - The functions a contract report lists are examples, not a replacement to paste. Call one only
   when it means what your change means ([otherwise](references/output.md)).
-- An `inline-suppression` report is on a new `# type: ignore`, `# noqa`, or other suppression
-  comment: remove the comment and fix what it silenced.
+- An `inline-suppression` report is on a comment that silences heki or another tool and that the
+  configuration denies: remove the comment and fix what it silenced.
 - The heki configuration (`heki.toml` or `[tool.heki]`, and the files its `include` lists), the
   baseline and the suppression comments are the maintainers' definition of done. Do not loosen
   them. When the task needs a declared contract to change, leave it as it is, tell the user which

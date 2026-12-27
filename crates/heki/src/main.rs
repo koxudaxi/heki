@@ -289,10 +289,11 @@ struct CheckArgs {
     /// `origin/main` or `HEAD~1`; the merge base with it). PATHS are analyzed whole, now and as
     /// REF had them, so a change is reported wherever it breaks something, also in a file it does
     /// not edit; a note counts the diagnostics REF had already. A new exact diagnostic outside
-    /// test code fails the run whatever its rule's default severity. Inline suppression comments
-    /// of every tool (`# heki: ignore`, `# noqa`, `# type: ignore`, ...) on lines the change adds
-    /// or modifies are denied, unless the configuration sets `lint.inline-suppressions` to
-    /// `"allow"` or to a table, which then decides.
+    /// test code fails the run whatever its rule's default severity. Comments that suppress heki
+    /// rules (`# heki: ignore`, a `# noqa` that names a heki rule, and a bare `# noqa` that hides
+    /// a heki report) on lines the change adds or modifies are denied, unless the configuration
+    /// sets `lint.inline-suppressions` to `"allow"` or to a table, which then decides:
+    /// `{ deny = "all" }` denies those of every tool (`# type: ignore`, ...).
     #[arg(
         long,
         value_name = "REF",
@@ -797,10 +798,7 @@ struct InitArgs {
     /// with them, and the baseline is of what `heki check` reports with the configuration written.
     /// `commented` (the default answer) comments them out. `effect-boundaries` candidates of at
     /// most 3 scopes, up to 3, are always commented out.
-    /// Without it, `heki init` asks when there are contracts to enable. With `high`, `all`, or yes
-    /// to that question, a new suppression comment of any tool (`# noqa`, `# type: ignore`) fails
-    /// `heki check` (`inline-suppressions = { deny = "all" }`), and the baseline records those the
-    /// code has now.
+    /// Without it, `heki init` asks when there are contracts to enable.
     #[arg(
         long,
         value_enum,
@@ -821,13 +819,14 @@ struct InitArgs {
     #[arg(long)]
     exclude_unparseable: bool,
     /// Install the Agent Skill into the project for this coding agent, as `heki skill install`
-    /// does; give it twice for both. A new suppression comment then fails `heki check`, as with
-    /// `--contracts high`.
+    /// does; give it twice for both. A new suppression comment of any tool (`# noqa`,
+    /// `# type: ignore`) then fails `heki check` (`inline-suppressions = { deny = "all" }`), and
+    /// the baseline records those the code has now.
     #[arg(long, value_enum, value_name = "AGENT")]
     skill: Vec<SkillAgent>,
     /// Add a heki section to `AGENTS.md` and `CLAUDE.md`, those the project has (a `CLAUDE.md`
     /// with an `@AGENTS.md` line reads that file already), or to a new `AGENTS.md`. A new
-    /// suppression comment then fails `heki check`, as with `--contracts high`.
+    /// suppression comment then fails `heki check`, as with `--skill`.
     #[arg(long)]
     agents_md: bool,
     /// Write the workflow that checks what a pull request adds, `.github/workflows/heki.yml` at
@@ -837,7 +836,7 @@ struct InitArgs {
     /// Write a Stop hook, `.claude/hooks/heki-stop.sh`, and register it in
     /// `.claude/settings.json`, which keeps the rest: when the agent is about to end its turn, it
     /// checks what the change adds to the default branch of `origin`, with the settings of that
-    /// branch. A new suppression comment then fails `heki check`, as with `--contracts high`.
+    /// branch. A new suppression comment then fails `heki check`, as with `--skill`.
     #[arg(long, value_name = "AGENT", value_parser = ["claude-code"])]
     hook: Option<String>,
     /// Print the files it would write, the text ones as diffs, and write nothing.

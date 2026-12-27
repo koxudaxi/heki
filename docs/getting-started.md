@@ -108,13 +108,13 @@ want, and move a kept one only in a reviewed change.
 when that takes more than a second), and writes:
 
 - `heki.toml`, or a `[tool.heki]` table at the end of `pyproject.toml`, with `target-version`
-  from `requires-python` and `[lint]` setting `inline-suppressions`. When the run enables contracts
-  or sets up coding agents (`--contracts high` or `all`, `--agents-md`, `--skill`, `--hook`, or yes to
-  one of those questions), that is `{ deny = "all" }`: a new suppression comment of any tool fails
-  `heki check`, a `# type: ignore` or a `# noqa: E501` as well as a `# heki: ignore[...]`
+  from `requires-python` and `[lint]` setting `inline-suppressions`. When the run sets up coding
+  agents (`--agent`, `--agents-md`, `--skill`, `--hook`, or yes to one of those questions), that is
+  `{ deny = "all" }`: a new suppression comment of any tool fails `heki check`, a `# type: ignore` or
+  a `# noqa: E501` as well as a `# heki: ignore[...]`
   ([Denying inline suppressions](configuration.md#denying-inline-suppressions)). Otherwise it is
   `"report"`, which looks only at the comments that suppress heki rules (`# heki: ignore[...]`, a
-  bare `# noqa`, a `# noqa` list naming a heki rule).
+  `# noqa` list naming a heki rule, and a bare `# noqa` that hides a report of heki).
 - With `--contracts high` (experimental), the [import walls](recommend.md#import-walls) of the
   package structure that no import crosses, enabled with their `message`: at most three contracts
   in all. A wall
@@ -129,7 +129,7 @@ when that takes more than a second), and writes:
   When an enabled contract needs the source roots `heki recommend` proposes, `src` is enabled with
   them. Otherwise `src`
   stays commented out with the other keys. The baseline holds what `heki check` reports with the
-  configuration written, the suppression comments the code has now included.
+  configuration written, the comments it denies that the code has now included.
 - The other coarse keys `heki recommend` proposes (experimental), commented out, with up to three
   `effect-boundaries` candidates: those commented keys change nothing until you remove their `#`.
   (The `inline-suppressions` key above is active immediately.)

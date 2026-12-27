@@ -20,7 +20,7 @@ boundary your project declares. It is written in Rust, never runs your code, and
 100,000-line project in about a second.
 
 `uvx heki check` needs no configuration. `heki check --since origin/main` fails a pull request only
-on what it adds: a new bug across files, a crossed boundary, or a new `# type: ignore` or `# noqa`.
+on what it adds: a new bug across files, a crossed boundary, or a comment that silences heki.
 
 <p><a class="md-button md-button--primary" href="getting-started/">Quickstart</a> <a class="md-button" href="rules/">Rules</a> <a class="md-button" href="contracts/">Contracts</a> <a class="md-button" href="coding-agents/">Coding Agents</a></p>
 
@@ -101,10 +101,14 @@ app/checkout.py:6:21: EFF101 (async-blocking-call) [error] `app.rates.exchange_r
 
 ### A pull request that crosses a boundary and silences the type checker
 
-This project keeps its domain package free of the web layer:
+This project keeps its domain package free of the web layer, and denies the suppression comments of
+every tool:
 
 ```toml
 # heki.toml
+[lint]
+inline-suppressions = { deny = "all" }
+
 [[import-boundaries]]
 name = "domain without web"
 importers = ["app.domain.*"]
@@ -175,8 +179,10 @@ jobs:
 
 It needs no baseline and no configuration. heki compares the project with the base of the pull
 request and fails on what is new: a bug across files, also in a file the change did not touch, and a
-new `# type: ignore`, `# noqa` or other suppression comment. Old problems do not fail it.
-`uvx heki check --since origin/main` runs the same check on your machine.
+comment that silences heki, such as `# heki: ignore`. Old problems do not fail it.
+`uvx heki check --since origin/main` runs the same check on your machine. To fail on a new
+`# type: ignore` or `# noqa: F401` too, set
+[`inline-suppressions = { deny = "all" }`](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions).
 
 ### Check the whole repository
 
@@ -187,13 +193,14 @@ $ uvx heki check
 
 `heki init` writes a short `heki.toml` with at most three contracts the code already keeps: import
 [walls](https://heki.koxudaxi.dev/#walls-from-the-code) first, and with fewer than three of them, one on who writes a shared
-attribute. It denies suppression comments and records today's reports and comments in a
-Ratchet baseline. From then on `heki check` fails on a new bug across files, a broken contract, and a
-new `# type: ignore` or `# noqa`. Look over `heki.toml` before you commit it. Each contract is a
-decision once you keep it.
+attribute. It records today's reports in a Ratchet baseline. From then on `heki check` fails on a new
+bug across files, a broken contract, and a new comment that silences heki. Look over `heki.toml`
+before you commit it. Each contract is a decision once you keep it.
 
 For a coding agent, this command also writes the heki section of `AGENTS.md` and installs the
-[Agent Skill](https://heki.koxudaxi.dev/coding-agents/#agent-skill-experimental) (experimental):
+[Agent Skill](https://heki.koxudaxi.dev/coding-agents/#agent-skill-experimental) (experimental). It
+denies the suppression comments of every tool, so that a new `# type: ignore` or `# noqa` fails
+`heki check` too:
 
 ```console
 $ uvx heki init --yes --contracts high --agents-md --skill claude-code
@@ -492,13 +499,13 @@ want, and move a kept one only in a reviewed change.
 when that takes more than a second), and writes:
 
 - `heki.toml`, or a `[tool.heki]` table at the end of `pyproject.toml`, with `target-version`
-  from `requires-python` and `[lint]` setting `inline-suppressions`. When the run enables contracts
-  or sets up coding agents (`--contracts high` or `all`, `--agents-md`, `--skill`, `--hook`, or yes to
-  one of those questions), that is `{ deny = "all" }`: a new suppression comment of any tool fails
-  `heki check`, a `# type: ignore` or a `# noqa: E501` as well as a `# heki: ignore[...]`
+  from `requires-python` and `[lint]` setting `inline-suppressions`. When the run sets up coding
+  agents (`--agent`, `--agents-md`, `--skill`, `--hook`, or yes to one of those questions), that is
+  `{ deny = "all" }`: a new suppression comment of any tool fails `heki check`, a `# type: ignore` or
+  a `# noqa: E501` as well as a `# heki: ignore[...]`
   ([Denying inline suppressions](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions)). Otherwise it is
   `"report"`, which looks only at the comments that suppress heki rules (`# heki: ignore[...]`, a
-  bare `# noqa`, a `# noqa` list naming a heki rule).
+  `# noqa` list naming a heki rule, and a bare `# noqa` that hides a report of heki).
 - With `--contracts high` (experimental), the [import walls](https://heki.koxudaxi.dev/recommend/#import-walls) of the
   package structure that no import crosses, enabled with their `message`: at most three contracts
   in all. A wall
@@ -513,7 +520,7 @@ when that takes more than a second), and writes:
   When an enabled contract needs the source roots `heki recommend` proposes, `src` is enabled with
   them. Otherwise `src`
   stays commented out with the other keys. The baseline holds what `heki check` reports with the
-  configuration written, the suppression comments the code has now included.
+  configuration written, the comments it denies that the code has now included.
 - The other coarse keys `heki recommend` proposes (experimental), commented out, with up to three
   `effect-boundaries` candidates: those commented keys change nothing until you remove their `#`.
   (The `inline-suppressions` key above is active immediately.)
@@ -839,10 +846,8 @@ commands, run in the project root, then show today's findings, record them and a
 ([Set up a repository](https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init)):
 
 1. `uvx heki check` runs the default rules, with no configuration.
-2. `uvx heki init --contracts high` writes `heki.toml` with
-   `inline-suppressions = { deny = "all" }` (so a new `# noqa`, `# type: ignore`, or
-   `# heki: ignore[...]` fails the run while existing ones enter the baseline) and at most three
-   contracts the code keeps today, [import walls](https://heki.koxudaxi.dev/recommend/#import-walls) first, plus a
+2. `uvx heki init --contracts high` writes `heki.toml` with at most three contracts the code
+   keeps today, [import walls](https://heki.koxudaxi.dev/recommend/#import-walls) first, plus a
    [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) of today's findings, so that heki fails only on new ones.
    Run `heki recommend --all` to inspect the other candidates (or pass `--contracts all` to
    enable the ready ones too).
@@ -993,9 +998,10 @@ contracts too ([From import-linter](https://heki.koxudaxi.dev/contracts/migratin
 [From tach](https://heki.koxudaxi.dev/contracts/migrating/#from-tach)). With fewer than three walls and converted contracts
 that hold, it adds one contract that keeps the writes of a shared public attribute in the module that
 writes it today. Declare the rest of the architecture as contracts, whose reports fail the run, and
-give the file an owner, so that a wall moves only in a reviewed change. To give the denied comments a
-message of your own, replace the `inline-suppressions` line that `heki init` wrote under `[lint]`
-with `[lint.inline-suppressions]` (keeping both is a duplicate TOML key):
+give the file an owner, so that a wall moves only in a reviewed change. To fail on a new suppression
+comment of any tool, as `heki init` sets it up for a coding agent, replace the `inline-suppressions`
+line that it wrote under `[lint]` with `[lint.inline-suppressions]` (keeping both is a duplicate TOML
+key), where the reports can have a message of your own:
 
 ```toml
 # heki.toml
@@ -1040,7 +1046,7 @@ forbid-imports = ["app.web.*"]
   shows.
 - The `message` is the help of every report of the contract: write it as an instruction.
 - A baseline does not stop a new `# heki: ignore[...]`, `# noqa`, or `# type: ignore` from hiding
-  a report. The `lint.inline-suppressions` table makes a new suppression comment fail the run, a
+  a report. The `lint.inline-suppressions` table above makes a new suppression comment fail the run, a
   linter's, a type checker's, or coverage's as well as heki's, except where its `allow` tables
   allow it ([Denying inline suppressions](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions)). The
   baseline records the comments the code has today, by their text and scope, so a comment that
@@ -1840,22 +1846,23 @@ directory for heki, or none in a sparse checkout. A change that moves it to anot
 no file of the project, so the findings `<ref>` had stay old ones. heki checks the code in a
 submodule only when it is checked out, with and without `--since`.
 
-`--since` also denies the suppression comments of every tool on added and modified lines, as
-[`lint.inline-suppressions = { deny = "all" }`](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions) does,
-so a new `# type: ignore`, `# noqa: E501`, or `# heki: ignore` in a pull request fails the run. A
-comment on a line the change leaves alone is not reported. One that silences heki (`# heki: ignore`,
-a bare `# noqa`, a `# noqa` that names a heki rule) is reported on every added and modified line,
-also when the code had it at `<ref>`, as it can hide a new heki report there. A comment for other
-tools that the code had at `<ref>` is not reported again when its line moves within the function or
+`--since` also denies the comments that silence heki on added and modified lines, as
+[`lint.inline-suppressions = "report"`](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions) does: a
+`# heki: ignore`, a `# noqa` that names a heki rule, and a bare `# noqa` that hides a report heki
+would show there. Each is reported also when the code had it at `<ref>`, as it can hide a new report.
+A comment on a line the change leaves alone is not reported. A new `# type: ignore` or `# noqa: E501`
+hides no heki report, so it passes.
+
+To fail on the new suppression comments of every tool, for example where coding agents write code,
+set `lint.inline-suppressions = { deny = "all" }`, which `heki init --agent` writes. A comment for
+other tools that the code had at `<ref>` is not reported again when its line moves within the function or
 is reformatted, or when the code beside it changes. heki compares the text of these comments and
 counts them in each function, and for the code outside functions in each class body and file. So one
 more comment of the same text in a function is new, and so is one with another code in its list, one
 that went to another function, or a comment that now holds for the whole file or the lines below it.
 Of `# noqa: BLE001  # nosec B110`, only `# nosec B110` is new when the line had the first. A comment
 for other tools that takes the place of a removed one with the same text in the same function is not
-reported, whatever it silences. A project that wants only heki's own comments checked sets
-`lint.inline-suppressions = { deny = ["heki"] }`, and with `lint.inline-suppressions = "allow"` no
-comment is reported.
+reported, whatever it silences. With `lint.inline-suppressions = "allow"` no comment is reported.
 
 On a project with no heki configuration, run without a baseline, the line
 `Not shown: N heuristic report(s)` counts the heuristic reports `<ref>` did not have. With `--since`
@@ -1985,7 +1992,7 @@ variable before it is tested, so the test holds under `set -o pipefail` too:
 A baseline, `report-unused-suppressions`, and `require-suppression-codes` do not stop a new
 `# heki: ignore[EFF101]`, `# noqa: EFF101`, or bare `# noqa` from hiding a report, and the run
 still exits 0. [`inline-suppressions = "report"`](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions)
-makes each such comment a report of its own, for a project that keeps every exception in the
+makes each such comment a report of its own (a bare `# noqa` where it hides a report), for a project that keeps every exception in the
 baseline. Its table form, with `deny`, makes a new suppression comment fail the run, other tools'
 comments included, where no `allow` table allows it. A baseline that records the comments keeps
 one entry per text and scope, so a comment that replaces a recorded one with the same text in the
@@ -3105,10 +3112,11 @@ Three layers carry the checks, and only the last one is written by hand:
 
 A contract list nobody can review stops protecting anything. Keep a wall when breaking it is a
 decision for the maintainers. `heki init --contracts high` enables at most three contracts the code
-keeps today, [import walls](https://heki.koxudaxi.dev/recommend/#import-walls) first (and sets
+keeps today, [import walls](https://heki.koxudaxi.dev/recommend/#import-walls) first, leaving the other
+candidates to `heki recommend --all` (or `--contracts all`). With `--agent`, or an option on what the
+agent gets (`--agents-md`, `--skill`, `--hook`), it also sets
 `inline-suppressions = { deny = "all" }`, so that a new suppression comment of any tool fails
-`heki check`), leaving the other
-candidates to `heki recommend --all` (or `--contracts all`). Look over `heki.toml` before the
+`heki check`. Look over `heki.toml` before the
 commit, and delete a table that guards nothing the maintainers want kept.
 
 ### Draft walls over legacy code
@@ -3135,18 +3143,17 @@ The old violations go to the baseline file, which `CODEOWNERS` protects, not to 
 An agent copies the suppression comments it sees into new code, and silences a linter or a type
 checker with a `# noqa` or a `# type: ignore` as readily as heki.
 For pull requests without a baseline yet, `heki check --since origin/main` (or the 1-line GitHub
-Action `uses: koxudaxi/heki@v0.41.0`) fails only on reports the base did not have. It also denies
-the inline suppression comments a change adds (`# heki: ignore`, `# noqa`, `# type: ignore`, and
-other tools'). On a line the change edits it leaves the ones for other tools that the base had
-alone, and reports the ones that silence heki. A project that wants only heki's own comments
-checked sets `lint.inline-suppressions = { deny = ["heki"] }`. Add `--locked-config` when an agent may
+Action `uses: koxudaxi/heki@v0.41.0`) fails only on reports the base did not have, and on the
+comments that silence heki on the lines the change adds or edits. A new `# type: ignore` or
+`# noqa: E501` passes it. For work with coding agents, deny those too: set
+`lint.inline-suppressions = { deny = "all" }`, which `heki init --agent` writes. On a line the change
+edits, the ones for other tools that the base had are left alone. Add `--locked-config` when an agent may
 edit `heki.toml` or the baseline: the run then uses the settings of the base branch, and nothing the
 change does to them loosens its check
 ([A change that edits its own check](https://heki.koxudaxi.dev/adoption/#a-change-that-edits-its-own-check)).
-For whole-repository enforcement,
 [`lint.inline-suppressions`](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions) written as a table
-reports every suppression comment, heki's and other tools', except where an `allow` table in
-`heki.toml` allows it.
+holds for whole-repository runs too: every suppression comment, heki's and other tools', is a report,
+except where an `allow` table in `heki.toml` allows it.
 `heki check --report-suppressed <PATH>` lists the heki reports such comments hide
 ([Auditing inline suppressions](https://heki.koxudaxi.dev/adoption/#auditing-inline-suppressions)).
 
@@ -11691,7 +11698,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `unfixable` | `[]` | Rules whose fixes `heki check --fix`, `--diff`, and `--unsafe-fixes` do not apply, named as `ignore` names them (a prefix covers every rule it matches). Their reports are still shown, and the language server still offers their fixes as code actions. Selecting a [size-dependent](https://heki.koxudaxi.dev/fixes/#profitability) rule (`OPT110`) and listing it here shows its reports and leaves the code as it is. An unknown rule is a configuration error. |
 | `report-unused-suppressions` | `false` | Report the codes of suppression comments that suppressed no report, and the baseline entries that matched none. See [Unused suppressions](https://heki.koxudaxi.dev/configuration/#unused-suppressions). |
 | `require-suppression-codes` | `false` | Report the `# heki: ignore` comments that name no rule. See [Suppressions that name no rule](https://heki.koxudaxi.dev/configuration/#suppressions-that-name-no-rule). |
-| `inline-suppressions` | `"allow"` | `"report"`: every comment that suppresses heki rules is reported, so that the exceptions stay in the baseline. A table denies the suppression comments of other tools too (`# noqa`, `# type: ignore`, `# pragma: no cover`), except where its `allow` tables allow them. See [Denying inline suppressions](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions). |
+| `inline-suppressions` | `"allow"`, with `heki check --since` `"report"` | `"report"`: every comment that suppresses heki rules is reported, so that the exceptions stay in the baseline. A table denies the suppression comments of other tools too (`# noqa`, `# type: ignore`, `# pragma: no cover`), except where its `allow` tables allow them. See [Denying inline suppressions](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions). |
 | `unmatched-paths` | `"warning"` | `"warning"` or `"error"`: what `heki check` does with a path it is given to report on, in [`--touched`](https://heki.koxudaxi.dev/cli-reference/#heki-check) or as a file among PATHS, that names no analyzed file: a missing file, a directory, a file that is not Python, one outside the directories given, or an excluded one. A directory among PATHS with no analyzed file below it (no Python file, or every one excluded) counts too, so a mistyped `extend-exclude` cannot turn a CI check into a run over nothing. A warning names the paths and the run goes on, and passes when nothing it shows fails it. An error stops the run with exit code 2 before it reports, prints a diff or a prompt, or rewrites a file, so that a CI job given a wrong path fails. A TOML file that is no configuration file is passed over either way, as the pre-commit hook passes every staged one. `--unmatched-paths` overrides it. |
 | `unmatched-contract-entries` | in a run over the whole project, an error for an entry of `targets`, `scopes`, `importers`, or `producers`, else a warning | `"warning"`, `"error"`, or `"ignore"`: what `heki check` does with a contract entry that matches nothing in the analyzed files, and with a `scopes` entry of an [inline-suppression `allow` table](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions) that does, which the default makes a warning. An error fails the run. See [Entries that match nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing). |
 | `unchecked-contracts` | a warning | `"warning"`, `"error"`, or `"ignore"`: what `heki check` does with a declared contract it does not check. That is a contract with a rule that `ignore` or `--ignore` lists, an owner contract that judged no access and passed over some of the same names on objects of unknown type, the importers an `import-boundaries` contract could not judge before its walks reached their budget, and the [files left out](https://heki.koxudaxi.dev/configuration/#which-files-are-checked) that the analyzed files import, which are a note unless the key is set. An error fails the run. See [Contracts a run does not check](https://heki.koxudaxi.dev/contracts/governance/#contracts-a-run-does-not-check). |
@@ -12138,43 +12145,49 @@ is not reported, since Ruff reads it too (its `PGH004` reports it).
 inline-suppressions = "report"
 ```
 
-`heki init` writes this value, or `{ deny = "all" }` when it sets up coding agents or enables
-contracts.
+`heki init` writes this value, or `{ deny = "all" }` when it sets up coding agents.
 
 With `inline-suppressions = "report"`, `heki check`, `--watch`, and the language server report each
-comment that suppresses heki rules on its line (`inline-suppression`, an error), whatever it hides,
-for a project that keeps its exceptions in a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines):
+comment that suppresses heki rules on its line (`inline-suppression`, an error), for a project that
+keeps its exceptions in a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines):
 
 ```python
-def fill(items: list[int]) -> None:
-    for i in range(3):
-        items.insert(0, i)  # heki: ignore[OPT121]
-        items.insert(0, -i)  # noqa
-        items.append(i)  # noqa: E501
+import time
+
+
+async def poll() -> None:
+    time.sleep(1)  # heki: ignore[EFF101]
+    time.sleep(1)  # noqa
+    print("polled")  # noqa
+    print("done")  # noqa: E501
 ```
 
 ```console
 $ heki check --output-format concise
-a.py:3:29: inline-suppression [error] `# heki: ignore[OPT121]` suppresses heki rules inline
-a.py:4:30: inline-suppression [error] `# noqa` suppresses heki rules inline
+a.py:5:20: inline-suppression [error] `# heki: ignore[EFF101]` suppresses heki rules inline
+a.py:6:20: inline-suppression [error] `# noqa` suppresses heki rules inline
 ```
 
-- A `# heki: ignore`, with or without codes, a bare `# noqa`, and a `# noqa:` list that names a
-  heki rule by its code or its name are reported. A list that names only other tools' codes
+- A `# heki: ignore`, with or without codes, and a `# noqa:` list that names a heki rule by its code
+  or its name are reported whatever they hide. A bare `# noqa`, which linters read too, is reported
+  only where it hides a report that the run would show: not one of a rule that is not selected or
+  that `per-file-ignores` turns off there, or a heuristic report the run withholds. When `deny`
+  covers `noqa` (below), every bare `# noqa` is reported. A list that names only other tools' codes
   (`# noqa: E501`) is not, and the comment is read as the suppressions read it: a rule named in
-  the note after the codes (`# noqa: E501 see OPT121`) suppresses nothing and is not reported.
-- Each directive of a comment is a report of its own: `# heki: ignore[OPT121]  # noqa` is two.
+  the note after the codes (`# noqa: E501 see EFF101`) suppresses nothing and is not reported.
+- Each directive of a comment is a report of its own: `# heki: ignore[EFF101]  # noqa` is two where
+  both hide the report.
 - The comment still suppresses the reports it names: the setting reports the comment and changes
   nothing else. Its help says to fix what heki reports, or ask a maintainer to allow this comment
   in `lint.inline-suppressions`.
 - A baseline records these reports as it records other reports, so a project that adopts the
   setting can record its comments and fail only on new ones. With
-  [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions), an entry of a comment that is gone is an
-  error, as other entries that match nothing are.
+  [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions), an entry of a comment that is gone, or of a
+  bare `# noqa` that hides no report now, is an error, as other entries that match nothing are.
 - `"report"` is the table `deny = ["heki"]` below, and `"allow"`, the default, reports nothing.
-  With `heki check --since REF`, the default and `"report"` are both the table `deny = "all"`, so a
-  new comment of any tool fails the run. A project that wants only heki's own comments checked sets
-  `inline-suppressions = { deny = ["heki"] }`. A comment for other tools that the code had at `REF`
+  With `heki check --since REF`, the default is `"report"`, on the lines the change adds or modifies.
+  A project that wants a new comment of any tool to fail that run sets
+  `inline-suppressions = { deny = "all" }`. A comment for other tools that the code had at `REF`
   is not reported again when its line moves within the function or is reformatted, unless it then
   holds for more code ([Continuous integration](https://heki.koxudaxi.dev/adoption/#continuous-integration)). A change can
   loosen the setting itself: `--locked-config` reads it as `REF` has it
@@ -12237,7 +12250,8 @@ reads too.
 How a comment is judged:
 
 - A directive speaks for one tool or more. `# noqa: E501, EFF101` is a `noqa` part naming `E501`
-  and a `heki` part naming `EFF101`. A bare `# noqa` is a bare part of each, and `*` in a
+  and a `heki` part naming `EFF101`. A bare `# noqa` is a bare part of each (where `deny` does not
+  cover `noqa`, its `heki` part counts only where it hides a report), and `*` in a
   `# noqa:` list or in `# heki: ignore[*]` is bare for heki.
 - A part is denied when `deny` covers its tool and no allow table allows it. A directive with a
   denied part is one report, which names the denied parts only.
@@ -12602,7 +12616,7 @@ Options:
           Show and fail on only the diagnostics in one of these files or with a hop of their call chain (`related`) in one, such as the files a commit or a pull request changed, and let `--fix` and `--diff` rewrite only these files; the analysis still covers PATHS (put PATHS before the option). With a baseline, every Ratchet regression is shown, wherever it is; without one, a note counts the diagnostics that would fail the run and are not shown. A configuration file (`pyproject.toml`, `heki.toml`, a file its `include` lists, the `pyproject.toml` of a workspace member, the baseline) or an ignore file (`.hekiignore`, `.gitignore`, `.ignore`, at any level) shows every diagnostic. Another TOML file is passed over, and another path that is not an analyzed file is named in a warning (an error with `--unmatched-paths error`)
 
       --since <REF>
-          Show and fail on only the diagnostics the project did not have at git REF (for example `origin/main` or `HEAD~1`; the merge base with it). PATHS are analyzed whole, now and as REF had them, so a change is reported wherever it breaks something, also in a file it does not edit; a note counts the diagnostics REF had already. A new exact diagnostic outside test code fails the run whatever its rule's default severity. Inline suppression comments of every tool (`# heki: ignore`, `# noqa`, `# type: ignore`, ...) on lines the change adds or modifies are denied, unless the configuration sets `lint.inline-suppressions` to `"allow"` or to a table, which then decides
+          Show and fail on only the diagnostics the project did not have at git REF (for example `origin/main` or `HEAD~1`; the merge base with it). PATHS are analyzed whole, now and as REF had them, so a change is reported wherever it breaks something, also in a file it does not edit; a note counts the diagnostics REF had already. A new exact diagnostic outside test code fails the run whatever its rule's default severity. Comments that suppress heki rules (`# heki: ignore`, a `# noqa` that names a heki rule, and a bare `# noqa` that hides a heki report) on lines the change adds or modifies are denied, unless the configuration sets `lint.inline-suppressions` to `"allow"` or to a table, which then decides: `{ deny = "all" }` denies those of every tool (`# type: ignore`, ...)
 
       --locked-config
           With `--since`, read the settings as REF has them: the configuration and the files its `include` lists, the baseline, the summary snapshot, and the ignore files. A change cannot loosen its own check then; what it does to them counts once it is merged. A REF without a heki configuration is checked with the default settings
@@ -13255,7 +13269,7 @@ Options:
           Do not run `heki recommend`, which takes longer than `heki check` on a large project
 
       --contracts <WHICH>
-          Experimental: `high` writes the `import-boundaries` contracts the package structure shows and no import crosses, at most 3, enabled with their `message`, so that `heki check` fails on a change that breaks one. The contracts of import-linter or tach that hold are enabled too, however many. With fewer than 3 of both together, it also enables one `write-owners` contract, on the public attribute most modules read and one module writes. It leaves the other ownership contracts out (inspect them with `heki recommend`). `all` enables the ownership contracts (`write-owners`, `call-owners`) the code keeps with high confidence too. When an enabled contract needs the source roots `heki recommend` proposes, `src` is enabled with them, and the baseline is of what `heki check` reports with the configuration written. `commented` (the default answer) comments them out. `effect-boundaries` candidates of at most 3 scopes, up to 3, are always commented out. Without it, `heki init` asks when there are contracts to enable. With `high`, `all`, or yes to that question, a new suppression comment of any tool (`# noqa`, `# type: ignore`) fails `heki check` (`inline-suppressions = { deny = "all" }`), and the baseline records those the code has now
+          Experimental: `high` writes the `import-boundaries` contracts the package structure shows and no import crosses, at most 3, enabled with their `message`, so that `heki check` fails on a change that breaks one. The contracts of import-linter or tach that hold are enabled too, however many. With fewer than 3 of both together, it also enables one `write-owners` contract, on the public attribute most modules read and one module writes. It leaves the other ownership contracts out (inspect them with `heki recommend`). `all` enables the ownership contracts (`write-owners`, `call-owners`) the code keeps with high confidence too. When an enabled contract needs the source roots `heki recommend` proposes, `src` is enabled with them, and the baseline is of what `heki check` reports with the configuration written. `commented` (the default answer) comments them out. `effect-boundaries` candidates of at most 3 scopes, up to 3, are always commented out. Without it, `heki init` asks when there are contracts to enable
           
           [possible values: commented, high, all]
 
@@ -13269,12 +13283,12 @@ Options:
           Write the files that cannot be parsed or decoded into `extend-exclude`, for data that is broken on purpose. Without it `heki init` lists them as files to repair and keeps checking them: `heki check` reports each (`invalid-syntax`), and the baseline records the reports
 
       --skill <AGENT>
-          Install the Agent Skill into the project for this coding agent, as `heki skill install` does; give it twice for both. A new suppression comment then fails `heki check`, as with `--contracts high`
+          Install the Agent Skill into the project for this coding agent, as `heki skill install` does; give it twice for both. A new suppression comment of any tool (`# noqa`, `# type: ignore`) then fails `heki check` (`inline-suppressions = { deny = "all" }`), and the baseline records those the code has now
           
           [possible values: claude-code, codex]
 
       --agents-md
-          Add a heki section to `AGENTS.md` and `CLAUDE.md`, those the project has (a `CLAUDE.md` with an `@AGENTS.md` line reads that file already), or to a new `AGENTS.md`. A new suppression comment then fails `heki check`, as with `--contracts high`
+          Add a heki section to `AGENTS.md` and `CLAUDE.md`, those the project has (a `CLAUDE.md` with an `@AGENTS.md` line reads that file already), or to a new `AGENTS.md`. A new suppression comment then fails `heki check`, as with `--skill`
 
       --ci <SERVICE>
           Write the workflow that checks what a pull request adds, `.github/workflows/heki.yml` at the top of the repository, and with a baseline the whole project too
@@ -13282,7 +13296,7 @@ Options:
           [possible values: github]
 
       --hook <AGENT>
-          Write a Stop hook, `.claude/hooks/heki-stop.sh`, and register it in `.claude/settings.json`, which keeps the rest: when the agent is about to end its turn, it checks what the change adds to the default branch of `origin`, with the settings of that branch. A new suppression comment then fails `heki check`, as with `--contracts high`
+          Write a Stop hook, `.claude/hooks/heki-stop.sh`, and register it in `.claude/settings.json`, which keeps the rest: when the agent is about to end its turn, it checks what the change adds to the default branch of `origin`, with the settings of that branch. A new suppression comment then fails `heki check`, as with `--skill`
           
           [possible values: claude-code]
 

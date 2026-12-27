@@ -5403,7 +5403,7 @@
                 },
                 {
                   "const": "report",
-                  "description": "Every comment that suppresses heki rules is reported, as `deny = [\"heki\"]` does: the\nexceptions belong in the baseline.",
+                  "description": "Every comment that suppresses heki rules is reported, as `deny = [\"heki\"]` does: the\nexceptions belong in the baseline. A bare `# noqa`, which linters obey too, is one where it\nhides a report of heki.",
                   "type": "string"
                 }
               ]

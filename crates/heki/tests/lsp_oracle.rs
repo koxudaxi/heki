@@ -6027,7 +6027,8 @@ const INL_RANGE: &str = "import json\n# ruff: disable[E402]\nimport os\n# ruff: 
 /// and the report it hides stays hidden. Then a table that denies every tool's comments and
 /// allows `import-untyped` in one function: a type checker's comment is reported only outside
 /// it, as it moves and as the function is renamed. Then linters allowed in a module body: a
-/// range that ends before a function is allowed, and reported while it reaches the function.
+/// range that ends before a function is allowed, and reported while it reaches the function. A bare
+/// `# noqa` is reported while it hides a report, which comes and goes with a file it does not name.
 fn steps_inline_suppressions() -> Vec<Step> {
     let reporting = CONFIG.replacen(
         "[tool.heki.lint]\n",
@@ -6041,6 +6042,7 @@ fn steps_inline_suppressions() -> Vec<Step> {
         "{CONFIG}\n[tool.heki.lint.inline-suppressions]\ndeny = [\"linters\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"pkg.inl_range.<module>\"]\ntools = [\"linters\"]\n"
     );
     let suppressed = EXACT_USE.replace("b.fetch(\"u\")\n", "b.fetch(\"u\")  # noqa: EFF101\n");
+    let bare = EXACT_USE.replace("b.fetch(\"u\")\n", "b.fetch(\"u\")  # noqa\n");
     vec![
         Step::new(
             "a `noqa` that names `EFF101` is reported, and its report stays hidden",
@@ -6053,6 +6055,32 @@ fn steps_inline_suppressions() -> Vec<Step> {
         .absent(&[("pkg/exact_use.py", "EFF101")]),
         Step::new(
             "without the comment, the report shows",
+            vec![save("pkg/exact_use.py", EXACT_USE)],
+        )
+        .present(&[("pkg/exact_use.py", "EFF101")])
+        .absent(&[("pkg/exact_use.py", "inline-suppression")]),
+        Step::new(
+            "a bare `noqa` hides the report",
+            vec![save("pkg/exact_use.py", &bare)],
+        )
+        .present(&[("pkg/exact_use.py", "inline-suppression")])
+        .absent(&[("pkg/exact_use.py", "EFF101")]),
+        Step::new(
+            "the method of another file no longer waits, so the bare `noqa` hides nothing",
+            vec![save("pkg/exact_base.py", EXACT_BASE_QUIET)],
+        )
+        .absent(&[
+            ("pkg/exact_use.py", "inline-suppression"),
+            ("pkg/exact_use.py", "EFF101"),
+        ]),
+        Step::new(
+            "the method waits again",
+            vec![save("pkg/exact_base.py", EXACT_BASE)],
+        )
+        .present(&[("pkg/exact_use.py", "inline-suppression")])
+        .absent(&[("pkg/exact_use.py", "EFF101")]),
+        Step::new(
+            "the comment is gone",
             vec![save("pkg/exact_use.py", EXACT_USE)],
         )
         .present(&[("pkg/exact_use.py", "EFF101")])
