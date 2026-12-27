@@ -7936,7 +7936,7 @@ that puts another object there is not modelled.
 A name read of a project module through the module object counts as `from module import name` does,
 and an entry of `forbid-imports` that names it forbids it. `forbid-imports = ["pkg.*._[!_]*"]`
 reports `m._helper()` after `import pkg.mod as m` (`` `f` reads `pkg.mod._helper` by value ``), and
-also `getattr(m, "_helper")` and `vars(m)["_helper"]`:
+also `getattr(m, "_helper")`, `vars(m)["_helper"]` and `vars(m).get("_helper")`:
 
 - The module is the one the value is, whatever name it has in the importer. The name is the one read:
   a name that `pkg.api` imports from `pkg.mod` is `pkg.api.name` when read there.
@@ -7946,6 +7946,8 @@ also `getattr(m, "_helper")` and `vars(m)["_helper"]`:
 - `allow-imports = ["pkg.mod._helper"]` allows the name to every importer, and an import pair of
   `exclude` to one.
 - Setting or deleting a name (`m._limit = 1`) reads nothing. `m._items.append(1)` reads `_items`.
+- What is read of a module that is itself imported under `if TYPE_CHECKING:` is not counted, also with
+  `type-checking = "report"`: that import never binds the name. The import counts.
 - A name of a module outside the project (`yaml.load(text)`) is not counted. Name the function in a
   [`call-owners`](https://heki.koxudaxi.dev/contracts/ownership/#call-owners) contract or in the `forbid-calls` of an
   [effect boundary](https://heki.koxudaxi.dev/contracts/effects/#effect-boundaries).

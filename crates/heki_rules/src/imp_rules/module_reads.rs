@@ -2,7 +2,7 @@
 //! judged as the imports taking them (`heki_effect::AccessKind::ModuleRead`).
 
 use super::tier::leave_open;
-use super::{Breach, ImportContract, Imported, Run, Verdict, reached_modules};
+use super::{ImportContract, Imported, Run, Verdict, reached_modules};
 use crate::NamePart;
 use crate::mut_rules::contract_places;
 use crate::patterns::PartIndex;
@@ -28,10 +28,16 @@ pub(crate) fn forbidden_names(config: &HekiConfig) -> Option<PartIndex> {
 }
 
 impl ImportContract<'_> {
-    /// Whether the entry behind `breach` forbids the whole of `module`, as `app.billing.*` does
-    /// for `app.billing`: the report is then the one of its import, not one for each name read.
-    fn forbids_whole(&self, breach: Breach, module: Imported<'_>) -> bool {
-        (breach.entry).is_some_and(|(_, at)| self.forbidden.patterns[at].matches(module))
+    /// Whether the contract is about the name that `read` takes: an entry of `forbid-imports`
+    /// names it, and none forbids the whole module, as `app.billing.*` does `app.billing`. The
+    /// report is then the one of the module's import, not one for each name read.
+    fn judges_name(&self, read: Imported<'_>) -> bool {
+        let forbidden = &self.forbidden.patterns;
+        let whole = Imported {
+            taken: None,
+            ..read
+        };
+        forbidden.iter().any(|p| p.names(read)) && !forbidden.iter().any(|p| p.matches(whole))
     }
 }
 
@@ -64,7 +70,6 @@ impl<'r> Run<'r, '_, '_> {
         let contract = &contracts.contracts[c];
         let importer = graph.name(ModuleRef::Project(m));
         for (qualname, read, timing) in self.counted_reads(c, m) {
-            self.note_verdict((c, m), read.span, &Verdict::Fine);
             let (name, taken) = match read.name.split_once(':') {
                 Some((module, taken)) => (module, Some(taken)),
                 None => (read.name.as_str(), None),
@@ -73,12 +78,14 @@ impl<'r> Run<'r, '_, '_> {
             let left_out = || contracts.judges_missing(c, name) && self.cx.decls.is_left_out(name);
             let module = Imported {
                 analyzed,
+                taken,
                 ..Imported::named(name, analyzed || left_out()).by(Some(self.importer(m)))
             };
-            let read_of = Imported { taken, ..module };
-            let breach = (contracts.judge(c, importer, read_of, false, taken.is_none()))
-                .filter(|&breach| taken.is_none() || !contract.forbids_whole(breach, module));
-            let Some(breach) = breach else {
+            if taken.is_some() && !contract.judges_name(module) {
+                continue;
+            }
+            self.note_verdict((c, m), read.span, &Verdict::Fine);
+            let Some(breach) = contracts.judge(c, importer, module, false, taken.is_none()) else {
                 continue;
             };
             let broken = [(read.shown(), breach)];
