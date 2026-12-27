@@ -912,11 +912,11 @@ fn attribute_chain_before_blocking_call(links: usize) -> String {
 }
 
 /// The types of a module's attributes are a fixpoint over the functions storing them, each
-/// inferred again a bounded number of times when an attribute it reads grew: past the bound the
-/// stores reading attributes bind values of unknown type, so the receiver of the call is unknown
-/// and nothing is reported.
+/// inferred again a bounded number of times when an attribute it reads grew. Past the bound the
+/// stores reading attributes keep the reads, which are followed to the client: each once, though
+/// the type of every attribute of the chain is asked for.
 #[test]
-fn attributes_past_the_store_join_rounds_are_unknown() {
+fn attributes_past_the_store_join_rounds_are_followed_by_their_reads() {
     let shape = |links: usize| {
         let p = Project::new(&format!("bounds_store_rounds_{links}"));
         p.write("m.py", &attribute_chain_before_blocking_call(links));
@@ -924,7 +924,7 @@ fn attributes_past_the_store_join_rounds_are_unknown() {
     };
     let blocking = |found: Vec<Value>| found.iter().filter(|d| d["rule_code"] == "EFF101").count();
     assert_eq!(blocking(check(&shape(2))), 1);
-    assert_eq!(blocking(check_linear(30, shape)), 0);
+    assert_eq!(blocking(check_linear(400, shape)), 1);
 }
 
 /// `classes` classes whose `__init__` binds an attribute to a client and another to the first,

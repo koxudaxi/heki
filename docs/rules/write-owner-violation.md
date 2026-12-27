@@ -151,6 +151,9 @@ is the receiver's class, and a class method returning `Self`, such as pydantic's
 `Model.model_construct(...)`, gives the class it is called on); an attribute annotated with a
 type parameter of its class (`obj: T` in `class Site(Generic[T])` or `class Site[T]:`) holds
 the argument the instance's annotation gives (`site: Site[Schema]`, also through a type alias);
+an attribute `__init__` binds to an attribute of an object of known class
+(`self.symbols = facts.symbols`, `self.tables.symbols`) holds what that attribute holds, also
+when classes of other modules hand it on, unless other code stores something else in it;
 a name another module binds only under `if TYPE_CHECKING:` (serving it from a module
 `__getattr__`) is the class that import names, also as a base class, and a name a module
 serves only from its `__getattr__` is what the hook returns for it where heki follows the hook

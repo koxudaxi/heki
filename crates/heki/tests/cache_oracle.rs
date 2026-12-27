@@ -760,6 +760,48 @@ fn a_cached_run_after_files_changed_together_prints_what_a_run_with_no_cache_pri
     run_steps(&p, &steps_together());
 }
 
+/// An attribute that holds what the attributes of two other modules hold is judged again when
+/// the first declares another class, and when a module that reads neither stores into the second.
+#[test]
+fn an_attribute_read_into_another_is_judged_again() {
+    let holder = "import time\n\n\nclass Client:\n    def fetch(self) -> int:\n        time.sleep(1)\n        return 1\n\n\nclass Quiet:\n    def fetch(self) -> int:\n        return 1\n\n\nclass Holder:\n    client: Client\n";
+    let middle = "from pkg.holder import Holder\n\n\nclass Middle:\n    def __init__(self, holder: Holder) -> None:\n        self.client = holder.client\n";
+    let user = "from pkg.middle import Middle\n\n\nclass Use:\n    def __init__(self, middle: Middle) -> None:\n        self.client = middle.client\n\n    async def run(self) -> int:\n        return self.client.fetch()\n";
+    let patch = "from pkg.holder import Quiet\nfrom pkg.middle import Middle\n\n\ndef patch(middle: Middle) -> None:\n    middle.client = Quiet()\n";
+    let p = project("cache_oracle_read_into");
+    p.write("pkg/holder.py", holder)
+        .write("pkg/middle.py", middle)
+        .write("pkg/use.py", user);
+    run_steps(
+        &p,
+        &[
+            step(
+                "the first attribute is declared of another class",
+                vec![write(
+                    "pkg/holder.py",
+                    holder.replace("client: Client", "client: Quiet"),
+                )],
+                Way::Warm(&["pkg/holder.py", "pkg/use.py"]),
+            ),
+            step(
+                "it is declared of the first class again",
+                vec![write("pkg/holder.py", holder)],
+                Way::Warm(&["pkg/holder.py", "pkg/use.py"]),
+            ),
+            step(
+                "a module stores into the second attribute",
+                vec![write("pkg/patch.py", patch)],
+                Way::Warm(&["pkg/patch.py", "pkg/use.py"]),
+            ),
+            step(
+                "the module is gone",
+                vec![Edit::Remove("pkg/patch.py")],
+                Way::Warm(&["pkg/patch.py", "pkg/use.py"]),
+            ),
+        ],
+    );
+}
+
 /// The functions of two files that define one module have the same keys, and at equal places one
 /// report may stand for both. Lines that move in both files, and then in one of them and in a file
 /// of another module, leave each file with the reports a run with no cache gives it.

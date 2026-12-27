@@ -1642,7 +1642,7 @@ fn prepare_binding_tests(
         AttrStore::Established(t) | AttrStore::Of(t) => {
             known_classes(t.val()).is_some_and(|classes| classes.len() > 1)
         }
-        AttrStore::Open => false,
+        AttrStore::Reads(_) | AttrStore::Open => false,
     };
     let united: FxHashSet<&str> = (cx.module.classes.values())
         .flat_map(|c| c.attr_stores.iter())
