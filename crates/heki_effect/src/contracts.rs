@@ -226,6 +226,10 @@ pub trait Contracts: Debug + Send + Sync {
     /// (`module-reads = "report"`): they are kept (`AccessKind::ModuleRead`).
     fn reads_modules(&self) -> bool;
 
+    /// Whether an entry of `forbid-imports` of such a contract may forbid importing `name` from
+    /// the project module `module`: its reads through the module are kept too.
+    fn may_forbid_name(&self, module: &str, name: &str) -> bool;
+
     /// Whether a `call-owners` contract allows the calls through the receiver of the method
     /// making them (`own-receiver = "allow"`): the call sites then keep the parameters their
     /// receiver may be (`Dispatch::recv_params`).

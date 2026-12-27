@@ -42,7 +42,7 @@ pub const REACH: &[&str] = &["statement", "import-time", "all"];
 /// `type-checking`: whether imports under `TYPE_CHECKING` count.
 pub const TYPE_CHECKING: &[&str] = &["ignore", "report"];
 
-/// `module-reads`: whether a read of a loaded module counts as an import.
+/// `module-reads`: whether a read of a loaded module, or of a name of one, counts as an import.
 pub const MODULE_READS: &[&str] = &["ignore", "report"];
 
 /// `imports.cycle-edges`: when an import runs, the classes `IMP101` follows. The names of

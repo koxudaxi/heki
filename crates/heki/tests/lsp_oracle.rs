@@ -21403,12 +21403,16 @@ const SHARED_STARTUP: &[(&str, &str)] =
     &[("pkg/imp_sh_a.py", "IMP201"), ("pkg/imp_sh_b.py", "IMP201")];
 
 /// `module-reads = "report"`: a function reads `pkg.mr_pkg.private` through its package, which
-/// is a read of a module only while another file defines that submodule.
+/// is a read of a module only while another file defines that submodule, and another reads a name
+/// of what `pkg.mr_hub` holds, which is an import of the name while that is a module.
 fn steps_module_reads() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"reads\"\nimporters = [\"pkg.mr_user\"]\nforbid-imports = [\"pkg.mr_pkg.private\"]\nmodule-reads = \"report\"\n"
+        "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"reads\"\nimporters = [\"pkg.mr_user\"]\nallow-imports = [\"pkg.mr_pkg\"]\nmodule-reads = \"report\"\n\n[[tool.heki.import-boundaries]]\nname = \"names\"\nimporters = [\"pkg.mr_names\"]\nforbid-imports = [\"pkg.mr_pkg._*\"]\nmodule-reads = \"report\"\n"
     );
     let using = "import pkg.mr_pkg\n\n\ndef f():\n    return pkg.mr_pkg.private\n";
+    let naming = "from pkg import mr_hub\n\n\ndef f():\n    return mr_hub.tool._name\n";
+    let holding = "import pkg.mr_pkg as tool\n";
+    let hub = "pkg/mr_hub.py";
     vec![
         Step::new(
             "a function reads a name of a package that has no such submodule",
@@ -21430,14 +21434,34 @@ fn steps_module_reads() -> Vec<Step> {
         )
         .absent(&[("pkg/mr_user.py", "IMP201")]),
         Step::new(
+            "a function reads a name of the module another module holds",
+            vec![
+                Action::Create(hub, holding.to_owned()),
+                Action::Create("pkg/mr_names.py", naming.to_owned()),
+            ],
+        )
+        .reported("pkg/mr_names.py", &[(5, "IMP201")]),
+        Step::new(
+            "that module holds an object instead",
+            vec![Action::Save(hub, "tool = object()\n".to_owned())],
+        )
+        .absent(&[("pkg/mr_names.py", "IMP201")]),
+        Step::new(
+            "it holds the module again",
+            vec![Action::Save(hub, holding.to_owned())],
+        )
+        .reported("pkg/mr_names.py", &[(5, "IMP201")]),
+        Step::new(
             "the files and the contracts are restored",
             vec![
                 Action::Delete("pkg/mr_user.py"),
+                Action::Delete("pkg/mr_names.py"),
+                Action::Delete(hub),
                 Action::Delete("pkg/mr_pkg/__init__.py"),
                 Action::Configure(CONFIG.to_owned()),
             ],
         )
-        .absent(&[("pkg/mr_user.py", "IMP201")]),
+        .absent(&[("pkg/mr_user.py", "IMP201"), ("pkg/mr_names.py", "IMP201")]),
     ]
 }
 
