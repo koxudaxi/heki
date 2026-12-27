@@ -46,7 +46,8 @@ forbid-calls = ["requests.get"]
 /// Validating a dict or a text, and a method of pydantic 1 that calls the class, run the
 /// `__init__` of the model's own and its `__new__`, as `User(...)` does. A value that may be an
 /// instance is handed back as it is, and an object that is no dict gives its attributes, so
-/// neither runs there.
+/// neither runs there. Neither is followed where a subclass the receiver may be replaces it, past
+/// the library's class, or where a metaclass decides what a call of the class gives.
 #[test]
 fn a_method_of_the_library_runs_the_init_of_the_model() {
     let models = r#"import requests
@@ -84,20 +85,59 @@ class New(BaseModel):
         return super().__new__(cls)
 
 
-class Quiet(BaseModel):
-    email: str = ""
+class Replaced(User):
+    pass
 
 
-class Noisy(Quiet):
+class Quiet(Replaced):
+    def __init__(self, **data):
+        pass
+
+
+class NewReplaced(New):
+    pass
+
+
+class NewQuiet(NewReplaced):
+    def __new__(cls, **data):
+        return object.__new__(cls)
+
+
+class Mixin:
     def __init__(self, **data):
         requests.get("https://example.com/", timeout=5)
-        super().__init__(**data)
+
+
+class MixedIn(Mixin, BaseModel):
+    pass
+
+
+class PastTheLibrary(BaseModel, Mixin):
+    pass
+
+
+class Meta(type(BaseModel)):
+    def __call__(cls, **data):
+        return cls.model_construct()
+
+
+class ByMeta(User, metaclass=Meta):
+    pass
+
+
+class NewByMeta(New, metaclass=Meta):
+    pass
+
+
+class InheritsMeta(ByMeta):
+    pass
 "#;
     let core = r#"import copy
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
-from models import New, Noisy, OldUser, Quiet, User, Validating
+import models
+from models import New, NewReplaced, OldUser, Quiet, Replaced, User, Validating
 
 
 def called(row):
@@ -165,27 +205,50 @@ def through_a_method_of_the_project(text):
     return Validating.parse_raw(text)
 
 
-def on_an_instance(user: User, text):
+def on_an_instance(user: Validating, text):
     return user.model_validate_json(text)  # EFF201
 
 
-def on_any_class(kind: type[Quiet], text):
+def on_any_class(kind: type[Validating], text):
     return kind.model_validate_json(text)  # EFF201
 
 
-def on_any_instance(quiet: Quiet, text):
-    return quiet.model_validate_json(text)  # EFF201
+def on_any_replaced(kind: type[Replaced], new: type[NewReplaced], text):
+    return kind.model_validate_json(text), new.model_validate_json(text)
+
+
+def on_any_replaced_instance(user: Replaced, text):
+    return user.model_validate_json(text)
 
 
 def on_exactly_one_class(text):
-    quiet = Quiet()
-    return quiet.model_validate_json(text), Quiet.model_validate_json(text)
+    return Replaced.model_validate_json(text)  # EFF201
 
 
-def on_an_instance_that_is_not_noisy(quiet: Quiet, text):
-    if isinstance(quiet, Noisy):
+def new_on_exactly_one_class(text):
+    return NewReplaced.model_validate_json(text)  # EFF201
+
+
+def on_an_instance_that_is_not_quiet(user: Replaced, text):
+    if isinstance(user, Quiet):
         return None
-    return quiet.model_validate_json(text)
+    return user.model_validate_json(text)  # EFF201
+
+
+def mixed_in(text):
+    return models.MixedIn.model_validate_json(text)  # EFF201
+
+
+def past_the_library(text):
+    return models.PastTheLibrary.model_validate_json(text)
+
+
+def by_a_metaclass(text):
+    return (
+        models.ByMeta.model_validate_json(text),
+        models.NewByMeta.model_validate_json(text),
+        models.InheritsMeta.model_validate_json(text),
+    )
 
 
 def without_validation(row, user: User):
@@ -289,8 +352,8 @@ forbid-calls = ["models.User", "models.OldUser"]
 /// The `__init__` that `@dataclass` generates calls `__post_init__`: the one a class inherits, and
 /// that of a base for a subclass with no decorator or with `init=False`. An `__init__` of a
 /// class's own runs one where it calls the generated one through `super()`. Where heki does not
-/// know the `__init__` or which method it finds, and where the decorated class had none, none is
-/// followed.
+/// know the `__init__` or which method it finds, where the decorated class had none, and where the
+/// call of the method runs none of its body, none is followed.
 #[test]
 fn building_a_dataclass_runs_its_post_init() {
     let models = r#"import enum
@@ -351,6 +414,20 @@ class Quieter(HandsOnToEither):
         pass
 
 
+class HandsOnToBeside(Point):
+    def __init__(self, x):
+        super().__init__(x)
+
+
+class Beside(Point):
+    def __init__(self, x):
+        self.x = x
+
+
+class Both(HandsOnToBeside, Beside):
+    pass
+
+
 class SkipsIt(Point):
     def __init__(self):
         object.__init__(self)
@@ -403,6 +480,32 @@ class Late(Bare):
 class Plain:
     def __post_init__(self) -> None:
         requests.get("https://example.com/", timeout=5)
+
+
+class Meta(type):
+    def __call__(cls, *args):
+        return object.__new__(cls)
+
+
+@dataclass
+class ByMeta(Point, metaclass=Meta):
+    pass
+
+
+class InheritsMeta(ByMeta):
+    pass
+
+
+@dataclass
+class Awaited:
+    async def __post_init__(self) -> None:
+        requests.get("https://example.com/", timeout=5)
+
+
+@dataclass
+class Iterated:
+    def __post_init__(self):
+        yield requests.get("https://example.com/", timeout=5)
 "#;
     let core = r#"import asyncio
 import copy
@@ -415,6 +518,35 @@ from models import Point
 
 def point():
     return Point(1)  # EFF201
+
+
+def point_of_the_module():
+    return models.Point(1)  # EFF201
+
+
+def of_any_class(kind: type[models.Checked]):
+    return kind()  # EFF201
+
+
+class Making(Point):
+    @classmethod
+    def make(cls):
+        return cls(1)  # EFF201
+
+
+class Replaced(Point):
+    @classmethod
+    def make(cls):
+        return cls(1)
+
+
+class Replacing(Replaced):
+    def __post_init__(self, y) -> None:
+        pass
+
+
+def of_any_replaced(kind: type[Replaced]):
+    return kind(1)
 
 
 def decorated():
@@ -443,6 +575,10 @@ def below_hands_on():
 
 def hands_on_to_either():
     return models.HandsOnToEither(1), models.Quieter(1)
+
+
+def hands_on_to_beside():
+    return models.HandsOnToBeside(1), models.Both(1)
 
 
 def skips_it():
@@ -475,6 +611,14 @@ def bare():
 
 def plain():
     return models.Plain()
+
+
+def by_a_metaclass():
+    return models.ByMeta(1), models.InheritsMeta(1)
+
+
+def whose_body_runs_later():
+    return models.Awaited(), models.Iterated()
 
 
 def copied(point: Point):

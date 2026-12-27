@@ -5159,10 +5159,10 @@ fn steps_whose_objects() -> Vec<Step> {
         )
         .reported("pkg/obj_make.py", RUNS),
         Step::new(
-            "the decorator generates no `__init__`",
+            "the method makes a coroutine nothing awaits",
             vec![save(
                 "pkg/obj_made.py",
-                &BY_POST_INIT.replace("@dataclass", "@dataclass(init=False)"),
+                &BY_POST_INIT.replace("def __post", "async def __post"),
             )],
         )
         .reported("pkg/obj_make.py", &[]),
@@ -5178,10 +5178,36 @@ fn steps_whose_objects() -> Vec<Step> {
         )
         .reported("pkg/obj_make.py", RUNS),
         Step::new(
-            "it calls none",
+            "a class of a third file joins it with another base",
+            vec![create(
+                "pkg/obj_both.py",
+                "from pkg.obj_made import Order\n\n\nclass Other:\n    pass\n\n\nclass Both(Order, Other):\n    pass\n",
+            )],
+        )
+        .reported("pkg/obj_make.py", &[]),
+        Step::new(
+            "the third file is gone",
+            vec![Action::Delete("pkg/obj_both.py")],
+        )
+        .reported("pkg/obj_make.py", RUNS),
+        Step::new(
+            "the `__init__` calls none",
             vec![save(
                 "pkg/obj_made.py",
                 &BY_POST_INIT.replace("    pass", "    def __init__(self, name):\n        pass"),
+            )],
+        )
+        .reported("pkg/obj_make.py", &[]),
+        Step::new(
+            "the class has none of its own again",
+            vec![save("pkg/obj_made.py", BY_POST_INIT)],
+        )
+        .reported("pkg/obj_make.py", RUNS),
+        Step::new(
+            "the decorator generates no `__init__`",
+            vec![save(
+                "pkg/obj_made.py",
+                &BY_POST_INIT.replace("@dataclass", "@dataclass(init=False)"),
             )],
         )
         .reported("pkg/obj_make.py", &[]),

@@ -10,8 +10,8 @@ use heki_ir::VarId;
 use heki_ir::walk::{Budget, Memo};
 use heki_kb::FieldValues;
 
-/// What [`Extractor::post_init`] finds, by what it is asked.
-pub(super) type PostInits = Memo<(String, InstReach), Option<Callee>>;
+/// What [`Extractor::hook`] finds, by what it is asked.
+pub(super) type Hooks = Memo<(&'static str, String, InstReach, bool), Option<Callee>>;
 
 /// The calls the construction of an instance makes, the validators it runs, and the construction
 /// itself where a library method makes it.
@@ -30,9 +30,9 @@ pub(super) fn run(site: CallSite) -> CallSite {
 }
 
 impl<'a> Extractor<'a> {
-    /// The extractor, sharing with the others of its module what [`Self::post_init`] finds.
-    pub(super) fn with_post_inits(mut self, kept: &'a PostInits) -> Self {
-        self.post_inits = Some(kept);
+    /// The extractor, sharing with the others of its module what [`Self::hook`] finds.
+    pub(super) fn with_hooks(mut self, kept: &'a Hooks) -> Self {
+        self.hooks = Some(kept);
         self
     }
 
@@ -57,30 +57,37 @@ impl<'a> Extractor<'a> {
             return Vec::new();
         }
         let project = self.cx.project;
-        let new = |class: &str| project.mro_definition(class, "__new__", false);
+        let any = || InstReach::ANY_SUBCLASS.clone();
         let receiver = call.recv_var.and_then(|recv| self.val(recv));
         // What runs before the object is there, what runs on it, and the class of a new one.
         let (making, method, built) = match (&call.constructs, callee, receiver) {
             (Some(class), ..) => {
-                let making = [project.metaclass_call(class), new(class)];
-                let post_init = self.post_init(class, InstReach::Exact);
+                let new = project.mro_definition(class, "__new__", false);
+                let making = [project.metaclass_call(class), new]
+                    .map(|f| Some(Callee::Project(vec![f?], true)));
+                let named = matches!(call.value.and_then(|v| self.val(v)), Some(Val::Ref(_)));
+                let reach = match named || self.constructs_exactly(call) {
+                    true => InstReach::Exact,
+                    false => any(),
+                };
+                let post_init = self.hook("__post_init__", (class, &reach), false);
                 (making, post_init, Some(class.clone()))
             }
             (None, _, Some(Val::Super(class))) if call.method == Some("__init__") => {
-                let post_init = self.post_init(class, InstReach::ANY_SUBCLASS.clone());
+                let post_init = self.hook("__post_init__", (class, &any()), true);
                 ([None, None], post_init, None)
             }
             (None, Callee::External(symbol), Some(model))
                 if (symbol.ends_with(".parse_file") || self.validated(callee, call).is_some())
                     && let Some(class) = self.built_receiver(symbol, call) =>
             {
-                let instance = match model {
-                    Val::Ref(class) => Val::Inst(class.clone(), InstReach::Exact),
-                    Val::Class(class) => Val::Inst(class.clone(), InstReach::ANY_SUBCLASS.clone()),
-                    instance => instance.clone(),
+                let reach = match model.closed() {
+                    Val::Class(_) => any(),
+                    Val::Inst(_, reach) => reach.clone(),
+                    _ => InstReach::Exact,
                 };
-                let init = self.project_method(&instance, "__init__");
-                ([None, new(&class)], init, Some(class))
+                let hook = |name| self.hook(name, (&class, &reach), false);
+                ([None, hook("__new__")], hook("__init__"), Some(class))
             }
             _ => return Vec::new(),
         };
@@ -105,8 +112,7 @@ impl<'a> Extractor<'a> {
         };
         let seen = call.constructs.is_some();
         let passed = if seen { written } else { unseen.clone() };
-        let making = (making.into_iter().flatten())
-            .map(|f| (Callee::Project(vec![f], true), passed.clone()));
+        let making = (making.into_iter().flatten()).map(|f| (f, passed.clone()));
         let on_object = Call {
             recv: call.recv.clone(),
             constructs: built,
@@ -116,39 +122,54 @@ impl<'a> Extractor<'a> {
         making.chain(method.map(|f| (f, on_object))).collect()
     }
 
-    /// The `__post_init__` that a call of the class `class` runs (`reach` exact), or one of
-    /// `super().__init__` in a method of the class: the first `__init__` along the MRO, past the
-    /// class for `super()`, calls it where `@dataclass` generated it and the decorated class has
-    /// one. Another `__init__`, one heki does not know, a class with a `__new__` of the project,
-    /// an enumeration, and a class whose subclasses replace the method run none here.
-    fn post_init(&self, class: &str, reach: InstReach) -> Option<Callee> {
-        let steps = Budget::unmetered("heki_effect::validators::post_init");
+    /// The method `name` that building an instance of `class`, or of a subclass `reach` allows,
+    /// certainly runs: of a model the one bound before the library's class, and a `__post_init__`
+    /// where the first `__init__` along the MRO is one `@dataclass` generated and the decorated
+    /// class has the method. `above`: `super().__init__` in a method of the class looks for it.
+    /// None is followed where a subclass replaces the method or, for `super()`, may put another
+    /// class next, where a metaclass or `__new__` decides what a call gives, and where a call
+    /// only makes a coroutine or a generator.
+    fn hook(
+        &self,
+        name: &'static str,
+        (class, reach): (&str, &InstReach),
+        above: bool,
+    ) -> Option<Callee> {
+        let steps = Budget::unmetered("heki_effect::validators::hook");
         let (project, asker) = (self.cx.project, self.cx.asker());
-        let decide = || {
+        let generated = || {
             let mro = project.mro_of(class);
-            let called = reach.is_exact();
-            let decorated = mro.iter().skip(usize::from(!called)).find(|c| {
+            let decorated = mro.iter().skip(usize::from(above)).find(|c| {
                 steps.take(1);
                 (project.class_decl(c)).is_none_or(|decl| decl.init_step.is_some())
             })?;
             let step = project.class_decl(decorated)?.init_step.as_deref()?;
-            let generated = matches!(step, InitStep::StdDataclass | InitStep::PydanticDataclass);
-            if !generated || called && project.may_reuse_instances(class, asker) {
+            matches!(step, InitStep::StdDataclass | InitStep::PydanticDataclass)
+                .then(|| project.mro_definition(decorated, "__post_init__", false))?
+        };
+        let joined = |c: &String| project.direct_bases(c).len() > 1;
+        let decide = || {
+            let found = match name {
+                "__post_init__" => generated().is_some(),
+                _ => project.binds_before_model(class, &[name.to_owned()]),
+            };
+            let open = || match above {
+                true => project.subclasses_of(class, asker).iter().any(joined),
+                false => name == "__post_init__" && project.may_reuse_instances(class, asker),
+            };
+            if !found || project.has_custom_metaclass(class) || open() {
                 return None;
             }
-            project.mro_definition(decorated, "__post_init__", false)?;
             let instance = Val::Inst(class.to_owned(), reach.clone());
-            self.project_method(&instance, "__post_init__")
-                .filter(|run| matches!(run, Callee::Project(one, _) if one.len() == 1))
+            let run = self.cx.resolve_method(Some(&instance), name);
+            let at_once = |f| {
+                (project.function_decl(f)).is_some_and(|decl| !decl.is_async && !decl.is_generator)
+            };
+            matches!(&run, Callee::Project(f, _) if matches!(&f[..], [f] if at_once(f)))
+                .then_some(run)
         };
-        let key = (class.to_owned(), reach.clone());
-        self.post_inits?.ask(&steps, key, decide).open_means(None)
-    }
-
-    /// The methods of the project that a call of `method` on `instance` runs.
-    fn project_method(&self, instance: &Val, method: &str) -> Option<Callee> {
-        let callee = self.cx.resolve_method(Some(instance), method);
-        matches!(callee, Callee::Project(..)).then_some(callee)
+        let key = (name, class.to_owned(), reach.clone(), above);
+        self.hooks?.ask(&steps, key, decide).open_means(None)
     }
 
     /// The calls an API makes for `call` constructing instances of the class `class`, which the

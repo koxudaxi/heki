@@ -300,7 +300,7 @@ fn extract_module(
         ..FileSummary::default()
     };
     let named_capacities = RefCell::new(capacity::NamedCapacityCollector::default());
-    let post_inits = validators::PostInits::new();
+    let hooks = validators::Hooks::new();
     if opt_in.raises {
         let guards = (input.semantic.guards.iter())
             .filter(|g| g.kind == heki_semantic::GuardKind::MainGuard)
@@ -452,7 +452,7 @@ fn extract_module(
             &cell_aliases,
         )
         .with_named_capacities(&named_capacities)
-        .with_post_inits(&post_inits)
+        .with_hooks(&hooks)
         .with_passed_values(passed_values(f.id))
         .with_forwarding(passed_lambdas.contains(&f.id))
         .run();
@@ -493,7 +493,7 @@ fn extract_module(
                 &cell_aliases,
             )
             .with_named_capacities(&named_capacities)
-            .with_post_inits(&post_inits)
+            .with_hooks(&hooks)
             .with_passed_values(passed_values(body_id))
             .run();
             record_passed(body_id, facts.passed_functions);
@@ -1865,7 +1865,7 @@ struct Extractor<'a> {
     /// Cached DDL-statement classification per IR variable.
     ddl_cache: RefCell<FxHashMap<VarId, bool>>,
     named_capacities: Option<&'a RefCell<capacity::NamedCapacityCollector>>,
-    post_inits: Option<&'a validators::PostInits>,
+    hooks: Option<&'a validators::Hooks>,
     around: OnceCell<Vec<Vec<&'a NaturalLoop>>>,
     lock_held: OnceCell<FxHashSet<Position>>,
     thread_locks: OnceCell<guarded::LockPoints>,
@@ -2543,7 +2543,7 @@ impl<'a> Extractor<'a> {
             ints: OnceCell::new(),
             capacity_walks: RefCell::default(),
             named_capacities: None,
-            post_inits: None,
+            hooks: None,
             around: OnceCell::new(),
             lock_blocks: SmallMap::new(),
             ddl_cache: RefCell::new(FxHashMap::default()),
