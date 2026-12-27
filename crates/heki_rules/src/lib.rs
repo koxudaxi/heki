@@ -52,7 +52,7 @@ pub use contracts::{
     typed_writes,
 };
 pub use eff_rules::{
-    FoldedCount, GuardedView, ROOT_CAUSE_GROUP_THRESHOLD, fold_root_causes,
+    FoldedCount, GuardedView, ROOT_CAUSE_GROUP_THRESHOLD, SearchSteps, fold_root_causes,
     modules_checked_against_options,
 };
 pub use gates::{contract_names, contracts_of, entry_contracts, renamed_entry_targets};

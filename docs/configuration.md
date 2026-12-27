@@ -375,7 +375,9 @@ settings restores that analysis and analyzes again only the changed, added, and 
 the files whose facts they reach, as the language server does after an edit, and prints what the
 analysis of the whole project prints. A run analyzes the whole project instead when the kept
 analysis is missing or damaged, when the change reaches more than a quarter of the files, when the
-module layout moved, and with `--fix` or `--diff`.
+module layout moved, when the searches of
+[`unused-allowances`](contracts/governance.md#unused-allowances) may not all fit their budget,
+and with `--fix` or `--diff`.
 
 `heki check --since REF` also keeps what it found in the base, as one more result. A run against a
 base with the same files and settings takes it from there. Another base starts from the analysis of

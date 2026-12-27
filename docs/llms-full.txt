@@ -8427,7 +8427,8 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   entry, as a call there does not. These searches share one budget per boundary, in proportion
   to the project's call edges: each function, call site, and callee a search checks takes a
   step of it. Once it is spent, a search does not run, or stops where it is, and the entries it
-  would judge count as used.
+  would judge count as used. The budget is that of the whole run also where the cache keeps the
+  analysis of the files that did not change.
 - A [function table](https://heki.koxudaxi.dev/contracts/advanced/#function-tables) is an entry as well, judged as a whole: it is
   reported when no function it selects allowed an access.
 - Each contract is judged by itself: a group several contracts use is judged in each that
@@ -11600,7 +11601,9 @@ settings restores that analysis and analyzes again only the changed, added, and 
 the files whose facts they reach, as the language server does after an edit, and prints what the
 analysis of the whole project prints. A run analyzes the whole project instead when the kept
 analysis is missing or damaged, when the change reaches more than a quarter of the files, when the
-module layout moved, and with `--fix` or `--diff`.
+module layout moved, when the searches of
+[`unused-allowances`](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances) may not all fit their budget,
+and with `--fix` or `--diff`.
 
 `heki check --since REF` also keeps what it found in the base, as one more result. A run against a
 base with the same files and settings takes it from there. Another base starts from the analysis of

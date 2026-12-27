@@ -47,6 +47,10 @@ type ReadEntry = super::FileEntryOf<'static>;
 /// The reason a kept run that cannot be read gives.
 const DAMAGED: &str = "the kept analysis is missing or damaged";
 
+/// The reason a kept run gives whose searches past allowances may not all fit the budgets that a run
+/// from nothing gives them.
+const OUT_OF_STEPS: &str = "the searches past allowances ran out of steps";
+
 /// The reason a kept run whose analysis the settings of this run cannot take gives.
 const DOES_NOT_FIT: &str = "the kept analysis does not fit this run";
 
@@ -258,6 +262,11 @@ pub(crate) fn taken(
 pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Warmed, String> {
     let reading = heki_ir::walk::phase("read kept");
     let state = run.cache.read_state(run.base_of.unwrap_or(run.key))?;
+    // A budget that ran out marked the entries of searches it never made. Nothing reads the marks
+    // of a base.
+    if run.base_of.is_none() && state.search_steps.ran_out() {
+        return Err(OUT_OF_STEPS.into());
+    }
     let texts: FxHashMap<&Path, &str> = (sources.files.iter())
         .map(|f| (f.path.as_path(), f.source.as_str()))
         .collect();
@@ -301,6 +310,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Wa
         shared,
         reads,
         shared_marks,
+        mut search_steps,
         unmatched,
         unjudged,
         missed_roots,
@@ -548,6 +558,10 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Wa
             let by = uses
                 .marked_by()
                 .ok_or("an allowance was marked outside a judgment")?;
+            search_steps.add(&by.search_steps);
+            if !search_steps.fit(ws.index()) {
+                return Err(OUT_OF_STEPS.into());
+            }
             let shared = if ws.stats().shared_judgments > 0 {
                 &by.shared
             } else {
@@ -738,6 +752,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Wa
                 shared,
                 reads: ws.kept_reads(),
                 shared_marks,
+                search_steps,
                 unmatched: found.unmatched_entries.as_deref().map(Cow::Borrowed),
                 unjudged: Cow::Borrowed(&found.unjudged_importers),
                 missed_roots: found.missed_roots.clone(),

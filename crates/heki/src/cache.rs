@@ -7,7 +7,7 @@
 use crate::{AnalysisArgs, CacheArgs, CacheDirArgs, CleanArgs, OutputFormat};
 use anyhow::Result;
 use heki_diagnostics::Diagnostic;
-use heki_effect::resolver::{DeclKeys, DerivedPasses, KeyKind, ModuleDecls};
+use heki_effect::resolver::{DeclKeys, DerivedPasses, ModuleDecls};
 use heki_effect::{
     CacheFlow, CallSite, CapacityName, CapacityOf, EffectSummary, ExternalAccess, FileSummary,
     FuncFlow, FuncKey, OptInTables,
@@ -22,7 +22,7 @@ use heki_rules::project::{
 };
 use heki_rules::selection::{RuleSelection, Selectors};
 use heki_rules::unmatched::UnmatchedEntry;
-use heki_rules::{SummarySnapshot, UnjudgedImporters};
+use heki_rules::{SearchSteps, SummarySnapshot, UnjudgedImporters};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::de::DeserializeOwned;
@@ -40,14 +40,14 @@ mod packed;
 pub(crate) mod restore;
 mod stored_syntax_errors;
 
-use glance::{Glance, imports_digest, structure_digest};
+use glance::{Glance, imports_digest, readers_of, structure_digest};
 use packed::{decode_frame as decode, encode_frame as encode};
 
 /// The version of the format of the files in the cache, and the name of the folder that holds
 /// them: raised whenever the header or a stored type changes. [`FORMATS`] lists every version
 /// with the layout of the types it stores, and a test fails until a changed layout comes with a
 /// new version.
-const FORMAT_VERSION: u32 = 32;
+const FORMAT_VERSION: u32 = 34;
 
 /// Every format version with the fingerprint of the serialized layout of the types it stores, one
 /// `<version> <fingerprint>` line each, the current one last.
@@ -701,6 +701,8 @@ pub(crate) struct RunState<'a> {
     reads: KeptReads,
     /// The slots of the allowance entries the judgments over the whole index marked.
     shared_marks: Vec<u32>,
+    /// What the searches behind the marks took of the budgets a run's files share.
+    search_steps: SearchSteps,
     /// The contract entries that name nothing in the project, when the run judges them: they
     /// read the index and the declarations only, so they stand while the judgments over the
     /// whole index do.
@@ -723,32 +725,6 @@ struct FileAt<'a> {
     glance: Glance,
     /// What the check of the file found: nothing for a file that does not parse.
     check: StoredCheck<'a>,
-}
-
-/// The files whose summaries read each module of `index` by name ([`Glance::readers`]), counted
-/// in one pass over what the summaries read.
-fn readers_of(index: &heki_effect::ProjectIndex) -> FxHashMap<&str, u32> {
-    let modules: FxHashMap<u64, &str> = (index.files().values())
-        .map(|f| {
-            let module = f.module_name.as_str();
-            (DeclKeys::hash_of(KeyKind::Module, module), module)
-        })
-        .collect();
-    let files: Vec<&heki_effect::FileSummary> = index.files().values().collect();
-    (files.into_par_iter())
-        .fold(FxHashMap::default, |mut counts: FxHashMap<&str, u32>, f| {
-            let read = f.decl_reads.hashes().iter();
-            for module in read.filter_map(|hash| modules.get(hash)) {
-                *counts.entry(*module).or_default() += 1;
-            }
-            counts
-        })
-        .reduce(FxHashMap::default, |mut all, counts| {
-            for (module, n) in counts {
-                *all.entry(module).or_default() += n;
-            }
-            all
-        })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -986,6 +962,7 @@ impl<'a> Captured<'a> {
             shared,
             reads: (kept.reads.get()).map_or_else(KeptReads::default, CheckReads::kept),
             shared_marks: marked.shared,
+            search_steps: marked.search_steps,
             unmatched: found.unmatched_entries.as_deref().map(Cow::Borrowed),
             unjudged: Cow::Borrowed(&found.unjudged_importers),
             missed_roots: found.missed_roots.clone(),
@@ -2378,6 +2355,7 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
                 shared: Vec::new(),
                 reads: KeptReads::default(),
                 shared_marks: Vec::new(),
+                search_steps: SearchSteps::default(),
                 unmatched: None,
                 unjudged: Cow::Owned(Vec::new()),
                 missed_roots: None,

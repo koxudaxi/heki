@@ -7,6 +7,7 @@
 
 use crate::CheckContext;
 use crate::contract_view::sites::SiteNotes;
+use crate::eff_rules::SearchSteps;
 use crate::mut_rules::{Matchers, Overrides, places};
 use crate::selection::RuleSelection;
 use crate::unchecked::{checks_nothing, passes_over};
@@ -21,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Whose judgment a mark belongs to: a check of one file, or the judgments over the whole index
 /// that every check shares ([`crate::ProjectShared`]).
@@ -210,6 +211,8 @@ pub struct MarkedBy {
     pub shared: Vec<u32>,
     /// By the check of each file.
     pub files: BTreeMap<PathBuf, Vec<u32>>,
+    /// What the searches that decided some of them took of the budgets they share.
+    pub search_steps: SearchSteps,
 }
 
 /// A contract kind: its section, the rule that judges its accesses, and its allowing keys, whose
@@ -490,6 +493,8 @@ pub struct AllowanceUses {
     sites: Option<SiteNotes>,
     /// [`Self::counts_every_place`].
     every_place: bool,
+    /// [`MarkedBy::search_steps`].
+    search_steps: Mutex<SearchSteps>,
 }
 
 impl AllowanceUses {
@@ -575,6 +580,11 @@ impl AllowanceUses {
         }
     }
 
+    pub(crate) fn count_searches(&self, steps: &SearchSteps) {
+        let mut counted = (self.search_steps.lock()).unwrap_or_else(PoisonError::into_inner);
+        counted.add(steps);
+    }
+
     /// The slots marked so far.
     pub fn marked(&self) -> Vec<u32> {
         let slots = self.keys.iter().flat_map(|k| {
@@ -593,6 +603,8 @@ impl AllowanceUses {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut out = MarkedBy::default();
+        let searched = (self.search_steps.lock()).unwrap_or_else(PoisonError::into_inner);
+        out.search_steps.add(&searched);
         let judged: Option<Vec<_>> = (by.iter())
             .map(|(j, slots)| Some((j.as_ref()?, slots)))
             .collect();

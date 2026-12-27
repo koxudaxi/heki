@@ -7,9 +7,67 @@ use super::{Boundary, Refused, boundaries};
 use crate::allowance_uses::Judging;
 use crate::sites::SharedSites;
 use crate::{CheckContext, RuleConfigError};
+use heki_effect::ProjectIndex;
+use heki_ir::walk::Budget;
 use rustc_hash::FxHashMap;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
+
+/// What the searches of a run took of their budgets, by the place of the boundary: `None` where
+/// one ran out. The marks a run keeps hold for a later one only while a run from nothing would make
+/// every search as well ([`Self::fit`]).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchSteps(BTreeMap<usize, Option<usize>>);
+
+impl SearchSteps {
+    /// Count the steps of `later` searches too.
+    pub fn add(&mut self, later: &Self) {
+        for (&place, &steps) in &later.0 {
+            let taken = self.0.entry(place).or_insert(Some(0));
+            *taken = (taken.zip(steps)).map(|(taken, steps)| taken.saturating_add(steps));
+        }
+    }
+
+    pub fn ran_out(&self) -> bool {
+        self.0.values().any(Option::is_none)
+    }
+
+    /// Whether a run over `index` makes all these searches within its budgets. A search takes the
+    /// same steps whatever was searched before it, and a run searches from a node once, however
+    /// many files ask: the sum is the most it takes.
+    pub fn fit(&self, index: &ProjectIndex) -> bool {
+        let most = self.0.values().copied().max().flatten();
+        let fits = |steps| search_budget(project_call_edges(index)).fits(steps);
+        !self.ran_out() && most.is_none_or(fits)
+    }
+}
+
+/// Count what the searches with the budgets of `boundaries` took among the steps of the run.
+pub(super) fn count_steps(cx: &CheckContext<'_>, boundaries: &[Boundary]) {
+    let mut steps = SearchSteps::default();
+    for (place, boundary) in boundaries.iter().enumerate() {
+        let budget = (boundary.bare.as_deref()).and_then(|bare| bare.search_budget.as_ref());
+        if let Some(budget) = budget.filter(|budget| budget.taken() > 0) {
+            (steps.0).insert(place, (!budget.spent()).then(|| budget.taken()));
+        }
+    }
+    if let Some(uses) = cx.allowance_uses {
+        uses.count_searches(&steps);
+    }
+}
+
+/// The budget the searches of one boundary share, in proportion to the project's `call_edges`.
+pub(super) fn search_budget(call_edges: usize) -> Budget {
+    Budget::of_graph("effect_boundaries_unused_allowances", call_edges)
+}
+
+/// The project's resolved call edges.
+pub(super) fn project_call_edges(index: &ProjectIndex) -> usize {
+    let sites = index.files().values().flat_map(|file| &file.call_sites);
+    sites.map(|site| site.project_callees().len()).sum()
+}
 
 /// A judgment of a bare contract ([`Boundary::judge_refused`]) of the boundary at `place`.
 pub(super) struct Later {
@@ -65,5 +123,6 @@ pub(crate) fn judge_left(cx: &CheckContext<'_>) -> Result<Vec<PathBuf>, RuleConf
         }
         judged.push(path);
     }
+    count_steps(cx, &boundaries);
     Ok(judged)
 }
