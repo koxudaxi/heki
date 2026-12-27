@@ -441,3 +441,8 @@ on, and a pipe gets the text alone.
 | `0` | no diagnostics, or only warnings (they are printed). A heuristic report, and in test code a report of a default rule, is a warning unless the configuration makes it fail |
 | `1` | an error found, or any report with `--fail-on warning` (`lint.fail-on = "warning"`), among the Ratchet regressions when a baseline is used. Also when `--update-baseline` refuses a grown entry, a baseline entry matched nothing with [`report-unused-suppressions`](configuration.md#unused-suppressions), or `--diff` would change files. A file that does not parse or decode is such an error: an `invalid-syntax` report of its own, as in Ruff, which a baseline records and `extend-exclude` leaves out |
 | `2` | configuration error, unknown rule, or a file that cannot be read. With files given (`heki check src/app.py`, `--touched`), only one of those files fails the run, and the others are named in a note |
+
+The exit code is the same whoever reads the output: `heki check | head` prints the first lines,
+ends without a message about the closed pipe, and fails when the check found an error. `--watch`
+ends at the next report it cannot print. Output that cannot be written (a full disk) is an error
+with exit code `2`.

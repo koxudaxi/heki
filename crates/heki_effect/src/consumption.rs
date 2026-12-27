@@ -545,11 +545,18 @@ pub struct IterFlow {
 /// The callee of a call instruction resolved through the receiver types (`Unresolved` for any
 /// other instruction).
 pub fn resolve_inst(tcx: &TypeCtx<'_>, types: &FxHashMap<VarId, Val>, kind: &InstKind) -> Callee {
+    resolve_inst_by(tcx, kind, &|v| types.get(&v))
+}
+
+/// [`resolve_inst`], `val` giving what each variable holds where the call reads it.
+pub(crate) fn resolve_inst_by<'v>(
+    tcx: &TypeCtx<'_>,
+    kind: &InstKind,
+    val: &dyn Fn(VarId) -> Option<&'v Val>,
+) -> Callee {
     match kind {
-        InstKind::Call { callee_var, .. } => {
-            tcx.resolve_call(callee_var.and_then(|v| types.get(&v)))
-        }
-        InstKind::MethodCall { recv, method, .. } => tcx.resolve_method(types.get(recv), method),
+        InstKind::Call { callee_var, .. } => tcx.resolve_call(callee_var.and_then(val)),
+        InstKind::MethodCall { recv, method, .. } => tcx.resolve_method(val(*recv), method),
         _ => Callee::Unresolved,
     }
 }

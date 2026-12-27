@@ -100,7 +100,7 @@ pub(crate) fn run(args: &RecommendArgs) -> Result<ExitCode> {
             (printed, crate::failure::of_unanalyzed(&errors))
         }
     };
-    std::io::stdout().write_all(&printed.stdout)?;
+    crate::streams::stdout().write_all(&printed.stdout)?;
     eprint!("{}", printed.stderr);
     finish(OutputFormat::Full, &problems, ExitCode::SUCCESS)
 }

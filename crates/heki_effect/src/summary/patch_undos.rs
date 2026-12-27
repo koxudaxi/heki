@@ -27,7 +27,7 @@ impl Extractor<'_> {
             Holder::Dotted(text) => Some(text),
             Holder::Unknown => None,
         };
-        let (target, key) = match patches::patch_item(patch, args, kwargs) {
+        let (target, key) = match patches::patch_item(patch, args, kwargs, None) {
             Some((container, key)) => {
                 let target = match container {
                     ItemContainer::Arg(v) => self.object_name(v),

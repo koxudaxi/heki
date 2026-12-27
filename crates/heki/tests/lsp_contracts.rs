@@ -316,3 +316,38 @@ fn a_table_whose_packages_are_not_open_is_no_error() {
     assert_eq!(log["params"]["type"], 1, "{log}");
     lsp.stop(true);
 }
+
+/// A function that is no test reads nothing of pytest for a parameter annotated `Any`: a new
+/// fixture of the parameter's name reanalyzes no file but its own.
+#[test]
+fn a_new_fixture_reanalyzes_no_function_that_is_no_test() {
+    const TEST: &str = "def test_a():\n    pass\n";
+    let p = Project::new("lsp_contracts_fixture_names");
+    p.write("heki.toml", CONFIG)
+        .write("pkg/__init__.py", "")
+        .write("tests/test_a.py", TEST);
+    for (module, name) in [("one", "value"), ("two", "tmp_path")] {
+        let text = format!(
+            "from typing import Any\n\n\ndef process({name}: Any):\n    return {name}.name\n"
+        );
+        p.write(&format!("pkg/{module}.py"), &text);
+    }
+    let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({"processId": null, "rootUri": uri(&p.dir), "capabilities": {}}),
+    );
+    lsp.notify("initialized", json!({}));
+    lsp.ready();
+    lsp.open(&uri(&p.dir.join("tests/test_a.py")), TEST);
+    let before = lsp.settle();
+    let fixtures = format!(
+        "import pytest\n\n\n@pytest.fixture\ndef value():\n    return 1\n\n\n@pytest.fixture\ndef tmp_path():\n    return 1\n\n\n{TEST}"
+    );
+    save(&mut lsp, &p, "tests/test_a.py", 2, &fixtures);
+    let stats = lsp.settle();
+    assert_eq!(
+        stats["dependent_reanalyses"], before["dependent_reanalyses"],
+        "{stats}"
+    );
+}

@@ -3,6 +3,7 @@
 //! receiver checks share cached class-wide facts across functions, siblings, and attributes on
 //! `ProjectDecls`.
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -10,15 +11,27 @@ use std::sync::Arc;
 use heki_ast::Span;
 use heki_ir::walk::{Budget, Visit, reach};
 use heki_ir::{BlockId, InstKind, Terminator, VarId};
+use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::accessors::{AccessOn, Runs};
 use super::{
     Asker, AttrRead, BodyBindings, Chase, ClassDecl, ContainerFamily, EVERY_STORE, FnShape,
-    FromImport, KeptAnswers, KeyKind, MethodOwner, ModuleDecls, ModuleInput, NewInstance,
-    PLAIN_BASES, ProjectDecls, StarBinding, TypeCtx, runtime_builtin, unread_base,
+    FromImport, KeptAnswers, KeyKind, MADE, MethodOwner, ModuleDecls, ModuleInput, NewInstance,
+    PLAIN_BASES, ProjectDecls, StarBinding, TypeCtx, member_fqn, runtime_builtin, typing_alias,
+    unread_base,
 };
 use crate::FuncKey;
+
+/// The class the base `base` of a class statement is at run time: the builtin container a
+/// `typing` alias names (`Dict[str, int]`), or the one `TypedDict` and `NamedTuple` stand for
+/// ([`runtime_builtin`]).
+pub(super) fn base_at_run_time(base: &str) -> Cow<'_, str> {
+    match base.strip_prefix("typing.").and_then(typing_alias) {
+        Some(builtin) => format!("builtins.{builtin}").into(),
+        None => runtime_builtin(base).unwrap_or(base).into(),
+    }
+}
 
 /// How a class or module receiver reference was read at a construction site, separating bare
 /// global/local lookups inside the reader's module from attribute reads on a bare global receiver
@@ -887,6 +900,30 @@ impl ProjectDecls {
         })
     }
 
+    /// Those of [`Self::methods_of`] that the class `class` holds under `name` (`_C__cache` of
+    /// `def __cache` in `C`), looked up by name, in the same order.
+    pub fn methods_held_as(&self, class: &str, name: &str) -> Vec<FuncKey> {
+        let defined = self.split_module(class);
+        let Some((module, holder)) = defined.filter(|(_, rest)| !rest.starts_with(MADE)) else {
+            return Vec::new();
+        };
+        let own_name = holder.rsplit('.').next().unwrap_or(holder);
+        let private = mangling::unmangle(own_name, name);
+        let written = std::iter::once(name).chain(private);
+        let mut held: Vec<String> = written
+            .map(|written| member_fqn(holder, written))
+            .filter(|qualname| mangling::member_name(qualname) == name)
+            .filter(|qualname| module.functions.contains_key(qualname))
+            .collect();
+        held.sort_unstable();
+        (held.into_iter())
+            .map(|qualname| FuncKey {
+                module: module.module_name.clone(),
+                qualname,
+            })
+            .collect()
+    }
+
     /// The `__call__` of the project that the metaclass of the class `class` has, which a call
     /// of the class runs.
     pub(crate) fn metaclass_call(&self, class: &str) -> Option<FuncKey> {
@@ -1232,7 +1269,40 @@ impl ProjectDecls {
 #[cfg(test)]
 mod tests {
     use super::super::{ClassDecl, ModuleDecls, ProjectDecls};
+    use crate::FuncKey;
+    use heki_semantic::mangling;
     use std::sync::Arc;
+
+    /// The lookup by name finds what reading every method of the class finds.
+    #[test]
+    fn methods_held_as_a_name_are_those_of_the_class_under_it() {
+        let mut module = ModuleDecls {
+            module_name: "m".to_owned(),
+            ..ModuleDecls::default()
+        };
+        let direct = ["__init__", "run", "__run", "_C__run", "_C__once", "_c__run"];
+        let nested = ["run.<locals>.step", "Inner.run"];
+        // `_` sorts between the capitals and the small letters.
+        let classes = ["C", "C2", "_C", "c", "_", "Outer.C", "f.<locals>.c"];
+        for class in classes {
+            for method in direct.into_iter().chain(nested) {
+                let qualname = format!("{class}.{method}");
+                module.functions.insert(qualname, Box::default());
+            }
+        }
+        let project = ProjectDecls::new([module]);
+        for class in classes.map(|class| format!("m.{class}")) {
+            let all = project.methods_of(&class);
+            assert_eq!(all.len(), direct.len(), "{class}");
+            for name in direct.into_iter().chain(["_C2__run", "step", "Inner.run"]) {
+                let under = |key: &&FuncKey| mangling::member_name(&key.qualname) == name;
+                let expected: Vec<FuncKey> = all.iter().filter(under).cloned().collect();
+                let found = project.methods_held_as(&class, name);
+                assert_eq!(found, expected, "{class} {name}");
+            }
+        }
+        assert!(project.methods_held_as("other.C", "run").is_empty());
+    }
 
     #[test]
     fn pack_blocked_for_shares_large_mro_bases_and_merges_subclasses() {

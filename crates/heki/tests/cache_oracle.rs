@@ -562,6 +562,34 @@ fn a_cached_run_after_each_edit_prints_what_a_run_with_no_cache_prints() {
     run_steps(&p, &steps());
 }
 
+/// The entries a read looks up are kept only while a contract names one: a configuration naming
+/// one analyzes the whole project, and the cached run then follows each edit of a reader.
+#[test]
+fn a_cached_run_follows_the_entries_a_read_looks_up() {
+    let p = project("cache_oracle_read_entries");
+    let reader = |key: &str| {
+        let body = format!("    return picked.raw.get(\"{key}\")\n");
+        format!("from pkg.models import Picked\n\n\ndef look(picked: Picked):\n{body}")
+    };
+    p.write("pkg/look.py", &reader("other"));
+    let contract = "\n[[tool.heki.read-owners]]\nname = \"entry\"\ntargets = ['pkg.models.Picked.raw[\"k\"]']\nallowed-readers = [\"pkg.models\"]\n";
+    let steps = [
+        step(
+            "a contract names an entry no code reads",
+            vec![write("pyproject.toml", format!("{CONFIG}{contract}"))],
+            Way::Cold,
+        ),
+        step(
+            "a function reads it",
+            vec![write("pkg/look.py", reader("k"))],
+            Way::Warm(&["pkg/look.py"]),
+        ),
+    ];
+    run_steps(&p, &steps);
+    let (_, stdout, _) = p.check(&["--output-format", "json"]);
+    assert!(stdout.contains("look.py"), "{stdout}");
+}
+
 /// A class of its own module, a subclass in a second one, and a waiting call through an instance
 /// in a third.
 const BASE: &str = "class Base:
@@ -758,6 +786,48 @@ fn steps_together() -> Vec<Step> {
 fn a_cached_run_after_files_changed_together_prints_what_a_run_with_no_cache_prints() {
     let p = project("cache_oracle_together");
     run_steps(&p, &steps_together());
+}
+
+/// An attribute that holds what the attributes of two other modules hold is judged again when
+/// the first declares another class, and when a module that reads neither stores into the second.
+#[test]
+fn an_attribute_read_into_another_is_judged_again() {
+    let holder = "import time\n\n\nclass Client:\n    def fetch(self) -> int:\n        time.sleep(1)\n        return 1\n\n\nclass Quiet:\n    def fetch(self) -> int:\n        return 1\n\n\nclass Holder:\n    client: Client\n";
+    let middle = "from pkg.holder import Holder\n\n\nclass Middle:\n    def __init__(self, holder: Holder) -> None:\n        self.client = holder.client\n";
+    let user = "from pkg.middle import Middle\n\n\nclass Use:\n    def __init__(self, middle: Middle) -> None:\n        self.client = middle.client\n\n    async def run(self) -> int:\n        return self.client.fetch()\n";
+    let patch = "from pkg.holder import Quiet\nfrom pkg.middle import Middle\n\n\ndef patch(middle: Middle) -> None:\n    middle.client = Quiet()\n";
+    let p = project("cache_oracle_read_into");
+    p.write("pkg/holder.py", holder)
+        .write("pkg/middle.py", middle)
+        .write("pkg/use.py", user);
+    run_steps(
+        &p,
+        &[
+            step(
+                "the first attribute is declared of another class",
+                vec![write(
+                    "pkg/holder.py",
+                    holder.replace("client: Client", "client: Quiet"),
+                )],
+                Way::Warm(&["pkg/holder.py", "pkg/use.py"]),
+            ),
+            step(
+                "it is declared of the first class again",
+                vec![write("pkg/holder.py", holder)],
+                Way::Warm(&["pkg/holder.py", "pkg/use.py"]),
+            ),
+            step(
+                "a module stores into the second attribute",
+                vec![write("pkg/patch.py", patch)],
+                Way::Warm(&["pkg/patch.py", "pkg/use.py"]),
+            ),
+            step(
+                "the module is gone",
+                vec![Edit::Remove("pkg/patch.py")],
+                Way::Warm(&["pkg/patch.py", "pkg/use.py"]),
+            ),
+        ],
+    );
 }
 
 /// The functions of two files that define one module have the same keys, and at equal places one
@@ -1413,6 +1483,43 @@ fn a_cached_run_follows_the_circular_imports_of_the_default_rules() {
     let (_, way) = p.heki_incrementally(&cache, checks[1]);
     let alone = "warm (1 file analyzed again, 1 judgment over the whole index)";
     assert_eq!(way, alone);
+}
+
+/// A failing circular import turns heuristic when a file of another source root gets the name of
+/// one of its modules, whether heki takes it for the module or not, and exact when it goes.
+#[test]
+fn a_cached_run_follows_a_module_name_of_two_source_roots() {
+    const APP: &str = "from work import go\n\nX = 1\n";
+    let p = Project::new("cache_oracle_two_source_roots");
+    p.write("pyproject.toml", "[tool.heki]\nsrc = [\"a\", \"b\"]\n")
+        .write("a/app.py", APP)
+        .write(
+            "b/work.py",
+            "from app import X\n\n\ndef go() -> None:\n    print(X)\n",
+        );
+    let cache = p.dir.join(".heki_cache");
+    let run = |exact: bool, app: &str| {
+        let ((code, out, _), _) = p.heki_incrementally(&cache, &["check"]);
+        assert_eq!(
+            (code, out.matches("IMP102").count()),
+            if exact { (1, 2) } else { (0, 0) }
+        );
+        let ((_, out, _), way) = p.heki_incrementally(&cache, &["check", "--heuristic"]);
+        for path in [app, "b/work.py"] {
+            assert!(out.contains(&format!("{path}:1:")), "{out}");
+        }
+        way
+    };
+    assert!(run(true, "a/app.py").starts_with("cold"));
+    for (second, text, app) in [
+        ("a/work.py", "def go() -> None: ...\n", "a/app.py"),
+        ("b/app.py", APP, "b/app.py"),
+    ] {
+        p.write(second, text);
+        assert!(run(false, app).starts_with("warm ("));
+        std::fs::remove_file(p.dir.join(second)).unwrap();
+        assert!(run(true, "a/app.py").starts_with("warm ("));
+    }
 }
 
 /// A connection whose `restart` and `retry` call each other: each drops the socket only through
@@ -2929,6 +3036,61 @@ fn a_cached_run_beside_tests_a_contract_allows_prints_what_a_run_with_no_cache_p
                 write("pkg/other.py", owner.replace("    order.refresh()\n", "")),
             ],
             Way::Warm(&["tests/test_desk.py", "pkg/other.py"]),
+        ),
+    ];
+    run_steps(&p, &steps);
+}
+
+/// The value a `cached_property` keeps is a write of a wildcard target by its getter, and an entry
+/// that allows only its reader is used by it: both follow the decorator and the readers in other
+/// files, as does a new `__dict__` key written on an object whose class only a caller knows.
+#[test]
+fn a_cached_run_judges_what_a_wildcard_names_as_a_run_with_no_cache_does() {
+    let contract = "\n[[tool.heki.write-owners]]\nname = \"state\"\ntargets = [{ classes = \"pkg.shape.Shape\", attributes = \"*\" }]\nallowed-writers = [\"pkg.draw.area\"]\nunresolved = \"report\"\nunused-allowances = \"warning\"\n";
+    let shape = |decorator: &str| {
+        format!(
+            "from functools import cached_property\n\n\nclass Shape:\n    @{decorator}\n    def size(self) -> int:\n        return 1\n"
+        )
+    };
+    let draw =
+        "from pkg.shape import Shape\n\n\ndef area(shape: Shape) -> int:\n    return shape.size\n";
+    let mark = "def mark(obj):\n    obj.__dict__[\"added\"] = 1\n";
+    let p = project("cache_oracle_wildcard");
+    p.write("pyproject.toml", &(CONFIG.to_owned() + contract))
+        .write("pkg/shape.py", &shape("property"))
+        .write("pkg/draw.py", draw)
+        .write("pkg/mark.py", mark);
+    let steps = [
+        step(
+            "the property keeps its value, read by the allowed function alone",
+            vec![write("pkg/shape.py", shape("cached_property"))],
+            Way::Warm(&["pkg/shape.py"]),
+        ),
+        step(
+            "another function reads it",
+            vec![write("pkg/show.py", draw.replace("area", "show"))],
+            Way::Warm(&["pkg/show.py"]),
+        ),
+        step(
+            "the definition moves",
+            vec![write(
+                "pkg/shape.py",
+                format!("# moved\n{}", shape("cached_property")),
+            )],
+            Way::Warm(&["pkg/shape.py"]),
+        ),
+        step(
+            "the one caller of the store hands it an object of another class",
+            vec![write(
+                "pkg/show.py",
+                "from pkg.config import Config\nfrom pkg.mark import mark\n\n\ndef show() -> None:\n    mark(Config())\n",
+            )],
+            Way::Warm(&["pkg/show.py"]),
+        ),
+        step(
+            "the property computes its value again",
+            vec![write("pkg/shape.py", shape("property"))],
+            Way::Warm(&["pkg/shape.py"]),
         ),
     ];
     run_steps(&p, &steps);

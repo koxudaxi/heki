@@ -550,10 +550,10 @@ fn contract_errors_point_at_the_value() {
             "configuration/#write-owners",
         ),
         (
-            "[[tool.heki.read-owners]]\nname = \"r\"\ntargets = ['M.attr[\"k\"]']\n".to_owned(),
+            "[[tool.heki.read-owners]]\nname = \"r\"\ntargets = ['os.environ[\"k\"]']\n".to_owned(),
             vec![
-                "error: pyproject.toml:6:12: invalid read-owners target `M.attr[\"k\"]`: a container entry (`Class.attr[\"key\"]`) or the items of a class (`Class[*]`) is a write target only; reads are of `Class.attr`",
-                "  = help: a read target is `Class.attr`: drop the `[\"key\"]`, or make the entry a `write-owners` target",
+                "error: pyproject.toml:6:12: invalid read-owners target `os.environ[\"k\"]`: the reads of an entry (`Class.attr[\"key\"]`) are judged for attributes of project classes only",
+                "  = help: drop the `[\"key\"]` to judge every read of the name",
             ],
             "configuration/#read-owners",
         ),
@@ -1725,7 +1725,7 @@ fn invalid_targets_nested_in_exclusions_keep_their_location() {
             (3, 66),
         ),
         (
-            "[[read-owners]]\nallowed-readers = [\"app\"]\ntargets = [{ classes = \"app.Store\", attributes = \"*\", exclude = [\"app.Store.data[\\\"k\\\"]\"] }]\n",
+            "[[read-owners]]\nallowed-readers = [\"app\"]\ntargets = [{ classes = \"app.Store\", attributes = \"*\", exclude = [\"app.Store[*]\"] }]\n",
             (3, 66),
         ),
         (

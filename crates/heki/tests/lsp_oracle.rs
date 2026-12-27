@@ -884,6 +884,7 @@ const BLOB_LOADER_GETTING: &str = "from pkg.blob_side import Side\n\n\nclass Loa
 // size-dependent rewrites that rely on them (`OPT110` builds a `set(...)`) are not proven.
 const LOOPS: &str = "def member(n):\n    allowed = list(range(0, 50, 3))\n    hits = []\n    for p in range(n):\n        if p in allowed:\n            hits.append(p)\n    return hits\n";
 const COMPAT: &str = "import builtins\n\nbuiltins.len = len\n";
+const LEGACY: &str = "# coding: cp1252\nNAME = 1\n";
 // A stub never runs: its `import builtins` patches nothing.
 const SPELLED_STUB: &str = "import builtins\n\n\ndef name(x: builtins.str) -> None: ...\n";
 
@@ -9781,6 +9782,97 @@ fn steps_attribute_tables() -> Vec<Step> {
     ]
 }
 
+/// A wildcard over the attributes of a class family follows the project: a property that becomes a
+/// `cached_property` is a write by its getter (`EffectSummary::cached_property`), allowed while only
+/// an allowed function of another module reads it, and gone with the class from the family. A
+/// constant `__dict__` key no class has, written on an object of unknown class, is reported until
+/// every caller hands the function an object of another class.
+fn steps_wildcard_state() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"wc-state\"\ntargets = [{{ classes = {{ subclasses-of = [\"pkg.wc_base.WcBase\"] }}, attributes = \"*\" }}]\nallowed-writers = [\"pkg.wc_use.load\"]\nunresolved = \"report\"\n"
+    );
+    let model = |base: &str, decorator: &str| {
+        format!(
+            "from functools import cached_property\n\nfrom pkg.wc_base import WcBase\n\n\nclass WcModel{base}:\n    @{decorator}\n    def total(self) -> int:\n        return 1\n"
+        )
+    };
+    let using = "from pkg.wc_model import WcModel\n\n\ndef load(model: WcModel) -> int:\n    return model.total\n\n\ndef mark(obj):\n    obj.__dict__[\"wc_added\"] = 1\n";
+    let other = |body: &str| {
+        format!(
+            "from pkg.wc_model import WcModel\nfrom pkg.wc_use import mark\n\n\nclass WcFree:\n    pass\n\n\ndef peek(model: WcModel) -> object:\n    {body}\n"
+        )
+    };
+    let (kept, moved) = (
+        model("(WcBase)", "cached_property"),
+        format!("# moved\n\n{}", model("(WcBase)", "cached_property")),
+    );
+    let raising = kept.replace("return 1", "raise NotImplementedError");
+    vec![
+        Step::new(
+            "a wildcard over a family, a property, and an untyped `__dict__` store",
+            vec![
+                Action::Configure(contract),
+                Action::Create(
+                    "pkg/wc_base.py",
+                    "class WcBase:\n    def __init__(self) -> None:\n        self.kind = 1\n"
+                        .to_owned(),
+                ),
+                Action::Create("pkg/wc_model.py", model("(WcBase)", "property")),
+                Action::Create("pkg/wc_use.py", using.to_owned()),
+                Action::Create("pkg/wc_other.py", other("return model.total")),
+            ],
+        )
+        .present(&[("pkg/wc_use.py", "MUT205")])
+        .absent(&[("pkg/wc_model.py", "MUT201")]),
+        Step::new(
+            "the property keeps its value",
+            vec![save("pkg/wc_model.py", &kept)],
+        )
+        .present(&[("pkg/wc_model.py", "MUT201")]),
+        Step::new(
+            "its getter gives no value",
+            vec![save("pkg/wc_model.py", &raising)],
+        )
+        .absent(&[("pkg/wc_model.py", "MUT201")]),
+        Step::new(
+            "its definition moves",
+            vec![save("pkg/wc_model.py", &moved)],
+        )
+        .present(&[("pkg/wc_model.py", "MUT201")]),
+        Step::new(
+            "only the allowed function reads it",
+            vec![save("pkg/wc_other.py", &other("return None"))],
+        )
+        .absent(&[("pkg/wc_model.py", "MUT201")]),
+        Step::new(
+            "the other function reads it again",
+            vec![save("pkg/wc_other.py", &other("return model.total"))],
+        )
+        .present(&[("pkg/wc_model.py", "MUT201")]),
+        Step::new(
+            "the class leaves the family",
+            vec![save("pkg/wc_model.py", &model("", "cached_property"))],
+        )
+        .present(&[("pkg/wc_use.py", "MUT205")])
+        .absent(&[("pkg/wc_model.py", "MUT201")]),
+        Step::new(
+            "the one caller hands the store an object of another class",
+            vec![save("pkg/wc_other.py", &other("return mark(WcFree())"))],
+        )
+        .absent(&[("pkg/wc_use.py", "MUT205")]),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/wc_other.py"),
+                Action::Delete("pkg/wc_use.py"),
+                Action::Delete("pkg/wc_model.py"),
+                Action::Delete("pkg/wc_base.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 /// A helper over a dispatch keeps every implementation's wait (`MustExec::alternatives`, compared
 /// by Early Cutoff): the report through it names and relates each, and follows an edit of the
 /// wait that is not on the helper's shortest chain.
@@ -14973,6 +15065,10 @@ fn steps_indirect_helpers() -> Vec<Step> {
         "from pkg.rack import Rack\n\n\n{}",
         untyped_attr.replace("def refill(xs):", "def refill(xs: list[Rack]):")
     );
+    let shuffling = format!(
+        "import random\n\n\n{}",
+        RACK_OPS.replace("    empty(xs)\n", "    random.shuffle(xs)\n    empty(xs)\n")
+    );
     let writes = &[
         ("pkg/rack_view.py", "EFF201"),
         ("pkg/rack_view.py", "MUT201"),
@@ -15016,6 +15112,16 @@ fn steps_indirect_helpers() -> Vec<Step> {
         .absent(writes),
         Step::new(
             "the helper is back to its first form",
+            vec![save("pkg/rack_ops.py", RACK_OPS)],
+        )
+        .absent(writes),
+        Step::new(
+            "the helper hands the field to a library function that changes it",
+            vec![Action::Save("pkg/rack_ops.py", shuffling)],
+        )
+        .present(writes),
+        Step::new(
+            "the helper hands the field to the allowed callee alone",
             vec![save("pkg/rack_ops.py", RACK_OPS)],
         )
         .absent(writes),
@@ -17593,6 +17699,99 @@ fn steps_guarded_by_reads() -> Vec<Step> {
     ]
 }
 
+// A mapping an attribute holds, of a class of its own, the constant another module names a key
+// with, and reads of an entry: by a function, and by a private helper a function of another
+// module calls.
+const ENTRY_BOX: &str = "class Box(dict[str, int]):\n    pass\n";
+const ENTRY_KEYS: &str = "NAME = \"other\"\n";
+const ENTRY_MODEL: &str = "from pkg.en_box import Box\n\n\nclass Held:\n    def __init__(self) -> None:\n        self.meta: Box = Box()\n";
+const ENTRY_USE: &str = "from pkg.en_keys import NAME\nfrom pkg.en_model import Held\n\n\ndef use(held: Held):\n    return held.meta.get(NAME)\n";
+const ENTRY_LIB: &str =
+    "from pkg.en_model import Held\n\n\ndef _look(held: Held):\n    return held.meta[\"other\"]\n";
+const ENTRY_RUN: &str = "from pkg.en_lib import _look\nfrom pkg.en_model import Held\n\n\ndef run(held: Held):\n    return _look(held)\n";
+
+/// Which reads are of the entry a `read-owners` target names comes from the key the reader looks
+/// up, from the constant of another module naming it, from the class of the mapping, whose own
+/// `get` may read any entry, and for a private helper from the helper, told at its caller.
+fn steps_read_entries() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"entry\"\ntargets = ['pkg.en_model.Held.meta[\"k\"]']\nallowed-readers = [\"pkg.en_model\"]\n"
+    );
+    const USE: &[(&str, &str)] = &[("pkg/en_use.py", "MUT203")];
+    const RUN: &[(&str, &str)] = &[("pkg/en_run.py", "MUT203")];
+    vec![
+        Step::new(
+            "every read looks another key up",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/en_box.py", ENTRY_BOX.to_owned()),
+                Action::Create("pkg/en_keys.py", ENTRY_KEYS.to_owned()),
+                Action::Create("pkg/en_model.py", ENTRY_MODEL.to_owned()),
+                Action::Create("pkg/en_use.py", ENTRY_USE.to_owned()),
+                Action::Create("pkg/en_lib.py", ENTRY_LIB.to_owned()),
+                Action::Create("pkg/en_run.py", ENTRY_RUN.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/en_use.py", "MUT203"), ("pkg/en_run.py", "MUT203")]),
+        Step::new(
+            "the constant of the other module names the entry",
+            vec![save("pkg/en_keys.py", "NAME = \"k\"\n")],
+        )
+        .present(USE)
+        .absent(RUN),
+        Step::new(
+            "it names another key again",
+            vec![save("pkg/en_keys.py", ENTRY_KEYS)],
+        )
+        .absent(USE),
+        Step::new(
+            "the reader looks the entry up itself",
+            vec![save("pkg/en_use.py", &ENTRY_USE.replace("get(NAME)", "get(\"k\")"))],
+        )
+        .present(USE),
+        Step::new(
+            "it looks up what the constant names again",
+            vec![save("pkg/en_use.py", ENTRY_USE)],
+        )
+        .absent(USE),
+        Step::new(
+            "the class of the mapping gets a `get` of its own",
+            vec![save(
+                "pkg/en_box.py",
+                "class Box(dict[str, int]):\n    def get(self, key, default=None):\n        return self[\"k\"]\n",
+            )],
+        )
+        .present(USE),
+        Step::new(
+            "it takes the builtin's again",
+            vec![save("pkg/en_box.py", ENTRY_BOX)],
+        )
+        .absent(USE),
+        Step::new(
+            "the private helper looks the entry up",
+            vec![save("pkg/en_lib.py", &ENTRY_LIB.replace("other", "k"))],
+        )
+        .present(RUN),
+        Step::new(
+            "the private helper looks another key up again",
+            vec![save("pkg/en_lib.py", ENTRY_LIB)],
+        )
+        .absent(RUN),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/en_run.py"),
+                Action::Delete("pkg/en_lib.py"),
+                Action::Delete("pkg/en_use.py"),
+                Action::Delete("pkg/en_model.py"),
+                Action::Delete("pkg/en_keys.py"),
+                Action::Delete("pkg/en_box.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 // A protocol in one module, the class implementing it in a second, and a function reading and
 // calling through the protocol in a third.
 const IMPL_HOST: &str = "from typing import Protocol\n\n\nclass Shelf(Protocol):\n    label: str\n\n    def drop(self) -> None: ...\n\n\nclass DiskShelf:\n    def __init__(self) -> None:\n        self.label = \"\"\n\n    def drop(self) -> None:\n        pass\n";
@@ -18306,6 +18505,121 @@ fn steps_eff116() -> Vec<Step> {
             ],
         )
         .present(&[("pkg/gen_use.py", "EFF116")]),
+    ]
+}
+
+const READ_INTO_HOLDER: &str = "from __future__ import annotations
+
+import time
+from collections.abc import Mapping
+
+
+class Client:
+    def fetch(self) -> int:
+        time.sleep(1)
+        return 1
+
+
+class Quiet:
+    def fetch(self) -> int:
+        return 1
+
+
+class Holder:
+    clients: Mapping[str, Client]
+";
+
+const READ_INTO_MIDDLE: &str = "import pkg.read_into_holder
+
+
+class Middle:
+    def __init__(self, holder: pkg.read_into_holder.Holder) -> None:
+        self.clients = holder.clients
+";
+
+const READ_INTO_USE: &str = "from pkg.read_into_middle import Middle
+
+
+class Use:
+    def __init__(self, middle: Middle) -> None:
+        self.clients = middle.clients
+
+    async def run(self) -> int:
+        return self.clients[\"a\"].fetch()
+";
+
+/// An attribute bound to an attribute of an object of another module, itself bound to one of a
+/// third: the declaration, each binding, and a store in a fourth module decide what it holds, and
+/// whether another object may stand for the module an annotation names the class through.
+fn steps_attributes_read_into() -> Vec<Step> {
+    const EXACT: &[(&str, &str)] = &[("pkg/read_into_use.py", "EFF101")];
+    const NEITHER: &[(&str, &str)] = &[
+        ("pkg/read_into_use.py", "EFF101"),
+        ("pkg/read_into_use.py", "EFF101 [heuristic]"),
+    ];
+    vec![
+        Step::new(
+            "a module reads an attribute through the attributes of two others",
+            vec![
+                Action::Create("pkg/read_into_holder.py", READ_INTO_HOLDER.to_owned()),
+                Action::Create("pkg/read_into_middle.py", READ_INTO_MIDDLE.to_owned()),
+                Action::Create("pkg/read_into_use.py", READ_INTO_USE.to_owned()),
+            ],
+        )
+        .present(EXACT),
+        Step::new(
+            "the first declares another class of items",
+            vec![save(
+                "pkg/read_into_holder.py",
+                &READ_INTO_HOLDER.replace("[str, Client]", "[str, Quiet]"),
+            )],
+        )
+        .absent(NEITHER),
+        Step::new(
+            "it declares the first class again",
+            vec![save("pkg/read_into_holder.py", READ_INTO_HOLDER)],
+        )
+        .present(EXACT),
+        Step::new(
+            "the second binds a value of no known class",
+            vec![save(
+                "pkg/read_into_middle.py",
+                &READ_INTO_MIDDLE.replace(": pkg.read_into_holder.Holder", ""),
+            )],
+        )
+        .absent(NEITHER),
+        Step::new(
+            "it reads the declared attribute again",
+            vec![save("pkg/read_into_middle.py", READ_INTO_MIDDLE)],
+        )
+        .present(EXACT),
+        Step::new(
+            "a fourth module stores into the attribute of the second",
+            vec![Action::Create(
+                "pkg/read_into_patch.py",
+                "from pkg.read_into_holder import Quiet\nfrom pkg.read_into_middle import Middle\n\n\ndef patch(middle: Middle) -> None:\n    middle.clients = {\"a\": Quiet()}\n".to_owned(),
+            )],
+        )
+        .absent(NEITHER),
+        Step::new(
+            "it stores nothing there",
+            vec![save("pkg/read_into_patch.py", "")],
+        )
+        .present(EXACT),
+        Step::new(
+            "it binds another object for the first module",
+            vec![save(
+                "pkg/read_into_patch.py",
+                "import pkg.read_into_holder\n\n\ndef patch() -> None:\n    pkg.read_into_holder = object()\n",
+            )],
+        )
+        .present(&NEITHER[1..])
+        .absent(EXACT),
+        Step::new(
+            "it leaves the module there",
+            vec![save("pkg/read_into_patch.py", "")],
+        )
+        .present(EXACT),
     ]
 }
 
@@ -20989,6 +21303,44 @@ fn steps_project_assumptions() -> Vec<Step> {
         )
         .present(&[("pkg/loops.py", "OPT110")]),
         Step::new(
+            "a module declares an encoding heki does not read, and may patch builtins",
+            vec![Action::Write("pkg/legacy.py", LEGACY.to_owned())],
+        )
+        .absent(&[("pkg/loops.py", "OPT110")]),
+        Step::new(
+            "the editor opens that module",
+            vec![Action::Open("pkg/legacy.py", LEGACY.to_owned())],
+        )
+        .absent(&[("pkg/loops.py", "OPT110")]),
+        Step::new(
+            "the open module is saved in that encoding",
+            vec![save("pkg/legacy.py", &format!("{LEGACY}OTHER = 2\n"))],
+        )
+        .absent(&[("pkg/loops.py", "OPT110")]),
+        Step::new(
+            "the project is loaded again with that module open",
+            vec![Action::Configure(format!("{CONFIG}\n"))],
+        )
+        .absent(&[("pkg/loops.py", "OPT110")]),
+        Step::new(
+            "the open module is in an encoding heki reads",
+            vec![save("pkg/legacy.py", "NAME = 1\n")],
+        )
+        .present(&[("pkg/loops.py", "OPT110")]),
+        Step::new(
+            "the open module declares the other encoding again",
+            vec![save("pkg/legacy.py", LEGACY)],
+        )
+        .absent(&[("pkg/loops.py", "OPT110")]),
+        Step::new(
+            "the closed module is in an encoding heki reads",
+            vec![
+                Action::Close("pkg/legacy.py"),
+                Action::Write("pkg/legacy.py", "NAME = 1\n".to_owned()),
+            ],
+        )
+        .present(&[("pkg/loops.py", "OPT110")]),
+        Step::new(
             "a module starts patching builtins",
             vec![Action::Create("pkg/compat.py", COMPAT.to_owned())],
         )
@@ -21431,12 +21783,16 @@ const SHARED_STARTUP: &[(&str, &str)] =
     &[("pkg/imp_sh_a.py", "IMP201"), ("pkg/imp_sh_b.py", "IMP201")];
 
 /// `module-reads = "report"`: a function reads `pkg.mr_pkg.private` through its package, which
-/// is a read of a module only while another file defines that submodule.
+/// is a read of a module only while another file defines that submodule, and another reads a name
+/// of what `pkg.mr_hub` holds, which is an import of the name while that is a module.
 fn steps_module_reads() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"reads\"\nimporters = [\"pkg.mr_user\"]\nforbid-imports = [\"pkg.mr_pkg.private\"]\nmodule-reads = \"report\"\n"
+        "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"reads\"\nimporters = [\"pkg.mr_user\"]\nallow-imports = [\"pkg.mr_pkg\"]\nmodule-reads = \"report\"\n\n[[tool.heki.import-boundaries]]\nname = \"names\"\nimporters = [\"pkg.mr_names\"]\nforbid-imports = [\"pkg.mr_pkg._*\"]\nmodule-reads = \"report\"\n"
     );
     let using = "import pkg.mr_pkg\n\n\ndef f():\n    return pkg.mr_pkg.private\n";
+    let naming = "from pkg import mr_hub\n\n\ndef f():\n    return mr_hub.tool._name\n";
+    let holding = "import pkg.mr_pkg as tool\n";
+    let hub = "pkg/mr_hub.py";
     vec![
         Step::new(
             "a function reads a name of a package that has no such submodule",
@@ -21458,14 +21814,78 @@ fn steps_module_reads() -> Vec<Step> {
         )
         .absent(&[("pkg/mr_user.py", "IMP201")]),
         Step::new(
+            "a function reads a name of the module another module holds",
+            vec![
+                Action::Create(hub, holding.to_owned()),
+                Action::Create("pkg/mr_names.py", naming.to_owned()),
+            ],
+        )
+        .reported("pkg/mr_names.py", &[(5, "IMP201")]),
+        Step::new(
+            "that module holds an object instead",
+            vec![Action::Save(hub, "tool = object()\n".to_owned())],
+        )
+        .absent(&[("pkg/mr_names.py", "IMP201")]),
+        Step::new(
+            "it holds the module again",
+            vec![Action::Save(hub, holding.to_owned())],
+        )
+        .reported("pkg/mr_names.py", &[(5, "IMP201")]),
+        Step::new(
             "the files and the contracts are restored",
             vec![
                 Action::Delete("pkg/mr_user.py"),
+                Action::Delete("pkg/mr_names.py"),
+                Action::Delete(hub),
                 Action::Delete("pkg/mr_pkg/__init__.py"),
                 Action::Configure(CONFIG.to_owned()),
             ],
         )
-        .absent(&[("pkg/mr_user.py", "IMP201")]),
+        .absent(&[("pkg/mr_user.py", "IMP201"), ("pkg/mr_names.py", "IMP201")]),
+    ]
+}
+
+/// `mo_mail.*` of a call contract names a method `mo_mail` until a file imports the module, and
+/// `resource.*` names the method `resource` once a class of the project has that name.
+fn steps_modules_outside() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"modules\"\ntargets = [\"mo_mail.*\", \"resource.*\"]\nforbidden-callers = [\"pkg.mo_user\"]\n"
+    );
+    let using = "class MoPlan:\n    def mo_mail(self) -> int:\n        return 1\n\n    def resource(self) -> int:\n        return 1\n\n\ndef f(plan: MoPlan) -> int:\n    return plan.mo_mail()\n\n\ndef g(plan: MoPlan) -> int:\n    return plan.resource()\n";
+    vec![
+        Step::new(
+            "a file calls a method named like a module no file imports",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/mo_user.py", using.to_owned()),
+            ],
+        )
+        .reported("pkg/mo_user.py", &[(10, "MUT204")]),
+        Step::new(
+            "another file imports the module",
+            vec![Action::Create(
+                "pkg/mo_web.py",
+                "import mo_mail\n".to_owned(),
+            )],
+        )
+        .absent(&[("pkg/mo_user.py", "MUT204")]),
+        Step::new(
+            "that file defines a class named like the other module instead",
+            vec![Action::Save(
+                "pkg/mo_web.py",
+                "class resource:\n    pass\n".to_owned(),
+            )],
+        )
+        .reported("pkg/mo_user.py", &[(10, "MUT204"), (14, "MUT204")]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/mo_web.py"),
+                Action::Delete("pkg/mo_user.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/mo_user.py", "MUT204")]),
     ]
 }
 
@@ -23264,6 +23684,7 @@ sessions!(editing, Session::start, {
     handed_guards: steps_handed_guards,
     guarded_by: steps_guarded_by,
     guarded_by_reads: steps_guarded_by_reads,
+    read_entries: steps_read_entries,
     production_implementers: steps_production_implementers,
     setter_stores: steps_setter_stores,
     changed_objects: steps_changed_objects,
@@ -23404,8 +23825,10 @@ sessions!(editing, Session::start, {
     table_through_name: steps_table_through_name,
     table_handed_on: steps_table_handed_on,
     attribute_handed_on: steps_attribute_handed_on,
+    attributes_read_into: steps_attributes_read_into,
     refused_stores: steps_refused_stores,
     attribute_tables: steps_attribute_tables,
+    wildcard_state: steps_wildcard_state,
     contracts: steps_contracts,
     allowed_examples: steps_allowed_examples,
     contract_metadata: steps_contract_metadata,
@@ -23460,6 +23883,7 @@ sessions!(editing, Session::start, {
     star_imports: steps_star_imports,
     import_boundaries: steps_import_boundaries,
     module_reads: steps_module_reads,
+    modules_outside: steps_modules_outside,
     entry_packages: steps_entry_packages,
     layers: steps_layers,
     left_out_import: steps_left_out_import,
@@ -26607,6 +27031,56 @@ fn lsp_diagnostics_equal_a_full_check_through_application_module_names() {
     }
 }
 
+/// `IMP102` claims no failure through a module name that files of two source roots have: the
+/// second file opens the premise of reports in files that do not change, whether heki takes it for
+/// the module or not, and they are exact again when it goes.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_through_a_module_of_two_source_roots() {
+    const SHARED: &[&str] = &["Plain run: shared-module-name"];
+    const APP: &str = "from work import go\n\nX = 1\n";
+    const OF_A: &[(&str, &str)] = &[("a/app.py", "IMP102"), ("b/work.py", "IMP102")];
+    const OF_B: &[(&str, &str)] = &[("b/app.py", "IMP102"), ("b/work.py", "IMP102")];
+    let files = vec![
+        ("a/app.py", APP.to_owned()),
+        (
+            "b/work.py",
+            "from app import X\n\n\ndef go() -> None:\n    print(X)\n".to_owned(),
+        ),
+    ];
+    let step = |name, actions, reports, open| {
+        let step = Step::new(name, actions).present(reports);
+        step.leaves_open("b/work.py", open)
+    };
+    let steps = [
+        step("each module has one file", Vec::new(), OF_A, &[]),
+        step(
+            "a file heki does not take for the module appears",
+            vec![Action::Create(
+                "a/work.py",
+                "def go() -> None: ...\n".to_owned(),
+            )],
+            OF_A,
+            SHARED,
+        ),
+        step("it goes", vec![Action::Delete("a/work.py")], OF_A, &[]),
+        step(
+            "a file heki takes for the module appears",
+            vec![Action::Create("b/app.py", APP.to_owned())],
+            OF_B,
+            SHARED,
+        ),
+        step("it goes", vec![Action::Delete("b/app.py")], OF_A, &[]),
+    ];
+    for (selection, lint) in FAILURES_LINT {
+        let name = format!("lsp_oracle_two_source_roots_{selection}");
+        let config = format!("[tool.heki]\nsrc = [\"a\", \"b\"]\n{lint}");
+        run_steps(
+            Session::start_with(&name, &config, files.clone(), false),
+            &steps,
+        );
+    }
+}
+
 /// A failing circular import is exact while every module its run executes does nothing at its
 /// imports but plain steps, and the module the name comes from is no package: the report turns
 /// heuristic and exact again with an edit of a module that is not the report's.
@@ -28389,9 +28863,11 @@ const FIXTURES_CONFTEST: &str = "import pytest\n\nfrom pkg.db import Db, Other\n
 const FIXTURES_TEST: &str =
     "def test_a(db, monkeypatch):\n    db.save()\n    monkeypatch.setattr(db, \"x\", 1)\n";
 
+const FIXTURES_ANY_TEST: &str = "from typing import Any\n\n\ndef test_b(monkeypatch: Any):\n    monkeypatch.setattr(monkeypatch, \"x\", 1)\n";
+
 /// A test's parameters follow the fixtures other files define: a conftest fixture starting to
-/// shadow a builtin one, a fixture's return annotation changed, a nearer conftest added, and
-/// `pytest_generate_tests` added.
+/// shadow a builtin one, also of a parameter annotated `Any`, a fixture's return annotation
+/// changed, a nearer conftest added, and `pytest_generate_tests` added.
 #[test]
 fn lsp_diagnostics_equal_a_full_check_for_pytest_fixtures() {
     let files = vec![
@@ -28399,6 +28875,7 @@ fn lsp_diagnostics_equal_a_full_check_for_pytest_fixtures() {
         ("pkg/db.py", FIXTURES_DB.to_owned()),
         ("tests/conftest.py", FIXTURES_CONFTEST.to_owned()),
         ("tests/sub/test_a.py", FIXTURES_TEST.to_owned()),
+        ("tests/sub/test_any.py", FIXTURES_ANY_TEST.to_owned()),
     ];
     let mut s = Session::start_with("lsp_oracle_pytest_fixtures", FIXTURES_CONFIG, files, false);
     let shadowing = format!(
@@ -28408,12 +28885,20 @@ fn lsp_diagnostics_equal_a_full_check_for_pytest_fixtures() {
     let nearer = "import pytest\n\nfrom pkg.db import Db\n\n\n@pytest.fixture\ndef db() -> Db:\n    return Db()\n";
     let generating = format!("{nearer}\n\ndef pytest_generate_tests(metafunc):\n    pass\n");
     let steps = [
-        Step::new("initial index", Vec::new()).present(&[("tests/sub/test_a.py", "MUT204")]),
+        Step::new("initial index", Vec::new())
+            .present(&[("tests/sub/test_a.py", "MUT204")])
+            .reported("tests/sub/test_any.py", &[(5, "MUT204")]),
         Step::new(
             "a conftest fixture shadows monkeypatch",
             vec![save("tests/conftest.py", &shadowing)],
         )
-        .present(&[("tests/sub/test_a.py", "MUT204")]),
+        .present(&[("tests/sub/test_a.py", "MUT204")])
+        .absent(&[("tests/sub/test_any.py", "MUT204")]),
+        Step::new(
+            "the conftest fixture is gone again",
+            vec![save("tests/conftest.py", FIXTURES_CONFTEST)],
+        )
+        .reported("tests/sub/test_any.py", &[(5, "MUT204")]),
         Step::new(
             "the fixture's return annotation changes",
             vec![save("tests/conftest.py", &retyped)],

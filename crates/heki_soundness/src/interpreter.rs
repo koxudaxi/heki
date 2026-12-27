@@ -33,9 +33,11 @@ const MAX_PASSES: usize = 64;
 /// Builtin names that resolve to the real `builtins` in one module (Assumption A1(b)).
 #[derive(Debug, Clone, Default)]
 pub struct BuiltinScope {
-    all_shadowed: bool,
+    /// A file of the project may patch `builtins`.
+    patched: bool,
     /// Module globals may be bound behind the IR (`from m import *`, `exec(...)` at module
-    /// level, `globals()`), so not even an imported name keeps its binding.
+    /// level, `globals()`, `sys.modules[__name__]`), so not even an imported name keeps its
+    /// binding.
     dynamic_globals: bool,
     shadowed: FxHashSet<String>,
 }
@@ -44,37 +46,65 @@ impl BuiltinScope {
     /// `project_patches_builtins`: some module of the project rebinds attributes of `builtins`.
     pub fn for_module(ir: &ModuleIr, project_patches_builtins: bool) -> Self {
         let module_fn = ir.function(ir.module_fn);
-        // `exec(...)` / `globals()[...]` at module level may bind any name.
+        // `exec(...)` at module level may bind any name.
         let mut dynamic_globals = ir.has_star_import || !module_fn.a1_hazards.is_empty();
         let mut shadowed = FxHashSet::default();
         for f in &ir.functions {
-            for bb in &f.blocks {
-                for inst in &bb.insts {
-                    match &inst.kind {
-                        InstKind::StoreGlobal { name, .. } => {
-                            shadowed.insert(name.clone());
-                        }
-                        InstKind::Call {
-                            callee,
-                            callee_var: Some(_),
-                            ..
-                        } if callee == "globals" => dynamic_globals = true,
-                        _ => {}
+            let mut own_name = FxHashSet::default();
+            for inst in f.blocks.iter().flat_map(|bb| &bb.insts) {
+                match &inst.kind {
+                    InstKind::StoreGlobal { name, .. } => {
+                        shadowed.insert(name.clone());
                     }
+                    InstKind::LoadGlobal { dst, name, .. } | InstKind::LoadName { dst, name } => {
+                        // Held under another name, `globals` gives the same dict.
+                        dynamic_globals |= name == "globals";
+                        if name == "__name__" {
+                            own_name.insert(*dst);
+                        }
+                    }
+                    // An import or a local of that name may hold the builtin as well.
+                    InstKind::Call {
+                        callee,
+                        callee_var: Some(_),
+                        ..
+                    } => dynamic_globals |= callee == "globals",
+                    // `sys.modules[__name__]`: the attributes of that object are the globals.
+                    InstKind::SubscriptLoad { index, .. } => {
+                        dynamic_globals |= own_name.contains(index);
+                    }
+                    _ => {}
                 }
             }
         }
         Self {
-            all_shadowed: dynamic_globals
-                || project_patches_builtins
-                || crate::module_patches_builtins(ir),
+            patched: project_patches_builtins || crate::module_patches_builtins(ir),
             dynamic_globals,
             shadowed,
         }
     }
 
+    /// Whether heki establishes that the global `name` is the builtin. `false` does not say that
+    /// it is another object.
     pub fn resolves(&self, name: &str) -> bool {
-        !self.all_shadowed && !self.shadowed.contains(name)
+        !self.patched && !self.dynamic_globals && !self.shadowed.contains(name)
+    }
+
+    /// Why [`Self::resolves`] does not establish `name`.
+    pub fn doubt(&self, name: &str) -> Option<String> {
+        if self.shadowed.contains(name) {
+            Some(format!("`{name}` is rebound in this module"))
+        } else if self.dynamic_globals {
+            Some(format!(
+                "a star import, `exec`, `globals()`, or `sys.modules[__name__]` may rebind `{name}` in this module"
+            ))
+        } else {
+            self.patched.then(|| {
+                format!(
+                    "heki cannot establish that `{name}` is the builtin: a file of the project uses the `builtins` module or cannot be read"
+                )
+            })
+        }
     }
 
     pub fn dynamic_globals(&self) -> bool {

@@ -6,6 +6,13 @@ use heki_rules::project::{FileError, FileErrorKind};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::ffi::{OsStr, OsString};
 
+/// The syntax errors of `errors`: every run finds the other errors itself, reading the files.
+pub fn of(errors: &[FileError]) -> Vec<FileError> {
+    (errors.iter().filter(|e| e.kind == FileErrorKind::Syntax))
+        .cloned()
+        .collect()
+}
+
 #[cfg(unix)]
 fn units(name: &OsStr) -> Vec<u8> {
     std::os::unix::ffi::OsStrExt::as_bytes(name).to_vec()
