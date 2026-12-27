@@ -4,7 +4,7 @@ The structured output must match the schema exactly, its Markdown (the breaking 
 changes to experimental features) must stay in a narrow inert format, every name in its list of
 removals must appear among the diff's deleted lines, and the execution record must show that Claude
 read the whole analysis context and diff and that its one attempt to read the read-boundary marker
-was denied. Any doubt stops the workflow.
+was denied. Any doubt refuses the analysis, and its pull request stays out of the draft.
 """
 
 from __future__ import annotations
@@ -50,10 +50,13 @@ ACTIVE_MARKDOWN_RE = re.compile(
     r"\[|\]|@|<|>|\b(?:https?|ftp)://|\bwww\.|(?<!:)//",
     re.IGNORECASE | re.MULTILINE,
 )
-INLINE_CODE_OR_ACTIVE_MARKDOWN_RE = re.compile(
-    rf"(?P<code>`[^`\n]+`)|{ACTIVE_MARKDOWN_RE.pattern}",
-    ACTIVE_MARKDOWN_RE.flags,
-)
+CODE_SPAN_RE = re.compile(r"(?<!`)(?:`[^`\n]+`|``(?:[^`\n]|(?<!`)`(?!`))+``)(?!`)")
+"""A code span between single backticks, or between double backticks around code that may hold single ones.
+
+CommonMark closes a span at the next backtick run as long as the one that opened it. Every run
+inside these spans is shorter, so in a line whose backticks all belong to a match, the matches are
+the spans a renderer sees.
+"""
 ITEM_TITLE_START_RE = re.compile(r"(?:[A-Za-z]|`[A-Za-z0-9_.:/-]+`)")
 PLAIN_TEXT_MARKDOWN_RE = re.compile(r"[\[\]<>@#]")
 
@@ -375,18 +378,20 @@ def _validate_text_characters(text: str, *, allowed_controls: frozenset[str]) ->
         fail("Claude output contains an em dash; refusing to update the draft.")
 
 
+def _without_code_spans(line: str) -> str:
+    """Return a line with a space for each code span; a backtick left in it belongs to no span."""
+    return CODE_SPAN_RE.sub(" ", line)
+
+
 def _validate_no_active_markdown(text: str) -> None:
-    """Reject active Markdown outside already validated single-backtick code spans."""
-    if not ACTIVE_MARKDOWN_RE.search(text):
-        return
-    for match in INLINE_CODE_OR_ACTIVE_MARKDOWN_RE.finditer(text):
-        if match.group("code") is None:
-            fail("Claude output contains active Markdown; refusing to update the draft.")
+    """Reject active Markdown outside already validated code spans."""
+    if ACTIVE_MARKDOWN_RE.search(_without_code_spans(text)):
+        fail("Claude output contains active Markdown; refusing to update the draft.")
 
 
 def _validate_inline_code(line: str) -> None:
-    """Allow only balanced single-backtick inline code spans."""
-    if "``" in line or r"\`" in line or line.count("`") % 2:
+    """Require every backtick to belong to a code span, so that none can shift where the code ends."""
+    if r"\`" in line or "`" in _without_code_spans(line):
         fail("Claude output has an invalid inline code span; refusing to update the draft.")
 
 

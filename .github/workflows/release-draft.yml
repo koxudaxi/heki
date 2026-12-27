@@ -11,6 +11,9 @@ name: Release Draft
 #   in one push included). Nothing runs while no release is published yet.
 # - `workflow_dispatch` on main replays one merged pull request. With `dry_run`, it runs on any
 #   branch, prints the analysis and the planned draft, and changes no label, comment, or release.
+# - An analysis that fails or is refused stops no other: the draft gets the pull requests whose
+#   analysis passed, and the run ends red and names the ones the draft lacks. Rerunning its failed
+#   jobs adds them; the pull requests the draft already has are left as they are.
 #
 # Security: every job checks out the trusted commit of the workflow itself and verifies it. Claude
 # gets only the Read tool, limited to a directory of prepared artifacts (the diff, the file list,
@@ -106,6 +109,8 @@ jobs:
       contents: read
       pull-requests: read
     strategy:
+      # The jobs are independent: the draft is updated with the analyses that passed.
+      fail-fast: false
       matrix:
         # Each entry: number, merge_sha, base_sha, validated by the resolver.
         include: ${{ fromJSON(needs.resolve-pr.outputs.prs) }}
@@ -292,7 +297,7 @@ jobs:
             - Put each item on one physical Markdown line; do not hard-wrap items
             - Start each title with an ASCII letter
             - Do not use square brackets or angle brackets outside inline code; do not use # except for the required pull request suffix
-            - If using inline code, use paired single backticks
+            - If using inline code, use paired single backticks. Only code that itself contains a backtick goes between paired double backticks, with one space inside each pair; never use three or more backticks in a row or a backslash before a backtick
             - Do not include fenced code blocks
             - Do not include links, images, raw HTML, or @mentions
             - Write plain, factual English and do not use em dashes
@@ -356,6 +361,9 @@ jobs:
   update-draft:
     name: update the draft release
     needs: [resolve-pr, analyze]
+    # Also after a failed analysis, whose pull request the last step names. The analyses that
+    # passed were validated in their own jobs and are checked again by the plan.
+    if: ${{ !cancelled() && needs.resolve-pr.result == 'success' && needs.resolve-pr.outputs.pr_numbers != '' }}
     runs-on: ubuntu-24.04
     permissions:
       # Draft releases are visible only to a token that can write releases, so the plan needs it too.
@@ -394,6 +402,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBERS: ${{ needs.resolve-pr.outputs.pr_numbers }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           plan_dir="$RUNNER_TEMP/release-draft-plan"
@@ -413,7 +422,14 @@ jobs:
           done
           gh api --paginate "/repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --jq '.[] | {id, tag_name, name, draft, prerelease, body}' > "$releases_path"
+          # A rerun of failed jobs keeps the list of pull requests the first attempt resolved, so
+          # those the first attempt recorded are left out here. A dry run may analyze them.
+          set --
+          if [ "$DRY_RUN" != true ]; then
+            set -- --skip-analyzed
+          fi
           python3 scripts/update_release_draft.py \
+            "$@" \
             --pr-numbers "${numbers[@]}" \
             --analyses-dir "$RUNNER_TEMP/release-draft-analyses" \
             --prs-path "$prs_path" \
@@ -426,7 +442,7 @@ jobs:
       # The draft first: its merge is idempotent, so a failed run replayed later rewrites the same
       # items, while comments are written once the draft holds them.
       - name: Create or update the draft release
-        if: github.ref == 'refs/heads/main' && !inputs.dry_run
+        if: github.ref == 'refs/heads/main' && !inputs.dry_run && steps.plan.outputs.pr_numbers != ''
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ steps.plan.outputs.release_id }}
@@ -475,7 +491,7 @@ jobs:
           done
 
       - name: Comment the analysis on each pull request
-        if: github.ref == 'refs/heads/main' && !inputs.dry_run
+        if: github.ref == 'refs/heads/main' && !inputs.dry_run && steps.plan.outputs.pr_numbers != ''
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBERS: ${{ steps.plan.outputs.pr_numbers }}
@@ -499,7 +515,7 @@ jobs:
           done
 
       - name: Mark the pull requests analyzed
-        if: github.ref == 'refs/heads/main' && !inputs.dry_run
+        if: github.ref == 'refs/heads/main' && !inputs.dry_run && steps.plan.outputs.pr_numbers != ''
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBERS: ${{ steps.plan.outputs.pr_numbers }}
@@ -510,3 +526,14 @@ jobs:
             gh api --method POST "/repos/$GITHUB_REPOSITORY/issues/$number/labels" \
               -f 'labels[]=breaking-change-analyzed' --silent
           done
+
+      # Last, so that the draft holds what passed. It fails the job, so that rerunning the failed
+      # jobs runs this one again, and so that nobody takes the draft for complete.
+      - name: Name the pull requests the draft lacks
+        if: ${{ !cancelled() && steps.plan.outputs.missing_prs != '' }}
+        env:
+          MISSING_PRS: ${{ steps.plan.outputs.missing_prs }}
+        run: |
+          set -euo pipefail
+          echo "::error title=Release Draft::The draft release is incomplete. It lacks #${MISSING_PRS// /, #}, whose analysis failed or was refused. Rerun the failed jobs of this run before publishing it."
+          exit 1
