@@ -1243,7 +1243,10 @@ shown, and a baseline records every report of what a run covers.
 
 A run that leaves a rule off (not selected, `per-file-ignores`) updates only the entries of the rules it ran:
 `heki check --select OPT101 --update-baseline` keeps the `EFF101` entries as they are, and updates
-those of the declared contracts, which `--select` does not turn off. Of an entry
+those of the declared contracts, which `--select` does not turn off. It also keeps the entries of
+bare `# noqa` comments that count only where they hide a report
+([`inline-suppressions`](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions)): such an entry does not name
+the rule, so only a run with every rule of the configuration updates it. Of an entry
 of the other code of a family, it keeps what the reports of the run did not take.
 [`--fix` and `--diff`](https://heki.koxudaxi.dev/fixes/#fix-commands) rewrite only what a check shows: a report the
 baseline holds is not fixed.
@@ -1275,7 +1278,8 @@ entry, are an error, because the upgrade would stamp the new release on entries 
 So is a rule selection that leaves out the rule of an entry: `--select`, `--ignore` or
 `--no-heuristic` that runs fewer rules than the configuration does is an error that names the
 entries, because the upgrade would remove them as matching no report. A `--select` that keeps
-every rule the entries name, or `--extend-select`, upgrades. An entry of a rule the
+every rule the entries name, or `--extend-select`, upgrades. An entry of a bare `# noqa` that counts
+only where it hides a report names no rule and needs them all. An entry of a rule the
 configuration itself turns off (`select`, `per-file-ignores`, `lint.heuristic`), and one of a
 rule heki no longer has, are removed as before.
 For the same reason, an entry that holds reports of a file that does not parse or decode is an error: an entry
@@ -10655,7 +10659,9 @@ for the analyzed files only.
   the groups heki is sure of. The edits are in the JSON object; none of it enters the block.
 - **Rules to turn on**: every rule the configuration leaves off, and every exact rule
   whose heuristic reports it withholds, with the reports naming it in `extend-select` would add
-  (exact and heuristic, and with a baseline the regressions among them), its consequence, and
+  (exact and heuristic, and with a baseline the regressions among them; with
+  [`inline-suppressions`](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions), the exact reports on the
+  bare `# noqa` comments that hide reports of the rule are among them), its consequence, and
   the published measurement of how often its reports are right about the code
   ([Rule Precision](https://heki.koxudaxi.dev/precision/)), or "not measured". A rule that runs now and withholds its
   heuristic reports says so. A line under the rows gives the `heki check --extend-select` command
