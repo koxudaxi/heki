@@ -7,8 +7,8 @@ use crate::guards::is_main_guard;
 use crate::module_loads::IMPORTERS;
 use crate::name_uses::{NameUses, literal_getattr};
 use crate::{
-    GuardKind, ModuleIdentity, ModuleImport, ScopeId, ScopeKind, SemanticModel, mangling,
-    resolve_relative_module,
+    GuardKind, ModuleIdentity, ModuleImport, NameResolution, ScopeId, ScopeKind, SemanticModel,
+    mangling, resolve_relative_module,
 };
 use heki_ast::raw_ast::visitor::{self, Visitor};
 use heki_ast::raw_ast::{self as ast, Expr, Operator, Stmt, Suite, UnaryOp};
@@ -412,6 +412,8 @@ struct Edges<'m> {
     dynamic: FxHashSet<&'m str>,
     /// `getattr` is the builtin here.
     has_builtin_getattr: bool,
+    /// Some code here reads the builtin `dir`, and not only a parameter of this name.
+    has_builtin_dir: bool,
     /// Python evaluates no annotation until it is asked for one.
     deferred_annotations: bool,
     /// The symbol whose definition is visited.
@@ -470,6 +472,11 @@ impl<'m> Edges<'m> {
             .filter(|star| !star.in_type_checking);
         let last_star = stars.map(|star| star.span.start).max();
         let is_builtin = |name: &&str| last_star.is_none() && !bindings.contains_key(name);
+        let reads_dir = |(name, from): &(String, NameResolution)| {
+            name == "dir" && matches!(from, NameResolution::Global | NameResolution::Builtin)
+        };
+        let has_builtin_dir = !names.contains_key("dir")
+            && (model.scopes.iter()).any(|scope| scope.reads.iter().any(reads_dir));
         let nested = model
             .classes
             .iter()
@@ -487,6 +494,7 @@ impl<'m> Edges<'m> {
             plain_decorators: PLAIN_DECORATORS.into_iter().filter(is_builtin).collect(),
             dynamic: FxHashSet::default(),
             has_builtin_getattr: is_builtin(&"getattr"),
+            has_builtin_dir,
             deferred_annotations: model.has_future_annotations
                 || profile.pep649_deferred_annotations,
             owner: None,
@@ -953,6 +961,10 @@ impl Visitor<'_> for Edges<'_> {
         }
         if let Expr::Name(name) = expr {
             if name.ctx.is_load() {
+                // Whoever gets it can call it without an argument.
+                if self.has_builtin_dir && name.id.as_str() == "dir" {
+                    self.note_use(ANY_NAME);
+                }
                 self.read_name(&name.id);
                 self.read_path(&[name.id.as_str().into()], false);
             } else if self.at_import {
@@ -963,11 +975,14 @@ impl Visitor<'_> for Edges<'_> {
         match expr {
             Expr::Named(_) => self.hold(None),
             // Without an argument it lists the names of the module, in its body.
-            Expr::Call(call) if call.arguments.is_empty() => {
-                let func = call.func.as_name_expr();
-                if func.is_some_and(|func| func.id.as_str() == "dir") {
+            Expr::Call(call)
+                if (call.func.as_name_expr()).is_some_and(|func| func.id.as_str() == "dir") =>
+            {
+                if call.arguments.is_empty() {
                     self.note_use(ANY_NAME);
                 }
+                self.read_name("dir");
+                return self.visit_arguments(&call.arguments);
             }
             // An annotation in a string names what it would name without the quotes, but the
             // compiler mangles nothing in it.
@@ -1488,6 +1503,27 @@ f
             assert_eq!(open.join(" "), by, "{source}");
             assert_eq!(parts.intra_module_is_open, !by.is_empty(), "{source}");
         }
+    }
+
+    #[test]
+    fn a_builtin_that_lists_names_is_open_where_it_is_handed_on() {
+        for builtin in ["dir", "globals", "locals", "vars"] {
+            let of = |more: &str| parts(&format!("d = {builtin}\n{more}names = d()\n"));
+            let (a, b) = (of(""), of("def unused(): pass\n"));
+            assert!(!a.same_for(&b, ["names"]), "{builtin}");
+        }
+        for (source, is_open) in [
+            ("def f(x): return map(dir, x)", true),
+            ("from m import *\ndef f(x): return map(dir, x)", true),
+            ("def f(x): return dir(x)", false),
+            ("def f(dir): return g(dir)", false),
+            ("dir = 1\ndef f(): return g(dir)", false),
+        ] {
+            let parts = parts(source);
+            assert_eq!(parts.intra_module_is_open, is_open, "{source}");
+        }
+        let own = parts("def dir(x): pass\ndef f(x): return dir(x)");
+        assert_eq!(own.symbol_edges["f"], ["dir"]);
     }
 
     #[test]
