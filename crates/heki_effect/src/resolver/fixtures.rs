@@ -2352,7 +2352,6 @@ impl TypeCtx<'_> {
             || !marks_only
             || !matches!(f.kind, FunctionKind::Sync | FunctionKind::Async)
             || !f.name.starts_with("test")
-            || opted_out(self.module, "")
             || opted_out(self.module, &f.qualname)
         {
             return None;
@@ -2364,15 +2363,15 @@ impl TypeCtx<'_> {
         };
         if let Some(class) = class {
             let test_class = class.split('.').all(|part| part.starts_with("Test"));
-            // pytest collects a nested class only through each class enclosing it, and a base
-            // outside the project of any of them may hold fixtures or marks of the test.
+            // pytest collects a nested class only through each class enclosing it or a subclass,
+            // and a base outside the project of any of them may hold fixtures or marks of the test.
             let collected = enclosing_classes(module, class).all(|fqn| {
                 let constructed = ["__init__", "__new__"]
                     .iter()
                     .any(|m| self.project.mro_method(&fqn, m).is_some());
                 let outside = (self.project.mro_of(&fqn).iter())
                     .any(|c| c != "builtins.object" && !self.project.is_project_class(c));
-                !constructed && !outside && self.test_flag(&fqn) != Some(false)
+                !constructed && !outside && self.may_collect(&fqn)
             });
             if !test_class || !collected {
                 return None;

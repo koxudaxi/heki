@@ -282,6 +282,9 @@ pub struct RecommendReport {
     /// Every rule the configuration does not run in full: the rules it leaves off, and the exact
     /// rules whose heuristic reports it withholds. The block's rules come first.
     pub rules: Vec<rules::RuleAdvice>,
+    /// [`rules::counts_together`] of them.
+    #[serde(skip)]
+    rules_together: (usize, usize),
     /// The contracts the code keeps, as the blocks the configuration block declares: candidates
     /// the contract trial kept, merged where their entries differ only in their targets or
     /// scopes, then applied with the whole block by the verification run. By kind, then by rank
@@ -526,6 +529,8 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     retain_unsuppressed_recording(&mut diags, files_analyzed, &run, Some(&mut hidden));
     let mut hidden: Vec<Diagnostic> = hidden.into_iter().map(|h| h.report).collect();
     let comments = BareNoqas::of(files_analyzed, &hidden, &current);
+    let reported_now = |d: &&Diagnostic| comments.of_report(d).is_some_and(|c| c.reported_now);
+    let comments_now: Vec<Diagnostic> = diags.iter().filter(reported_now).cloned().collect();
     // What the count of the verification run needs of them.
     hidden.retain(|d| current.shows(d));
     let open_premises = premises::open_premises(&diags, shown);
@@ -553,6 +558,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         files: files_analyzed,
         discovery: &diags,
         comments: &comments,
+        comments_now: &comments_now,
         snapshot_state,
     });
     let fail_on = discovery.project.env.cfg.lint.fail_on_severity();
@@ -739,6 +745,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
                 files: &project.files,
                 discovery: &kept,
                 comments: &BareNoqas::of(&project.files, hidden, &current),
+                comments_now: &comments_now,
                 snapshot_state,
             },
         );
@@ -748,6 +755,8 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
             label: RunLabel::Verification,
         });
     }
+    let rules_together =
+        rules::counts_together(&rules, baseline.as_ref(), &project.files, &comments_now);
     // The index of the last run goes before the report is written.
     drop(contract_runs);
     // A name written under the source roots does not name the module without them.
@@ -824,6 +833,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         open_premises,
         blind_spots,
         rules,
+        rules_together,
         contracts: section.advice(),
         contracts_not_shown: section.not_shown,
         other_tool: (walls.as_ref().ok()).and_then(|walls| walls.other_tool.clone()),
@@ -1245,7 +1255,7 @@ pub fn render_text(report: &RecommendReport, text: TextOptions, styles: &Stylesh
     );
     rules::render(
         &mut out,
-        &report.rules,
+        (&report.rules, report.rules_together),
         now.baseline.is_some(),
         &report.analyzed,
         styles,

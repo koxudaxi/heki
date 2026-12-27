@@ -1664,6 +1664,74 @@ fn the_counts_of_a_rule_hold_the_comments_it_brings() {
     );
 }
 
+/// A comment that names a rule is reported whichever rules run: it is among the reports now, and
+/// the rule it names brings no other. The bare one beside it counts for the rule it hides.
+#[test]
+fn a_comment_naming_a_rule_is_not_among_those_the_rule_brings() {
+    let p = Project::new("recommend_rules_named_in_a_comment");
+    p.write("heki.toml", "[lint]\ninline-suppressions = \"report\"\n");
+    p.write(
+        "app.py",
+        "async def g(n: int) -> list[int]:\n    out: list[int] = []\n    open(\"data.txt\")  # noqa: E501, async-blocking-fs\n    for i in range(n):\n        out.insert(0, i)  # noqa\n    return out\n",
+    );
+    let (_, report, err) = recommend_json(&p, &["--all"]);
+    let now = checked(&p, &[]);
+    assert_eq!(now.len(), 1, "{now:#?}");
+    assert_eq!(now[0]["target"], "# noqa: E501, async-blocking-fs");
+    assert_eq!(report["reports_now"]["shown"], 1, "{err}{report:#}");
+    for (code, brought) in [("EFF105", 0), ("OPT121", 1)] {
+        let advice = rule(&report, code);
+        assert_eq!(advice["reports"], brought, "{advice:#}");
+        let shown = checked(&p, &["--extend-select", code]);
+        assert_eq!(shown.len(), now.len() + brought, "{shown:#?}");
+    }
+}
+
+/// Two rules each bring a comment of one baseline entry, which allows one: each rule alone adds no
+/// regression, and the command that names both adds two. A comment `heki check` reports already
+/// takes the place, too.
+#[test]
+fn comments_of_one_baseline_entry_are_judged_together() {
+    let entry = "version = 2\n\n[[entries]]\npath = \"app.py\"\nqualname = \"g\"\nrule_code = \"inline-suppression\"\ntarget = \"# noqa\"\ncount = 1\n";
+    let regressions =
+        |report: &Value, code: &str| rule(report, code)["baseline"]["regressions"].clone();
+    let compared = ["--baseline", "b.toml"];
+
+    let p = Project::new("recommend_rules_comments_of_one_entry");
+    p.write("heki.toml", "[lint]\ninline-suppressions = \"report\"\n");
+    p.write("b.toml", entry);
+    p.write(
+        "app.py",
+        "async def g(n: int) -> list[int]:\n    out: list[int] = []\n    open(\"data.txt\")  # noqa\n    for i in range(n):\n        out.insert(0, i)  # noqa\n    return out\n",
+    );
+    let (_, report, err) = recommend_json(&p, &compared);
+    for code in ["EFF105", "OPT121"] {
+        assert_eq!(regressions(&report, code), 0, "{err}{report:#}");
+        let args = ["--baseline", "b.toml", "--extend-select", code];
+        assert!(checked(&p, &args).is_empty(), "{code}");
+    }
+    let (_, text, _) = p.heki(&["recommend", "--all", "--baseline", "b.toml"]);
+    let shown = "  see the 2 report(s), 2 regression(s) among them: heki check ";
+    assert!(text.contains(shown), "{text}");
+    let command = command_shown(&p, &compared);
+    let args: Vec<&str> = command.iter().skip(1).map(String::as_str).collect();
+    assert_eq!(checked(&p, &args).len(), 2, "{command:?}");
+
+    // The block enables `EFF107`, counted by the verification run, which does not run `EFF101`.
+    let p = Project::new("recommend_rules_comment_beside_one_reported_now");
+    p.write("heki.toml", "[lint]\ninline-suppressions = \"report\"\n");
+    p.write("b.toml", entry);
+    p.write(
+        "app.py",
+        "import asyncio\nimport time\n\n\nasync def work() -> None:\n    pass\n\n\nasync def g() -> None:\n    time.sleep(1)  # noqa\n    task = asyncio.create_task(work())  # noqa\n",
+    );
+    assert!(checked(&p, &compared).is_empty());
+    let (_, report, err) = recommend_json(&p, &compared);
+    let advice = rule(&report, "EFF107");
+    assert_eq!(advice["in_block"], true, "{err}{advice:#}");
+    assert_eq!(regressions(&report, "EFF107"), 1, "{advice:#}");
+}
+
 #[test]
 fn a_rules_reports_do_not_depend_on_the_other_rules_selected() {
     let p = shop_with_opt_in("recommend_independence");

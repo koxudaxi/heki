@@ -290,9 +290,8 @@ allowed-readers = ["Cache.snapshot"]     # one builtin copy, `dict(self._entries
 - A private helper's read is reported at the calls of the first non-private functions above it,
   as without a lock; it holds the lock when one of the calls between that function and the
   helper holds it.
-- An entry (`Cache._entries["key"]`) is read where the code looks it up: with `entries =
-  self._entries` inside the lock and `entries["key"]` after it, the read holds no lock. A target
-  of the whole attribute is read where the attribute is loaded.
+- The targets name whole attributes. One entry (`Cache._entries["key"]`), also in `exclude` or as
+  the `key` of an attribute table, is a configuration error.
 - A read in a generator holds the locks held where it is iterated, as a write does.
 - A read in a lambda, nested function, comprehension, or generator expression runs when that
   scope is called, not where it is written: a lambda made inside `with self._lock:` holds no lock
@@ -598,7 +597,7 @@ A read that may read any key says so in its message. Each load of the attribute 
 itself, by what the function does with the value it gives ([`MUT203`](../rules/read-owner-violation.md)
 lists the uses). In an [attribute table](advanced.md#attribute-tables), `key` names the entry of
 every member the table selects, and an `exclude` entry with a key leaves out the reads of that
-key alone.
+key alone. A contract with [`guarded-by`](#reads-under-a-lock) takes no key.
 
 ## `call-owners`
 

@@ -381,6 +381,8 @@ class TestBox:
     def test_free(mocked, db): ...
     @pytest.mark.parametrize('db, size', [(1, 2)], indirect=['db'])
     def test_cases(self, mocked, db, size): ...
+    @pytest.mark.parametrize(['kind', 'size'], [(1, 2)])
+    def test_listed(self, mocked, db, kind, size): ...
 
 class Old(TestCase):
     @mock.patch('a.b')
@@ -390,6 +392,7 @@ class Old(TestCase):
     let fixtures: Vec<_> = module.tests.iter().map(|test| &test.fixtures[..]).collect();
     let expected = [
         &["db", "clock", "seed"][..],
+        &["db", "seed"],
         &["db", "seed"],
         &["db", "seed"],
         &["db", "seed"],
@@ -417,6 +420,10 @@ fn the_cases_of_a_test_are_counted() {
         ("@pytest.mark.parametrize('a', [1, *CASES])", 2, true),
         ("@pytest.mark.parametrize('a', range(3))", 1, true),
         ("@pytest.mark.parametrize('a')", 1, true),
+        ("@pytest.mark.parametrize('a', {1, 2})", 2, false),
+        ("@pytest.mark.parametrize(['a'], [(1,), (2,)])", 2, false),
+        // `OPTIONS = {'argnames': 'a', 'argvalues': [1, 2]}`
+        ("@pytest.mark.parametrize(**OPTIONS)", 1, true),
         ("@both", 2, false),
         ("@each('a', [1, 2])", 2, false),
         ("@pytest.mark.slow", 1, false),
@@ -629,6 +636,181 @@ fn a_mark_that_is_not_read_leaves_the_marks_open() {
 }
 
 #[test]
+fn a_case_that_is_written_elsewhere_keeps_its_unread_marks() {
+    let slow = PytestFilterExpr::parse("slow").unwrap();
+    for (before, case, expected) in [
+        ("case = pytest.param(1, marks=MARK)", "case", true),
+        ("case = pytest.param(1, **{'marks': MARK})", "case", true),
+        (
+            "ALL = [pytest.mark.db, MARK]\ncase = pytest.param(1, marks=ALL)",
+            "case",
+            true,
+        ),
+        (
+            "class Cases:\n    one = pytest.param(1, marks=MARK)",
+            "Cases.one",
+            true,
+        ),
+        (
+            "case = pytest.param(1, marks=MARK)\nother = case",
+            "other if other else 1",
+            true,
+        ),
+        ("from shared import param", "param(1)", true),
+        ("case = pytest.param(MARK, id='x')", "case", false),
+        (
+            "case = pytest.param(1, marks=pytest.mark.db)",
+            "case",
+            false,
+        ),
+        ("case = 1", "case", false),
+        ("case = pytest.param(1, marks=MARK)", "(case, 1)", false),
+    ] {
+        let source = format!(
+            "import pytest\nfrom shared import MARK\n{before}\n\
+             @pytest.mark.parametrize('v', [{case}])\ndef test_a(v): ...\n"
+        );
+        let module = read(&source);
+        let found = module.eval_mark_expr(&slow, true) != ThreeValued::False;
+        assert_eq!(found, expected, "{source}");
+        assert!(module.may_have_case_ids, "{source}");
+    }
+}
+
+#[test]
+fn a_fixture_with_unpacked_options_may_have_params() {
+    let special = PytestFilterExpr::parse("special").unwrap();
+    for (options, asked, expected) in [
+        ("**OPTIONS", "value", ThreeValued::Unknown),
+        ("scope='module', **OPTIONS", "value", ThreeValued::Unknown),
+        // It may be an `autouse` one, or have another name.
+        ("**OPTIONS", "", ThreeValued::Unknown),
+        ("**OPTIONS", "other", ThreeValued::Unknown),
+        ("scope='module'", "value", ThreeValued::False),
+    ] {
+        let source = format!(
+            "import pytest\nOPTIONS = {{'params': [pytest.param(1, id='special')]}}\n\
+             @pytest.fixture({options})\ndef value(): ...\ndef test_a({asked}): ...\n"
+        );
+        let module = read(&source);
+        let by_keyword = module.eval_keyword_expr("tests/test_x.py", &special);
+        let by_mark = module.eval_mark_expr(&special, true);
+        assert_eq!((by_keyword, by_mark), (expected, expected), "{source}");
+    }
+}
+
+#[test]
+fn a_value_is_followed_to_the_cases_it_becomes() {
+    let slow = PytestFilterExpr::parse("slow").unwrap();
+    for (before, values, expected) in [
+        ("CASES = []\nCASES += [1]", "CASES", false),
+        ("CASES = [1]\nCASES += [2]", "CASES", false),
+        (
+            "CASES = [1]\nCASES.append(shared.CASE)\nCASES.append(shared.CASE)",
+            "CASES",
+            true,
+        ),
+        (
+            "CASES = [shared.CASE]\nif not shared:\n    CASES = [1]",
+            "CASES",
+            true,
+        ),
+        ("CASES = [1] if shared else [2]", "CASES", false),
+        ("first, *CASES = shared.CASES", "CASES", true),
+        ("CASES = [shared.CASE]", "[CASES[0]]", true),
+        ("CASES = [1] + shared.CASES", "CASES", true),
+        ("CASES = [1] + [2]", "CASES", false),
+        ("", "shared.CASES or [1]", true),
+        ("", "[1 if shared else False]", false),
+        ("", "[(case := shared.CASE)]", true),
+        ("", "(case for case in shared.CASES)", true),
+        ("", "{abs(case) for case in (1, 2)}", false),
+        ("", "[unittest.TestCase()]", false),
+        (
+            "class Box: ...\nbox = Box()\nbox.speed = 1\nbox.sizes = {}\nsizes = {}\nsizes['a'] = 1",
+            "[box.speed, sizes]",
+            false,
+        ),
+        ("assert shared", "[1]", false),
+    ] {
+        let source = format!(
+            "import unittest\nimport pytest\nimport shared\n{before}\n\
+             @pytest.mark.parametrize('a', {values})\ndef test_a(a): ...\n"
+        );
+        let module = read(&source);
+        let found = module.eval_mark_expr(&slow, true) != ThreeValued::False;
+        assert_eq!(found, expected, "{source}");
+    }
+}
+
+#[test]
+fn a_mark_is_known_by_how_the_module_gets_it() {
+    use ThreeValued::{False, True, Unknown};
+    let slow = PytestFilterExpr::parse("slow").unwrap();
+    for (source, expected) in [
+        ("pytestmark = pytest.mark.slow('it waits')", True),
+        (
+            "pytestmark = list()\npytestmark += [pytest.mark.slow]",
+            True,
+        ),
+        (
+            "pytestmark = [pytest.mark.slow]\npytestmark += pytestmark\npytestmark += pytestmark\npytestmark += pytestmark\npytestmark += pytestmark\npytestmark += pytestmark\npytestmark += pytestmark\npytestmark += pytestmark\n",
+            Unknown,
+        ),
+        (
+            "from pytest import mark\ndef test_b(): ...\ngetattr(mark, 'slow')(test_b)",
+            Unknown,
+        ),
+        ("from pytest import mark\nmark = mark.db", False),
+    ] {
+        let source = format!("import pytest\n{source}\ndef test_a(): ...\n");
+        let found = read(&source).eval_mark_expr(&slow, true);
+        assert_eq!(found, expected, "{source}");
+    }
+}
+
+#[test]
+fn a_test_under_a_condition_or_from_elsewhere_is_listed_or_told() {
+    for (source, expected, may_hold_others) in [
+        (
+            "def test_a(): ...\nif not pytest:\n    test_a = None\n",
+            &["test_a"][..],
+            false,
+        ),
+        (
+            "test_a = None\nif pytest:\n    def test_a(): ...\n",
+            &["test_a"][..],
+            false,
+        ),
+        (
+            "Base = unittest.TestCase\nif not pytest:\n    Base = object\nclass Checks(Base):\n    def test_a(self): ...\n",
+            &["Checks::test_a"][..],
+            false,
+        ),
+        (
+            "from unittest import *\nclass Checks(TestCase):\n    def test_a(self): ...\n",
+            &["Checks::test_a"][..],
+            true,
+        ),
+        (
+            "class Checks(unittest.TestCase):\n    test_a = shared.check\n",
+            &[][..],
+            true,
+        ),
+        (
+            "class TestA:\n    __test__ = True\n    if pytest:\n        __test__ = False\n    def test_a(self): ...\n",
+            &["TestA::test_a"][..],
+            true,
+        ),
+    ] {
+        let source = format!("import unittest\nimport pytest\nimport shared\n{source}");
+        let module = read(&source);
+        assert_eq!(paths(&module), expected, "{source}");
+        assert_eq!(is_open(&module), may_hold_others, "{source}");
+    }
+}
+
+#[test]
 fn a_parametrize_without_values_gives_a_mark() {
     let skip = PytestFilterExpr::parse("skip or xfail").unwrap();
     for (values, expected) in [
@@ -704,6 +886,11 @@ class TestBilling:
         ("def test_a(db): ...\n", any, Unknown),
         (
             "import pytest\n@pytest.fixture\ndef db(tmp_path): ...\ndef test_a(db): ...\n",
+            any,
+            False,
+        ),
+        (
+            "import pytest\n@pytest.fixture\ndef db(): ...\ndef test_a(db): ...\ndef test_b(db): ...\n",
             any,
             False,
         ),
@@ -829,4 +1016,19 @@ fn a_long_chain_of_classes_is_cut_off_and_open() {
     let module = read(&source);
     assert!(module.may_hold_unlisted_tests);
     assert!((1_000..=200_000).contains(&module.tests.len()));
+}
+
+/// pytest lists all of them.
+#[test]
+fn long_names_of_fixtures_are_not_copied_without_end() {
+    let mut source = format!(
+        "import pytest\npytestmark = pytest.mark.usefixtures('{}')\n",
+        "x".repeat(100_000)
+    );
+    for i in 0..100 {
+        source += &format!("def test_{i}(): ...\n");
+    }
+    let module = read(&source);
+    assert!(module.may_hold_unlisted_tests);
+    assert!((1..100).contains(&module.tests.len()));
 }

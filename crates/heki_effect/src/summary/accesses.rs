@@ -16,7 +16,14 @@ impl Extractor<'_> {
         if self.opt_in.callbacks
             && let Some(runs) = self.cx.run_by(self.val(obj), attr, access)
         {
+            let i = self.blind.len();
             self.note_runs(attr, runs, span);
+            if let Some(noted) = self.blind.get_mut(i) {
+                noted.never_read = access != AttrAccess::Read;
+                if let Some(query) = self.ask(obj, None) {
+                    self.pending_receivers.push((i, query));
+                }
+            }
         }
     }
 

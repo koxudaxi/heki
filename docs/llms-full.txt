@@ -5665,9 +5665,8 @@ allowed-readers = ["Cache.snapshot"]     # one builtin copy, `dict(self._entries
 - A private helper's read is reported at the calls of the first non-private functions above it,
   as without a lock; it holds the lock when one of the calls between that function and the
   helper holds it.
-- An entry (`Cache._entries["key"]`) is read where the code looks it up: with `entries =
-  self._entries` inside the lock and `entries["key"]` after it, the read holds no lock. A target
-  of the whole attribute is read where the attribute is loaded.
+- The targets name whole attributes. One entry (`Cache._entries["key"]`), also in `exclude` or as
+  the `key` of an attribute table, is a configuration error.
 - A read in a generator holds the locks held where it is iterated, as a write does.
 - A read in a lambda, nested function, comprehension, or generator expression runs when that
   scope is called, not where it is written: a lambda made inside `with self._lock:` holds no lock
@@ -5973,7 +5972,7 @@ A read that may read any key says so in its message. Each load of the attribute 
 itself, by what the function does with the value it gives ([`MUT203`](https://heki.koxudaxi.dev/rules/read-owner-violation/)
 lists the uses). In an [attribute table](https://heki.koxudaxi.dev/contracts/advanced/#attribute-tables), `key` names the entry of
 every member the table selects, and an `exclude` entry with a key leaves out the reads of that
-key alone.
+key alone. A contract with [`guarded-by`](https://heki.koxudaxi.dev/contracts/ownership/#reads-under-a-lock) takes no key.
 
 ## `call-owners`
 
@@ -7054,8 +7053,8 @@ These are not seen by default:
 - an access of an attribute that runs code no call shows: a property with a setter or a deleter
   (`order.status = "paid"`), a class with `__getattr__` or `__setattr__`, a descriptor.
   `unresolved = "report"` reports it, and so does `pure`, but for a property whose functions only
-  read and store an attribute of the object, none that `forbid-reads` names, nor one that
-  `forbid-writes` names in the getter.
+  read and store an attribute of the object: where the access reads the property, none that
+  `forbid-reads` names, nor one that `forbid-writes` names in the getter.
 - a call of a function outside the project that the ecosystem catalog says nothing of, as in a
   library heki does not know. The token `unknown` reports it, alone or as a part of `pure`.
   `io` and `net` do not: under them, such a call passes without a word.

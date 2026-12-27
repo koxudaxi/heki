@@ -439,6 +439,8 @@ impl<'a> Collector<'a> {
                 self.out.has_dynamic_collection |= !is_library;
                 if module == "unittest" {
                     self.bind("TestCase", Value::TestCase, at);
+                    // `FunctionTestCase` is a test of its own.
+                    self.out.may_hold_unlisted_tests = true;
                 }
                 continue;
             }
@@ -717,6 +719,7 @@ impl<'a> Collector<'a> {
         match self.value_of(&call.func) {
             Value::Library if GIVE_MODULES.contains(&name) => Value::Module,
             Value::Library if GIVE_ANYTHING.contains(&name) => Value::Unread,
+            Value::Library if name == "param" => holder(self.has_foreign_marks(call)),
             of @ (Value::Library | Value::Class(_) | Value::Plain) => {
                 let given: Vec<Value> = arguments(call).map(|arg| self.value_of(arg)).collect();
                 // `staticmethod(check)`, `unittest.skip("later")(check)`.
@@ -735,18 +738,29 @@ impl<'a> Collector<'a> {
     /// Whether `value`, one of the values of a `parametrize`, may be a case with marks that another
     /// module made. A value inside another one is no case.
     fn is_foreign_case(&self, value: &Expr) -> bool {
-        match value {
-            Expr::Starred(rest) => self.value_of(&rest.value).is_foreign(),
-            Expr::Call(call) if last_name(&call.func) == Some("param") => {
-                let is_known = |marks: &Expr| self.marks_of(marks).is_some_and(|m| !m.is_open);
-                (call.arguments.keywords.iter()).any(|keyword| match keyword.arg.as_deref() {
-                    Some("marks") => !is_known(&keyword.value),
-                    Some(_) => false,
-                    None => true,
-                })
-            }
-            _ => matches!(self.value_of(value), Value::Unread | Value::Module),
-        }
+        let found = self.value_of(value);
+        let may_be_param = match value {
+            Expr::Call(call) => last_name(&call.func) == Some("param"),
+            // They stand for what is written elsewhere, or for one of several.
+            Expr::Starred(_)
+            | Expr::Name(_)
+            | Expr::Attribute(_)
+            | Expr::If(_)
+            | Expr::BoolOp(_)
+            | Expr::Named(_) => true,
+            _ => false,
+        };
+        matches!(found, Value::Unread | Value::Module) || may_be_param && found.is_foreign()
+    }
+
+    /// Whether the call `param(...)` may give its case marks that another module made.
+    fn has_foreign_marks(&self, param: &ExprCall) -> bool {
+        let is_known = |marks: &Expr| self.marks_of(marks).is_some_and(|m| !m.is_open);
+        (param.arguments.keywords.iter()).any(|keyword| match keyword.arg.as_deref() {
+            Some("marks") => !is_known(&keyword.value),
+            Some(_) => false,
+            None => true,
+        })
     }
 
     /// The marks `expr` stands for: a mark, a name of some, or several of these. `None` for anything
@@ -972,6 +986,15 @@ impl<'a> Collector<'a> {
             Some(Expr::BooleanLiteral(flag)) => flag.value,
             Some(_) => true,
         };
+        // Options that are unpacked may be any.
+        let is_unpacked = call.is_some_and(|call| {
+            let arguments = &call.arguments;
+            arguments.args.iter().any(Expr::is_starred_expr)
+                || arguments
+                    .keywords
+                    .iter()
+                    .any(|keyword| keyword.arg.is_none())
+        });
         let mut ports = FixedPorts::default();
         ports.visit_body(&def.body);
         let (first_line, def_line) = self.lines_of(function);
@@ -982,8 +1005,8 @@ impl<'a> Collector<'a> {
             scope: (argument("scope", 0).and_then(string))
                 .unwrap_or("function")
                 .to_owned(),
-            autouse: is_set(argument("autouse", 2)),
-            has_params: is_set(argument("params", 1)),
+            autouse: is_unpacked || is_set(argument("autouse", 2)),
+            has_params: is_unpacked || is_set(argument("params", 1)),
             is_async: def.is_async,
             first_line,
             def_line,
@@ -1459,8 +1482,7 @@ impl<'a, 'n> Everywhere<'a, 'n> {
                     bound.is_some_and(|bound| matches!(bound.value, Value::Class(_)))
                 }
                 // `sys.modules[__name__]`
-                Some(object) => !self.in_function || object.is_subscript_expr(),
-                None => true,
+                object => !self.in_function || object.is_some_and(Expr::is_subscript_expr),
             },
             _ => false,
         };
@@ -1501,17 +1523,16 @@ impl<'a> Visitor<'a> for Everywhere<'a, '_> {
             _ => {}
         }
         // `getattr(pytest.mark, name)`
-        self.has_unread_marks |= self.is_factory(expr) && !is_target(expr);
+        self.has_unread_marks |= is_read(expr) && self.is_factory(expr);
         visitor::walk_expr(self, expr);
     }
 }
 
-/// Whether the name or attribute `expr` is written to.
-fn is_target(expr: &Expr) -> bool {
-    let context = match expr {
-        Expr::Name(name) => name.ctx,
-        Expr::Attribute(member) => member.ctx,
-        _ => return false,
-    };
-    !context.is_load()
+/// Whether `expr` is a name or an attribute that is not written to.
+fn is_read(expr: &Expr) -> bool {
+    match expr {
+        Expr::Name(name) => name.ctx.is_load(),
+        Expr::Attribute(member) => member.ctx.is_load(),
+        _ => false,
+    }
 }

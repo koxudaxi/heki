@@ -2,9 +2,20 @@
 
 use heki_kb::LiteralValue;
 use std::borrow::Cow;
+use std::sync::Arc;
 
-use super::super::{ClassDecl, KeyKind, NAMED_TUPLE_BASES, PLAIN_BASES, ProjectDecls, Symbol};
-use super::{Generated, InitField};
+use super::super::{
+    ClassDecl, KeptAnswers, KeyKind, NAMED_TUPLE_BASES, PLAIN_BASES, ProjectDecls, Symbol,
+};
+use super::{ConstructedValue, Generated, InitField, InitFields};
+
+/// The answers of [`ProjectDecls::constructor_fields`] so far, by class, and of
+/// [`ProjectDecls::constructed_value`], by class and attribute.
+#[derive(Debug, Default)]
+pub(in crate::resolver) struct Constructions {
+    pub(in crate::resolver) fields: KeptAnswers<String, Option<Arc<[InitField]>>>,
+    pub(super) values: KeptAnswers<(String, String), Option<ConstructedValue>>,
+}
 
 /// The literal defaults a field specifier's signature gives `init` and `kw_only`
 /// ([`ProjectDecls::specifier_defaults`]).
@@ -54,13 +65,26 @@ impl ProjectDecls {
     /// the constructor binds ([`leaves_constructor`]), derives from a dataclass itself, or binds a
     /// name a field has, which is the default of the field; and for a protocol, which makes no
     /// instances.
-    pub(crate) fn constructor_fields(&self, class: &str) -> Option<Vec<Cow<'_, InitField>>> {
+    pub(crate) fn constructor_fields(&self, class: &str) -> Option<Arc<[InitField]>> {
         let class = self.canonical(class);
         self.read(|k| k.note(KeyKind::ClassFact, &class));
         let decl = self.class(&class)?;
         let own = decl.init_fields.as_deref()?;
-        let unbuilt = own.by == Generated::Transform && !self.built.contains_key(&class);
-        if self.metaclass_runs_code(decl) || unbuilt || self.is_protocol(&class) {
+        self.kept(&self.constructions.fields, class.clone(), || {
+            self.joined_fields(&class, decl, own)
+        })
+    }
+
+    /// [`Self::constructor_fields`] of `class`, declared as `decl` with the fields `own`: one
+    /// pass over its MRO, which looks at what each class declares itself.
+    fn joined_fields(
+        &self,
+        class: &str,
+        decl: &ClassDecl,
+        own: &InitFields,
+    ) -> Option<Arc<[InitField]>> {
+        let unbuilt = own.by == Generated::Transform && !self.built.contains_key(class);
+        if self.metaclass_runs_code(decl) || unbuilt || self.is_protocol(class) {
             return None;
         }
         if own.by == Generated::NamedTuple {
@@ -68,20 +92,24 @@ impl ProjectDecls {
                 .bases
                 .iter()
                 .all(|b| PLAIN_BASES.contains(&self.canonical(b).as_str()));
-            return plain.then(|| own.fields.iter().map(Cow::Borrowed).collect());
+            return plain.then(|| Arc::from(&*own.fields));
         }
         let mut out: Vec<Cow<'_, InitField>> = Vec::new();
         let mut plain: Vec<&ClassDecl> = Vec::new();
-        for c in self.mro(&class).iter().rev() {
+        for c in self.mro(class).iter().rev() {
             if PLAIN_BASES.contains(&c.as_str()) && !NAMED_TUPLE_BASES.contains(&c.as_str()) {
                 continue;
             }
             self.read(|k| k.note(KeyKind::ClassFact, c));
             let d = self.class(c)?;
             if matches!(own.by, Generated::Dataclass { .. }) && leaves_constructor(d) {
-                // Python reads the fields a plain class inherits again at its own place.
-                let adds_none = |b: &String| self.class(b).is_none_or(leaves_constructor);
-                if !self.mro(c).iter().all(adds_none) {
+                // Python reads the fields a plain class inherits again at its own place: one
+                // that derives from a dataclass does so directly or through another of these.
+                let adds_none = |b: &String| {
+                    self.class(&self.canonical(b))
+                        .is_none_or(leaves_constructor)
+                };
+                if !d.bases.iter().all(adds_none) {
                     return None;
                 }
                 plain.push(d);
@@ -149,7 +177,8 @@ impl ProjectDecls {
             return None;
         }
         let (positional, keyword): (Vec<_>, Vec<_>) = out.into_iter().partition(|f| !f.kw_only);
-        Some(positional.into_iter().chain(keyword).collect())
+        let ordered = positional.into_iter().chain(keyword);
+        Some(ordered.map(Cow::into_owned).collect())
     }
 
     /// What the signature of the field specifier `callee` makes of a call omitting `init=` or

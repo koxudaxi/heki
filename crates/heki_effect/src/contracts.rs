@@ -190,9 +190,7 @@ pub trait Contracts: Debug + Send + Sync {
 
     /// Whether a boundary's `allow-calls` names `symbol`, a function outside the project: its
     /// calls that change an argument are kept beside those of [`Self::external_call`].
-    fn allowed_call(&self, _symbol: &str) -> bool {
-        false
-    }
+    fn allowed_call(&self, symbol: &str) -> bool;
 
     /// Whether some contract names reads of module attributes outside the project: without
     /// one, no read is looked at.

@@ -1294,7 +1294,7 @@ struct Boundary {
     functions: RefCell<FxHashMap<EntryPlace, bool>>,
     accessor_writes: AccessorWrites,
     /// The answers of [`Self::keeps_to_its_object`] so far.
-    keep_to_object: RefCell<FxHashMap<FuncKey, bool>>,
+    keep_to_object: RefCell<FxHashMap<(FuncKey, outside::ReadsNew), bool>>,
     /// Where the entries that stop a forbidden effect are marked (`unused-allowances`).
     marks: EffectMarks,
     /// With marks on, the contract with its allowing keys empty: what a search past an allowed
@@ -2330,7 +2330,7 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
         let forbid_writes = targets(&b.forbid_writes, "effect-boundaries.forbid-writes")?;
         let allow_writes = targets(&b.allow_writes, "effect-boundaries.allow-writes")?;
         let read_targets = |entries: &[AttributeEntry], context: &'static str| {
-            parse_read_targets(cx, &all_classes, entries, context, context)
+            parse_read_targets(cx, &all_classes, entries, (context, false), context)
         };
         let forbid_reads = read_targets(&b.forbid_reads, "effect-boundaries.forbid-reads")?;
         let allow_reads = read_targets(&b.allow_reads, "effect-boundaries.allow-reads")?;
@@ -4223,6 +4223,16 @@ impl<'a> Reach<'a> {
             );
             i += 1;
         }
+        // The classes the followed calls pass decide the accesses on untyped parameters under
+        // every `unresolved` setting: the setting only adds the reports of what they leave open.
+        let objects = reach.passed_classes(cx, b, &bodies);
+        // A write constructs its receiver when every followed call passes a new object. Only the
+        // judgments of writes read it.
+        if b.allow_fresh && b.checks_writes() {
+            let (routes, asked) = reach.param_routes(cx, b, &bodies, &objects);
+            reach.param_routes = routes;
+            asked.into_iter().for_each(|k| log.reads_inflow(k));
+        }
         // The calls it cannot judge, once every followed call into each node is known: a call of
         // a parameter runs what they bind there.
         if b.forbidden.unresolved {
@@ -4233,16 +4243,6 @@ impl<'a> Reach<'a> {
                 reach.collect_unjudged(cx, b, (i, &func), sites, known);
                 log.judged(i, before);
             }
-        }
-        // The classes the followed calls pass decide the accesses on untyped parameters under
-        // every `unresolved` setting: the setting only adds the reports of what they leave open.
-        let objects = reach.passed_classes(cx, b, &bodies);
-        // A write constructs its receiver when every followed call passes a new object. Only the
-        // judgments of writes read it.
-        if b.allow_fresh && b.checks_writes() {
-            let (routes, asked) = reach.param_routes(cx, b, &bodies, &objects);
-            reach.param_routes = routes;
-            asked.into_iter().for_each(|k| log.reads_inflow(k));
         }
         let mut entries = EntryWrites::default();
         if b.checks_writes() {
@@ -4752,8 +4752,8 @@ impl<'a> Reach<'a> {
 
     /// [`Handed`] for every parameter whose object the function of a node running its body
     /// (`bodies`) writes, a write constructing it when it is new (`NewArg::Param`): the
-    /// writes heki ties to no class, and the typed writes `collect_writes` judges. Also the nodes
-    /// it asks for a typed write of.
+    /// writes heki ties to no class, the typed writes `collect_writes` judges, and those of a
+    /// getter it reads ([`Self::reads_new`]). Also the nodes it asks for either of the last two.
     fn param_routes(
         &self,
         cx: &CheckContext<'_>,
@@ -4785,11 +4785,17 @@ impl<'a> Reach<'a> {
                 .filter(|(w, answered)| self.judges_typed_write(cx, b, i, (w, answered)))
                 .map(|(w, _)| (&w.construction, w.kind))
                 .collect();
-            if !typed.is_empty() {
+            let blind = cx.index.blind_spots_of(func);
+            let accesses = (self.facts(i, |m| &m.blind, blind, |c| c.span))
+                .filter(|c| matches!(c.blind, heki_effect::Blind::Access { .. }));
+            let accessed: Vec<_> = accesses.map(|c| cx.index.accessed(c)).collect();
+            if !typed.is_empty() || !accessed.is_empty() {
                 asked.push(i);
             }
+            let accessed = (accessed.iter())
+                .flat_map(|o| [WriteKind::DirectAttr, WriteKind::ContainerMut].map(|k| (o, k)));
             let unresolved = unresolved.map(|w| (&w.construction, w.kind));
-            for (construction, kind) in typed.into_iter().chain(unresolved) {
+            for (construction, kind) in typed.into_iter().chain(unresolved).chain(accessed) {
                 if let NewArg::Param { param, cond } = construction {
                     wanted[usize::from(!kind.rebinds())].push((i, *param, cond.clone()));
                 }
@@ -5728,7 +5734,8 @@ impl<'a> Reach<'a> {
             let (name, reason, values) = match &call.blind {
                 heki_effect::Blind::Uncatalogued { .. } => continue,
                 heki_effect::Blind::Access { attr, runs } => {
-                    let judged = |f: &FuncKey| b.keeps_to_its_object(cx, sites, f);
+                    let read = self.reads_new(cx, b, (i, call));
+                    let judged = |f: &FuncKey| b.keeps_to_its_object(cx, sites, (f, read));
                     self.collect_access(cx, b, (i, func), (call.span, attr, runs), judged);
                     continue;
                 }

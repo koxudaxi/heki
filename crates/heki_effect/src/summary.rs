@@ -1980,7 +1980,7 @@ struct Extractor<'a> {
     outer_budget: Budget,
     /// One allowance for expanding held getter names and keys at all their uses.
     getter_budget: OnceCell<Budget>,
-    /// The budget of the walks over the uses of the attributes read ([`Self::lookups_of`]).
+    /// The budget of the walks over the uses of the attributes read ([`Self::entries_looked_up`]).
     entry_reads: OnceCell<Budget>,
     /// Bytes of parameter paths copied out of the shared walk into receiver origins.
     receiver_paths: OnceCell<Budget>,
@@ -2008,7 +2008,7 @@ struct Extractor<'a> {
     pending_sites: Vec<(TypedFieldWriteSite, usize)>,
     /// The function's own accesses a contract with `guarded-by` may judge, by span, each with
     /// its instruction and the object written or read ([`Self::accesses`]).
-    accessed_at: Vec<(Span, Position, Option<VarId>, Option<EntriesRead>)>,
+    accessed_at: Vec<(Span, Position, Option<VarId>)>,
     /// What [`Self::origins`] reads of the whole function.
     rebound_names: OnceCell<guarded::origin::Bound<'a>>,
     objects: objects::Kept,

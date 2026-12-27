@@ -1,7 +1,7 @@
 //! The `__test__` attributes that tell pytest what to collect ([`PytestDecls::test_flags`]).
 
 use super::{PytestDecls, ReadNames};
-use crate::resolver::{ModuleDecls, TypeCtx};
+use crate::resolver::{Asker, ModuleDecls, TypeCtx};
 use heki_ir::{ConstLiteral, InstKind, IrFunction, VarId};
 use rustc_hash::FxHashMap;
 
@@ -54,14 +54,27 @@ impl PytestDecls {
 
 impl TypeCtx<'_> {
     /// The `__test__` pytest reads of the project class `class` (fqn): its own, or that of the
-    /// first base setting one ([`PytestDecls::test_flags`]).
+    /// first base setting one ([`PytestDecls::test_flags`]). `None` where none does, and where
+    /// heki cannot read the value.
     pub(super) fn test_flag(&self, class: &str) -> Option<bool> {
         (self.project.mro_of(class).iter())
             .filter(|c| self.project.is_project_class(c))
             .find_map(|c| {
                 let (module, decls) = self.project_module_of(c)?;
                 let qualname = c[module.len()..].strip_prefix('.')?;
-                decls.pytest.as_deref()?.test_flags.get(qualname).copied()
+                let pytest = decls.pytest.as_deref();
+                let set = pytest.and_then(|d| d.test_flags.get(qualname).copied());
+                let own = decls.classes.get(qualname);
+                let sets = set.is_some() || own.is_some_and(|d| d.body_binds(TEST_FLAG));
+                sets.then_some(set)
             })
+            .flatten()
+    }
+
+    /// Whether pytest may collect the tests the project class `class` (fqn) defines: on the
+    /// class, or on a subclass that sets the `__test__` it inherits to another value.
+    pub(super) fn may_collect(&self, class: &str) -> bool {
+        let on = |class: &str| self.test_flag(class) != Some(false);
+        on(class) || (self.project.subclasses_of(class, Asker::Tests).iter()).any(|sub| on(sub))
     }
 }

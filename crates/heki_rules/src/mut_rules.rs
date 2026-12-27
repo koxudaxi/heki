@@ -4914,7 +4914,7 @@ pub(crate) fn named_part(target: &str) -> &str {
 
 mod read_targets;
 use read_targets::{ReadTargets, read_member};
-pub(crate) use read_targets::{RefusedEntry, parse_read_targets, read_name};
+pub(crate) use read_targets::{RefusedEntry, parse_read_targets, read_name, read_owner_targets};
 
 mod write_owners;
 pub(crate) use write_owners::{
@@ -7624,7 +7624,7 @@ pub(crate) fn mut203<'c>(
         let context = "read-owners.targets";
         // The targets as `Class.attr` first, whose errors name the part of a target that is
         // wrong.
-        let targets = parse_read_targets(cx, &all_classes, &rule.targets, "read-owners", context)?;
+        let targets = read_owner_targets(cx, &all_classes, rule)?;
         let external = (expanded_names(&rule.targets, &targets, read_name).into_iter())
             .map(|name| FunctionMatcher::outside_names(cx.kb, name, context))
             .collect::<Result<_, _>>()?;
@@ -7695,7 +7695,7 @@ pub(crate) fn mut203<'c>(
                 // the read is reported through. The object is the reader's `self` alike for every
                 // read of a group (`obj_params`).
                 let (guarded, at) = (views.guarded(cx, &rule.allowance), (key, read.span));
-                if guarded.is_some_and(|(held, l)| held.holds_at_read(cx, l, at, Some((read, t)))) {
+                if guarded.is_some_and(|(locks, l)| locks.holds_at_read(cx, l, at, Some(read))) {
                     continue;
                 }
                 let named = read_member(t, read);
@@ -7711,7 +7711,7 @@ pub(crate) fn mut203<'c>(
                 };
                 let add = |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
                     if guarded.is_some_and(|(locks, l)| {
-                        locks.holds_along(cx, l, (key, Some((read, t))), (&r.func, &r.chain))
+                        locks.holds_along(cx, l, (key, Some(read)), (&r.func, &r.chain))
                     }) {
                         return;
                     }

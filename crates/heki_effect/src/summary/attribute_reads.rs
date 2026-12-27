@@ -25,9 +25,6 @@ const LOOKUPS: &[&str] = &[
     "setdefault",
 ];
 
-/// The entries a use of a mapping reads, and where.
-type EntryLookup = ((BlockId, usize), EntriesRead);
-
 /// What one use of a value does with the mapping it holds.
 enum EntryUse {
     /// The variable it defines holds the mapping too.
@@ -47,13 +44,9 @@ impl Extractor<'_> {
         value: Option<VarId>,
         span: Span,
     ) {
-        let lookups = self.lookups(attr, kind, value);
-        let entries = EntriesRead::of(&lookups);
+        let entries = self.entries_read(attr, kind, value);
         let project = self.cx.project;
-        let guarded = self.reads_guarded(attr);
-        self.keep_access(guarded, span, owner.var);
-        let looked_up = lookups.into_iter().filter(|_| guarded);
-        (self.accessed_at).extend(looked_up.map(|(at, read)| (span, at, owner.var, Some(read))));
+        self.keep_access(self.reads_guarded(attr), span, owner.var);
         // A read through classes heki guessed is one of those that may have the name; when none
         // can, heki cannot tell the object's class. A declared class keeps the read: the
         // declaration states what the object is.
@@ -152,23 +145,17 @@ impl Extractor<'_> {
         self.f.block(bb).insts[i].kind.dst().filter(|_| own)
     }
 
-    /// What the uses of the value a read `kind` of an attribute named `attr` gives (`value`) read
-    /// of its entries, each use that reads some at its place, or the read itself where none does;
-    /// nothing when no contract names an entry of such an attribute.
-    fn lookups(&self, attr: &str, kind: ReadKind, value: Option<VarId>) -> Vec<EntryLookup> {
+    /// The entries the read `kind` of an attribute named `attr`, which gives `value`, may read,
+    /// when a contract names an entry of such an attribute; else any.
+    fn entries_read(&self, attr: &str, kind: ReadKind, value: Option<VarId>) -> EntriesRead {
         if !self.contracts.is_some_and(|c| c.keyed_read(attr)) {
-            return Vec::new();
+            return EntriesRead::Any;
         }
-        let here = |entries| vec![(self.pos, entries)];
         match value {
-            _ if kind == ReadKind::HasAttr => here(EntriesRead::none()),
-            Some(value) if self.holds_no_entry(value) => here(EntriesRead::none()),
-            Some(value) => match self.lookups_of(value) {
-                Some(found) if found.is_empty() => here(EntriesRead::none()),
-                Some(found) => found,
-                None => here(EntriesRead::Any),
-            },
-            None => here(EntriesRead::Any),
+            _ if kind == ReadKind::HasAttr => EntriesRead::none(),
+            Some(value) if self.holds_no_entry(value) => EntriesRead::none(),
+            Some(value) => self.entries_looked_up(value),
+            None => EntriesRead::Any,
         }
     }
 
@@ -186,36 +173,36 @@ impl Extractor<'_> {
         !classes.is_empty() && classes.iter().all(lacks)
     }
 
-    /// The uses of `value`, and of the values that hold the same mapping, that read entries;
-    /// `None` past the budget, which the keys kept count against too.
-    fn lookups_of(&self, value: VarId) -> Option<Vec<EntryLookup>> {
+    /// The entries the uses of `value`, and of the values that hold the same mapping, read; any
+    /// past the budget, which the text of the keys counts against too.
+    fn entries_looked_up(&self, value: VarId) -> EntriesRead {
         let of_function = || Budget::of_function("summary::entry_reads", self.f);
         let budget = self.entry_reads.get_or_init(of_function);
-        let mut lookups = Vec::new();
+        let mut found = Some(Vec::new());
         let walked = reach(
             budget,
             [value],
             |v, next| {
-                let uses = self.shape.readers(v);
-                let uses = uses.iter().take_while(|_| budget.take(1));
-                for &u in uses {
+                for &u in self.shape.readers(v) {
+                    let Some(keys) = found.as_mut().filter(|_| budget.take(1)) else {
+                        break;
+                    };
                     match self.entry_use(value, v, u) {
                         EntryUse::Holds(w) => next.push(w),
-                        EntryUse::Reads(EntriesRead::Only(keys)) if keys.is_empty() => {}
-                        EntryUse::Reads(entries) => {
-                            budget.take(entries.keys().map_or(0, |keys| keys.len()));
-                            let at = match u {
-                                Use::Inst(bb, i) => (bb, i as usize),
-                                Use::Phi(..) | Use::Terminator(_) => self.pos,
-                            };
-                            lookups.push((at, entries));
+                        EntryUse::Reads(EntriesRead::Only(read)) => {
+                            budget.take(read.iter().map(|key| 1 + key.len() / 8).sum());
+                            keys.extend(*read);
                         }
+                        EntryUse::Reads(EntriesRead::Any) => found = None,
                     }
                 }
             },
             |_| Visit::<()>::Expand,
         );
-        (!walked.is_open() && !budget.spent()).then_some(lookups)
+        match found.filter(|_| !walked.is_open() && !budget.spent()) {
+            Some(keys) => EntriesRead::Only(Box::new(keys.into_iter().collect())),
+            None => EntriesRead::Any,
+        }
     }
 
     /// What the use `u` of `v`, which holds the mapping the read `loaded` gives, does with it.
@@ -312,16 +299,15 @@ impl Extractor<'_> {
             return EntriesRead::Any;
         };
         match (method.as_str(), args) {
+            // An entry the function drops is not read: `obj.attr.pop(key, None)` only removes it.
+            ("pop" | "setdefault", [_, ..])
+                if self.shape.readers(*dst).is_empty()
+                    && !self.runs_project_code(bb, v, LOOKUPS) =>
+            {
+                EntriesRead::none()
+            }
             ("get" | "__getitem__" | "__contains__" | "pop" | "setdefault", [key, ..]) => {
-                let entries = self.entry_looked_up(bb, v, *key);
-                // An entry the function drops is not read: `obj.attr.pop("k", None)` only
-                // removes it.
-                let dropped = matches!(method.as_str(), "pop" | "setdefault")
-                    && self.shape.readers(*dst).is_empty();
-                match entries {
-                    EntriesRead::Only(_) if dropped => EntriesRead::none(),
-                    entries => entries,
-                }
+                self.entry_looked_up(bb, v, *key)
             }
             ("__setitem__" | "__delitem__" | "update" | "clear", _)
                 if !self.runs_project_code(bb, v, &[method]) =>

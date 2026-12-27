@@ -1715,6 +1715,30 @@ fn the_classes_storing_into_a_deep_subclass_chain_are_walked_once() {
     assert_eq!(blocking(check_linear(SCALE, shape)), 1);
 }
 
+/// A dataclass above a chain of `bases` classes that are none: joining its constructor fields
+/// looks at what each base declares itself, not along the bases of each in turn.
+#[test]
+fn a_dataclass_above_a_chain_of_plain_bases_joins_its_fields_in_one_pass() {
+    let shape = |bases: usize| {
+        let mut out = String::from(
+            "import time\nfrom collections.abc import Callable\nfrom dataclasses import dataclass\n\n\ndef nap() -> None:\n    time.sleep(1)\n\n\nclass B0:\n    pass\n",
+        );
+        for i in 1..bases {
+            out += &format!("\n\nclass B{i}(B{}):\n    pass\n", i - 1);
+        }
+        out += &format!(
+            "\n\n@dataclass(frozen=True)\nclass Step(B{}):\n    run: Callable[[], None]\n",
+            bases - 1
+        );
+        out += "\n\nasync def handle() -> None:\n    Step(nap).run()\n";
+        let p = Project::new(&format!("bounds_plain_bases_{bases}"));
+        p.write("m.py", &out);
+        p
+    };
+    let blocking = |found: Vec<Value>| found.iter().filter(|d| d["rule_code"] == "EFF101").count();
+    assert_eq!(blocking(check_linear(400, shape)), 1);
+}
+
 /// A class whose module stores a shared object over an inherited getter and whose `__setstate__`
 /// restores the namespace, with many subclasses, and as many functions reading it on a value of
 /// the class, and on one of each subclass: what the instances may hold of their own is found once
@@ -2772,25 +2796,31 @@ fn the_uses_of_many_loads_into_one_name_stay_within_one_budget() {
     assert!(messages.iter().all(any), "{messages:#?}");
 }
 
-/// Many loads of one attribute, each looked up by a parameter that is one of as many strings:
-/// every load keeps the strings it may look up, so they count against the budget the loads share,
-/// and the loads past it may read any entry.
+/// Many loads of one attribute, each looked up by a parameter that is one of as many strings, or
+/// one long string: every load keeps the strings it may look up, so their text counts against the
+/// budget the loads share, and the loads past it may read any entry.
 #[test]
 fn the_keys_of_many_lookups_stay_within_one_budget() {
     let lookups = 1_600;
-    let found = check_past_budgets(lookups, &["summary::entry_reads"], |lookups| {
-        let keys: Vec<String> = (0..lookups).map(|i| format!("\"key{i}\"")).collect();
-        let params = format!("key: Literal[{}]", keys.join(", "));
-        let body = vec!["    print(order.meta[key])".to_owned(); lookups];
-        entry_reader(&format!("bounds_entry_keys_{lookups}"), &params, &body)
-    });
-    let of_entry: Vec<&str> = (found.iter())
-        .filter(|d| d["rule_code"] == "MUT203")
-        .map(|d| d["message"].as_str().unwrap())
-        .collect();
-    assert!((lookups / 2..lookups).contains(&of_entry.len()));
-    let any = |m: &&str| m.contains("which may read any key");
-    assert!(of_entry.iter().all(any), "{of_entry:#?}");
+    for shape in ["many", "long"] {
+        let keys = |n: usize| match shape {
+            "many" => (0..n).map(|i| format!("\"key{i}\"")).collect(),
+            _ => vec![format!("\"{}\"", "x".repeat(32_000))],
+        };
+        let found = check_past_budgets(lookups, &["summary::entry_reads"], |lookups| {
+            let params = format!("key: Literal[{}]", keys(lookups).join(", "));
+            let body = vec!["    print(order.meta[key])".to_owned(); lookups];
+            let name = format!("bounds_entry_keys_{shape}_{lookups}");
+            entry_reader(&name, &params, &body)
+        });
+        let of_entry: Vec<&str> = (found.iter())
+            .filter(|d| d["rule_code"] == "MUT203")
+            .map(|d| d["message"].as_str().unwrap())
+            .collect();
+        assert!((lookups / 2..lookups).contains(&of_entry.len()), "{shape}");
+        let any = |m: &&str| m.contains("which may read any key");
+        assert!(of_entry.iter().all(any), "{shape}: {of_entry:#?}");
+    }
 }
 
 /// A value looked up many times takes one step per lookup.
@@ -7852,36 +7882,39 @@ fn the_packages_a_contract_names_alone_are_found_in_one_pass() {
     assert_eq!(timed_linear(20_000, 200_000, warned), (1, 1));
 }
 
-/// Thousands of `call-owners` targets that start with a class of the project (`C0.run`) are each
-/// asked whether the name is one of a module outside it: the classes of the project are listed
-/// once for all of them, not once for each.
+/// Each target of a `call-owners` contract (`C0.run`, `requests.get`) is asked whether its first
+/// name is a module outside the project: the classes and the modules of the project, and the
+/// modules its files import, are listed once for all targets, not once for each.
 #[test]
-fn targets_naming_methods_list_the_classes_of_the_project_once() {
-    let found = |targets: usize| {
-        let p = Project::new("bounds_targets_of_methods");
-        let others: String = (1..5 * targets)
-            .map(|c| format!("\n\nclass C{c}:\n    pass\n"))
-            .collect();
-        let called = "class C0:\n    def run(self) -> int:\n        return 0\n";
-        let listed = vec!["\"C0.run\""; targets].join(", ");
-        p.write("m.py", &format!("{called}{others}"))
-            .write(
-                "use.py",
-                "from m import C0\n\n\ndef f(c: C0) -> int:\n    return c.run()\n",
-            )
-            .write(
-                "heki.toml",
-                &format!(
-                    "[[call-owners]]\nname = \"many\"\ntargets = [{listed}]\nforbidden-callers = [\"use\"]\n"
-                ),
-            );
-        let start = std::time::Instant::now();
-        let out = run(&p, &["check", "--output-format", "json"], &[0, 1]);
-        let took = start.elapsed();
-        let diags: Vec<Value> = serde_json::from_slice(&out).unwrap();
-        (diags.len(), took)
+fn targets_list_the_classes_and_modules_of_the_project_once() {
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_targets_of_members_{n}"));
+        let listed = vec!["\"C0.run\", \"requests.get\""; n].join(", ");
+        p.write(
+            "heki.toml",
+            &format!(
+                "[[call-owners]]\nname = \"many\"\ntargets = [{listed}]\nforbidden-callers = [\"use\"]\n"
+            ),
+        )
+        .write(
+            "use.py",
+            "import requests\nfrom m0 import C0\n\n\ndef f(c: C0) -> int:\n    requests.get(\"\")\n    return c.run()\n",
+        )
+        .write(
+            "m0.py",
+            "class C0:\n    def run(self) -> int:\n        return 0\n",
+        );
+        for i in 1..n {
+            p.write(&format!("m{i}.py"), &format!("class C{i}:\n    pass\n"));
+        }
+        p
     };
-    assert_eq!(timed_linear(300, 3_000, found), (1, 1));
+    let found = check_linear(400, shape);
+    let targets: Vec<&Value> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT204")
+        .map(|d| &d["target"])
+        .collect();
+    assert_eq!(targets, ["requests.get", "C0.run"]);
 }
 
 /// The contracts of one table share the patterns of its allowances, and thousands of patterns are
@@ -30288,6 +30321,39 @@ fn the_members_two_helpers_call_are_compared_once() {
     assert_eq!(timed_linear(800, 8_000, timed), (true, true));
 }
 
+/// A scope handing a module to each of `n` helpers, each handing it on to the next: what the first
+/// of a chain lists is compared with every one below it, within the budget of the calls. Past it
+/// the boundary says it cannot judge what the helpers call of the module.
+#[test]
+fn a_module_handed_down_many_chains_is_open_past_the_budget() {
+    let judged = |n: usize| {
+        let helpers: String = (0..n)
+            .map(|i| format!("def h{i}(core):\n    core.f()\n    h{}(core)\n\n\n", i + 1))
+            .collect();
+        let uses: String = (0..n).map(|i| format!("    h{i}(module)\n")).collect();
+        let p = Project::new(&format!("bounds_chains_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
+             [[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"m.scope\"]\n\
+             forbid = [\"pure\"]\nunresolved = \"report\"\n",
+        )
+        .write("core.py", "def f() -> None:\n    pass\n")
+        .write(
+            "m.py",
+            &format!(
+                "import core as module\n\n\n{helpers}def h{n}(core):\n    core.f()\n\n\ndef scope():\n{uses}"
+            ),
+        );
+        let (_, stdout, _) = p.check(&["--output-format", "json"]);
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let messages = diags.iter().map(|d| d["message"].as_str().unwrap());
+        messages.filter(|m| m.contains("cannot resolve")).count() == 0
+    };
+    assert!(judged(50));
+    assert!(!judged(1_000));
+}
+
 /// A module of `n` decorated functions, a list of `n` rows, a chain of `n` calls, and a call that
 /// passes `3 * n` parameters by name and may pass as many more by a mapping. What a library caller
 /// reads of the tree (every call, the arguments and branches of the decorators, the values of the
@@ -30465,7 +30531,8 @@ fn what_a_module_may_do_takes_no_stack_for_a_deep_expression() {
 /// Which imports only annotations need is asked of a module with `n` of them, each in the
 /// annotations of `n` functions that one function holds, in a string, and beside `n` attributes
 /// called `modules`, and one in a type quoted `n` times over in a function with a name of `n`
-/// characters, beside `n` functions that give the guard's name a value. It takes no longer than a few times as long as parsing and analyzing it.
+/// characters, beside `n` functions that each bind a name of their own. It takes no longer than a
+/// few times as long as parsing and analyzing it.
 #[test]
 fn imports_for_annotations_take_linear_time() {
     const NAMES: usize = 16_000;
@@ -30483,7 +30550,7 @@ fn imports_for_annotations_take_linear_time() {
         &each("    g{}(e)\n"),
         &format!("h = '{}'\n", each("b{} ")),
         &format!("def i{}(x: '{}'): ...\n", each("i"), each("B1, ")),
-        &each("def j{}(TYPE_CHECKING): return [k for k in h]\n"),
+        &each("def j{}(l{}): return [k for k in h]\n"),
     ]
     .concat();
     let build = || {

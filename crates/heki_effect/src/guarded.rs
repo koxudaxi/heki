@@ -25,9 +25,9 @@ mod points;
 
 pub use points::LockPoints;
 
+use crate::FuncKey;
 use crate::readonly::ContainerKind;
 use crate::resolver::{TypeCtx, Val};
-use crate::{EntriesRead, FuncKey};
 use heki_ast::Span;
 use heki_ir::small::{Entry, SmallMap, SmallSet};
 use heki_ir::walk::{Budget, FnShape, Visit, reach};
@@ -572,10 +572,6 @@ pub struct LockedWrite {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LockedAccess {
     pub span: Span,
-    /// The entries a use of the attribute read at `span` reads, for the access at that use, kept
-    /// without a lock too; `None` for the access at `span` itself.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub entries: Option<EntriesRead>,
     /// The named thread locks held at the access, as [`LockedWrite::locks`].
     pub locks: Vec<LockKey>,
     /// The attributes of the accessed object itself that hold a lock held there (`lock` in `with
@@ -589,11 +585,6 @@ pub struct LockedAccess {
 }
 
 impl LockedAccess {
-    /// Whether no lock is held at the access, as far as the function tells.
-    pub(crate) fn holds_nothing(&self) -> bool {
-        self.locks.is_empty() && self.own.is_empty() && self.param.is_none()
-    }
-
     /// Keep what the access also has at `other`, another copy of its code (a `finally` body is
     /// built once per way out of its `try`) or another object it changes.
     pub(crate) fn meet(&mut self, other: &Self) {
@@ -676,27 +667,8 @@ impl GuardFacts {
 
     /// The access at `span` ([`Self::accesses`]).
     pub fn access(&self, span: Span) -> Option<&LockedAccess> {
-        self.accesses_at(span).find(|a| a.entries.is_none())
-    }
-
-    /// What every use of the attribute read at `span` that reads entries `names` takes holds.
-    pub fn entry_access(
-        &self,
-        span: Span,
-        names: impl Fn(&EntriesRead) -> bool,
-    ) -> Option<LockedAccess> {
-        let uses = self.accesses_at(span);
-        uses.filter(|a| a.entries.as_ref().is_some_and(&names))
-            .cloned()
-            .reduce(|mut held, other| {
-                held.meet(&other);
-                held
-            })
-    }
-
-    fn accesses_at(&self, span: Span) -> impl Iterator<Item = &LockedAccess> {
-        let first = self.accesses.partition_point(|a| a.span < span);
-        (self.accesses[first..].iter()).take_while(move |a| a.span == span)
+        let at = self.accesses.binary_search_by_key(&span, |a| a.span);
+        at.ok().map(|i| &self.accesses[i])
     }
 
     /// Add the facts of another definition of the function (`other`: a property's setter after

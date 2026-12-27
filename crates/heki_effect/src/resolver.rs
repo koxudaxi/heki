@@ -5543,9 +5543,8 @@ pub struct ProjectDecls {
     /// The answers of [`Self::binds_any`] and [`Self::binds_beyond`] so far, by class, names,
     /// whether only the classes past it count, and asker. Cleared with the indexes.
     binds: KeptAnswers<(String, String, bool, Asker), bool>,
-    /// The answers of [`Self::constructed_value`] so far, by class and attribute; cleared with
-    /// the indexes.
-    constructed_values: KeptAnswers<(String, String), Option<fields::ConstructedValue>>,
+    /// The constructor fields and the constructed values so far; cleared with the indexes.
+    constructions: fields::constructor::Constructions,
     /// The answers of [`Self::overriding_definitions`] so far, by class, name, and asker; cleared
     /// with the indexes.
     overriding: KeptAnswers<(String, String, Asker), Overriding>,
@@ -6115,7 +6114,7 @@ impl ProjectDecls {
             through_open_loads: Default::default(),
             held_attrs: Default::default(),
             binds: Default::default(),
-            constructed_values: Default::default(),
+            constructions: Default::default(),
             overriding: Default::default(),
             alias_binders: Default::default(),
             alias_families: Default::default(),
@@ -6348,6 +6347,7 @@ impl ProjectDecls {
         self.binders.clear();
         self.never_has.clear();
         self.new_instances.clear();
+        self.constructions.fields.clear();
     }
 
     fn build_indexes(&mut self) {
@@ -24444,14 +24444,13 @@ pub(crate) enum FieldHeld<'t> {
 /// The constructor field of `fields` an argument in `slot` binds: the positional fields in
 /// order, a keyword by the field's keyword.
 fn bound_field<'f>(
-    fields: &'f [std::borrow::Cow<'_, fields::InitField>],
+    fields: &'f [fields::InitField],
     slot: ArgSlot<'_>,
 ) -> Option<&'f fields::InitField> {
-    let field = match slot {
-        ArgSlot::Position(i) => fields.iter().filter(|f| !f.kw_only).nth(i)?,
-        ArgSlot::Keyword(k) => fields.iter().find(|f| f.keyword() == k)?,
-    };
-    Some(&**field)
+    match slot {
+        ArgSlot::Position(i) => fields.iter().filter(|f| !f.kw_only).nth(i),
+        ArgSlot::Keyword(k) => fields.iter().find(|f| f.keyword() == k),
+    }
 }
 
 /// The [`TypePredicate`] of `decl` where a call runs the signature that declares it: no

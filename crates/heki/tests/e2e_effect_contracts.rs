@@ -324,6 +324,137 @@ fn a_getter_with_a_setter_that_uses_a_named_attribute_is_open() {
     assert_eq!(read(beside), ["read_fills"]);
 }
 
+/// A write a getter makes to an object nobody else holds is part of constructing it, as one a
+/// method makes is: read where the object is made, in its own constructor, or by a helper every
+/// call hands a new one. An object a list holds, or the caller's, is none.
+#[test]
+fn a_getter_that_writes_to_a_new_object_is_judged() {
+    const CORE: &str = r#"class Order:
+    def __init__(self) -> None:
+        self.kept = ""
+        print(self.note)
+
+    @property
+    def note(self) -> str:
+        self.kept = "read"
+        return ""
+
+    @note.setter
+    def note(self, value: str) -> None:
+        self.kept = value
+
+
+KEPT: list[Order] = []
+
+
+def always_new(order: Order) -> str:
+    return order.note
+
+
+def either(order: Order) -> str:
+    return order.note
+
+
+def read_new() -> str:
+    return Order().note
+
+
+def read_held() -> str:
+    order = Order()
+    KEPT.append(order)
+    return order.note
+
+
+def read_given(order: Order) -> str:
+    return order.note
+
+
+def read_new_in_helper() -> str:
+    return always_new(Order())
+
+
+def read_given_in_helper(order: Order) -> str:
+    return either(order)
+"#;
+    let p = project("effect_contract_new_objects", "");
+    p.write("app/core.py", CORE);
+    let read = |fresh: &str| {
+        p.write(
+            "heki.toml",
+            &format!(
+                "[[effect-boundaries]]\nname = \"b\"\nscopes = [\"app.core.read_*\"]\nunresolved = \"report\"\nforbid-writes = [\"app.core.Order.kept\"]\nfresh-objects = \"{fresh}\"\n"
+            ),
+        );
+        let found = reports(&p, &[]);
+        let open = (found.iter()).filter(|d| d["target"] == "b:unresolved-calls");
+        open.map(|d| d["qualname"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        read("allow"),
+        ["read_held", "read_given", "read_given_in_helper"]
+    );
+    assert_eq!(
+        read("report"),
+        [
+            "read_new",
+            "read_held",
+            "read_given",
+            "read_new_in_helper",
+            "read_given_in_helper"
+        ]
+    );
+}
+
+/// An assignment to a property runs its setter alone, so what the getter writes or reads is not
+/// judged there. An augmented assignment reads the property first.
+#[test]
+fn an_assignment_to_a_property_runs_no_getter() {
+    const CORE: &str = r#"class Order:
+    def __init__(self) -> None:
+        self.kept = ""
+        self.secret = ""
+        self.other = ""
+
+    @property
+    def note(self) -> str:
+        self.kept = self.secret
+        return self.other
+
+    @note.setter
+    def note(self, value: str) -> None:
+        self.other = value
+
+
+def read(order: Order) -> str:
+    return order.note
+
+
+def store(order: Order) -> None:
+    order.note = "x"
+
+
+def add(order: Order) -> None:
+    order.note += "x"
+"#;
+    let p = project("effect_contract_property_stores", "");
+    p.write("app/core.py", CORE);
+    for forbid in [
+        "forbid-writes = [\"app.core.Order.kept\"]",
+        "forbid-reads = [\"app.core.Order.secret\"]",
+    ] {
+        p.write(
+            "heki.toml",
+            &format!(
+                "[[effect-boundaries]]\nname = \"b\"\nscopes = [\"app.core.read\", \"app.core.store\", \"app.core.add\"]\nunresolved = \"report\"\n{forbid}\n"
+            ),
+        );
+        let found = reports(&p, &[]);
+        let functions = found.iter().map(|d| d["qualname"].as_str().unwrap());
+        assert_eq!(functions.collect::<Vec<_>>(), ["read", "add"], "{forbid}");
+    }
+}
+
 /// A contract is judged whatever rules `--select` names, one that forbids an effect too.
 #[test]
 fn a_boundary_runs_whatever_is_selected() {
