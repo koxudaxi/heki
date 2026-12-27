@@ -682,13 +682,9 @@ impl Workspace {
             })
             .chain(unread)
             .collect();
-        decls.set_data_directories(data_directories(
-            &project.env,
-            &selection,
-            snapshot.as_ref(),
-            modules_of(&files),
-            opts.tree.unwrap_or(ProjectTree::disk()),
-        ));
+        let (modules, tree) = (modules_of(&files), opts.tree.unwrap_or(ProjectTree::disk()));
+        let found = data_directories(&project.env, &selection, snapshot.as_ref(), modules, tree);
+        decls.set_data_directories(found);
         let example_owners = ExampleOwners::new(env_cfg, &selection);
         // Every file's text goes before propagation: only the index stays.
         let Project {
@@ -836,10 +832,13 @@ impl Workspace {
             heki_effect::module_precedence(&a.path).cmp(&heki_effect::module_precedence(&b.path))
         });
         let modules: Vec<_> = summaries.iter().map(|f| f.decls.clone()).collect();
-        let (decls, index) = rayon::join(
+        let (mut decls, index) = rayon::join(
             || DeclPasses::of_passes_derived(modules, &pass1, derived),
             || ProjectIndex::of_propagated(summaries, contracts, typed_writes, opt_in),
         );
+        let (modules, tree) = (modules_of(&files), ProjectTree::disk());
+        let found = data_directories(&env, &selection, snapshot.as_ref(), modules, tree);
+        decls.set_data_directories(found);
         let example_owners = ExampleOwners::new(&env.cfg, &selection);
         let completed = decls.completed();
         let tables = SideTables::of(&env, &selection, snapshot.as_ref(), &index, completed)?;
@@ -875,7 +874,6 @@ impl Workspace {
             stats: EngineStats::default(),
         };
         ws.stats.indexed_files = ws.index.files().len();
-        ws.note_data_directories(ProjectTree::disk());
         let extras = ws.check_extras(texts);
         let (env, index, selection) = (&ws.env, &ws.index, &ws.selection);
         let state = ProjectShared::default();
