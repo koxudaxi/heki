@@ -32,13 +32,13 @@ crates/heki_kb/src/lib.rs 10569
 crates/heki_lsp/src/engine.rs 2180
 crates/heki_rules/src/eff_rules.rs 6575
 crates/heki_rules/src/inspect.rs 2873
-crates/heki_rules/src/lib.rs 3527
-crates/heki_rules/src/mut_rules.rs 8407
+crates/heki_rules/src/lib.rs 3525
+crates/heki_rules/src/mut_rules.rs 8406
 crates/heki_rules/src/mut_rules/conditional_ownership.rs 2114
 crates/heki_rules/src/opt_rules.rs 2612
 crates/heki_rules/src/project.rs 2357
 crates/heki_rules/src/recommend/contracts.rs 3120
 crates/heki_rules/src/recommend/types.rs 2819
-crates/heki_rules/src/unmatched.rs 3018
+crates/heki_rules/src/unmatched.rs 3011
 crates/heki_semantic/src/lib.rs 2601
 crates/heki_soundness/src/opt_rules.rs 3795

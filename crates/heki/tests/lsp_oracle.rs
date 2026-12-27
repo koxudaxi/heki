@@ -21441,6 +21441,50 @@ fn steps_module_reads() -> Vec<Step> {
     ]
 }
 
+/// `mo_mail.*` of a call contract names a method `mo_mail` until a file imports the module, and
+/// `resource.*` names the method `resource` once a class of the project has that name.
+fn steps_modules_outside() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"modules\"\ntargets = [\"mo_mail.*\", \"resource.*\"]\nforbidden-callers = [\"pkg.mo_user\"]\n"
+    );
+    let using = "class MoPlan:\n    def mo_mail(self) -> int:\n        return 1\n\n    def resource(self) -> int:\n        return 1\n\n\ndef f(plan: MoPlan) -> int:\n    return plan.mo_mail()\n\n\ndef g(plan: MoPlan) -> int:\n    return plan.resource()\n";
+    vec![
+        Step::new(
+            "a file calls a method named like a module no file imports",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/mo_user.py", using.to_owned()),
+            ],
+        )
+        .reported("pkg/mo_user.py", &[(10, "MUT204")]),
+        Step::new(
+            "another file imports the module",
+            vec![Action::Create(
+                "pkg/mo_web.py",
+                "import mo_mail\n".to_owned(),
+            )],
+        )
+        .absent(&[("pkg/mo_user.py", "MUT204")]),
+        Step::new(
+            "that file defines a class named like the other module instead",
+            vec![Action::Save(
+                "pkg/mo_web.py",
+                "class resource:\n    pass\n".to_owned(),
+            )],
+        )
+        .reported("pkg/mo_user.py", &[(10, "MUT204"), (14, "MUT204")]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/mo_web.py"),
+                Action::Delete("pkg/mo_user.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/mo_user.py", "MUT204")]),
+    ]
+}
+
 /// `entry-packages`: a module imports a submodule of an entry package that no file defines yet,
 /// which is no import. The report appears when another file defines the submodule, with the
 /// importer untouched, and goes when it is deleted.
@@ -23432,6 +23476,7 @@ sessions!(editing, Session::start, {
     star_imports: steps_star_imports,
     import_boundaries: steps_import_boundaries,
     module_reads: steps_module_reads,
+    modules_outside: steps_modules_outside,
     entry_packages: steps_entry_packages,
     layers: steps_layers,
     left_out_import: steps_left_out_import,
