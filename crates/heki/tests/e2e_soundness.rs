@@ -1272,6 +1272,121 @@ print(drain(3), __all__)
     assert_eq!(p.read("cases.py"), source);
 }
 
+const FRONT_INSERTS: &str = "\
+def fill(items):
+    q = []
+    for _ in items:
+        q.insert(0, 1)
+    total = 0
+    for one in q:
+        total += one
+    return total
+
+
+print(fill([\"a\"]))
+";
+
+/// `run` lists the names its frame holds with `LISTED`, next to a set built in every iteration.
+const SET_REBUILT_BESIDE_A_LISTING: &str = "\
+def run(items):
+    allowed = [\"a\", \"b\"]
+    for _ in items:
+        allowed.append(\"c\")
+    hits = 0
+    for x in items:
+        if x in set(allowed):
+            hits += 1
+    return hits, sorted(LISTED)
+
+
+print(run([\"a\", \"z\"]))
+";
+
+/// What `--fix` leaves of `source` with `other` beside it, and what both print.
+fn rewritten(source: &str, other: &str) -> (String, String, String) {
+    let p = Project::new("sound_names_listed");
+    p.write("cases.py", source).write("other.py", other);
+    let before = run_python(&p.dir, "cases.py");
+    p.check(&["--select", SIZE_DEPENDENT_RULES, "--fix"]);
+    (p.read("cases.py"), before, run_python(&p.dir, "cases.py"))
+}
+
+/// That heki cannot establish the builtin behind `dir` (another file touches `builtins`, the module
+/// may rebind the name) is no proof that the call lists nothing.
+#[test]
+fn a_rewrite_binds_no_name_where_the_names_may_be_listed() {
+    const LISTED: &str = "print([n for n in LISTED if not n.startswith('__')])\n";
+    const MAY_REBIND: &str = "import sys\n\nif sys.argv[9:]:\n    dir = list\n\n\n";
+    let new_import = |before: &str, call: &str| {
+        format!("{before}{FRONT_INSERTS}{}", LISTED.replace("LISTED", call))
+    };
+    let hoisted = |before: &str, call: &str| {
+        before.to_owned() + &SET_REBUILT_BESIDE_A_LISTING.replace("LISTED", call)
+    };
+    let touches_builtins = "import builtins\n";
+    let import_lister = "from other import lister\n\n\n";
+    for (source, other) in [
+        (new_import("", "dir()"), ""),
+        (new_import("", "dir()"), touches_builtins),
+        (new_import(MAY_REBIND, "dir()"), ""),
+        (new_import("lister = dir\n\n\n", "lister()"), ""),
+        (
+            new_import(import_lister, "[dir() for dir in (lister,)][0]"),
+            "lister = dir\n",
+        ),
+        (new_import("import builtins\n\n\n", "builtins.dir()"), ""),
+        (
+            new_import("from builtins import dir as lister\n\n\n", "lister()"),
+            "",
+        ),
+        (hoisted("", "dir()"), ""),
+        (hoisted(MAY_REBIND, "dir()"), ""),
+        (hoisted("lister = dir\n\n\n", "lister()"), ""),
+        (
+            hoisted("lister = dir if __name__ else list\n\n\n", "lister()"),
+            "",
+        ),
+        (hoisted("def give():\n    return dir\n\n\n", "give()()"), ""),
+    ] {
+        let (fixed, before, after) = rewritten(&source, other);
+        assert_eq!(fixed, source);
+        assert_eq!(before, after);
+    }
+}
+
+/// `dir(obj)` lists the attributes of `obj`, and `dir()` the names of its own scope alone.
+#[test]
+fn a_rewrite_binds_a_name_no_listing_shows() {
+    let lists_itself = "def names():\n    return dir()\n\n\nprint(names())\n";
+    let lists_the_module = "print([n for n in dir() if not n.startswith('__')])\n";
+    for (source, other, bound) in [
+        (
+            FRONT_INSERTS.to_owned(),
+            "import builtins\n",
+            "import deque as _deque",
+        ),
+        (
+            format!("{FRONT_INSERTS}print(len(dir([])) > 0)\n"),
+            "",
+            "import deque as _deque",
+        ),
+        (
+            format!("{FRONT_INSERTS}{lists_itself}"),
+            "",
+            "import deque as _deque",
+        ),
+        (
+            SET_REBUILT_BESIDE_A_LISTING.replace("LISTED", "dir([])") + lists_the_module,
+            "",
+            "    allowed_set = set(allowed)\n",
+        ),
+    ] {
+        let (fixed, before, after) = rewritten(&source, other);
+        assert!(fixed.contains(bound), "{fixed}");
+        assert_eq!(before, after);
+    }
+}
+
 #[test]
 fn deque_rules() {
     check_fixture(
@@ -1722,7 +1837,7 @@ const COUNTEREXAMPLES: &[Expect] = &[
         "cx_hoisted_name_listed",
         &[(
             "OPT110",
-            V::Blocked("SideEffectFree(name): `dir()` lists the function's local names"),
+            V::Blocked("SideEffectFree(name): `dir()` may list the function's local names"),
         )],
     ),
 ];
