@@ -54,7 +54,7 @@ use missing::told_before;
 use patterns::{
     Group, ImportPattern, Imported, Importer, Imports, entered_package, module_part, taken_name,
 };
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use shared_walk::SharedWalk;
 pub use shared_walk::UnjudgedImporters;
 pub(crate) use shared_walk::{judged, unjudged_importers};
@@ -1207,8 +1207,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             let name = read.name.as_str();
             let left_out = || contracts.judges_missing(c, name) && self.cx.decls.is_left_out(name);
             let project = graph.module(name).is_some() || left_out();
-            let module = Imported::named(name, project);
-            let module = module.by(Some(self.importer(m)));
+            let module = Imported::named(name, project).by(Some(self.importer(m)));
             let Some(breach) = contracts.judge(c, importer, module, false, true) else {
                 continue;
             };
@@ -1526,8 +1525,10 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             self.emit(c, m, site, &chain[1..], verdict, cut);
         }
         // The sites whose module a walk cannot take: judged where the chain to them ends. The
-        // importer's own sites are judged also for how they name the modules they import.
-        let mut told = FxHashSet::default();
+        // importer's own sites are judged also for how they name the modules they import. A site
+        // that only may take a module left out does not repeat one that the walk reaches.
+        let left_out = (reached.iter()).filter(|k| matches!(k, ModuleRef::LeftOut(_)));
+        let mut told = left_out.map(|&k| graph.name(k).to_owned()).collect();
         for &module in reached {
             let ModuleRef::Project(r) = module else {
                 continue;
@@ -1575,8 +1576,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
     /// Why contract `c` does not allow the module `k` that a walk reaches, as `by` imports it
     /// (`None` on a step past the judged importer).
     fn breach(&self, c: usize, k: ModuleRef, by: Option<Importer<'_>>) -> Option<Breach> {
-        let contracts = self.contracts;
-        let imported = Imported::of(self.graph, k).by(by);
+        let (contracts, imported) = (self.contracts, Imported::of(self.graph, k).by(by));
         (contracts.violates(c, imported, &contracts.matched(imported.name)))
             .filter(|_| self.judges(c, &Target::Module(k)))
     }

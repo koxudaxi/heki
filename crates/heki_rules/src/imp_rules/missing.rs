@@ -64,6 +64,7 @@ pub(super) fn told_before(
         }
         if let (None, Some(taken)) = (by, taken_name(site, name)) {
             *name = format!("{name}.{taken}");
+            return told.contains(name);
         }
     }
     false

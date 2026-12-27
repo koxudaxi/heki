@@ -64,8 +64,7 @@ impl ImportGraph<'_> {
 
     /// The module `name`, when the run leaves it out.
     fn left_out_module(&mut self, name: &str, decls: &ProjectDecls) -> Option<ModuleRef> {
-        let left_out = self.module(name).is_none() && decls.is_left_out(name);
-        left_out.then(|| {
+        decls.is_left_out(name).then(|| {
             let targets = self.targets.to_mut();
             let id = targets.external(name);
             targets.left_out.insert(id);

@@ -616,6 +616,35 @@ fn a_walk_judges_a_package_left_out_above_the_module_imported() {
     assert!(judged(&files("import pkg.sub.deep\n"), relative).is_empty());
 }
 
+/// A step that only may take a module left out, or takes it as a name of a package left out, does
+/// not repeat the report of the importer's own import of it.
+#[test]
+fn a_module_left_out_is_told_once_however_a_step_names_it() {
+    let app = "from pkg.sub.deep import x\nimport via\n";
+    let keys = "importers = [\"app\"]\nforbid-imports = [\"pkg.sub.deep.*\"]\nreach = \"all\"";
+    for (path, sub, via) in [
+        (
+            "pkg/sub/deep",
+            "from . import deep\nfrom .deep import *\n",
+            "",
+        ),
+        ("pkg/sub", "", "from pkg.sub import deep\n"),
+    ] {
+        let files = [
+            ("pkg/__init__.py", ""),
+            ("pkg/sub/__init__.py", sub),
+            ("pkg/sub/deep.py", "x = 1\n"),
+            ("via.py", via),
+            ("app.py", app),
+        ];
+        let found = reported(path, &files, keys);
+        let told =
+            "`<module>` imports `pkg.sub.deep.x` while `app` loads, a forbidden import of `w`";
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0]["message"], told);
+    }
+}
+
 /// Each module that an import by name may take is one the import names, also a package above
 /// another of them.
 #[test]
