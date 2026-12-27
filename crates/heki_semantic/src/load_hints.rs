@@ -7,9 +7,11 @@ use heki_ast::{
     ParsedModule, Ranged, Span, TextRange, dotted_name, fstring_head, interpolated_expressions,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
 
 /// What a [`LoadHint`] is passed to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LoadKind {
     /// `importlib.import_module(...)`, `importlib.__import__(...)` or `__import__(...)`: the text
     /// is a module name, with the dots of a relative one.
@@ -25,7 +27,8 @@ pub enum LoadKind {
 }
 
 /// The text a call passes, as far as it is written in the source.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum HintText {
     /// All of it.
     Literal(String),
@@ -35,7 +38,7 @@ pub enum HintText {
 }
 
 /// A module name or a relative path a call passes as a literal ([`SemanticModel::load_hints`]).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct LoadHint {
     pub kind: LoadKind,
     /// The call, or the whole expression that joins a path from it (`Path("a") / "b"`).

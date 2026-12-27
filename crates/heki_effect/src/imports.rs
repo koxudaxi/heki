@@ -1357,7 +1357,7 @@ pub struct ImportGraph<'i> {
 
 impl<'i> ImportGraph<'i> {
     /// The graph of the project `index` summarizes, with `decls` its declarations. A module
-    /// several files define is the one of its owner (`module_precedence`).
+    /// several files define is the one of its owner (`ModuleNames`).
     pub fn build(index: &'i ProjectIndex, decls: &ProjectDecls) -> Self {
         Self::over(index, Cow::Owned(ProjectModules::of(index)), decls)
     }
