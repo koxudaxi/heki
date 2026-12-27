@@ -912,11 +912,11 @@ fn attribute_chain_before_blocking_call(links: usize) -> String {
 }
 
 /// The types of a module's attributes are a fixpoint over the functions storing them, each
-/// inferred again a bounded number of times when an attribute it reads grew: past the bound the
-/// stores reading attributes bind values of unknown type, so the receiver of the call is unknown
-/// and nothing is reported.
+/// inferred again a bounded number of times when an attribute it reads grew. Past the bound the
+/// stores reading attributes keep the reads, which are followed to the client: each once, though
+/// the type of every attribute of the chain is asked for.
 #[test]
-fn attributes_past_the_store_join_rounds_are_unknown() {
+fn attributes_past_the_store_join_rounds_are_followed_by_their_reads() {
     let shape = |links: usize| {
         let p = Project::new(&format!("bounds_store_rounds_{links}"));
         p.write("m.py", &attribute_chain_before_blocking_call(links));
@@ -924,7 +924,7 @@ fn attributes_past_the_store_join_rounds_are_unknown() {
     };
     let blocking = |found: Vec<Value>| found.iter().filter(|d| d["rule_code"] == "EFF101").count();
     assert_eq!(blocking(check(&shape(2))), 1);
-    assert_eq!(blocking(check_linear(30, shape)), 0);
+    assert_eq!(blocking(check_linear(400, shape)), 1);
 }
 
 /// `classes` classes whose `__init__` binds an attribute to a client and another to the first,
@@ -7770,6 +7770,38 @@ fn the_packages_a_contract_names_alone_are_found_in_one_pass() {
     assert_eq!(timed_linear(20_000, 200_000, warned), (1, 1));
 }
 
+/// Thousands of `call-owners` targets that start with a class of the project (`C0.run`) are each
+/// asked whether the name is one of a module outside it: the classes and the modules of the
+/// project are listed once for all of them, not once for each.
+#[test]
+fn targets_naming_methods_read_the_classes_and_modules_of_the_project_once() {
+    let found = |targets: usize| {
+        let p = Project::new("bounds_targets_of_methods");
+        let model: String = (0..5 * targets)
+            .map(|c| format!("class C{c}:\n    def run(self) -> int:\n        return 0\n\n\n"))
+            .collect();
+        let targets: Vec<String> = (0..targets).map(|c| format!("\"C{c}.run\"")).collect();
+        p.write("m.py", &model)
+            .write(
+                "use.py",
+                "from m import C0\n\n\ndef f(c: C0) -> int:\n    return c.run()\n",
+            )
+            .write(
+                "heki.toml",
+                &format!(
+                    "[[call-owners]]\nname = \"many\"\ntargets = [{}]\nforbidden-callers = [\"use\"]\n",
+                    targets.join(", ")
+                ),
+            );
+        let start = std::time::Instant::now();
+        let out = run(&p, &["check", "--output-format", "json"], &[0, 1]);
+        let took = start.elapsed();
+        let diags: Vec<Value> = serde_json::from_slice(&out).unwrap();
+        (diags.len(), took)
+    };
+    assert_eq!(timed_linear(300, 3_000, found), (1, 1));
+}
+
 /// The contracts of one table share the patterns of its allowances, and thousands of patterns are
 /// matched in several sets: neither the 159 contracts of 160 layers, nor the 40 of as many
 /// independent entries, nor nine thousand patterns of one contract are too many to match together.
@@ -13289,6 +13321,37 @@ fn an_import_crossing_one_of_many_contracts_makes_no_walk_for_each() {
         crossed_walls(&p)
     });
     assert_eq!(crossed, (1, 1));
+}
+
+/// The constant `__dict__` keys written on objects of unknown class are found once for all the
+/// tables whose `exclude` may name them, not in every function for each table.
+#[test]
+fn tables_leaving_out_a_new_key_do_not_each_read_every_function() {
+    let found = timed_linear(500, 5_000, |n| {
+        let p = Project::new(&format!("bounds_left_out_keys_{n}"));
+        let class = |i| format!("class C{i}:\n    a: int = 0\n\n\n");
+        p.write("pkg/__init__.py", "")
+            .write("pkg/m.py", &(0..n).map(class).collect::<String>())
+            .write(
+                "pkg/mark.py",
+                "def mark(obj):\n    obj.__dict__[\"mark\"] = 1\n",
+            );
+        let function = |i| format!("def f{i}():\n    return {i}\n\n\n");
+        for k in 0..8 {
+            let functions: String = (0..n).map(function).collect();
+            p.write(&format!("pkg/use{k}.py"), &functions);
+        }
+        let contract = |i| {
+            format!(
+                "[[write-owners]]\nname = \"c{i}\"\ntargets = [{{ classes = \"pkg.m.C{i}\", attributes = \"*\", exclude = [\"pkg.m.C{i}.mark\"] }}]\nallowed-writers = []\nunresolved = \"report\"\n\n"
+            )
+        };
+        p.write("heki.toml", &(0..n).map(contract).collect::<String>());
+        let started = std::time::Instant::now();
+        let out = check(&p);
+        (out.len(), started.elapsed())
+    });
+    assert_eq!(found, (0, 0));
 }
 
 /// Each contract that protects a module judges every other module of the package: the trial keeps
@@ -29885,4 +29948,97 @@ fn a_fingerprint_reads_strings_with_other_line_ends_in_linear_time() {
         hash
     };
     assert_eq!(of(&source), of(&source.replace('\n', "\r\n")));
+}
+
+/// What a module may do is asked of one with `n` names made from one another and read in as many
+/// calls, a lambda with `n` parameters that reads each, `n` names only a star import can bind and as
+/// many such imports, and `n` targets given a name with `n` attributes.
+/// It takes a few times as long as parsing and analyzing the module.
+#[test]
+fn what_a_module_may_do_takes_linear_time() {
+    const NAMES: usize = 16_000;
+    let each = |line: &str| -> String {
+        let lines = (0..NAMES).map(|i| {
+            let line = line.replace("{}", &i.to_string());
+            line.replace("{next}", &(i + 1).to_string())
+        });
+        lines.collect()
+    };
+    let source = [
+        "import os, sys\nfrom helpers import *\na0 = os\na0 = sys\n",
+        &each("a{next} = a{}\n"),
+        &format!(
+            "b = lambda {}: [{}]\n",
+            each("c{},"),
+            each("c{}.chdir('/'),")
+        ),
+        &each("d{}(a{}.path, e.f)\n"),
+        &each("def g{}():\n    h = a{}.chdir\n    h('/')\n"),
+        &format!("i = os{}\n", each(".j{}")),
+        &each("from k{} import *\n"),
+        &format!("{}os{}\n", each("l{} = "), each(".m{}")),
+    ]
+    .concat();
+    let build = || {
+        let module = heki_ast::parse_module(&source).unwrap();
+        let profile = heki_env::RuntimeProfile::from(heki_env::PythonVersion::PY315);
+        let model = heki_semantic::analyze_module(&module, &source, profile);
+        (module, model)
+    };
+    // The attributes make a deep tree.
+    std::thread::scope(|scope| {
+        let deep = std::thread::Builder::new().stack_size(1 << 28);
+        let run = || {
+            let ((), built) = common::least_time(|| {
+                let (_, took) = common::timed(build);
+                ((), took)
+            });
+            let (module, model) = build();
+            let limit = built * 10;
+            let (found, took) =
+                common::least_time_below(limit, || common::timed(|| model.hazards(&module)));
+            assert_eq!(found.functions.len(), NAMES);
+            assert!(took < limit, "{took:?}, {built:?} to build");
+        };
+        deep.spawn_scoped(scope, run).unwrap().join().unwrap();
+    });
+}
+
+/// The walk keeps the expressions it still has to look at in a list: however deep one is, it takes
+/// no more stack.
+#[test]
+fn what_a_module_may_do_takes_no_stack_for_a_deep_expression() {
+    const DEPTH: usize = 20_000;
+    let source = format!(
+        "import os\nx = {}os.chdir('/'){}\ny = os.umask(0){}\nz = a{}\nw = {}os.environ.clear()\n{}v{} = x\n",
+        "[".repeat(DEPTH),
+        "]".repeat(DEPTH),
+        ".b(1)[2]".repeat(DEPTH),
+        " + a".repeat(DEPTH),
+        "lambda: ".repeat(DEPTH),
+        "[".repeat(DEPTH),
+        "]".repeat(DEPTH),
+    );
+    let build_and_ask = || {
+        let module = heki_ast::parse_module(&source).unwrap();
+        let profile = heki_env::RuntimeProfile::from(heki_env::PythonVersion::PY315);
+        let model = heki_semantic::analyze_module(&module, &source, profile);
+        std::thread::scope(|scope| {
+            let small = std::thread::Builder::new().stack_size(1 << 17);
+            let asked = small
+                .spawn_scoped(scope, || model.hazards(&module))
+                .unwrap();
+            asked.join().unwrap()
+        })
+    };
+    let found = std::thread::scope(|scope| {
+        let deep = std::thread::Builder::new().stack_size(1 << 30);
+        deep.spawn_scoped(scope, build_and_ask)
+            .unwrap()
+            .join()
+            .unwrap()
+    });
+    let changes = heki_semantic::ModuleHazardFlags::MUTATES_PROCESS_STATE;
+    assert!(found.at_import.flags.contains(changes));
+    assert_eq!(found.functions.len(), 1);
 }

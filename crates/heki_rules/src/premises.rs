@@ -1384,7 +1384,14 @@ pub const PLAIN_RUN: Premise = Premise {
 pub const RUN_NOT_PLAIN: OpenCause = OpenCause {
     id: "run-not-plain",
     premise: &PLAIN_RUN,
-    states: "a module that runs before the statement, or one it loads, does more at an import than load the module it names, or its code may call a function that does: an import by name, a star import, a lazy import, an import under another name of the `TYPE_CHECKING` flag, a module the project's files lack, a name every module has or a class mangles, a `from` import out of a package of a name it binds, or a module with a `__getattr__`, `__path__`, `__spec__`, `__package__`, `__name__`, `__class__` or `__builtins__` of its own; or a handler around an import of the chain or the statement may raise something else than its `ImportError`; heki does not ask whether that loads a module of the cycle",
+    states: "a module that runs before the statement, or one it loads, does more at an import than load the module it names, or its code may call a function that does, or that loads a module whose name files of several source roots have: an import by name, a star import, a lazy import, an import under another name of the `TYPE_CHECKING` flag, a module the project's files lack, a name every module has or a class mangles, a `from` import out of a package of a name it binds, or a module with a `__getattr__`, `__path__`, `__spec__`, `__package__`, `__name__`, `__class__` or `__builtins__` of its own; or a handler around an import of the chain or the statement may raise something else than its `ImportError`; heki does not ask whether that loads a module of the cycle",
+    closer: Closer::Code,
+};
+
+pub const SHARED_MODULE_NAME: OpenCause = OpenCause {
+    id: "shared-module-name",
+    premise: &PLAIN_RUN,
+    states: "files of several source roots have the name of a module that runs before the statement, or of one it loads: Python takes the one its import path finds first, which may import other modules than the one heki takes",
     closer: Closer::Code,
 };
 
@@ -1767,6 +1774,7 @@ pub const CAUSES: &[&OpenCause] = &[
     &UNREAD_BUILD,
     &NOT_RUN_ON_LOAD,
     &RUN_NOT_PLAIN,
+    &SHARED_MODULE_NAME,
     &MAY_BE_DIRECTORY,
     &NOT_INSTALLED_NAMES,
     &NOT_SPELLED,

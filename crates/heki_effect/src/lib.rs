@@ -1622,6 +1622,9 @@ pub struct KeptFacts {
     /// one by its name only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listed_cache: Option<ListedCache>,
+    /// The definition of the `cached_property` whose value a read stores in the instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_value: Option<Span>,
 }
 
 /// What the entry of a cached property in a function's own instance may hold when the function
@@ -2669,19 +2672,14 @@ impl EffectSummary {
     }
 
     /// Joins the [`KeptFacts`] of another definition bound to the same name: a call runs one of
-    /// them, so the function reads on every path what both read, and removes what either does.
+    /// them, so it reads on every path what both read, and removes or stores what either does.
     pub(crate) fn merge_kept(&mut self, other: Option<&KeptFacts>) {
-        let mut kept = self.kept.take().unwrap_or_default();
-        kept.must_read_self_attrs = match other {
-            Some(other) => callgraph::must_reads_of_both(
-                &kept.must_read_self_attrs,
-                &other.must_read_self_attrs,
-            ),
-            None => SmallSet::new(),
-        };
-        if let Some(other) = other {
-            kept.removes_kept.join(&other.removes_kept);
-        }
+        let (mut kept, none) = (self.kept.take().unwrap_or_default(), KeptFacts::default());
+        let other = other.unwrap_or(&none);
+        let reads = [&kept.must_read_self_attrs, &other.must_read_self_attrs];
+        kept.must_read_self_attrs = callgraph::must_reads_of_both(reads[0], reads[1]);
+        kept.removes_kept.join(&other.removes_kept);
+        kept.stored_value = kept.stored_value.or(other.stored_value);
         self.kept = (*kept != KeptFacts::default()).then_some(kept);
     }
 
@@ -2917,6 +2915,7 @@ impl EffectSummary {
             });
             Box::new(without.collect())
         });
+        out.kept = out.kept.map(KeptFacts::without_locations);
         out.unmet_invalidation = out
             .unmet_invalidation
             .into_iter()
@@ -2965,6 +2964,7 @@ impl EffectSummary {
             unresolved_write_sites: SmallSet::new(),
             unresolved_access_sites: SmallSet::new(),
             computed_reads: None,
+            kept: s.kept.clone().map(KeptFacts::without_locations),
             dispatch: None,
             drops: s.drops.clone().map(|mut drops| {
                 CallDrop::without_locations(&mut drops);

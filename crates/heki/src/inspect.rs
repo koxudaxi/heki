@@ -166,7 +166,7 @@ fn run_project(args: &InspectArgs) -> Result<ExitCode> {
             let file = File::create(path).map_err(|e| crate::failure::unwritable(path, &e))?;
             Box::new(BufWriter::new(file))
         }
-        None => Box::new(BufWriter::new(std::io::stdout().lock())),
+        None => Box::new(BufWriter::new(crate::streams::stdout())),
     };
     for file in std::mem::take(&mut indexed.project.files) {
         for record in file_facts(&indexed.index, &file.unit()) {
