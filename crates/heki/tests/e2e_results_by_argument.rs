@@ -376,10 +376,36 @@ fn a_configured_result_names_an_argument() {
     check_shapes(&p, &format!("{CONFIGURED_SHAPES}{HOLDER}"));
 }
 
-const TUPLES: &str = r#"from collections.abc import Sequence
-from typing import TypeVar
+const TUPLES: &str = r#"from collections.abc import Hashable, Sequence
+from typing import Protocol, TypeVar
+
+from app.models import Invoice, Order
+
+
+class Stated(Protocol):
+    status: str
+
 
 T = TypeVar("T")
+S = TypeVar("S", bound=Stated)
+H = TypeVar("H", bound=Hashable)
+E = TypeVar("E", bound=Order | Invoice)
+
+
+def stated(items: list[S]) -> list[S]:
+    return items[1:]
+
+
+def hashed(items: list[H]) -> list[H]:
+    return items[1:]
+
+
+def either(items: list[E]) -> list[E]:
+    return items[1:]
+
+
+def stated_tuple(items: list[S]) -> tuple[S, ...]:
+    return tuple(items)
 
 
 def frozen(items: Sequence[T]) -> tuple[T, ...]:
@@ -404,7 +430,7 @@ def pair(items: Sequence[T]) -> tuple[T, int]:
 "#;
 
 const TUPLE_SHAPES: &str = r#"from app.models import Order
-from app.tuples import frozen, head, pair, split
+from app.tuples import either, frozen, hashed, head, pair, split, stated, stated_tuple
 
 
 def finds_an_item_of_the_tuple(orders: list[Order]) -> None:
@@ -428,6 +454,22 @@ def finds_past_a_trailing_comma(orders: tuple[Order, ...]) -> None:
     split(orders)[0].status = "a"
 
 
+def finds_what_fits_a_protocol(orders: list[Order]) -> None:
+    stated(orders)[0].status = "a"
+
+
+def finds_what_fits_a_protocol_in_a_tuple(orders: list[Order]) -> None:
+    stated_tuple(orders)[0].status = "a"
+
+
+def finds_what_fits_a_library_protocol(orders: list[Order]) -> None:
+    hashed(orders)[0].status = "a"
+
+
+def finds_one_class_of_a_union(orders: list[Order]) -> None:
+    either(orders)[0].status = "a"
+
+
 def of_unknown_items(orders) -> None:
     frozen(orders)[0].status = "a"
 
@@ -436,7 +478,8 @@ def of_a_tuple_of_two_kinds(orders: list[Order]) -> None:
     pair(orders)[0].status = "a"
 "#;
 
-/// A tuple of any length holds one kind of item, as a list does.
+/// A tuple of any length holds one kind of item, as a list does. The class of an argument that
+/// only fits the bound of the type variable (a protocol, a union) says more than the bound.
 #[test]
 fn a_tuple_of_any_length_passes_on_its_items() {
     let p = configured("results_tuples");
