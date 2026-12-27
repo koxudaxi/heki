@@ -494,13 +494,7 @@ fn a_bound_types_the_items_an_argument_says_no_more_of() {
     p.write("pyproject.toml", "[project]\nname = \"app\"\n")
         .write("app/__init__.py", "")
         .write("app/jobs.py", BOUNDED);
-    let args = [
-        "--output-format",
-        "json",
-        "--select",
-        "EFF101",
-        "--heuristic",
-    ];
+    let args = ["--output-format", "json", "--select", "EFF101"];
     let (code, stdout, stderr) = p.check(&args);
     assert_eq!(code, 1, "{stdout}{stderr}");
     let found: Vec<Value> = serde_json::from_str(&stdout).unwrap();
