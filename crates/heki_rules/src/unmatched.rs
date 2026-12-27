@@ -48,6 +48,7 @@ use crate::mut_rules::{
     Subclasses, binds_imported_name, class_set, items_target, namespace_form, parse_targets,
     project_classes, split_item,
 };
+use crate::outside_names::TopLevelModules;
 use crate::patterns::ProjectModules;
 use crate::selection::RuleSelection;
 use crate::selector::{
@@ -58,7 +59,7 @@ use crate::{
     last_name, split_last_dot, summary_contracts,
 };
 use heki_effect::{
-    Access, AccessKind, ContractClass, FuncKey, ProjectDecls, ReadKind, Unresolved,
+    Access, AccessKind, ContractClass, FuncKey, ProjectDecls, ProjectIndex, ReadKind, Unresolved,
     UnresolvedAccessSite, resolver::FromImport,
 };
 use heki_env::{
@@ -863,8 +864,8 @@ struct ProjectNames<'a> {
     /// The names each class gives its instances and subclasses itself, found once: every class
     /// below it has them too.
     own_names: FxHashMap<String, ClassNames<'a>>,
-    /// The top-level modules of the analyzed files.
-    project_modules: FxHashSet<&'a str>,
+    top_level: Arc<TopLevelModules>,
+    index: &'a ProjectIndex,
     /// The modules of the analyzed files and the packages holding them, namespace packages
     /// included: what a module pattern may name.
     modules: FxHashSet<&'a str>,
@@ -872,9 +873,6 @@ struct ProjectNames<'a> {
     with_file: ProjectModules,
     /// The packages whose `__init__.py` holds no code ([`holds_no_code`]).
     empty_packages: FxHashSet<&'a str>,
-    /// The top-level modules outside the project heki knows the analyzed files to use: those
-    /// their module-level imports name.
-    imported_outside: FxHashSet<&'a str>,
     /// The symbols outside the project the analyzed files call and read that a contract names
     /// ([`heki_effect::FileSummary::external_accesses`]).
     outside_calls: FxHashSet<&'a str>,
@@ -1075,23 +1073,18 @@ impl<'a> ProjectNames<'a> {
                 };
             }
         }
-        let top_level = |module: &'a str| module.split('.').next().unwrap_or(module);
-        let project_modules: FxHashSet<&str> = (cx.index.files().values())
-            .map(|f| top_level(&f.module_name))
-            .collect();
         let mut modules: FxHashSet<&str> = FxHashSet::default();
         for module in cx.index.files().values().map(|f| f.module_name.as_str()) {
             modules.insert(module);
             modules.extend(module.match_indices('.').map(|(at, _)| &module[..at]));
         }
-        let imported_outside = outside::imported(cx.index, &project_modules);
         let definitions = defined.len() + classes.len();
         Self {
-            project_modules,
+            top_level: TopLevelModules::of(cx),
+            index: cx.index,
             modules,
             with_file: ProjectModules::of(cx.index),
             empty_packages,
-            imported_outside,
             outside_calls,
             outside_reads,
             outside_writes,

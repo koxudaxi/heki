@@ -6204,6 +6204,11 @@ forbidden-readers = ["pkg.parser.*"]
   (`*._getframe`), or a module part names project code only. A leading glob names project
   definitions by their qualified names (`*.split` names `pkg.refs.split` and
   `pkg.refs.Cutter.split`).
+- A `call-owners` target that starts with a module outside the project (`resource.*`, a module of
+  the standard library or one an analyzed `.py` file imports) names the members of that module
+  only. A method `Planner.resource` is none, nor is a function `resource` or what is nested in it:
+  name them as `Planner.resource` or `resource`. When the project has a class or a top-level
+  module of the name, the target names its code too.
 - A library class an import gives more than one name is one class under each of them: the name
   its package exports and that of the module defining it. `json.decoder.JSONDecoder.decode` also
   names the calls through `json.JSONDecoder`, `openpyxl.Workbook.s*` those on a parameter annotated
@@ -7224,6 +7229,9 @@ their full dotted name, starting with the top-level module: `os.getenv` matches 
 `sys.platform` a read of `sys.platform` (also `from sys import platform`, or `import sys as s`
 and `s.platform`). A dotted suffix (`getenv`) or a leading glob (`*.getenv`) never
 names a symbol outside the project, so an entry for project functions keeps its meaning.
+An entry of `forbid-calls` or `allow-calls` that starts with a module outside the project names
+its members only (`resource.*` is no method `Planner.resource`, and `time.*` is not the class
+`datetime.time`, [as in the owner contracts](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project)).
 `forbid-reads = ["sys.*"]` with `allow-reads = ["sys.platform"]` reports every read of an
 attribute of `sys` but `sys.platform`, each under the name read (`b:reads:sys.maxsize`). The
 module itself (`import sys`, `sys` in `sys.maxsize`) is no attribute of it.
