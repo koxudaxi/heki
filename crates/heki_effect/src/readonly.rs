@@ -1300,19 +1300,19 @@ fn functools_cache(decorators: &[String], module: &ModuleDecls) -> Option<Vec<Ca
 }
 
 /// The branches of the decorator `text` of a function of `module`, when each is a `functools`
-/// cache ([`heki_ast::decorator_uses`]), with what each passes for `maxsize` and `typed`, read
-/// from its parsed call ([`heki_ast::call_arguments`]): neither when it is applied as it is
+/// cache, with what each passes for `maxsize` and `typed`: neither when it is applied as it is
 /// (`@cache`, `@lru_cache`), and an unknown value where an unpacked `**options` may pass it.
 fn cache_branches(text: &str, module: &ModuleDecls) -> Option<Vec<CacheBranch>> {
-    (heki_ast::decorator_uses(text).into_iter())
+    let decorator = heki_ast::parse_decorator(text)?;
+    (heki_ast::decorator_branches(&decorator).into_iter())
         .map(|branch| {
-            let (_, _, text) = branch?;
-            let keeper = match module.decorator_symbol(&text).as_deref() {
+            let branch = branch?;
+            let keeper = match module.decorator_symbol(&branch.name).as_deref() {
                 Some("functools.lru_cache") => Keeper::LruCache,
                 Some("functools.cache") => Keeper::Cache,
                 _ => return None,
             };
-            let passed = match heki_ast::call_arguments(&text, &["maxsize", "typed"], &|_| None)? {
+            let passed = match branch.applied(&["maxsize", "typed"], &|_| None)? {
                 Applied::Directly => [Argument::Absent; 2],
                 // `functools.cache` takes the function only.
                 Applied::Called(passed) => (keeper == Keeper::LruCache)

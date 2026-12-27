@@ -29788,3 +29788,61 @@ fn a_fingerprint_reads_strings_with_other_line_ends_in_linear_time() {
     };
     assert_eq!(of(&source), of(&source.replace('\n', "\r\n")));
 }
+
+/// A module of `n` decorated functions, a list of `n` rows, and a chain of `n` calls, all below
+/// one another. What a library caller reads of the tree (every call, the arguments and branches of
+/// the decorators, the values of the literals, where comments fit) takes a few times as long as
+/// parsing it.
+#[test]
+fn what_a_caller_reads_of_a_parsed_tree_takes_linear_time() {
+    use heki_ast::{LiteralValue, raw_ast::Stmt};
+    const ROWS: usize = 16_000;
+    let source = [
+        "@each([(-1, 'a')], name='b') if c else d.e\ndef f(): pass\n".repeat(ROWS),
+        format!("rows = [{}]\n", "(-1, 'a', None),\n".repeat(ROWS)),
+        format!("total = f(){}\n", " + f()".repeat(ROWS)),
+        format!("name = a{}\n", ".b".repeat(ROWS)),
+    ]
+    .concat();
+    let parse = || heki_ast::parse_module(&source).unwrap();
+    let ((), parsed) = common::least_time(|| {
+        let (_, took) = common::timed(parse);
+        ((), took)
+    });
+    let module = parse();
+    let read = || {
+        let calls = heki_ast::calls_in(module.suite());
+        let named = (calls.iter()).filter(|call| heki_ast::keyword_string(call, "name").is_some());
+        let (mut values, mut name) = (0, 0);
+        for stmt in module.suite() {
+            if let Stmt::FunctionDef(f) = stmt {
+                let decorator = &f.decorator_list[0].expression;
+                let branches = heki_ast::decorator_branches(decorator);
+                let calls = branches.into_iter().flatten().filter_map(|b| b.call);
+                let passed = calls.filter_map(|call| {
+                    heki_ast::passed_arguments(call, &["rows", "name"], &|_| None)
+                });
+                values += (passed.flatten()).filter(|p| p.literal().is_some()).count();
+            } else if let Stmt::Assign(a) = stmt {
+                if let Some(LiteralValue::List(rows)) = heki_ast::literal_value(&a.value) {
+                    values += rows.len();
+                }
+                name += heki_ast::dotted_name(&a.value).map_or(0, |name| name.len());
+            }
+        }
+        let lines = source.match_indices('\n');
+        let fits = lines.filter(|(at, _)| module.takes_comment_at(&source, *at as u32));
+        (calls.len(), named.count(), values, name, fits.count())
+    };
+    let limit = parsed * 10;
+    let (found, took) = common::least_time_below(limit, || common::timed(read));
+    let expected = (
+        2 * ROWS + 1,
+        ROWS,
+        3 * ROWS,
+        2 * ROWS + 1,
+        source.lines().count(),
+    );
+    assert_eq!(found, expected);
+    assert!(took < limit, "{took:?}, {parsed:?} to parse");
+}
