@@ -30391,10 +30391,11 @@ fn a_module_handed_down_many_chains_is_open_past_the_budget() {
     assert!(!judged(1_000));
 }
 
-/// A module of `n` decorated functions, a list of `n` rows, a chain of `n` calls, and a call that
-/// passes `3 * n` parameters by name and may pass as many more by a mapping. What a library caller
-/// reads of the tree (every call, the arguments and branches of the decorators, the values of the
-/// literals, where comments fit) takes a few times as long as parsing it.
+/// A module of `n` decorated functions, a list of `n` rows, a list of `n` f-strings of two lines, a
+/// chain of `n` calls, and a call that passes `3 * n` parameters by name and may pass as many more
+/// by a mapping. What a library caller reads of the tree (every call, the arguments and branches of
+/// the decorators, the values of the literals, where comments fit) takes a few times as long as
+/// parsing it.
 #[test]
 fn what_a_caller_reads_of_a_parsed_tree_takes_linear_time() {
     use heki_ast::{LiteralValue, Passed, raw_ast::Stmt};
@@ -30407,6 +30408,7 @@ fn what_a_caller_reads_of_a_parsed_tree_takes_linear_time() {
     let source = [
         "@each([(-1, 'a')], name='b') if c else d.e\ndef f(): pass\n".repeat(ROWS),
         format!("rows = [{}]\n", "(-1, 'a', None),\n".repeat(ROWS)),
+        format!("texts = [{}]\n", "f\"\"\"{a}\n{b}\"\"\",\n".repeat(ROWS)),
         format!("total = f(){}\n", " + f()".repeat(ROWS)),
         format!("name = a{}\n", ".b".repeat(ROWS)),
         format!("wide = registry[k]({by_name}**more)\n"),
@@ -30460,7 +30462,7 @@ fn what_a_caller_reads_of_a_parsed_tree_takes_linear_time() {
         3 * ROWS,
         2 * ROWS + 1,
         2 * NAMES,
-        source.lines().count(),
+        source.lines().count() - ROWS,
     );
     assert_eq!(found, expected);
     assert!(took < limit, "{took:?}, {parsed:?} to parse");
