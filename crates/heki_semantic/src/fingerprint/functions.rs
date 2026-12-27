@@ -265,7 +265,8 @@ impl Finder<'_> {
         def_line: Option<u32>,
     ) -> blake3::Hash {
         let end_line = self.lines.line(def.end().to_u32().saturating_sub(1));
-        let def_line = def_line.unwrap_or_else(|| self.lines.line(def.start().to_u32()));
+        let start = self.lines.line(def.start().to_u32());
+        let def_line = def_line.unwrap_or(start);
         let first_line = (def.decorator_list.first()).map_or(def_line, |first| {
             self.lines.line(first.expression.start().to_u32())
         });

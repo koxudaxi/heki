@@ -1299,16 +1299,9 @@ f
         ] {
             let source = format!("TYPE_CHECKING = False\n{source}def g(): pass\n");
             let edges = parts(&source).init_edges;
-            let [
-                InitEdge {
-                    by: InitUse::HandedTo(name),
-                    ..
-                },
-            ] = &*edges
-            else {
-                panic!("{source}: {edges:?}");
-            };
-            assert_eq!(name.as_deref().unwrap_or("?"), to, "{source}");
+            let told: Vec<&InitUse> = edges.iter().map(|edge| &edge.by).collect();
+            let to = (to != "?").then(|| to.to_owned());
+            assert_eq!(told, [&InitUse::HandedTo(to)], "{source}");
         }
     }
 
@@ -1335,6 +1328,7 @@ f
             ("def g(): g()", ""),
             ("def g(x=f): pass", "g: f"),
             ("def g(x: 'list[f]'): pass", "g: f"),
+            ("def g(x: f | None): pass", "g: f"),
             ("def _f(): pass\ndef g(x: '_' 'f()'): pass", "g: _f"),
             ("def g(x: int = 'f') -> f: pass", "g: f"),
             ("def g():\n    def h(): f()", "g: f"),
@@ -1355,6 +1349,7 @@ f
             ("class C:\n    def f(self): f()", "C: f"),
             ("class C:\n    x: f", "C: f"),
             ("def g[T: f](): pass", "g: f"),
+            ("class C[T: f]: pass", "C: f"),
             ("type g = f", "g: f"),
             ("g: f = 1", "__annotate__: g, __annotations__: g, g: f"),
             ("x: int\ndef g(): __annotations__", "g: __annotations__"),
@@ -1385,6 +1380,11 @@ f
             ("def g(): getattr(X.f, 'f', f)", "g: f"),
             ("import pkg.mod as me\ndef g(): getattr(me, 'f').x", "g: f"),
             ("import pkg\ndef g(): getattr(pkg, 'mod').f", "g: f"),
+            (
+                "def g():\n    from pkg.mod import f as own\n    own()",
+                "g: f",
+            ),
+            ("def g():\n    from .mod import f as own\n    own()", "g: f"),
             (
                 "import pkg.mod as me\ndef __f(): pass\nclass C:\n    def g(self): getattr(me, '__f')",
                 "C: __f",
@@ -1649,7 +1649,7 @@ def __getattr__(name): return 4
             let identity = ModuleIdentity {
                 name: "pkg",
                 is_package,
-                root_is_package: false,
+                root_is_package: !is_package,
             };
             module_fingerprints(&module, source, &model, identity, profile)
         };
@@ -1663,6 +1663,12 @@ def __getattr__(name): return 4
             let (before, after) = (of(&before, true), of(&after, true));
             assert_eq!(run_alike(&before, &after), same, "{import}");
         }
+        // Where the root is a package, `.` in one of its modules is that package.
+        let own = of(
+            &format!("from . import pkg as me\n{f}def g(): me.f()\n"),
+            false,
+        );
+        assert_eq!(own.symbol_edges["g"], ["f"]);
     }
 
     #[test]
