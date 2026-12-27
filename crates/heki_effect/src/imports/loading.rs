@@ -1,7 +1,7 @@
 //! What the code that runs while a module loads may read of what its imports bind
 //! ([`super::ImportSite::read_while_loading`]).
 
-use super::{ANY_NAME, ImportForm, ImportSite, ReadTime, Statement, Timing, class_bodies};
+use super::{ANY_NAME, ImportForm, ImportSite, ReadTime, Timing, class_bodies};
 use crate::lambdas::dotted_name;
 use crate::resolver::public::{Listed, exported_names};
 use crate::resolver::{ProjectDecls, TypeCtx};
@@ -13,7 +13,7 @@ use heki_ir::small::SmallMap;
 use heki_ir::walk::{Answer, Budget, Closure, FnShape, KeySet, Visit, reach};
 use heki_ir::{FunctionId, InstKind, IrFunction, ModuleIr, Terminator, VarId};
 use heki_kb::{AnnotationsRead, StringAnnotations};
-use heki_semantic::{ModuleImport, NameResolution, Scope, ScopeId, ScopeKind};
+use heki_semantic::{ImportStatement, ModuleImport, NameResolution, Scope, ScopeId, ScopeKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -239,8 +239,9 @@ impl LoadReads<'_> {
     /// statement the module body or a class body it runs holds, one in a function that runs
     /// meanwhile, and a lazy one whose name such code reads; later for the others; never
     /// under `TYPE_CHECKING`.
-    fn time_of(&self, statement: Statement<'_>, site: &ImportSite) -> Option<ReadTime> {
-        let read_while_loading = matches!(statement, Statement::Import(imp) if self.reads(imp));
+    fn time_of(&self, statement: ImportStatement<'_>, site: &ImportSite) -> Option<ReadTime> {
+        let read_while_loading =
+            matches!(statement, ImportStatement::Import(imp) if self.reads(imp));
         match site.timing {
             Answer::Known(Timing::TypeChecking) => None,
             Answer::Known(Timing::Function) if !self.called.contains(&*site.qualname) => {
@@ -266,7 +267,7 @@ impl LoadReads<'_> {
         &self,
         ir: &'a ModuleIr,
         decls: &ProjectDecls,
-        statements: &[(Statement<'a>, &ImportSite)],
+        statements: &[(ImportStatement<'a>, &ImportSite)],
     ) -> SmallMap<String, ReadTime> {
         let mut read = NamesRead::default();
         let mut held = HeldNames::of(ir);
@@ -279,7 +280,7 @@ impl LoadReads<'_> {
             };
             // The module whose names the statement hands on: `import a.b` binds `a`.
             let from = match statement {
-                Statement::Import(imp) if !imp.is_from && !imp.has_alias => {
+                ImportStatement::Import(imp) if !imp.is_from && !imp.has_alias => {
                     module.split('.').next().unwrap_or(module)
                 }
                 _ => module,
@@ -291,11 +292,11 @@ impl LoadReads<'_> {
                 continue;
             };
             let imp = match statement {
-                Statement::Star(_) => {
+                ImportStatement::Star(_) => {
                     read.add(format!("{module}.*"), time);
                     continue;
                 }
-                Statement::Import(imp) => imp,
+                ImportStatement::Import(imp) => imp,
             };
             let base = match &site.form {
                 ImportForm::From(name) => {

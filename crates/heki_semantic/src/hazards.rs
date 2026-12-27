@@ -234,9 +234,8 @@ impl SemanticModel {
     /// The answer for a function holds what stands in that function. What a helper beside it does
     /// counts to the helper, and what a function of another module does to that module. What a test
     /// may do is [`ModuleHazards::module`] of its module together with that of each module of the
-    /// project it may load, directly or through others, the packages above them included. The
-    /// caller finds these modules by [`Self::imports`], [`Self::star_imports`] and
-    /// [`Self::load_hints`]:
+    /// project it may load ([`Self::module_loads`]), directly or through others, the packages above
+    /// them included:
     ///
     /// ```
     /// use heki_env::{PythonVersion, RuntimeProfile};
