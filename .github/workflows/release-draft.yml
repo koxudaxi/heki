@@ -533,7 +533,13 @@ jobs:
         if: ${{ !cancelled() && steps.plan.outputs.missing_prs != '' }}
         env:
           MISSING_PRS: ${{ steps.plan.outputs.missing_prs }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          echo "::error title=Release Draft::The draft release is incomplete. It lacks #${MISSING_PRS// /, #}, whose analysis failed or was refused. Rerun the failed jobs of this run before publishing it."
+          missing="#${MISSING_PRS// /, #}"
+          if [ "$DRY_RUN" = true ]; then
+            echo "::error title=Release Draft::The analysis of $missing failed or was refused, so this dry run has no plan for it."
+          else
+            echo "::error title=Release Draft::The draft release is incomplete. It lacks $missing, whose analysis failed or was refused. Rerun the failed jobs of this run before publishing it."
+          fi
           exit 1

@@ -47,9 +47,10 @@ ELLIPSES = ("...", "…")
 MIN_ELIDED_QUOTE_LENGTH = 8
 """A quoted token that starts or ends with an ellipsis elides text there; the rest must be at least this long."""
 ACTIVE_MARKDOWN_RE = re.compile(
-    r"\[|\]|@|<|>|\b(?:https?|ftp)://|\bwww\.|(?<!:)//",
+    r"\[|\]|@|<|>|(?:https?|ftp)://|www\.|(?<!:)//",
     re.IGNORECASE | re.MULTILINE,
 )
+"""A URL counts whatever stands before it: GitHub links one after `_`, a digit or `é` too, where no word starts."""
 CODE_SPAN_RE = re.compile(r"(?<!`)(?:`[^`\n]+`|``(?:[^`\n]|(?<!`)`(?!`))+``)(?!`)")
 """A code span between single backticks, or between double backticks around code that may hold single ones.
 

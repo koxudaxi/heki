@@ -108,18 +108,26 @@ def test_a_failed_analysis_stops_neither_the_others_nor_the_draft(
 
 
 @pytest.mark.parametrize(
-    ("missing", "names"), [("5", "It lacks #5, whose"), ("5 12 7", "It lacks #5, #12, #7, whose")]
+    ("dry_run", "missing", "names"),
+    [
+        ("", "5", "It lacks #5, whose"),
+        ("false", "5 12 7", "It lacks #5, #12, #7, whose"),
+        ("true", "5", "The analysis of #5 failed or was refused, so this dry run"),
+    ],
 )
 def test_the_last_step_fails_and_names_the_missing_pull_requests(
-    workflow: dict[str, Any], missing: str, names: str
+    workflow: dict[str, Any], dry_run: str, missing: str, names: str
 ) -> None:
     last = workflow["jobs"]["update-draft"]["steps"][-1]
     assert last["if"] == "${{ !cancelled() && steps.plan.outputs.missing_prs != '' }}"
-    assert last["env"] == {"MISSING_PRS": "${{ steps.plan.outputs.missing_prs }}"}
+    assert last["env"] == {
+        "MISSING_PRS": "${{ steps.plan.outputs.missing_prs }}",
+        "DRY_RUN": "${{ inputs.dry_run }}",
+    }
 
     result = subprocess.run(
         ["bash", "-c", last["run"]],
-        env={**os.environ, "MISSING_PRS": missing},
+        env={**os.environ, "MISSING_PRS": missing, "DRY_RUN": dry_run},
         capture_output=True,
         check=False,
         text=True,
@@ -128,6 +136,8 @@ def test_the_last_step_fails_and_names_the_missing_pull_requests(
     assert result.returncode == 1
     assert result.stdout.startswith("::error title=Release Draft::")
     assert names in result.stdout
+    # A dry run may analyze a pull request that the draft or a release holds: it claims neither.
+    assert ("incomplete" in result.stdout and "Rerun" in result.stdout) == (dry_run != "true")
 
 
 @pytest.mark.parametrize(

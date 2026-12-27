@@ -375,11 +375,41 @@ def test_drafts_and_pre_releases_are_no_baseline(tmp_path: Path) -> None:
     releases = [
         released("v0.3.0", prerelease=True, id=3),
         released("v0.1.0", id=1),
-        released("v9.9.9", draft=True, id=9),
+        released("v0.1.1", draft=True, id=9),
     ]
     plan, version = update.plan([merged(5)], releases, declared)
     assert version == (0, 1, 1)
-    assert plan.release_id == 9, "the existing draft is updated and retagged"
+    assert plan.release_id == 9, "the existing draft is updated"
+
+
+BREAKING_BODY = (
+    f"## Breaking Changes\n\n{BREAKING_CONTENT.format(n=5)}\n## Changes\n\n* A change (#5)\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("tag", "body", "content", "expected"),
+    [
+        pytest.param("v0.3.0", "", BREAKING_CONTENT.format(n=5), "v0.3.0", id="found breaking"),
+        pytest.param("v0.3.0", "", "", "v0.3.0", id="not breaking"),
+        pytest.param("v0.3.0", BREAKING_BODY, "", "v0.3.0", id="no longer breaking"),
+        # The version followed from the breaking change alone, which the new analysis takes back.
+        pytest.param("v0.2.0", BREAKING_BODY, "", "v0.1.1", id="the bump is taken back"),
+        pytest.param("v0.1.1", "", BREAKING_CONTENT.format(n=5), "v0.2.0", id="raised"),
+    ],
+)
+def test_a_draft_keeps_a_version_later_than_its_changes_need(
+    tmp_path: Path, tag: str, body: str, content: str, expected: str
+) -> None:
+    """A rerun reads the manifests of its own commit, 0.1.0 here, after a later push set 0.3.0."""
+    releases_path = tmp_path / "releases.jsonl"
+    releases = [released(tag, draft=True, body=body, id=500), released("v0.1.0", id=400)]
+    releases_path.write_text("".join(json.dumps(r) + "\n" for r in releases), encoding="utf-8")
+    root = write_manifests(tmp_path / "root", "0.1.0")
+
+    values = update.plan_draft([merged(5, content=content)], releases_path, root, tmp_path / "plan")
+
+    assert values["tag"] == expected
 
 
 def test_two_version_drafts_stop_the_plan(tmp_path: Path) -> None:

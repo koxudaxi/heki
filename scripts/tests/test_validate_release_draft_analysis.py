@@ -523,6 +523,19 @@ def test_backticks_never_hide_active_markdown(
     assert analysis is None
 
 
+@pytest.mark.parametrize("url", ["http://e.com", "HTTPS://e.com", "ftp://e.com", "www.e.com"])
+@pytest.mark.parametrize("before", ["", "_", "__", "*", "**", "~", "~~", "(", "1", "é", "a_", '"'])
+def test_a_url_is_refused_whatever_stands_before_it(
+    artifacts: Artifacts, before: str, url: str
+) -> None:
+    artifacts.complete_run()
+    item = f"* Title - See {before}{url} here (#42)\n"
+    result, analysis = artifacts.validate(output(breaking=False, content="", experimental=item))
+    assert result.returncode == 1
+    assert "active Markdown" in result.stderr
+    assert analysis is None
+
+
 def test_a_code_span_does_not_reach_into_the_next_item(artifacts: Artifacts) -> None:
     artifacts.complete_run()
     items = "* Title - Opens `` here (#42)\n* Other - Closes `` here (#42)\n"

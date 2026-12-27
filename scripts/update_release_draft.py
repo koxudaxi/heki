@@ -8,7 +8,9 @@ again replace the earlier ones. Other text in the draft is kept.
 
 The next version follows 0.x semantics from the newest published release: a breaking change bumps
 the minor version (0.1.x -> 0.2.0) and anything else the patch. When the manifests already name a
-later version, the draft takes it. The draft's tag is ``v<version>``, and the tag is the release's
+later version, the draft takes it. A draft whose version is already later than its changes need
+keeps it: a later push may have read it from newer manifests than the checkout of a run that is
+rerun has. The draft's tag is ``v<version>``, and the tag is the release's
 version: the release workflow writes it into the manifests before it builds
 (`scripts/set_release_versions.py`).
 
@@ -260,6 +262,17 @@ def next_version(latest: Version, *, breaking: bool, manifest: Version | None) -
     return max(computed, manifest) if manifest else computed
 
 
+def version_to_keep(tag: str, latest: Version, *, breaking: bool) -> Version | None:
+    """Return the version of an existing draft when it is later than the changes in it need.
+
+    ``breaking`` says whether the draft had breaking changes before this plan. A version that only
+    follows from them is not kept, so that it goes down when an analysis takes the last one back.
+    """
+    drafted = parse_version(tag)
+    needed = next_version(latest, breaking=breaking, manifest=None)
+    return drafted if drafted and drafted > needed else None
+
+
 def manifest_version(declared: dict[str, str]) -> Version | None:
     """Return the version the manifests agree on, or None when they differ or name a pre-release."""
     values = set(declared.values())
@@ -330,11 +343,19 @@ def plan(
     if not (published := published_versions(releases)):
         fail("No release is published, so the draft has no version to follow.")
     existing = draft_release(releases)
-    draft = merge_pull_requests(parse_body((existing or {}).get("body") or ""), pulls)
     latest, _ = published[0]
+    draft = parse_body((existing or {}).get("body") or "")
+    kept = (
+        version_to_keep(existing["tag_name"], latest, breaking=draft.has_breaking_changes())
+        if existing
+        else None
+    )
+    draft = merge_pull_requests(draft, pulls)
     version = next_version(
         latest, breaking=draft.has_breaking_changes(), manifest=manifest_version(declared)
     )
+    if kept:
+        version = max(version, kept)
     tag = f"v{format_version(version)}"
     release: dict[str, Any] = {
         "tag_name": tag,

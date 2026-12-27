@@ -1021,8 +1021,10 @@ pull requests the draft lacks. [Replays and dry runs](#replays-and-dry-runs) say
 
 The draft's tag is the version after the newest published release: a breaking change bumps the
 minor version (0.1.x to 0.2.0), anything else the patch, and manifests that already name a
-later version win (a pull request that sets a later version in them picks a larger bump). Text
-added to the draft by hand is kept. Pull requests that change only tests, documentation,
+later version win (a pull request that sets a later version in them picks a larger bump). A draft
+whose version is later than its changes need keeps it, also when the manifests go back to an
+earlier one: change the tag and the title of the draft by hand then. Text added to the draft by
+hand is kept. Pull requests that change only tests, documentation,
 development scripts, or the CI workflows skip Claude and count as not breaking. While no release is published, the workflow does nothing: the notes of the first
 release come from `CHANGELOG.md`.
 
