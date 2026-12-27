@@ -1400,9 +1400,7 @@ impl ProjectSources {
         snapshot: Option<&SummarySnapshot>,
         tree: &ProjectTree,
     ) {
-        let files = (self.files.iter()).map(|f| (f.module_name.as_str(), f.path.as_path()));
-        let unread = (self.unread.iter()).map(|m| (m.module_name.as_str(), m.path.as_path()));
-        let files = files.chain(unread);
+        let files = self.modules();
         self.data_directories = data_directories(&self.env, selection, snapshot, files, tree);
     }
 

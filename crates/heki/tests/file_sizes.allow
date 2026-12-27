@@ -36,7 +36,7 @@ crates/heki_rules/src/lib.rs 3527
 crates/heki_rules/src/mut_rules.rs 8407
 crates/heki_rules/src/mut_rules/conditional_ownership.rs 2114
 crates/heki_rules/src/opt_rules.rs 2612
-crates/heki_rules/src/project.rs 2387
+crates/heki_rules/src/project.rs 2385
 crates/heki_rules/src/recommend/contracts.rs 3120
 crates/heki_rules/src/recommend/types.rs 2819
 crates/heki_rules/src/unmatched.rs 3036

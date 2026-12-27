@@ -52,6 +52,22 @@ pub(super) fn modules_beside(
     found
 }
 
+impl<T, C> Project<T, C> {
+    /// Its modules and their files, those heki could not read among them.
+    pub(super) fn modules(&self) -> impl Iterator<Item = (&str, &Path)> {
+        let files = (self.files.iter()).map(|f| (f.module_name.as_str(), f.path.as_path()));
+        let unread = (self.unread.iter()).map(|m| (m.module_name.as_str(), m.path.as_path()));
+        files.chain(unread)
+    }
+
+    /// Note the modules that the run leaves out, for a run that tries import contracts the
+    /// configuration does not declare.
+    pub fn note_left_out(&mut self) {
+        let found = modules_beside(&self.modules().collect::<Vec<_>>(), ProjectTree::disk());
+        self.data_directories.extend(found);
+    }
+}
+
 /// The Python files below `root` that [`collect_files`] over it finds and `analyzed` does not
 /// hold (by project-relative path), in the order of a walk sorted by name: at most `limit` of
 /// them, among the first `max_entries` entries of the walk. Returns them with whether the walk

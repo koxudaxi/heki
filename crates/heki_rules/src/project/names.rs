@@ -59,12 +59,13 @@ impl Project {
             .collect();
         env.write_names_out(&modules_of(&renamed, &sources.unread), false)?;
         let mut syntax = Vec::new();
-        let project = sources.map_files(|_| {
+        let mut project = sources.map_files(|_| {
             (par::each(renamed, |f| f.parse(runtime)).into_iter())
                 .filter_map(|parsed| parsed.map_err(|e| syntax.push(e)).ok())
                 .collect()
         });
         debug_assert!(syntax.is_empty(), "a file that parsed parses again");
+        project.note_left_out();
         Ok(project)
     }
 }
