@@ -47,7 +47,7 @@
 //! objects of its class, the `str` enums whose special methods as many string additions may run,
 //! what thousands of functions below a `pure` boundary do outside their calls, the verdicts
 //! `heki inspect` gives thousands of functions above one chain, the size of the cache for a long
-//! chain of helpers and for many callers that reach the same locks, the classes that may implement thousands of protocols, the uses a decorator
+//! chain of helpers and for many callers that reach the same locks or writes, the methods hundreds of writes look up along the MROs of as many subclasses, the classes that may implement thousands of protocols, the uses a decorator
 //! makes of the coroutine functions it is handed, and the contract entries the trial of a source
 //! root matches against thousands of files. No command computes the dead clauses, the load hints and
 //! the fingerprint of a module, so their shape calls the crate.
@@ -10586,28 +10586,93 @@ fn functions_taking_two_locks_in_turn_hold_short_chains() {
     assert!(2 * locks < 3 * other, "{locks} against {other}");
 }
 
-/// Each caller of [`callers_of_many_locks`] reaches the same locks and globals. The cache holds
-/// them once, so its size grows no faster than the module: after a first run, and after an edit
-/// that moves every place in the module. The runs after an edit read the entries back and report
-/// what the first run reported.
+/// `n` functions that each construct one class, whose `__init__` sets `n` attributes.
+fn callers_of_an_initializer(n: usize) -> String {
+    let mut lines = vec![
+        "from typing import Final\nclass State:\n    def __init__(self) -> None:".to_owned(),
+        "        self.items: Final[list[int]] = []".to_owned(),
+    ];
+    lines.extend((0..n).map(|i| format!("        self.field_{i} = {i}")));
+    lines.extend((0..n).map(|i| format!("def make_{i}() -> None:\n    State()\n")));
+    lines.join("\n")
+}
+
+/// The callers of [`callers_of_an_initializer`] reach the same writes, and one set in memory
+/// holds them for all.
+#[cfg(unix)]
+#[test]
+fn callers_of_one_initializer_share_the_writes_they_reach() {
+    let source = callers_of_an_initializer(1_600);
+    let p = module_project("bounds_callers_of_an_initializer", "", &source);
+    let [other, writes] = ["EFF101", "MUT108"].map(|code| peak_memory(&p, code));
+    assert!(writes < 3 * other, "{writes} against {other}");
+}
+
+/// Each caller of [`callers_of_many_locks`] reaches the same locks and globals.
 #[test]
 fn the_cache_of_many_callers_holds_the_locks_they_reach_once() {
+    cache_holds_once(
+        "bounds_cache_of_lock_callers",
+        "EFF109",
+        callers_of_many_locks,
+    );
+}
+
+/// Each caller of [`callers_of_an_initializer`] reaches the same writes. One more function hands
+/// a read-only attribute of the class to a helper that changes it in place.
+#[test]
+fn the_cache_of_many_callers_holds_the_writes_they_reach_once() {
+    cache_holds_once("bounds_cache_of_init_callers", "MUT108", |n| {
+        let helper = "def grow(values):\n    values.append(1)";
+        let handed = "def handed(state: State):\n    grow(state.items)";
+        [&callers_of_an_initializer(n), helper, handed, ""].join("\n")
+    });
+}
+
+/// Functions that each construct one class with as many attributes and set one of them on a
+/// parameter: each reaches a write of its own beside those all reach. Read back from the cache,
+/// their sets share the names they have in common, as they do in the run that computes them.
+#[cfg(unix)]
+#[test]
+fn overlapping_writes_read_from_the_cache_share_their_names() {
+    let n = 1_200;
+    let mut lines = vec!["class State:\n    def __init__(self) -> None:".to_owned()];
+    lines.extend((0..n).map(|i| format!("        self.field_{i} = {i}")));
+    for i in 0..n {
+        lines.push(format!("def renew_{i}(old: State) -> None:"));
+        lines.push(format!("    old.field_{i} = 1\n    State()"));
+    }
+    let p = module_project("bounds_overlapping_writes", "", &lines.join("\n"));
+    p.write("other.py", "");
+    let computed = peak_memory(&p, "MUT108");
+    let cache = p.dir.join("cache");
+    let first = p.heki_incrementally(&cache, &["check", "--select", "MUT108"]);
+    assert!(first.1.starts_with("cold"), "{first:?}");
+    p.write("other.py", "# a comment\n");
+    let cached = [
+        ("HEKI_CACHE_DIR", cache.to_str().unwrap()),
+        ("HEKI_CACHE_TRACE", "1"),
+    ];
+    let read = peak_memory_with(&p, "MUT108", &cached, "heki cache: warm");
+    assert!(read < computed, "{read} against {computed}");
+}
+
+/// The cache holds what the functions of `source` reach alike once, so its size grows no faster
+/// than the module: after a first run, and after an edit that moves every place in the module.
+/// The runs after an edit read the entries back and report what the first run reported.
+fn cache_holds_once(name: &str, code: &str, source: fn(usize) -> String) {
     let [small, large] = [40, 40 * SCALE].map(|n| {
-        let name = format!("bounds_cache_of_lock_callers_{n}");
-        let source = callers_of_many_locks(n);
-        let p = module_project(&name, "", &source);
+        let source = source(n);
+        let p = module_project(&format!("{name}_{n}"), "", &source);
         p.write("other.py", "");
         let cache = p.dir.join("cache");
-        let args = [
-            "check",
-            "--select",
-            "EFF109",
-            "--output-format",
-            "json",
-            ".",
-        ];
+        let args = ["check", "--select", code, "--output-format", "json", "."];
         let ((_, cold, err), _) = p.heki_incrementally(&cache, &args);
-        assert_eq!(cold.matches("\"EFF109\"").count(), 1, "{cold}{err}");
+        assert_eq!(
+            cold.matches(&format!("\"{code}\"")).count(),
+            1,
+            "{cold}{err}"
+        );
         let first = size_of_folder(&cache);
         let warm = |file: &str, source: &str| {
             p.write(file, source);
@@ -11319,6 +11384,33 @@ class Holder:
 /// `MUT111` selected with `MUT101`, whose stale writes the readers read after.
 const MUT111_CONFIG: &str =
     "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT101\", \"MUT111\"]\n";
+
+/// Hundreds of `@cached_property` getters of a base, each left stale by a method of it, and as
+/// many subclasses whose instances run them all: each write looks its own method up along the
+/// MRO of a subclass, never all the methods of the base.
+#[test]
+fn writes_that_leave_properties_of_many_subclasses_stale_look_up_their_method() {
+    let (few, many) = timed_linear(20, 200, |n| {
+        let mut lines = vec![
+            "from functools import cached_property\n\nclass Base:".to_owned(),
+            "    def __init__(self) -> None:".to_owned(),
+        ];
+        lines.extend((0..n).map(|i| format!("        self.a{i} = {i}")));
+        for i in 0..n {
+            lines.push(format!("    @cached_property\n    def p{i}(self) -> int:"));
+            lines.push(format!("        return self.a{i}"));
+            lines.push(format!("    def set_{i}(self, value: int) -> None:"));
+            lines.push(format!("        self.a{i} = value"));
+        }
+        lines.extend((0..n).map(|i| format!("class C{i}(Base):\n    pass\n")));
+        let name = format!("bounds_stale_properties_{n}");
+        let p = module_project(&name, "", &lines.join("\n"));
+        let ((_, found, _), took) =
+            common::timed(|| p.check(&["--select", "MUT101", "--output-format", "concise"]));
+        (found.matches("MUT101").count(), took)
+    });
+    assert_eq!((few, many), (20, 200));
+}
 
 /// A class whose `@cached_property` reads an attribute through a chain of 50 `self` helpers, and
 /// `subclasses` subclasses of it, each with a method reading the property.
@@ -21376,8 +21468,14 @@ print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
 /// The most memory `heki check --select <code>` of `p` holds.
 #[cfg(unix)]
 fn peak_memory(p: &Project, code: &str) -> u64 {
+    peak_memory_with(p, code, &[("HEKI_NO_CACHE", "true")], "")
+}
+
+/// [`peak_memory`] of a run with the variables `env`, which `says` something on stderr.
+#[cfg(unix)]
+fn peak_memory_with(p: &Project, code: &str, env: &[(&str, &str)], says: &str) -> u64 {
     let measure = format!(
-        "import os, resource, subprocess\nos.environ[\"HEKI_NO_CACHE\"] = \"true\"\ndone = subprocess.run([{:?}, \"check\", \"--select\", {code:?}], capture_output=True)\nassert done.returncode == 0, done\nprint(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n",
+        "import os, resource, subprocess\nos.environ.update({env:?})\ndone = subprocess.run([{:?}, \"check\", \"--select\", {code:?}], capture_output=True, text=True)\nassert done.returncode == 0 and {says:?} in done.stderr, done\nprint(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n",
         common::heki_exe().to_str().unwrap()
     );
     p.write("measure.txt", &measure);

@@ -11442,16 +11442,16 @@ impl ProjectDecls {
             .filter(|(_, rest)| !rest.starts_with(MADE))
             .flat_map(|(m, rest)| {
                 let prefix = format!("{rest}.");
-                m.functions
-                    .keys()
-                    .filter(move |q| {
-                        q.strip_prefix(&prefix)
-                            .is_some_and(|name| !name.contains('.'))
-                    })
+                let from = (Bound::Included(prefix.as_str()), Bound::Unbounded);
+                let functions = m.functions.range::<str, _>(from).map(|(q, _)| q);
+                functions
+                    .take_while(|q| q.starts_with(&prefix))
+                    .filter(|q| !q[prefix.len()..].contains('.'))
                     .map(|q| FuncKey {
                         module: m.module_name.clone(),
                         qualname: q.clone(),
                     })
+                    .collect::<Vec<_>>()
             })
             .collect()
     }
