@@ -3,9 +3,10 @@
 
 use crate::beside::Beside;
 use crate::index_reads::changed_code;
+use crate::module_names::outranks;
 use crate::{
     DeclKeys, EffectSummary, FileSummary, FuncKey, KeyKind, ProjectIndex, SmallSet, callgraph,
-    capacity, module_precedence, positions,
+    capacity, positions,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -302,7 +303,7 @@ impl ProjectIndex {
     /// The other files that define a module of the `edited` ones (a `.pyi` stub next to its
     /// `.py` implementation). They are put in place again with their own facts: a full build
     /// gives the propagated facts to the file of the highest rank and leaves the others their
-    /// local ones ([`module_precedence`]), and which one that is may change with the `edited`.
+    /// local ones ([`outranks`]), and which one that is may change with the `edited`.
     fn beside(&self, edited: &[Edited]) -> Vec<Edited> {
         let paths: FxHashSet<&Path> = edited.iter().map(|e| e.path.as_path()).collect();
         let modules: FxHashSet<&str> = (edited.iter())
@@ -545,13 +546,11 @@ impl ProjectIndex {
     }
 
     /// Link the functions of `file` to it, unless a file of higher rank defines its module too
-    /// ([`module_precedence`]), and its calls to what they call.
+    /// ([`outranks`]), and its calls to what they call.
     pub(crate) fn add_file_links(&mut self, file: &FileSummary) {
         for func in file.local_functions.keys() {
-            let owned_elsewhere = self.func_files.get(func).is_some_and(|p| {
-                p != &file.path && module_precedence(p) > module_precedence(&file.path)
-            });
-            if !owned_elsewhere {
+            let owner = self.func_files.get(func);
+            if owner.is_none_or(|owner| !outranks(owner, &file.path)) {
                 self.func_files.insert(func.clone(), file.path.clone());
             }
         }

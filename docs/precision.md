@@ -243,7 +243,10 @@ Exact claims hold in every run consistent with ten assumptions:
   once (`Kind = Literal["a", "b"]`).
   Rewrites never rely on annotations.
 - **R3**: the ecosystem catalog describes the library, an effect with its condition.
-- **R4**: imports resolve as configured.
+- **R4**: imports resolve as configured. Of files of several source roots that have one module
+  name, heki takes the package, else the one whose path sorts last, for every import of it, and
+  `heki check` warns that it does
+  ([One module name in several source roots](configuration.md#one-module-name-in-several-source-roots)).
 - **R5**: the checked files are the project.
 - **R6**: a library call's argument is a value it waits on (a nonzero sleep, a host name to look
   up) unless heki establishes otherwise, and so are the arguments that opened the connection it

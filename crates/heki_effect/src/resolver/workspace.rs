@@ -1,7 +1,8 @@
 //! The members of the project's workspaces ([`WorkspaceMembers`]) in the module layout: each
 //! member's own layout, the way installing the member puts its packages on the import path.
 
-use super::{ProjectTree, is_source_dir, source_roots};
+use super::ProjectTree;
+use super::layout::{is_source_dir, source_roots};
 use globset::{GlobBuilder, GlobMatcher};
 use heki_env::WorkspaceMembers;
 use std::collections::{BTreeMap, BTreeSet};

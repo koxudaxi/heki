@@ -15,8 +15,8 @@ use heki_ast::{LineIndex, Span};
 use heki_diagnostics::RatchetBaseline;
 use heki_effect::code_kind;
 use heki_effect::{
-    ModuleFound, ModuleLayout, ProjectTree, is_source_dir, is_stub, module_name_for_path,
-    module_precedence, module_prefix,
+    ModuleFound, ModuleLayout, ModuleNames, ProjectTree, is_source_dir, is_stub,
+    module_name_for_path, module_prefix,
 };
 use heki_env::HekiConfig;
 use heki_semantic::{ModuleImport, StarImport};
@@ -355,7 +355,7 @@ fn python_files<'p>(project: Searched<'p>, left_out: &'p [LeftOutFile]) -> Vec<T
 struct Names {
     /// Of each file: its module and whether it is a package.
     files: Vec<(String, bool)>,
-    /// Of each module name, the file heki's index takes it from ([`module_precedence`]).
+    /// Of each module name, the file heki's index takes it from ([`ModuleNames`]).
     owners: FxHashMap<String, usize>,
     /// The files of one kind (implementations or stubs) that define one module, of each module
     /// more than one such file defines.
@@ -368,20 +368,15 @@ impl Names {
         let files: Vec<(String, bool)> = (tree.iter())
             .map(|f| module_of(&f.rel, &f.path, layout))
             .collect();
-        let mut owners: FxHashMap<String, usize> = FxHashMap::default();
+        let named = (files.iter().zip(tree).enumerate())
+            .map(|(i, ((module, _), f))| (module.as_str(), &*f.path, i));
+        let owners = (ModuleNames::of(named).into_owners())
+            .map(|(module, i)| (module.to_owned(), i))
+            .collect();
         let mut kinds: FxHashMap<(&str, bool), Vec<usize>> = FxHashMap::default();
         for (i, (module, _)) in files.iter().enumerate() {
-            let path: &Path = &tree[i].path;
-            owners
-                .entry(module.clone())
-                .and_modify(|o| {
-                    if module_precedence(path) > module_precedence(&tree[*o].path) {
-                        *o = i;
-                    }
-                })
-                .or_insert(i);
             kinds
-                .entry((module.as_str(), is_stub(path)))
+                .entry((module.as_str(), is_stub(&tree[i].path)))
                 .or_default()
                 .push(i);
         }

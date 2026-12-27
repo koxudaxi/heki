@@ -8,7 +8,7 @@ use tower_lsp::lsp_types::{
 };
 
 use heki_env::Severity;
-use heki_rules::project::IGNORE_FILES;
+use heki_rules::project::{IGNORE_FILES, rel_posix, shared_names_message};
 
 use crate::engine::{CONFIG_FILES, Workspace};
 
@@ -74,13 +74,17 @@ pub(crate) fn watched_files_registration() -> Registration {
 }
 
 /// The warnings of `heki check` on the `import-boundaries` contracts whose walks leave importers
-/// of the project `ws` indexes unjudged ([`heki_rules::UnjudgedImporters`]). A contract that
-/// does not compile is logged by the checks.
+/// of the project `ws` indexes unjudged ([`heki_rules::UnjudgedImporters`]), and on the module
+/// names files of several source roots have. A contract that does not compile is logged by the
+/// checks.
 pub(crate) fn unjudged_importers(ws: &Workspace) -> Vec<String> {
+    let files: Vec<_> = (ws.modules().map(|(path, module, _)| (path, module))).collect();
+    let shared = shared_names_message(&ws.env, &files, |path| rel_posix(path, &ws.env.root));
     let found =
         heki_rules::unjudged_importers(&ws.env, ws.index(), ws.declarations(), ws.selection());
     (found.into_iter().flatten())
         .map(|unjudged| unjudged.message())
+        .chain(shared)
         .collect()
 }
 
