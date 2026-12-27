@@ -19,7 +19,8 @@ pub struct ExecutableStmt {
     pub hit_lines: (u32, u32),
 }
 
-/// Where one way out of a [`BranchPoint`] leads.
+/// Where one way out of a [`BranchPoint`] leads. A suite on the line of its header is no place of
+/// its own: the way into it leads to where the run goes on after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BranchTarget {
@@ -29,9 +30,8 @@ pub enum BranchTarget {
         end_line: u32,
         expected_line: i32,
     },
-    /// Past the clause on the lines `excl_start..=excl_end`, first to `expected_line`: a line, or
-    /// where the function, the class or the module ends there the negated `co_firstlineno` of its
-    /// code.
+    /// Past the lines `excl_start..=excl_end`, first to `expected_line`: a line, or where the
+    /// function, the class or the module ends there the negated `co_firstlineno` of its code.
     OutsideRange {
         excl_start: u32,
         excl_end: u32,
@@ -47,14 +47,58 @@ impl BranchTarget {
             }
         }
     }
+
+    fn into(first: u32, last: u32) -> Self {
+        Self::InRange {
+            start_line: first,
+            end_line: last,
+            expected_line: first as i32,
+        }
+    }
+
+    /// Past the lines of `range`, to the line `to`.
+    fn past(range: (u32, u32), to: i32) -> Self {
+        Self::OutsideRange {
+            excl_start: range.0,
+            excl_end: range.1,
+            expected_line: to,
+        }
+    }
+
+    /// Out of the code that starts on the line `first`.
+    fn end_of_code(first: u32) -> Self {
+        Self::past((1, u32::MAX), -(first as i32))
+    }
+
+    fn holds(&self, to: i32) -> bool {
+        match *self {
+            Self::InRange {
+                start_line,
+                end_line,
+                ..
+            } => is_among(to, (start_line, end_line)),
+            Self::OutsideRange {
+                excl_start,
+                excl_end,
+                ..
+            } => !is_among(to, (excl_start, excl_end)),
+        }
+    }
 }
 
-/// An `if`, an `elif`, a `for`, a `while` or a `match` with the ways out of it, two or more.
+fn is_among(line: i32, (first, last): (u32, u32)) -> bool {
+    u32::try_from(line).is_ok_and(|line| (first..=last).contains(&line))
+}
+
+/// An `if`, an `elif`, a `for`, a `while` or a `match` with the ways out of it, two or more. One
+/// whose ways the lines of a run do not tell apart is not listed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BranchPoint {
     pub decision_line: u32,
-    /// The first and the last line it may leave from: those of its header, and all of a `match`.
-    pub from_lines: (u32, u32),
+    /// The first and the last line of each header it may leave from: its own, and for a `match`
+    /// those of its cases.
+    pub from_lines: Vec<(u32, u32)>,
+    /// A step that several of them hold is the way of the first one.
     pub targets: Vec<BranchTarget>,
 }
 
@@ -62,23 +106,10 @@ impl BranchPoint {
     /// Whether the step of a run from the line `from` to `to`, negative for the end of the code, is
     /// the way out `target`.
     pub fn matches_arc(&self, target: &BranchTarget, from: u32, to: i32) -> bool {
-        let within = |line: i32, (first, last): (u32, u32)| {
-            u32::try_from(line).is_ok_and(|line| (first..=last).contains(&line))
-        };
-        let (first, last) = self.from_lines;
-        (first..=last).contains(&from)
-            && match *target {
-                BranchTarget::InRange {
-                    start_line,
-                    end_line,
-                    ..
-                } => within(to, (start_line, end_line)),
-                BranchTarget::OutsideRange {
-                    excl_start,
-                    excl_end,
-                    ..
-                } => !within(to, self.from_lines) && !within(to, (excl_start, excl_end)),
-            }
+        let is_header = |line: i32| self.from_lines.iter().any(|lines| is_among(line, *lines));
+        is_header(from as i32)
+            && !is_header(to)
+            && self.targets.iter().find(|way| way.holds(to)) == Some(target)
     }
 }
 
@@ -109,6 +140,27 @@ struct Place {
     is_excluded: bool,
     /// The line that runs after the suite, negative for the end of the code.
     after: i32,
+    jumps: Jumps,
+}
+
+/// Where the statements lead that leave the suites around them.
+#[derive(Clone, Copy)]
+struct Jumps {
+    by_return: BranchTarget,
+    by_raise: BranchTarget,
+    by_break: BranchTarget,
+    by_continue: BranchTarget,
+}
+
+impl Jumps {
+    fn all(to: BranchTarget) -> Self {
+        Self {
+            by_return: to,
+            by_raise: to,
+            by_break: to,
+            by_continue: to,
+        }
+    }
 }
 
 impl Place {
@@ -165,6 +217,9 @@ impl SemanticModel {
     /// is evaluated when it is asked for (PEP 649) runs on lines of its own then. What `if
     /// TYPE_CHECKING:` keeps from running is among [`ExecutableCode::excluded_lines`], under the
     /// premises of [`Self::dead_clauses`]. `else:` and `finally:` are no statements.
+    ///
+    /// Listed though Python has no code for it: the body of a `case` whose guard is always false. A
+    /// name that some import of the module binds to `typing.overload` counts as that everywhere.
     pub fn executable_code(
         &self,
         module: &ParsedModule,
@@ -205,6 +260,7 @@ impl SemanticModel {
             is_nested: false,
             is_excluded: false,
             after: -1,
+            jumps: Jumps::all(BranchTarget::end_of_code(1)),
         };
         collector.collect_body(module.suite(), place);
         collector.out
@@ -412,6 +468,7 @@ impl Collector<'_> {
             is_nested: false,
             is_excluded,
             after: -(first as i32),
+            jumps: Jumps::all(BranchTarget::end_of_code(first)),
         }
     }
 
@@ -477,53 +534,75 @@ impl Collector<'_> {
         next
     }
 
-    /// The way into the clause after an `if` or an `elif`, unless it is left out.
-    fn way_into(&self, clause: &ast::ElifElseClause, place: Place) -> Option<BranchTarget> {
-        let header = self.header_lines(clause);
-        if self.is_excluded(clause, header) {
-            return None;
+    /// The way of a run for which the test before `clauses` fails, `Some(None)` when that is past
+    /// all of them. `None` when it leads to nothing that counts.
+    fn other_way(
+        &self,
+        clauses: &[ast::ElifElseClause],
+        place: Place,
+    ) -> Option<Option<BranchTarget>> {
+        // An `elif` that is left out has its test run all the same.
+        let mut tested = None;
+        for clause in clauses {
+            let header = self.header_lines(clause);
+            let is_excluded = self.is_excluded(clause, header);
+            if clause.test.is_some() {
+                tested = tested.or(Some(header));
+            }
+            if !is_excluded {
+                let into = tested.or_else(|| self.suite_lines(&clause.body, place));
+                return Some(into.map(|(first, last)| BranchTarget::into(first, last)));
+            }
+            clause.test.as_ref()?;
         }
-        let (start_line, end_line, expected) = match clause.test {
-            Some(_) => (header.0, header.1, header.0),
-            None => match self.suite_lines(&clause.body, place) {
-                Some((first, last)) => (header.0.min(first), last, first),
-                None => (header.0, self.end_line(clause.range()), header.0),
-            },
-        };
-        Some(BranchTarget::InRange {
-            start_line,
-            end_line,
-            expected_line: expected as i32,
-        })
+        Some(tested.map(|(first, last)| BranchTarget::into(first, last)))
     }
 
-    /// Add the branch of the header at `from_lines`, whose ways out are into `suite` and `other`.
-    /// `None` for `other` is the way past `suite`, to the line after `place`.
+    /// The way into `suite`, whose header is on the lines `header` and belongs to the statement that
+    /// ends on `end`. `None` when no line of a run tells that it was taken.
+    fn way_into(
+        &self,
+        suite: &[Stmt],
+        header: (u32, u32),
+        end: u32,
+        place: Place,
+    ) -> Option<BranchTarget> {
+        let (first, last) = self.suite_lines(suite, place)?;
+        if first > header.1 {
+            return Some(BranchTarget::into(first, last));
+        }
+        let jump = suite.iter().find_map(|stmt| match stmt {
+            Stmt::Return(_) => Some(place.jumps.by_return),
+            Stmt::Raise(_) => Some(place.jumps.by_raise),
+            Stmt::Break(_) => Some(place.jumps.by_break),
+            Stmt::Continue(_) => Some(place.jumps.by_continue),
+            _ => None,
+        });
+        (last == header.1)
+            .then(|| jump.unwrap_or_else(|| BranchTarget::past((header.0, end), place.after)))
+    }
+
+    /// Add the branch of the header at `from_lines` with the ways `into` its suite and `other`,
+    /// which is past `suite` when it is `None`.
     fn branch(
         &mut self,
         from_lines: (u32, u32),
         suite: &[Stmt],
+        into: Option<BranchTarget>,
         other: Option<BranchTarget>,
         place: Place,
     ) {
-        let Some((first, last)) = self.suite_lines(suite, place) else {
+        let (Some(lines), Some(into)) = (self.suite_lines(suite, place), into) else {
             return;
         };
-        let into = BranchTarget::InRange {
-            start_line: first,
-            end_line: last,
-            expected_line: first as i32,
-        };
-        let past = BranchTarget::OutsideRange {
-            excl_start: first,
-            excl_end: last,
-            expected_line: place.after,
-        };
-        self.out.branches.push(BranchPoint {
-            decision_line: from_lines.0,
-            from_lines,
-            targets: vec![into, other.unwrap_or(past)],
-        });
+        let other = other.unwrap_or_else(|| BranchTarget::past(lines, place.after));
+        if !into.holds(other.expected_line()) {
+            self.out.branches.push(BranchPoint {
+                decision_line: from_lines.0,
+                from_lines: vec![from_lines],
+                targets: vec![into, other],
+            });
+        }
     }
 
     /// Collect the body of a module, a class or a function.
@@ -571,7 +650,19 @@ impl Collector<'_> {
                 let header = self.header_lines(stmt);
                 let is_excluded = place.is_excluded || self.is_excluded(stmt, header);
                 self.record(header, is_excluded);
-                let body = self.collect(&with.body, place.below(is_excluded, place.after));
+                // `__exit__` runs on the line of the last item.
+                let last = with.items.last();
+                let exit = last.map_or(header.0, |item| self.lines.line(item.start().to_u32()));
+                let to_exit = BranchTarget::InRange {
+                    start_line: header.0,
+                    end_line: header.1,
+                    expected_line: exit as i32,
+                };
+                let below = Place {
+                    jumps: Jumps::all(to_exit),
+                    ..place.below(is_excluded, exit as i32)
+                };
+                let body = self.collect(&with.body, below);
                 // The context manager may swallow an exception of the body.
                 body.or(Leaves::COMPLETES)
             }
@@ -596,6 +687,7 @@ impl Collector<'_> {
 
     fn collect_if(&mut self, branch: &ast::StmtIf, place: Place) -> Leaves {
         let mut leaves = Leaves::NOT;
+        let end = self.end_line(branch.range());
         let first = (
             ast::AnyNodeRef::from(branch),
             Some(&*branch.test),
@@ -612,11 +704,10 @@ impl Collector<'_> {
                 self.record(header, is_excluded);
             }
             if value.is_none() && !is_excluded && !(self.is_no_branch)(header.0, header.1) {
-                let next = branch.elif_else_clauses.get(i);
-                let other = next.map(|clause| self.way_into(clause, below));
                 // Without the way into a clause that is left out, one is left.
-                if other != Some(None) {
-                    self.branch(header, body, other.flatten(), below);
+                if let Some(other) = self.other_way(&branch.elif_else_clauses[i..], below) {
+                    let into = self.way_into(body, header, end, below);
+                    self.branch(header, body, into, other, below);
                 }
             }
             if value != Some(false) {
@@ -643,16 +734,23 @@ impl Collector<'_> {
         let after = place.below(is_else_excluded, place.after);
         if test.is_none() && !is_excluded && !(self.is_no_branch)(header.0, header.1) {
             let lines = (self.suite_lines(orelse, place)).filter(|_| !is_else_excluded);
-            let other = lines.map(|(first, last)| BranchTarget::InRange {
-                start_line: first,
-                end_line: last,
-                expected_line: first as i32,
-            });
-            self.branch(header, body, other, after);
+            let other = lines.map(|(first, last)| BranchTarget::into(first, last));
+            // A body on the line of the header goes back to it.
+            let into = (self.suite_lines(body, place)).filter(|(first, _)| *first > header.1);
+            let into = into.map(|(first, last)| BranchTarget::into(first, last));
+            self.branch(header, body, into, other, after);
         }
         let mut leaves = Leaves::NOT;
         if test != Some(false) {
-            let body = self.collect(body, place.below(is_excluded, header.0 as i32));
+            let below = Place {
+                jumps: Jumps {
+                    by_break: BranchTarget::past(self.stmt_lines(stmt), place.after),
+                    by_continue: BranchTarget::into(header.0, header.1),
+                    ..place.jumps
+                },
+                ..place.below(is_excluded, header.0 as i32)
+            };
+            let body = self.collect(body, below);
             leaves.completes = body.breaks;
         }
         if test != Some(true) {
@@ -673,19 +771,42 @@ impl Collector<'_> {
             true => place.after,
             false => self.first_entry(&attempt.finalbody, last),
         };
-        let orelse = place.below(is_else_excluded, to_last);
+        // Every way out leads through `finally`.
+        let through_last = self.suite_lines(&attempt.finalbody, last);
+        let jumps = through_last.map_or(place.jumps, |(first, last)| {
+            Jumps::all(BranchTarget::into(first, last))
+        });
+        let orelse = Place {
+            jumps,
+            ..place.below(is_else_excluded, to_last)
+        };
         let to_else = match is_else_excluded {
             true => to_last,
             false => self.first_entry(&attempt.orelse, orelse),
         };
-        let mut leaves = self.collect(&attempt.body, place.below(is_excluded, to_else));
+        let first_handler = attempt
+            .handlers
+            .first()
+            .map(|first| self.header_lines(first));
+        let by_raise = first_handler.map_or(jumps.by_raise, |(first, last)| {
+            BranchTarget::into(first, last)
+        });
+        let body = Place {
+            jumps: Jumps { by_raise, ..jumps },
+            ..place.below(is_excluded, to_else)
+        };
+        let mut leaves = self.collect(&attempt.body, body);
         let mut handled = Leaves::NOT;
         for handler in &attempt.handlers {
             let header = self.header_lines(handler);
             let is_excluded = is_excluded || self.is_excluded(handler, header);
             self.record(header, is_excluded);
             let ExceptHandler::ExceptHandler(handler) = handler;
-            handled = handled.or(self.collect(&handler.body, place.below(is_excluded, to_last)));
+            let body = Place {
+                jumps,
+                ..place.below(is_excluded, to_last)
+            };
+            handled = handled.or(self.collect(&handler.body, body));
         }
         if leaves.completes {
             let after = self.collect(&attempt.orelse, orelse);
@@ -704,36 +825,31 @@ impl Collector<'_> {
         let header = self.header_lines(stmt);
         let is_excluded = place.is_excluded || self.is_excluded(stmt, header);
         self.record(header, is_excluded);
+        let mut from_lines = vec![header];
         let mut targets = Vec::new();
         let mut leaves = Leaves::NOT;
         let mut takes_all = false;
-        let mut leaves_out_all = false;
+        // Each body that counts has lines of its own.
+        let mut is_told = true;
         for case in &cases.cases {
             let header = self.header_lines(case);
             let is_excluded = is_excluded || self.is_excluded(case, header);
             self.record(header, is_excluded);
-            let is_last = case.guard.is_none() && is_irrefutable(&case.pattern);
-            takes_all |= is_last;
-            leaves_out_all |= is_last && is_excluded;
-            let lines = self.suite_lines(&case.body, place.below(is_excluded, place.after));
-            targets.extend(lines.filter(|_| !is_excluded).map(|(first, last)| {
-                BranchTarget::InRange {
-                    start_line: first,
-                    end_line: last,
-                    expected_line: first as i32,
-                }
-            }));
-            leaves = leaves.or(self.collect(&case.body, place.below(is_excluded, place.after)));
+            from_lines.push(header);
+            takes_all |= case.guard.is_none() && is_irrefutable(&case.pattern);
+            let below = place.below(is_excluded, place.after);
+            if !is_excluded {
+                let lines = self.suite_lines(&case.body, below);
+                let lines = lines.filter(|(first, _)| *first > header.1);
+                is_told &= lines.is_some();
+                targets.extend(lines.map(|(first, last)| BranchTarget::into(first, last)));
+            }
+            leaves = leaves.or(self.collect(&case.body, below));
         }
-        let from_lines = self.stmt_lines(stmt);
-        if !targets.is_empty() && (!takes_all || leaves_out_all) {
-            targets.push(BranchTarget::OutsideRange {
-                excl_start: from_lines.0,
-                excl_end: from_lines.1,
-                expected_line: place.after,
-            });
+        if !takes_all {
+            targets.push(BranchTarget::past(self.stmt_lines(stmt), place.after));
         }
-        let is_counted = !is_excluded && !(self.is_no_branch)(header.0, header.1);
+        let is_counted = is_told && !is_excluded && !(self.is_no_branch)(header.0, header.1);
         if is_counted && targets.len() >= 2 {
             self.out.branches.push(BranchPoint {
                 decision_line: header.0,

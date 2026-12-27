@@ -29750,12 +29750,15 @@ fn the_lines_that_run_and_what_pytest_collects_take_linear_time() {
         &each("        y{} = 1\n"),
         &each("class TestC{}(TestC):\n    def test_c{}(self): pass\nTestC = TestC{}\n"),
         "@pytest.fixture\ndef a(f0): pass\n",
-        &each("@pytest.fixture\ndef f{}(tmp_path): pass\n"),
+        &(0..NAMES)
+            .map(|i| format!("@pytest.fixture\ndef f{i}(f{}): pass\n", i + 1))
+            .collect::<String>(),
+        &format!("@pytest.fixture(params=[1])\ndef f{NAMES}(): pass\n"),
     ]
     .concat();
     let lines = heki_ast::LineIndex::from_source(&source);
     let profile = heki_env::RuntimeProfile::from(heki_env::PythonVersion::PY315);
-    let (statements, branches, tests, is_cut_off) =
+    let (statements, branches, tests, has_ids, is_cut_off) =
         asked_of_one_module(&source, |module, model| {
             let code = model.executable_code(module, &lines, profile);
             let pytest = model.pytest_module(module, &lines);
@@ -29763,13 +29766,44 @@ fn the_lines_that_run_and_what_pytest_collects_take_linear_time() {
                 code.statements.len(),
                 code.branches.len(),
                 pytest.tests.len(),
+                pytest.may_have_case_ids,
                 pytest.may_hold_unlisted_tests,
             )
         });
     assert!(statements > 10 * NAMES, "{statements}");
     assert_eq!(branches, NAMES + 1);
     assert!(tests >= NAMES, "{tests}");
+    // The last fixture of the chain has it.
+    assert!(has_ids);
     assert!(is_cut_off);
+}
+
+/// As many names for one test with as many arguments, a class in a class that is each time named
+/// anew, and a filter in as many parentheses.
+#[test]
+fn what_one_name_stands_for_is_not_listed_without_end() {
+    const NAMES: usize = 4_000;
+    let each = |line: &str| line_for_each(NAMES, line);
+    let of_one_function = format!("def g({}): pass\n{}", each("a{},"), each("test_g{} = g\n"));
+    let of_one_class = [
+        "class Inner:\n    def test_a(self): pass\n",
+        &each("class Inner:\n    TestNext{} = Inner\n"),
+        "TestRoot = Inner\n",
+    ]
+    .concat();
+    for source in [of_one_function, of_one_class] {
+        let lines = heki_ast::LineIndex::from_source(&source);
+        let (bytes, is_cut_off) = asked_of_one_module(&source, |module, model| {
+            let pytest = model.pytest_module(module, &lines);
+            let bytes = (pytest.tests.iter())
+                .map(|test| test.node_path.len() + test.fixtures.concat().len());
+            (bytes.sum::<usize>(), pytest.may_hold_unlisted_tests)
+        });
+        assert!(bytes < 32 * 200_000, "{bytes}");
+        assert!(is_cut_off);
+    }
+    let filter = "(".repeat(100_000);
+    assert_eq!(heki_semantic::PytestFilterExpr::parse(&filter), None);
 }
 
 fn line_for_each(count: usize, line: &str) -> String {

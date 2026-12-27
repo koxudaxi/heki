@@ -253,13 +253,39 @@ fn a_branch_leads_into_its_clause_or_past_it() {
             "if x:\n    a\nif y:  # excl\n    b\nelif z:\n    c\n",
             vec![(1, vec![2, 5]), (5, vec![6, -1])],
         ),
+        // The test of an `elif` that is left out is run.
+        (
+            "if x:\n    a\nelif y:  # excl\n    b\nelse:\n    c\n",
+            vec![(1, vec![2, 3])],
+        ),
+        (
+            "if x:\n    a\nelif y:  # excl\n    b\nc\n",
+            vec![(1, vec![2, 3])],
+        ),
+        (
+            "if x:\n    a\nelif y:  # excl\n    b\nelse:  # excl\n    c\n",
+            vec![],
+        ),
+        // An `else` with nothing to run.
+        (
+            "def f():\n    if x:\n        a\n    else:\n        b: int\n    c\n",
+            vec![(2, vec![3, 6])],
+        ),
         (
             "for x in y:\n    a\nelse:  # excl\n    b\nc\n",
             vec![(1, vec![2, 5])],
         ),
         (
             "match x:\n    case 1:\n        a\n    case _:  # excl\n        b\nc\n",
+            vec![],
+        ),
+        (
+            "match x:\n    case 1:\n        a\n    case 2:  # excl\n        b\nc\n",
             vec![(1, vec![3, 6])],
+        ),
+        (
+            "match x:\n    case 1: a\n    case 2:\n        b\nc\n",
+            vec![],
         ),
     ] {
         assert_eq!(branches(source), expected, "{source}");
@@ -267,27 +293,95 @@ fn a_branch_leads_into_its_clause_or_past_it() {
 }
 
 #[test]
-fn a_step_of_a_run_is_matched_with_the_way_it_takes() {
-    let source = "if (\n    x\n):\n    a\n    b\nc\n";
-    let code = read(source, PythonVersion::PY315);
-    let [branch] = &code.branches[..] else {
-        panic!("one branch")
-    };
-    let [into, past] = &branch.targets[..] else {
-        panic!("two ways")
-    };
-    for (from, to, is_into, is_past) in [
-        (1, 4, true, false),
-        (2, 5, true, false),
-        (2, 6, false, true),
-        (3, -1, false, true),
-        // Inside the header, and from elsewhere.
-        (1, 2, false, false),
-        (4, 6, false, false),
+fn a_suite_on_the_line_of_its_header_is_told_by_where_it_leads() {
+    for (suite, expected) in [
+        ("if x: return 1\n    b\n", vec![(2, vec![-1, 3])]),
+        ("if x: a; raise E\n    b\n", vec![(2, vec![-1, 3])]),
+        ("if x: a\n    else: b\n    c\n", vec![(2, vec![4, 3])]),
+        (
+            "for y in x:\n        if y: continue\n        a\n",
+            vec![(2, vec![3, -1]), (3, vec![2, 4])],
+        ),
+        (
+            "while x:\n        if y: break\n        a\n    b\n",
+            vec![(2, vec![3, 5]), (3, vec![5, 4])],
+        ),
+        (
+            "with x:\n        if y: return\n        a\n",
+            vec![(3, vec![2, 4])],
+        ),
+        (
+            "try:\n        if x: raise E\n        if y: return\n        a\n    except E:\n        b\n",
+            vec![(3, vec![6, 4]), (4, vec![-1, 5])],
+        ),
+        (
+            "try:\n        if y: return\n        a\n    finally:\n        b\n",
+            vec![(3, vec![6, 4])],
+        ),
+        // Both ways lead to one line, or the lines of the suite are more.
+        ("if x: a\n    b\n", vec![]),
+        ("if x: return\n", vec![]),
+        ("if x: a(\n        b)\n    c\n", vec![]),
+        ("for y in x: a\n    b\n", vec![]),
+        (
+            "for y in x:\n        if y: continue\n",
+            vec![(2, vec![3, -1])],
+        ),
     ] {
-        assert_eq!(branch.matches_arc(into, from, to), is_into, "{from} {to}");
-        assert_eq!(branch.matches_arc(past, from, to), is_past, "{from} {to}");
+        let source = format!("def f():\n    {suite}");
+        assert_eq!(branches(&source), expected, "{source}");
     }
+}
+
+#[test]
+fn the_end_of_a_with_leads_to_its_last_item() {
+    let source = "def f():\n    with (\n        x,\n        y,\n    ):\n        if a:\n            b\n    c\n";
+    assert_eq!(branches(source), [(6, vec![7, 4])]);
+}
+
+#[test]
+fn a_step_of_a_run_is_matched_with_the_way_it_takes() {
+    let steps = |source: &str, expected: &[(u32, i32, Option<usize>)]| {
+        let code = read(source, PythonVersion::PY315);
+        let [branch] = &code.branches[..] else {
+            panic!("one branch")
+        };
+        for (from, to, way) in expected {
+            let found: Vec<bool> = (branch.targets.iter())
+                .map(|target| branch.matches_arc(target, *from, *to))
+                .collect();
+            let expected: Vec<bool> = (0..found.len()).map(|i| Some(i) == *way).collect();
+            assert_eq!(found, expected, "{from} {to}");
+        }
+    };
+    steps(
+        "if (\n    x\n):\n    a\n    b\nc\n",
+        &[
+            (1, 4, Some(0)),
+            (2, 5, Some(0)),
+            (2, 6, Some(1)),
+            (3, -1, Some(1)),
+            // Inside the header, and from elsewhere.
+            (1, 2, None),
+            (4, 6, None),
+        ],
+    );
+    steps(
+        "def f():\n    if x: return 1\n    return 0\n",
+        &[(2, -1, Some(0)), (2, 3, Some(1)), (3, -1, None)],
+    );
+    steps(
+        "match x:\n    case 1:\n        a\n    case 2:\n        b\nc\n",
+        &[
+            (2, 3, Some(0)),
+            (4, 5, Some(1)),
+            (4, 6, Some(2)),
+            // To the next case, and out of a body.
+            (2, 4, None),
+            (3, 6, None),
+            (5, -1, None),
+        ],
+    );
 }
 
 #[test]

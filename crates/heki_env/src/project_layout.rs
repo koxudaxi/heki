@@ -11,12 +11,12 @@ use toml::{Table, Value};
 /// project-relative POSIX paths, that its top-level modules are in (`["src"]`, `["python"]`). None
 /// is listed that is not there or that is outside the project.
 ///
-/// They are, in this order, the ones its `pyproject.toml` gives the build (`[tool.maturin]
-/// python-source`, the `from` of `[tool.poetry] packages`, and what [`Build::roots`] and the
-/// `where` of [`Declared::packages_find`] tell of setuptools, uv and Hatch), the `pythonpath` of its
-/// pytest settings, and those its directories show ([`standard_source_roots`]). `heki check` goes by
-/// the last ones alone, which keeps a directory of a build setting from renaming modules, and adds
-/// those of the members of a workspace.
+/// They are, in this order, the ones its `pyproject.toml` gives the build backend it names
+/// (`[tool.maturin] python-source`, the `from` of `[tool.poetry] packages`, and what
+/// [`Build::roots`] and the `where` of [`Declared::packages_find`] tell of setuptools, uv and
+/// Hatch), the `pythonpath` of its pytest settings, and those its directories show
+/// ([`standard_source_roots`]). `heki check` goes by the last ones alone, which keeps a directory of
+/// a build setting from renaming modules, and adds those of the members of a workspace.
 pub fn detect_project_source_roots(root: &Path) -> Vec<String> {
     let text = settings_files::read(&root.join("pyproject.toml")).unwrap_or_default();
     let table = toml::from_str::<Table>(&text).unwrap_or_default();
@@ -36,14 +36,21 @@ pub fn detect_project_source_roots(root: &Path) -> Vec<String> {
 /// The directories the `pyproject.toml` parsed as `table` says the packages of its distribution are
 /// in, as they are written.
 fn build_roots(table: &Table) -> Vec<String> {
-    let maturin = table_at(table, "tool.maturin").and_then(|t| t.get("python-source"));
-    let poetry = table_at(table, "tool.poetry").and_then(|t| t.get("packages")?.as_array());
+    let backend = table_at(table, "build-system").and_then(|s| s.get("build-backend")?.as_str());
+    let settings = |package: &str, tool: &str| {
+        let builds = backend.is_some_and(|backend| backend.split('.').next() == Some(package));
+        table_at(table, tool).filter(|_| builds)
+    };
+    let maturin = settings("maturin", "tool.maturin").and_then(|t| t.get("python-source"));
+    let poetry = settings("poetry", "tool.poetry").and_then(|t| t.get("packages")?.as_array());
     let below = (poetry.into_iter().flatten()).filter_map(|package| package.get("from"));
-    let found = Declared::of(table).and_then(|declared| declared.packages_find);
+    let build = Build::of(table, None);
+    let found = Declared::of(table).filter(|_| build.setuptools);
+    let found = found.and_then(|declared| declared.packages_find);
     (maturin.into_iter().chain(below))
         .filter_map(Value::as_str)
         .map(str::to_owned)
-        .chain(Build::of(table, None).roots.into_iter().map(|(_, dir)| dir))
+        .chain(build.roots.into_iter().map(|(_, dir)| dir))
         .chain(found.into_iter().flat_map(|find| find.search))
         .collect()
 }
@@ -172,7 +179,8 @@ pub fn module_name_for_path(rel: &Path) -> Option<(String, bool)> {
 /// project-relative path of the file that imports it, and the first of these places that has any
 /// tells them. A part that is missing after some that are there ends the list: the rest may be a
 /// name the package binds. A directory without an `__init__.py` counts as a package only when
-/// `allow_namespaces` says so. `importer_rel` itself is not listed.
+/// `allow_namespaces` says so, and then also before a package of its name in a later place, which
+/// Python prefers. `importer_rel` itself is not listed.
 pub fn resolve_module_paths(
     root: &Path,
     module: &str,
@@ -215,12 +223,13 @@ fn files_on_the_way(
         at.push_str(part);
         let is_last = i + 1 == parts.len();
         let init = format!("{at}/__init__.py");
-        let file = is_last.then(|| format!("{at}.py"));
         let is_package = files.is_file(&root.join(&init));
-        found.extend(
-            (is_package.then_some(init).into_iter())
-                .chain(file.filter(|file| files.is_file(&root.join(file)))),
-        );
+        // The package hides a module beside it.
+        let file = match is_package {
+            true => Some(init),
+            false => is_last.then(|| format!("{at}.py")),
+        };
+        found.extend(file.filter(|file| is_package || files.is_file(&root.join(file))));
         if !is_package && !(allow_namespaces && files.is_dir(&root.join(&at))) {
             break;
         }
@@ -267,9 +276,12 @@ mod tests {
         let project = Project::new("build", &["lib/a/__init__.py", "more/b.py", "tools/c.py"]);
         for (pyproject, expected) in [
             ("", vec![]),
-            ("[tool.maturin]\npython-source = \"./lib/\"\n", vec!["lib"]),
             (
-                "[tool.poetry]\npackages = [{ include = \"a\", from = \"lib\" }, { include = \"x\" }]\n",
+                "[build-system]\nbuild-backend = \"maturin\"\n[tool.maturin]\npython-source = \"./lib/\"\n",
+                vec!["lib"],
+            ),
+            (
+                "[build-system]\nbuild-backend = \"poetry.core.masonry.api\"\n[tool.poetry]\npackages = [{ include = \"a\", from = \"lib\" }, { include = \"x\" }]\n",
                 vec!["lib"],
             ),
             (
@@ -288,6 +300,14 @@ mod tests {
             // project, and the project root are no source roots.
             (
                 "[build-system]\nbuild-backend = \"uv_build\"\n[tool.hatch.build]\npackages = [\"lib/a\"]\n",
+                vec![],
+            ),
+            (
+                "[build-system]\nbuild-backend = \"uv_build\"\n[tool.maturin]\npython-source = \"lib\"\n[tool.poetry]\npackages = [{ include = \"b\", from = \"more\" }]\n",
+                vec![],
+            ),
+            (
+                "[project]\nname = \"x\"\n[build-system]\nbuild-backend = \"maturin\"\n[tool.setuptools.packages.find]\nwhere = [\"lib\"]\n",
                 vec![],
             ),
             (
@@ -343,6 +363,7 @@ mod tests {
             &[
                 "src/acme/__init__.py",
                 "src/acme/build/__init__.py",
+                "src/acme/build.py",
                 "src/acme/io.py",
                 "plain/deep/mod.py",
                 "tests/helper.py",

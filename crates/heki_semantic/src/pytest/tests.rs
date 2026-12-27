@@ -122,6 +122,8 @@ def test_off(): ...
 test_off.__test__ = False
 def test_none(): ...
 test_none = None
+def test_off(): ...
+test_off, test_swapped = None, test_off
 def _impl(): ...
 test_named = _impl
 if TYPE_CHECKING:
@@ -160,6 +162,7 @@ class Chosen:
     );
     let expected = [
         "test_twice",
+        "test_swapped",
         "test_named",
         "test_there",
         "test_elsewhere",
@@ -244,6 +247,9 @@ fn a_test_that_is_not_seen_leaves_the_module_open() {
         "def check(self): ...\nclass TestA:\n    test_a = staticmethod(check)\n",
         "import pytest\ndef check(): ...\ntest_a = pytest.mark.slow(check)\n",
         "import unittest\ndef check(): ...\ntest_a = unittest.skip('later')(check)\n",
+        "from tempfile import gettempdir as test_a\n",
+        "import sys\nclass Checks:\n    if sys.platform:\n        __test__ = True\n    def test_a(self): ...\n",
+        "class Base:\n    test_a = None\nclass One(Base): ...\nclass Two(Base):\n    def test_a(self): ...\nclass TestA(One, Two): ...\n",
     ] {
         assert!(is_open(&read(source)), "{source}");
     }
@@ -579,6 +585,22 @@ fn a_mark_that_is_not_read_leaves_the_marks_open() {
             true,
         ),
         (
+            "CASES = []\nCASES.extend(shared.CASES)\n@pytest.mark.parametrize('a', CASES)\ndef test_a(a): ...\n",
+            true,
+        ),
+        (
+            "CASES = {}\nCASES['x'] = shared.CASE\n@pytest.mark.parametrize('a', CASES.values())\ndef test_a(a): ...\n",
+            true,
+        ),
+        (
+            "@pytest.fixture(params=shared.CASES)\ndef a(): ...\ndef test_a(a): ...\n",
+            true,
+        ),
+        (
+            "@pytest.fixture(params=[1, 2])\ndef a(): ...\ndef test_a(a): ...\n",
+            false,
+        ),
+        (
             "CASES = [1]\nCASES.append(shared.CASE)\n@pytest.mark.parametrize('a', CASES)\ndef test_a(a): ...\n",
             true,
         ),
@@ -627,7 +649,7 @@ fn a_parametrize_without_values_gives_a_mark() {
 fn marks_under_a_condition_are_not_those_of_every_test() {
     for (pytestmark, expected) in [
         ("pytestmark = m.a\n", &["a"][..]),
-        ("if C:\n    pytestmark = m.a\n", &["a"]),
+        ("if C:\n    pytestmark = m.a\n", &[]),
         (
             "pytestmark = [m.a, m.b]\nif C:\n    pytestmark = m.a\n",
             &["a"],
@@ -705,6 +727,32 @@ class TestBilling:
             any,
             Unknown,
         ),
+        // `db` is one of another module, or may be.
+        (
+            "import pytest\nclass TestA:\n    @pytest.fixture\n    def db(self): ...\ndef test_a(db): ...\n",
+            any,
+            Unknown,
+        ),
+        (
+            "import pytest\n@pytest.fixture\ndef db(db): ...\ndef test_a(db): ...\n",
+            any,
+            Unknown,
+        ),
+        (
+            "from unittest.mock import patch\n@patch('a.b')\nclass Base:\n    def test_a(self, mocked): ...\nclass TestA(Base):\n    def test_b(self, db): ...\n",
+            any,
+            Unknown,
+        ),
+        (
+            "import pytest\nclass TestA:\n    @pytest.fixture(autouse=True)\n    def db(self, tmp_path): ...\n    def test_a(self): ...\n",
+            any,
+            False,
+        ),
+        (
+            "import pytest\nif pytest:\n    @pytest.mark.parametrize('a', [1])\n    def test_a(a): ...\nelse:\n    def test_a(): ...\n",
+            any,
+            Unknown,
+        ),
         (
             "from unittest import skip\n@skip('x')\ndef test_a(): ...\n",
             "unittest",
@@ -749,6 +797,8 @@ fn expressions_follow_the_grammar_of_pytest() {
     let expected = PytestFilterExpr::Or(Box::new(first), atom("AND"));
     assert_eq!(parse("not a and b or AND"), Some(expected));
     assert_eq!(parse("test_a[x-1.5]"), Some(*atom("test_a[x-1.5]")));
+    assert!(parse(&format!("a{}", " or a".repeat(500))).is_some());
+    assert_eq!(parse(&format!("a{}", " or a".repeat(501))), None);
 }
 
 #[test]
