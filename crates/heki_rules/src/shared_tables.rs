@@ -1,7 +1,9 @@
 //! What the checks of one state of the index read of all of it.
 
 use crate::eff_rules::LeftSearches;
-use crate::mut_rules::{IndexedMethods, SentinelTests};
+use crate::mut_rules::{ContractClasses, IndexedMethods, SentinelTests};
+use crate::outside_names::TopLevelModules;
+use crate::selector::TableSelections;
 use crate::sites::SharedSites;
 use crate::{CheckContext, RuleSelection};
 use heki_effect::task_scopes::HandedOn;
@@ -48,6 +50,29 @@ impl<'a> SharedTables<'a> {
             sentinel_tests: OnceLock::new(),
             left: None,
         }
+    }
+}
+
+/// What the names in the entries of the contracts are compared with, of one state of the index.
+#[derive(Default)]
+pub(crate) struct NameTables {
+    /// The project classes every contract's class patterns are matched against.
+    pub(crate) classes: OnceLock<Arc<ContractClasses>>,
+    pub(crate) top_level: OnceLock<Arc<TopLevelModules>>,
+}
+
+/// What a context keeps for itself.
+#[derive(Default)]
+pub(crate) struct OwnTables {
+    pub(crate) selections: TableSelections,
+    /// Used where no state is shared ([`CheckContext::name_tables`]).
+    names: NameTables,
+}
+
+impl CheckContext<'_> {
+    /// The tables of the shared state ([`crate::ProjectShared`]), or this context's own.
+    pub(crate) fn name_tables(&self) -> &NameTables {
+        (self.shared).map_or(&self.own.names, |shared| &shared.names)
     }
 }
 

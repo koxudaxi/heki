@@ -262,6 +262,11 @@ impl InlineIgnores {
 }
 
 impl Suppression {
+    /// Whether it is a `# noqa` that names no code, which linters obey as heki does.
+    pub fn is_bare_noqa(&self) -> bool {
+        self.form == SuppressionForm::Noqa && self.codes.is_empty()
+    }
+
     /// Whether it suppresses the rule (`code` or `slug`, case-insensitive) on its line.
     pub fn suppresses(&self, code: &str, slug: &str) -> bool {
         self.codes.is_empty() || self.codes.iter().any(|item| names(item, code, slug))

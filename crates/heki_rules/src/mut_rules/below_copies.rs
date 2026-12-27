@@ -1396,7 +1396,7 @@ impl<'a> Mut202Fn<'a> {
                 in_place: true,
                 ..
             } => Some(*lhs).filter(|lhs| changed_by_operator(self.cx.decls, self.types.get(lhs))),
-            _ => self.container_method_receiver(inst),
+            _ => self.container_method_receiver(at.0, inst),
         };
         if let Some(v) = changed {
             let sites = self.copies_below(facts, v, Step::Below);

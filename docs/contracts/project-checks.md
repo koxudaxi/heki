@@ -45,6 +45,7 @@ over several lines:
         "kind": "direct_attr",
         "class_object": false,
         "through_protocol": false,
+        "keys": [],
         "at": {
           "line": 20,
           "column": 9
@@ -116,7 +117,7 @@ call).
 | `fqn`, `module`, `qualname` | The scope, such as `pkg.mod.Class.method`, `pkg.mod.<module>` for the module body, or `pkg.mod.f.<locals>.<lambda>` for a lambda. A class body runs in the scope that defines the class and has no record of its own. |
 | `path`, `line` | The file, relative to the project root, and the line of the `def` or `lambda` (after its decorators), 1 for a module body. |
 | `other_lines` | The lines of the other definitions of the same name in the same scope (a property's setter, sibling lambdas, a `def` in each branch of an `if`). heki keeps one set of facts for them, and each fact's `at` says where it is. |
-| `reads.attrs` | Its own reads of attributes of project classes, each with `class`, `attr`, `kind` (`direct_attr`, `get_attr`, `has_attr`, `dict_direct`), `class_object` for a read through the class (`Order.KIND`), `through_protocol` for a read through a project protocol that declares the attribute, and `at`. |
+| `reads.attrs` | Its own reads of attributes of project classes, each with `class`, `attr`, `kind` (`direct_attr`, `get_attr`, `has_attr`, `dict_direct`), `class_object` for a read through the class (`Order.KIND`), `through_protocol` for a read through a project protocol that declares the attribute, `keys` for the constant keys it looks up in the mapping the attribute holds (`["a"]` for `obj.extras.get("a")`, empty when it reads no entry, and `null` when it may read any), and `at`. |
 | `reads.globals` | Its own reads of names of project modules (`module`, `name`, `at`). These are its own module's globals, the names it imports (at the import and at each use), and names read through a module object (`settings.LIMIT` reads `settings`, then `LIMIT`). |
 | `writes.attrs` | The attributes of project classes it writes, each with `class`, `attr`, `kind`, `key` (the constant key of the entry written in the container the attribute holds, as in `obj.extras["init"] = v`), and `fresh` for an object under construction. Its own writes have `direct` true and `at`. A write that the functions it calls make or reach has `direct` false and `via`, the calls of this scope that lead to it, each as in `calls` (a generator's at the place it is iterated). A function a call runs in another process (`ProcessPoolExecutor.submit` or `map`) changes copies there, so its writes are not listed. |
 | `writes.globals` | Its own writes of names of project modules, a name it declares `global` and names written through a module object. |

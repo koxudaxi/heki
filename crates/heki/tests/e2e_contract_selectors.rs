@@ -2905,15 +2905,7 @@ fn an_attribute_table_the_reader_cannot_read_is_an_error() {
             r#"[{ classes = "pkg.model.Field", attributes = "_x", exclude = [1] }]"#,
             "an `exclude` entry is an attribute target or a table selecting attributes",
         ),
-        (
-            r#"[{ classes = "pkg.model.Field", attributes = "_cache", key = "k" }]"#,
-            "a read target is `Class.attr`",
-        ),
-        // An entry or items target in `exclude` is one too, in a nested table as well.
-        (
-            r#"[{ classes = "pkg.model.Field", attributes = "_*", exclude = ['pkg.model.Field._cache["k"]'] }]"#,
-            r#"invalid read-owners target `pkg.model.Field._cache["k"]`"#,
-        ),
+        // The items of a class are no read target in `exclude` either, in a nested table as well.
         (
             r#"[{ classes = "pkg.model.Field", attributes = "_*", exclude = [{ classes = "pkg.model.Field", attributes = "_*", exclude = ["pkg.model.Field[*]"] }] }]"#,
             "invalid read-owners target `pkg.model.Field[*]`",

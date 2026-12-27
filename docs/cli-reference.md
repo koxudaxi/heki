@@ -102,7 +102,7 @@ Options:
           Show and fail on only the diagnostics in one of these files or with a hop of their call chain (`related`) in one, such as the files a commit or a pull request changed, and let `--fix` and `--diff` rewrite only these files; the analysis still covers PATHS (put PATHS before the option). With a baseline, every Ratchet regression is shown, wherever it is; without one, a note counts the diagnostics that would fail the run and are not shown. A configuration file (`pyproject.toml`, `heki.toml`, a file its `include` lists, the `pyproject.toml` of a workspace member, the baseline) or an ignore file (`.hekiignore`, `.gitignore`, `.ignore`, at any level) shows every diagnostic. Another TOML file is passed over, and another path that is not an analyzed file is named in a warning (an error with `--unmatched-paths error`)
 
       --since <REF>
-          Show and fail on only the diagnostics the project did not have at git REF (for example `origin/main` or `HEAD~1`; the merge base with it). PATHS are analyzed whole, now and as REF had them, so a change is reported wherever it breaks something, also in a file it does not edit; a note counts the diagnostics REF had already. A new exact diagnostic outside test code fails the run whatever its rule's default severity. Inline suppression comments of every tool (`# heki: ignore`, `# noqa`, `# type: ignore`, ...) on lines the change adds or modifies are denied, unless the configuration sets `lint.inline-suppressions` to `"allow"` or to a table, which then decides
+          Show and fail on only the diagnostics the project did not have at git REF (for example `origin/main` or `HEAD~1`; the merge base with it). PATHS are analyzed whole, now and as REF had them, so a change is reported wherever it breaks something, also in a file it does not edit; a note counts the diagnostics REF had already. A new exact diagnostic outside test code fails the run whatever its rule's default severity. Comments that suppress heki rules (`# heki: ignore`, a `# noqa` that names a heki rule, and a bare `# noqa` that hides a heki report) on lines the change adds or modifies are denied, unless the configuration sets `lint.inline-suppressions` to `"allow"` or to a table, which then decides: `{ deny = "all" }` denies those of every tool (`# type: ignore`, ...)
 
       --locked-config
           With `--since`, read the settings as REF has them: the configuration and the files its `include` lists, the baseline, the summary snapshot, and the ignore files. A change cannot loosen its own check then; what it does to them counts once it is merged. A REF without a heki configuration is checked with the default settings
@@ -755,7 +755,7 @@ Options:
           Do not run `heki recommend`, which takes longer than `heki check` on a large project
 
       --contracts <WHICH>
-          Experimental: `high` writes the `import-boundaries` contracts the package structure shows and no import crosses, at most 3, enabled with their `message`, so that `heki check` fails on a change that breaks one. The contracts of import-linter or tach that hold are enabled too, however many. With fewer than 3 of both together, it also enables one `write-owners` contract, on the public attribute most modules read and one module writes. It leaves the other ownership contracts out (inspect them with `heki recommend`). `all` enables the ownership contracts (`write-owners`, `call-owners`) the code keeps with high confidence too. When an enabled contract needs the source roots `heki recommend` proposes, `src` is enabled with them, and the baseline is of what `heki check` reports with the configuration written. `commented` (the default answer) comments them out. `effect-boundaries` candidates of at most 3 scopes, up to 3, are always commented out. Without it, `heki init` asks when there are contracts to enable. With `high`, `all`, or yes to that question, a new suppression comment of any tool (`# noqa`, `# type: ignore`) fails `heki check` (`inline-suppressions = { deny = "all" }`), and the baseline records those the code has now
+          Experimental: `high` writes the `import-boundaries` contracts the package structure shows and no import crosses, at most 3, enabled with their `message`, so that `heki check` fails on a change that breaks one. The contracts of import-linter or tach that hold are enabled too, however many. With fewer than 3 of both together, it also enables one `write-owners` contract, on the public attribute most modules read and one module writes. It leaves the other ownership contracts out (inspect them with `heki recommend`). `all` enables the ownership contracts (`write-owners`, `call-owners`) the code keeps with high confidence too. When an enabled contract needs the source roots `heki recommend` proposes, `src` is enabled with them, and the baseline is of what `heki check` reports with the configuration written. `commented` (the default answer) comments them out. `effect-boundaries` candidates of at most 3 scopes, up to 3, are always commented out. Without it, `heki init` asks when there are contracts to enable
           
           [possible values: commented, high, all]
 
@@ -769,12 +769,12 @@ Options:
           Write the files that cannot be parsed or decoded into `extend-exclude`, for data that is broken on purpose. Without it `heki init` lists them as files to repair and keeps checking them: `heki check` reports each (`invalid-syntax`), and the baseline records the reports
 
       --skill <AGENT>
-          Install the Agent Skill into the project for this coding agent, as `heki skill install` does; give it twice for both. A new suppression comment then fails `heki check`, as with `--contracts high`
+          Install the Agent Skill into the project for this coding agent, as `heki skill install` does; give it twice for both. A new suppression comment of any tool (`# noqa`, `# type: ignore`) then fails `heki check` (`inline-suppressions = { deny = "all" }`), and the baseline records those the code has now
           
           [possible values: claude-code, codex]
 
       --agents-md
-          Add a heki section to `AGENTS.md` and `CLAUDE.md`, those the project has (a `CLAUDE.md` with an `@AGENTS.md` line reads that file already), or to a new `AGENTS.md`. A new suppression comment then fails `heki check`, as with `--contracts high`
+          Add a heki section to `AGENTS.md` and `CLAUDE.md`, those the project has (a `CLAUDE.md` with an `@AGENTS.md` line reads that file already), or to a new `AGENTS.md`. A new suppression comment then fails `heki check`, as with `--skill`
 
       --ci <SERVICE>
           Write the workflow that checks what a pull request adds, `.github/workflows/heki.yml` at the top of the repository, and with a baseline the whole project too
@@ -782,7 +782,7 @@ Options:
           [possible values: github]
 
       --hook <AGENT>
-          Write a Stop hook, `.claude/hooks/heki-stop.sh`, and register it in `.claude/settings.json`, which keeps the rest: when the agent is about to end its turn, it checks what the change adds to the default branch of `origin`, with the settings of that branch. A new suppression comment then fails `heki check`, as with `--contracts high`
+          Write a Stop hook, `.claude/hooks/heki-stop.sh`, and register it in `.claude/settings.json`, which keeps the rest: when the agent is about to end its turn, it checks what the change adds to the default branch of `origin`, with the settings of that branch. A new suppression comment then fails `heki check`, as with `--skill`
           
           [possible values: claude-code]
 
