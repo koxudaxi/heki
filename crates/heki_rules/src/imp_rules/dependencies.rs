@@ -97,8 +97,10 @@ fn findings(
     let mut lacking = FxHashMap::default();
     let load = |extras: &BTreeSet<&str>| {
         let lacks = |e| {
-            let own = only.get(&e).and_then(|own| Some(own.as_ref()?.extras()));
-            own.is_some_and(|own| budget.take(own.len()) && own.is_subset(extras))
+            let own = (only.get(&e).and_then(Option::as_ref)).filter(|own| own.open.is_none());
+            own.is_some_and(|own| {
+                budget.take(own.extras().count()) && own.extras().all(|e| extras.contains(e))
+            })
         };
         let ends = graph.first_refusals(&budget, enters(kinds), Some(&lacks));
         let runs = |hop: &ImportHop| !past(&ends, hop.from, graph.place(hop));
@@ -112,12 +114,14 @@ fn findings(
     let mut out = Vec::new();
     for (m, site, e) in candidates {
         let declared = (only[&e].as_ref()).expect("a candidate's distributions are declared");
-        let mut extras = declared.extras();
-        extras.retain(|_| checked && !budget.spent());
+        let mut extras = BTreeSet::new();
+        if checked && budget.take(declared.extras().count()) {
+            extras.extend(declared.extras());
+        }
         let (ends, loads) = &*lacking.entry(extras).or_insert_with_key(load);
         let reached = (loads.iter().zip([false, false, true]))
             .find_map(|(loaded, command)| Some((loaded.chain(m)?, command)));
-        let Some((chain, command)) = reached.filter(|_| !past(ends, m, (site, 0))) else {
+        let Some((chain, command)) = reached.filter(|_| !past(ends, m, (site, 1))) else {
             continue;
         };
         let start = chain.first().map_or(m, |hop| hop.from);
@@ -128,7 +132,7 @@ fn findings(
             imported: graph.name(e).to_owned(),
             declared: declared.clone(),
             start,
-            maybe_refused: past(&refusals, m, (site, 0))
+            maybe_refused: past(&refusals, m, (site, 1))
                 || (chain.iter()).any(|hop| past(&refusals, hop.from, graph.place(hop)))
                 || (packages.filter_map(ModuleRef::project))
                     .any(|p| refusals[p as usize].is_some()),
@@ -326,7 +330,7 @@ fn declared_text(declared: &DeclaredOnly) -> String {
     let names: Vec<&str> = (declared.distributions.iter())
         .map(|(d, _)| d.as_str())
         .collect();
-    let places = Vec::from_iter(declared.extras());
+    let places = Vec::from_iter(BTreeSet::from_iter(declared.extras()));
     let provides = if names.len() == 1 {
         "which provides it"
     } else {

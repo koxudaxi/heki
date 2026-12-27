@@ -6,7 +6,7 @@
 use super::may_run_code;
 use crate::handlers::with_exit;
 use heki_ir::walk::{Budget, FnShape, Visit, reach};
-use heki_ir::{BlockId, CaughtTypes, InstKind, ModuleIr, Terminator};
+use heki_ir::{BlockId, CaughtTypes, InstKind, IrFunction, ModuleIr, Terminator};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
@@ -47,9 +47,9 @@ impl ImportFailure {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Raised {
     Failure(ImportFailure),
-    /// The import's failure no handler did anything with but raise it again: any other that may
-    /// match it counts as taking it, but one that only lets the code after it run on.
-    Untouched(ImportFailure),
+    /// A plain `ImportError` no handler did anything with but raise it again: any other that may
+    /// match it counts as taking it, but one that only [`goes_on`].
+    Untouched,
     Other,
 }
 
@@ -80,7 +80,7 @@ pub(crate) struct Around {
     /// [`super::ImportSite::raised_again`].
     pub(crate) raised_again: bool,
     /// [`super::ImportSite::answered`].
-    pub(crate) answered: Option<ImportFailure>,
+    pub(crate) answered: bool,
 }
 
 /// What the handlers of one function take of the failures of its imports, each handler walked
@@ -110,15 +110,12 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
             return Around::default();
         };
         let handler = self.shape.raised_into(handler);
-        let widest = |raised: fn(ImportFailure) -> Raised| {
-            [ImportFailure::AnyImportError, ImportFailure::MissingModule]
-                .into_iter()
-                .find(|&failure| self.takes(handler, raised(failure)))
-        };
         let around = || Around {
-            handled: widest(Raised::Failure),
+            handled: [ImportFailure::AnyImportError, ImportFailure::MissingModule]
+                .into_iter()
+                .find(|&failure| self.takes(handler, Raised::Failure(failure))),
             raised_again: self.raises_again(handler),
-            answered: widest(Raised::Untouched),
+            answered: self.takes(handler, Raised::Untouched),
         };
         *(self.by_handler.borrow_mut().entry(handler)).or_insert_with(around)
     }
@@ -244,19 +241,9 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
             let block = self.shape.f.block(body);
             // A test that is more than names may raise another exception before the body runs.
             let raises_only = matches!(block.terminator, Terminator::Raise(None))
-                && (block.insts.iter()).all(|i| {
-                    matches!(&i.kind, InstKind::CatchException { exc_types, .. }
-                        if exc_types.iter().flat_map(|t| &t.classes).all(Option::is_some))
-                });
-            let untouched = matches!(raised, Raised::Untouched(_));
-            // One block of imports and stores of names that returns or leads to the code after it.
-            let goes_on = untouched
-                && body != b
-                && !(block.insts.iter()).any(|i| may_run_code(self.ir, &i.kind))
-                && match block.terminator {
-                    Terminator::Jump(to) => self.shape.dominators().common(to, body) != body,
-                    ref end => matches!(end, Terminator::Return(_)),
-                };
+                && (block.insts.iter()).all(|i| tests_names(&i.kind) == Some(true));
+            let untouched = raised == Raised::Untouched;
+            let goes_on = untouched && body != b && goes_on(self.ir, self.shape, body);
             if !goes_on && (ends.completes[body.0 as usize] || untouched && !raises_only) {
                 return Reached::Taken;
             }
@@ -269,6 +256,51 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
         }
         Reached::PassedOn(to)
     }
+}
+
+/// Whether the classes of an `except` clause are names alone, whose test runs no other code; `None`
+/// for any other instruction.
+fn tests_names(kind: &InstKind) -> Option<bool> {
+    let InstKind::CatchException { exc_types, .. } = kind else {
+        return None;
+    };
+    let mut classes = exc_types.iter().flat_map(|t| &t.classes);
+    Some(classes.all(Option::is_some))
+}
+
+/// Whether the clause `body` tests names alone and is one block of imports and stores of names
+/// that returns or leads to the code after it.
+fn goes_on(ir: &ModuleIr, shape: &FnShape<'_>, body: BlockId) -> bool {
+    let block = shape.f.block(body);
+    (block.insts.iter()).all(|i| tests_names(&i.kind).unwrap_or(!may_run_code(ir, &i.kind)))
+        && match block.terminator {
+            Terminator::Jump(to) => shape.dominators().common(to, body) != body,
+            ref end => matches!(end, Terminator::Return(_)),
+        }
+}
+
+/// Where `f` first may refuse what the project lacks, whatever asked for it: at a clause that
+/// names an import error, unless it [`goes_on`], and in a body a load runs, at a `raise`, an
+/// `assert`, or a call that ends the process.
+pub(super) fn first_refusal(ir: &ModuleIr, f: &IrFunction) -> Option<u32> {
+    let shape = OnceCell::new();
+    let in_body = f.id == ir.module_fn || f.is_class_body;
+    let refuses = |b: BlockId, kind: &InstKind| match kind {
+        InstKind::CatchException { exc_types, .. } => {
+            names_import_failure(exc_types.as_ref(), &ir.constants.shadowed)
+                && !goes_on(ir, shape.get_or_init(|| FnShape::new(f)), b)
+        }
+        InstKind::Call { callee: name, .. } | InstKind::MethodCall { method: name, .. } => {
+            in_body && ["exit", "quit", "_exit"].contains(&name.as_str())
+        }
+        _ => false,
+    };
+    let at = f.blocks.iter().flat_map(|b| {
+        let raises = in_body && matches!(b.terminator, Terminator::Raise(_));
+        let ends = b.insts.iter().filter(|i| refuses(b.id, &i.kind));
+        (ends.map(|i| i.span)).chain(b.term_span.filter(|_| raises))
+    });
+    at.map(|span| span.start).min()
 }
 
 /// A `raise` that leaves the bodies of the blocks dominating it ([`BodyEnds`]) from one of them
@@ -382,7 +414,8 @@ fn matches(types: Option<&CaughtTypes>, raised: Raised, shadowed: &BTreeSet<Stri
         return Match::Always;
     };
     let failure = match raised {
-        Raised::Failure(failure) | Raised::Untouched(failure) => Some(failure),
+        Raised::Failure(failure) => Some(failure),
+        Raised::Untouched => Some(ImportFailure::AnyImportError),
         Raised::Other => None,
     };
     (types.classes.iter())

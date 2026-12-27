@@ -334,7 +334,8 @@ impl ImportGraph<'_> {
     /// By project module, the first place where its load, or that of a module `enters` takes, may
     /// meet an import the project refuses to miss: one, run at any time, that a handler may do more
     /// with than let the code go on ([`super::ImportSite::answered`]), that is lazy (a handler may
-    /// be around its reads), or whose module heki cannot tell. With `lacks`, where the load surely
+    /// be around its reads), or whose module heki cannot tell; or code that may refuse one
+    /// ([`super::ModuleImports::refuses_before`]). With `lacks`, where the load surely
     /// ends without the modules `lacks` takes: at an import always run that is raised again. Past
     /// `budget`, any import may be the first, and none surely is.
     pub fn first_refusals(
@@ -351,11 +352,12 @@ impl ImportGraph<'_> {
             let mut steps = Vec::new();
             for (j, (site, target)) in sites {
                 let refuses = match (lacks, target) {
+                    _ if site.under_renamed_flag && !surely => true,
                     _ if site.timing == Answer::Known(Timing::TypeChecking) => continue,
                     (Some(_), _) if site.lazy || !site.loads_while_its_module_loads() => continue,
                     (Some(lacks), _) => site.raised_again && target.certain().is_some_and(lacks),
-                    _ if site.answered.is_some() || site.raised_again || site.lazy => true,
-                    _ if site.timing.is_open() || site.form == ImportForm::Star => true,
+                    _ if site.answered || site.lazy || site.timing.is_open() => true,
+                    _ if site.form == ImportForm::Star => true,
                     (_, Target::Module(_)) => false,
                     // The packages above the module load first, and may be no hop.
                     (_, Target::Missing(name)) => {
@@ -370,6 +372,9 @@ impl ImportGraph<'_> {
                 steps.extend(hops.map(|hop| (self.place(&hop), Some(hop.to))));
                 steps.extend(refuses.then_some(((j, usize::MAX), None)));
             }
+            let own = self.facts(m).filter(|_| !surely);
+            let before = own.and_then(|facts| facts.refuses_before);
+            steps.extend(before.map(|site| ((site as usize, 0), None)));
             steps
         };
         let closure = Closure::new();
@@ -385,8 +390,8 @@ impl ImportGraph<'_> {
             let own = refused(Some(m));
             // A module importing this one in turn may be loading already, and not at its refusal.
             let ends = |met: Rc<bool>| *met && !(surely && Rc::ptr_eq(&met, &own));
-            let met = steps(m).into_iter().find(|(_, to)| ends(refused(*to)));
-            met.map(|(place, _)| place)
+            let met = steps(m).into_iter().filter(|(_, to)| ends(refused(*to)));
+            met.map(|(place, _)| place).min()
         };
         (0..self.module_count()).map(first).collect()
     }
@@ -862,11 +867,7 @@ impl<'r, 'i> GroupRun<'r, 'i> {
                 State::Loading { at } => {
                     let sites = self.graph.sites(m).expect("a paused module has sites");
                     let (code, special) = up_to(at);
-                    let answered = sites.at(at).0.answered;
-                    (
-                        code,
-                        special || answered == Some(ImportFailure::AnyImportError),
-                    )
+                    (code, special || sites.at(at).0.answered)
                 }
                 State::Loaded if self.is_member(m) => up_to(usize::MAX),
                 // The run follows none of what a module outside the group loads.

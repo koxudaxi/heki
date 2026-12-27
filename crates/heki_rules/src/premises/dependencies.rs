@@ -40,14 +40,14 @@ pub const UNHANDLED_FAILURE: Premise = Premise {
 
 pub const NOT_REFUSED_BEFORE: Premise = Premise {
     name: "Not refused before",
-    states: "nothing the load may run before the reported import is an import, in a module body, a class body or a function, that the project may refuse to miss: one below a handler that may take its failure and do more than let the code after it run on, a lazy one, or one heki cannot tell the module of",
+    states: "nothing the load may run before the reported import may refuse what the project lacks: an import, in a module body, a class body or a function, below a handler that may take its failure and do more than let the code after it run on, a lazy one, or one heki cannot tell the module of; a clause that names an import error and does such more, whatever its `try` runs; and in a module or class body, a `raise`, an `assert`, or a call that ends the process",
     decided_in: &["heki_effect::imports::ImportGraph::first_refusals"],
 };
 
 pub const MAY_REFUSE_BEFORE: OpenCause = OpenCause {
     id: "earlier-refusal",
     premise: &NOT_REFUSED_BEFORE,
-    states: "the load may run such an import first, where the project may end it with a message of its own: the reported import then never runs",
+    states: "the load may run such code first, where the project may end it with a message of its own: the reported import then never runs",
     closer: Closer::Code,
 };
 

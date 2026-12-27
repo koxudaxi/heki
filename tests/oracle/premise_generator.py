@@ -2095,7 +2095,7 @@ IMP302_WAYS = {
     "Base module": ["unloaded", "plugin", "command"],
     "Load chain": ["function", "branch", "type-checking", "left-out"],
     "Unhandled failure": ["module-not-found", "import-error", "suppress"],
-    "Not refused before": ["raised-again", "own-error", "exits", "system-exit", "of-the-extra", "checking-module", "on-a-branch", "in-a-function", "in-a-class-body", "of-no-extra"],
+    "Not refused before": ["raised-again", "own-error", "exits", "system-exit", "of-the-extra", "checking-module", "on-a-branch", "in-a-function", "in-a-class-body", "of-no-extra", "after-a-look", "after-a-flag", "around-a-call"],
     "Distribution": ["mapped", "unknown"],
     "No copy": ["vendored"],
     "Known dependencies": ["dynamic"],
@@ -2209,7 +2209,17 @@ def _imp302_refusal(rng, way, module):
     guarded = f"import {module}"
     caught = rng.choice(["ImportError", "ModuleNotFoundError"])
     body = block("class Needs:", [guarded]) if way == "in-a-class-body" else [guarded]
+    if way in ("after-a-look", "after-a-flag"):
+        ending = rng.choice(['raise ImportError("install app[more]")', IMP302_REFUSALS["exits"]])
     code = block("try:", body) + block(f"except {caught} as error:", [ending])
+    if way == "after-a-look":
+        # A look for a submodule would import the package holding it.
+        top = module.split(".")[0]
+        code = ["import importlib.util"] + block(f'if importlib.util.find_spec("{top}") is None:', [ending])
+    elif way == "after-a-flag":
+        code = block("try:", [guarded, "more = True"]) + block(f"except {caught}:", ["more = False"]) + block("if not more:", [ending])
+    elif way == "around-a-call":
+        code = block("def needs_more():", body) + block("try:", ["needs_more()"]) + block(f"except {caught} as error:", [ending])
     if way == "on-a-branch":
         code = block('if "APP_MORE" not in os.environ:', code)
     called = ["needs_more()"] if way == "in-a-function" else []

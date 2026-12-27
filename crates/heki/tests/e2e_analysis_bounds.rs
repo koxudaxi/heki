@@ -14345,20 +14345,34 @@ fn the_loads_without_one_of_many_extras_share_a_budget() {
     assert_eq!(diags.len(), 1_024, "{:#?}", diags.first());
 }
 
-/// `n` modules of one distribution behind handlers, which `n` extras declare: comparing the extras of
-/// each with those of the import after them spends the budget.
+/// `n` modules of one distribution that `n` extras declare, each imported below a handler with the
+/// statement `clause`, before an import of another distribution of the same extras.
+fn modules_of_many_extras(n: usize, clause: &str) -> Project {
+    let extras: String = (0..n).map(|i| format!("e{i} = [\"x\", \"y\"]\n")).collect();
+    let checks: String = (0..n)
+        .map(|i| format!("try:\n    import x.a{i}\nexcept ImportError:\n    {clause}\n"))
+        .collect();
+    let p = project_of_extras("bounds_modules_of_many_extras", &extras, "");
+    p.write("d/__init__.py", &(checks + "import y\n"));
+    p
+}
+
+/// Comparing the extras of each module checked with those of the import after them spends the
+/// budget.
 #[test]
 fn checks_of_a_distribution_of_many_extras_share_a_budget() {
-    let diags = check_past_budgets(2_048, &["import_refusals"], |n| {
-        let extras: String = (0..n).map(|i| format!("e{i} = [\"x\", \"y\"]\n")).collect();
-        let checks: String = (0..n)
-            .map(|i| format!("try:\n    import x.a{i}\nexcept ImportError:\n    raise\n"))
-            .collect();
-        let p = project_of_extras("bounds_checks_of_many_extras", &extras, "");
-        p.write("d/__init__.py", &(checks + "import y\n"));
-        p
-    });
+    let shape = |n| modules_of_many_extras(n, "raise");
+    let diags = check_past_budgets(4_096, &["import_refusals"], shape);
     assert_eq!(diags.len(), 1, "{:#?}", diags.first());
+}
+
+/// The extras declaring a distribution are kept once, not with each module it provides.
+#[cfg(unix)]
+#[test]
+fn the_extras_of_a_distribution_are_kept_once() {
+    let shapes = ["raise", "pass"].map(|clause| modules_of_many_extras(4_096, clause));
+    let [checked, passed] = shapes.each_ref().map(|p| peak_memory(p, "IMP302"));
+    assert!(2 * checked < 3 * passed, "{checked} against {passed}");
 }
 
 /// `n` commands whose package holds `n` functions with an import: what the package may refuse is
@@ -21075,7 +21089,7 @@ print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
 #[cfg(unix)]
 fn peak_memory(p: &Project, code: &str) -> u64 {
     let measure = format!(
-        "import os, resource, subprocess\nos.environ[\"HEKI_NO_CACHE\"] = \"true\"\ndone = subprocess.run([{:?}, \"check\", \"--select\", {code:?}], capture_output=True)\nassert done.returncode == 0, done\nprint(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n",
+        "import os, resource, subprocess\nos.environ[\"HEKI_NO_CACHE\"] = \"true\"\ndone = subprocess.run([{:?}, \"check\", \"--select\", {code:?}], capture_output=True)\nassert done.returncode in (0, 1), done\nprint(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n",
         common::heki_exe().to_str().unwrap()
     );
     p.write("measure.txt", &measure);

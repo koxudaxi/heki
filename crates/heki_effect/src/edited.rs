@@ -509,6 +509,7 @@ impl ModuleImports {
             sites,
             any_bound_before: self.any_bound_before.map(before),
             code_before: self.code_before.map(before),
+            refuses_before: self.refuses_before.map(before),
             // What the edit's annotations read off the imports is restated by the caller.
             names_read: self.names_read.clone(),
             change: self.change,

@@ -12,6 +12,7 @@ use heki_env::{Declared, HekiConfig, Locked, normalize_distribution};
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::FxHashSet;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// The distributions that may provide a module, each declared in an extra
 /// (`[project.optional-dependencies]`, `[tool.poetry.extras]`), maybe also in a development
@@ -19,15 +20,15 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeclaredOnly {
     /// Each distribution (normalized), with the extras declaring it, ascending.
-    pub distributions: Vec<(String, Vec<String>)>,
+    pub distributions: Vec<(String, Arc<[String]>)>,
     /// Why another distribution may still provide the module; `None` when none installed does.
     pub open: Option<Unsettled>,
 }
 
 impl DeclaredOnly {
-    pub fn extras(&self) -> BTreeSet<&str> {
-        let extras = self.distributions.iter().flat_map(|(_, extras)| extras);
-        extras.map(String::as_str).collect()
+    pub fn extras(&self) -> impl Iterator<Item = &str> {
+        let extras = self.distributions.iter().flat_map(|(_, extras)| &**extras);
+        extras.map(String::as_str)
     }
 }
 
@@ -52,6 +53,8 @@ pub struct Distributions<'d> {
     /// distribution. A distribution of a development group alone that may provide a module
     /// keeps the module out of [`Self::declared_only`].
     names: BTreeSet<&'d str>,
+    /// By distribution, the extras declaring it, ascending.
+    extras: BTreeMap<&'d str, Arc<[String]>>,
     /// The top-level names of the project's own copies of modules.
     copies: FxHashSet<&'d str>,
     /// What installing the package without extras installs, normalized: what the lock says, and
@@ -92,11 +95,18 @@ impl<'d> Distributions<'d> {
             .filter(|d| own.as_ref() != Some(*d))
             .map(String::as_str)
             .collect();
+        let mut extras: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for (extra, members) in &declared.extras {
+            for d in members {
+                extras.entry(d).or_default().push(extra.clone());
+            }
+        }
         Some(Self {
             declared,
             kb,
             user: &cfg.imports.module_distributions,
             names,
+            extras: extras.into_iter().map(|(d, e)| (d, e.into())).collect(),
             copies,
             installed,
         })
@@ -150,13 +160,7 @@ impl<'d> Distributions<'d> {
         providing.retain(|d| self.names.contains(d.as_str()));
         let mut distributions = Vec::new();
         for d in providing {
-            let extras: Vec<String> = (self.declared.extras.iter())
-                .filter(|(_, members)| members.contains(&d))
-                .map(|(name, _)| name.clone())
-                .collect();
-            if extras.is_empty() {
-                return None;
-            }
+            let extras = self.extras.get(d.as_str())?.clone();
             distributions.push((d, extras));
         }
         let no_lock = !self.declared.dependencies.is_empty() && !self.follow_the_lock();

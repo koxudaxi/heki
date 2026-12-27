@@ -2960,6 +2960,117 @@ module-distributions = { toolkit = ["typer"], "toolkit.ext" = ["toolkit-ext"] }
             "open",
         ),
         (
+            "a `raise` after a look for the module",
+            &[(
+                "acme/__init__.py",
+                "from importlib.util import find_spec\nif find_spec(\"typer\") is None:\n    raise ImportError(\"install acme[cli]\")\nimport rich\n",
+            )],
+            "acme/__init__.py:4",
+            "open",
+        ),
+        (
+            "a `raise` after a name the handler binds",
+            &[(
+                "acme/__init__.py",
+                "try:\n    import typer\nexcept ImportError:\n    typer = None\nif typer is None:\n    raise ImportError(\"install acme[cli]\")\nimport rich\n",
+            )],
+            "acme/__init__.py:7",
+            "open",
+        ),
+        (
+            "an `assert` in a module loaded before",
+            &[
+                ("acme/__init__.py", "from . import app\nimport rich\n"),
+                (
+                    "acme/app.py",
+                    "import importlib.util\nassert importlib.util.find_spec(\"typer\"), \"install acme[cli]\"\n",
+                ),
+            ],
+            "acme/__init__.py:2",
+            "open",
+        ),
+        (
+            "the process ends after a look for the module",
+            &[(
+                "acme/__init__.py",
+                "import importlib.util\nimport sys\nif importlib.util.find_spec(\"typer\") is None:\n    sys.exit(\"install acme[cli]\")\nimport rich\n",
+            )],
+            "acme/__init__.py:5",
+            "open",
+        ),
+        (
+            "a `raise` in a class body",
+            &[(
+                "acme/__init__.py",
+                "from importlib.util import find_spec\nclass Needs:\n    if find_spec(\"typer\") is None:\n        raise ImportError(\"install acme[cli]\")\nimport rich\n",
+            )],
+            "acme/__init__.py:5",
+            "open",
+        ),
+        (
+            "a handler around a call",
+            &[(
+                "acme/__init__.py",
+                "def load():\n    import typer\n\ntry:\n    load()\nexcept ImportError as e:\n    raise ImportError(\"install acme[cli]\") from e\nimport rich\n",
+            )],
+            "acme/__init__.py:8",
+            "open",
+        ),
+        (
+            "a handler around a call in a function",
+            &[
+                (
+                    "acme/__init__.py",
+                    "from .app import load\n\ndef needs():\n    try:\n        load()\n    except ModuleNotFoundError:\n        print(\"install acme[cli]\")\n        raise\n\nneeds()\nimport rich\n",
+                ),
+                ("acme/app.py", "def load():\n    import typer\n"),
+            ],
+            "acme/__init__.py:11",
+            "open",
+        ),
+        (
+            "an import by name in a class body",
+            &[(
+                "acme/__init__.py",
+                "import importlib\ntry:\n    class Cli:\n        typer = importlib.import_module(\"typer\")\nexcept ImportError:\n    raise RuntimeError(\"install it\")\nimport rich\n",
+            )],
+            "acme/__init__.py:7",
+            "open",
+        ),
+        (
+            "an import by name in a class body, below a handler of any exception",
+            &[(
+                "acme/__init__.py",
+                "import importlib\nimport sys\ntry:\n    class Cli:\n        typer = importlib.import_module(\"typer\")\nexcept Exception:\n    sys.exit(\"install it\")\nimport rich\n",
+            )],
+            "acme/__init__.py:8",
+            "open",
+        ),
+        (
+            "a `TYPE_CHECKING` under another name, which may be true",
+            &[
+                (
+                    "acme/__init__.py",
+                    "from typing import TYPE_CHECKING as flag\ndef check(flag):\n    if flag:\n        from . import app\n\ncheck(True)\nimport rich\n",
+                ),
+                (
+                    "acme/app.py",
+                    "try:\n    import typer\nexcept ImportError as e:\n    raise ImportError(\"install acme[cli]\") from e\n",
+                ),
+            ],
+            "acme/__init__.py:7",
+            "open",
+        ),
+        (
+            "the test of a clause runs code",
+            &[(
+                "acme/__init__.py",
+                "import sys\ndef missing():\n    sys.exit(\"install it\")\n\ntry:\n    import typer\nexcept missing():\n    pass\nimport rich\n",
+            )],
+            "acme/__init__.py:9",
+            "open",
+        ),
+        (
             "the check comes later",
             &[
                 ("acme/__init__.py", "import rich\nfrom . import app\n"),
@@ -3003,6 +3114,33 @@ module-distributions = { toolkit = ["typer"], "toolkit.ext" = ["toolkit-ext"] }
                 "try:\n    import typer\nexcept ImportError:\n    typer = None\nimport rich\n",
             )],
             "acme/__init__.py:5",
+            "exact",
+        ),
+        (
+            "a function raises",
+            &[(
+                "acme/__init__.py",
+                "def color(name):\n    if name not in (\"red\", \"blue\"):\n        raise ValueError(name)\n\nimport rich\n",
+            )],
+            "acme/__init__.py:5",
+            "exact",
+        ),
+        (
+            "a `raise` comes later",
+            &[(
+                "acme/__init__.py",
+                "import rich\nif rich is None:\n    raise ImportError(\"install acme[cli]\")\n",
+            )],
+            "acme/__init__.py:1",
+            "exact",
+        ),
+        (
+            "a handler around a call goes on",
+            &[(
+                "acme/__init__.py",
+                "def load():\n    import typer\n\ntry:\n    load()\nexcept ImportError:\n    typer = None\nimport rich\n",
+            )],
+            "acme/__init__.py:8",
             "exact",
         ),
         (
@@ -3099,6 +3237,22 @@ fn an_import_is_no_earlier_refusal_of_itself() {
         expected.sort();
         assert_eq!(open_premises(&p, "IMP302"), expected);
     }
+}
+
+/// A dependency may install the distribution a check looks for: without a lock that says what the
+/// dependencies install, the check may pass, and the import after it keeps its report.
+#[test]
+fn a_check_of_a_distribution_that_may_be_installed_ends_no_load() {
+    let pyproject = "[project]\nname = \"acme\"\nversion = \"0\"\ndependencies = [\"requests\"]\n\n\
+        [project.optional-dependencies]\ncli = [\"typer\", \"rich\"]\n";
+    let init = "try:\n    import typer\nexcept ImportError:\n    raise\nimport rich\n";
+    let p = project(
+        "import_dependencies_refused_unsettled",
+        pyproject,
+        &[("acme/__init__.py", init)],
+    );
+    let expected = format!("acme/__init__.py:5 [{EARLIER_REFUSAL}, {NO_LOCK}]");
+    assert_eq!(open_premises(&p, "IMP302"), [expected]);
 }
 
 /// A lazy import loads where its name is first read, maybe below a handler.

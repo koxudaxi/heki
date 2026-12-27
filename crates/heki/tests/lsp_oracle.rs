@@ -26798,6 +26798,22 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
         )
         .absent(&[("pkg/cache.py", "IMP302")]),
         Step::new(
+            "it only looks for the extra",
+            vec![save(
+                "pkg/clock.py",
+                "from importlib.util import find_spec\nif not find_spec(\"redis\"):\n    print(\"pip install pkg[redis]\")\n",
+            )],
+        )
+        .leaves_open("pkg/cache.py", &[]),
+        Step::new(
+            "it raises after the look",
+            vec![save(
+                "pkg/clock.py",
+                "from importlib.util import find_spec\nif not find_spec(\"redis\"):\n    raise ImportError(\"pip install pkg[redis]\")\n",
+            )],
+        )
+        .leaves_open("pkg/cache.py", &["Not refused before: earlier-refusal"]),
+        Step::new(
             "it no longer does",
             vec![save("pkg/clock.py", "import pytest\n")],
         )

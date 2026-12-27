@@ -197,12 +197,12 @@ pub struct ImportSite {
     /// or the reads loading a lazy import.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub raised_again: bool,
-    /// The widest failure of the import that a handler around the statement or call may do more
-    /// with than raise it again or let the code after it run on: a clause that may match it, a
-    /// `finally` body, or a `with` block, or, for a missing module, any around a class body. What the
-    /// module raises then, a handler of a module importing it may take.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub answered: Option<ImportFailure>,
+    /// A handler around the statement or call may do more with a plain `ImportError` of the
+    /// import than raise it again or let the code after it run on: a clause that may match it, a
+    /// `finally` body, or a `with` block. What the module raises then, a handler of a module
+    /// importing it may take.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answered: bool,
     /// Under a test heki takes for `TYPE_CHECKING`, in a module that imports the flag under another
     /// name too (`from typing import TYPE_CHECKING as flag`), which may hold another value by then.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -313,6 +313,10 @@ pub struct ModuleImports {
     /// does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_before: Option<u32>,
+    /// The first site before which the module, anywhere in it, has code that may refuse what the
+    /// project lacks ([`handlers::first_refusal`]), as [`Self::code_before`] counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refuses_before: Option<u32>,
     /// What the module reads of the namespaces of the modules its statements import, by dotted
     /// name (`m.Name`; `m.*` for every public name; `m.**` for any name, private ones included;
     /// [`ANY_NAME`] for any name of any module), each with the earliest time it does
@@ -362,6 +366,7 @@ impl ModuleImports {
             && self.bound_before == other.bound_before
             && self.any_bound_before == other.any_bound_before
             && self.code_before == other.code_before
+            && self.refuses_before == other.refuses_before
             && self.names_read == other.names_read
             && self.change == other.change
             && self.modules_placed == other.modules_placed
@@ -619,7 +624,7 @@ impl<'m> Placements<'m> {
         });
         at.around.handled = at.around.handled.max(around.handled);
         at.around.raised_again |= around.raised_again;
-        at.around.answered = at.around.answered.max(around.answered);
+        at.around.answered |= around.answered;
         at.unconditional |= always;
     }
 }
@@ -948,6 +953,7 @@ pub(crate) fn module_imports(
         bound_before: order.bound_before,
         any_bound_before: order.any_bound_before,
         code_before: order.code_before,
+        refuses_before: order.refuses_before,
         sites,
         names_read,
         change,
@@ -959,11 +965,12 @@ pub(crate) fn module_imports(
 
 /// When the module body binds its names and runs code, by the first site each happens before
 /// ([`ModuleImports::bound_before`], [`ModuleImports::any_bound_before`],
-/// [`ModuleImports::code_before`]).
+/// [`ModuleImports::code_before`], [`ModuleImports::refuses_before`]).
 struct BodyOrder {
     bound_before: SmallMap<String, u32>,
     any_bound_before: Option<u32>,
     code_before: Option<u32>,
+    refuses_before: Option<u32>,
 }
 
 impl BodyOrder {
@@ -1009,10 +1016,12 @@ impl BodyOrder {
                     .flatten(),
             )
         });
+        let refusals = (ir.functions.iter()).filter_map(|f| handlers::first_refusal(ir, f));
         Self {
             bound_before,
             any_bound_before,
             code_before: code.min().map(first_after),
+            refuses_before: (refusals.min()).map(first_after),
         }
     }
 }
@@ -1232,7 +1241,7 @@ fn statement_site(
         timing,
         handled: around.handled,
         raised_again: around.raised_again,
-        answered: (around.answered).max(at.in_class.then_some(ImportFailure::MissingModule)),
+        answered: around.answered,
         under_renamed_flag: false,
         unconditional,
         top_level: input.semantic.top_level.holds_import(span),
