@@ -29788,3 +29788,56 @@ fn a_fingerprint_reads_strings_with_other_line_ends_in_linear_time() {
     };
     assert_eq!(of(&source), of(&source.replace('\n', "\r\n")));
 }
+
+/// Functions and classes that each use the next one, and the last the first, by its name, in
+/// quotes and as an attribute of the module, with decorators, properties, `global` variables, names
+/// of other modules, one of them long and a decorator of every function, and strings of `__all__`:
+/// the parts of the hash, a comparison that follows every edge, and the exports take time and room
+/// in the size of the module.
+#[test]
+fn the_parts_and_exports_of_a_module_take_linear_time() {
+    const FUNCTIONS: usize = 3_000;
+    let functions = (0..FUNCTIONS).map(|i| {
+        let next = (i + 1) % FUNCTIONS;
+        format!(
+            "from other import n{i}\nimport m as m{i}\n__all__ += ['n{i}']\n@n{i}.mark\n@long\ndef f{i}(x: 'f{next}'):\n    \
+             global g{i}\n    g{i} = g{next}\n    return f{next}, m{i}.f{next}.a.a\n\
+             class C{i}:\n    @property\n    def p(self): pass\n    @p.setter\n    def p(self, x): m{i}.C{next}\n"
+        )
+    });
+    let long = "m".repeat(20 * FUNCTIONS);
+    let source: String = std::iter::once(format!("from {long} import long\n__all__ = []\n"))
+        .chain(functions)
+        .collect();
+    let profile = heki_env::RuntimeProfile::from(heki_env::PythonVersion::PY315);
+    let build = || {
+        let module = heki_ast::parse_module(&source).unwrap();
+        let model = heki_semantic::analyze_module(&module, &source, profile);
+        (module, model)
+    };
+    let (_, built) = common::least_time(|| ((), common::timed(build).1));
+    let (module, model) = build();
+    let identity = heki_semantic::ModuleIdentity {
+        name: "m",
+        is_package: false,
+        root_is_package: false,
+    };
+    let limit = built * 10;
+    let ((same, symbols, taken, told), took) = common::least_time_below(limit, || {
+        common::timed(|| {
+            let parts =
+                heki_semantic::module_fingerprints(&module, &source, &model, identity, profile);
+            let exports = model.exports(&module);
+            let same = parts.same_for(&parts, ["C0"]);
+            let told = (parts.init_edges.iter()).map(|edge| match &edge.by {
+                heki_semantic::InitUse::HandedTo(Some(name)) => name.len(),
+                _ => 0,
+            });
+            let told: usize = told.sum();
+            (same, parts.symbol_fps.len(), exports.reexports.len(), told)
+        })
+    });
+    assert_eq!((same, symbols, taken), (true, 2 * FUNCTIONS, FUNCTIONS + 1));
+    assert!(told < source.len(), "{told} bytes of names");
+    assert!(took < limit, "{took:?}, {built:?} to build");
+}

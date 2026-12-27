@@ -89,6 +89,11 @@ impl SemanticModel {
         self.in_guard(GuardKind::MainGuard, at)
     }
 
+    /// Whether the import of the module can run the code at offset `at`, which is in no guard.
+    pub(crate) fn runs_on_import(&self, at: u32) -> bool {
+        !self.in_type_checking(at) && !self.in_main_guard(at)
+    }
+
     pub(crate) fn in_guard(&self, kind: GuardKind, at: u32) -> bool {
         let from = self.guards.partition_point(|g| g.kind < kind);
         let to = self.guards.partition_point(|g| g.kind <= kind);

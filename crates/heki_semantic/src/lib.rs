@@ -9,14 +9,19 @@ use heki_env::RuntimeProfile;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
+mod exports;
 mod fingerprint;
 mod guards;
 mod load_hints;
 pub mod mangling;
 mod module_loads;
+mod name_uses;
 mod top_level;
 
-pub use fingerprint::semantic_fingerprint;
+pub use exports::{Exports, Reexport};
+pub use fingerprint::{
+    InitEdge, InitUse, ModuleFingerprints, module_fingerprints, semantic_fingerprint,
+};
 pub use guards::{DeadClause, Guard, GuardKind};
 use guards::{is_main_guard, sorted_guards};
 pub use load_hints::{HintText, LoadHint, LoadKind};
@@ -1887,11 +1892,7 @@ impl Resolver<'_> {
             let p = self.scope(pid);
             // A target of an inlined comprehension of `p` around `child` is that
             // comprehension's cell, whatever kind of scope `p` is.
-            if child
-                .enclosing_comp_regions
-                .iter()
-                .any(|r| self.comp_regions[*r].contains(name))
-            {
+            if (child.enclosing_comp_regions.iter()).any(|r| self.comp_regions[*r].contains(name)) {
                 return NameResolution::Enclosing;
             }
             match p.kind {
@@ -2126,9 +2127,8 @@ impl RootPackage {
 }
 
 fn listed(sorted: &[String], name: &str) -> bool {
-    sorted
-        .binary_search_by(|listed| listed.as_str().cmp(name))
-        .is_ok()
+    let place = sorted.binary_search_by(|listed| listed.as_str().cmp(name));
+    place.is_ok()
 }
 
 /// Resolve the module part of `from <level dots><module> import ...` inside `current`.

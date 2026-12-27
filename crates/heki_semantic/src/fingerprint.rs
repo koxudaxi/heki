@@ -10,6 +10,9 @@ use rustc_hash::FxHashSet;
 use std::hash::{Hash, Hasher};
 
 mod line_ends;
+mod parts;
+
+pub use parts::{InitEdge, InitUse, ModuleFingerprints, module_fingerprints};
 
 /// A hash of the module's syntax tree for a caller that keeps something until the module may
 /// behave differently. Two sources that run differently have two hashes. Two that differ only in
@@ -53,6 +56,11 @@ pub fn semantic_fingerprint(
     source: &str,
     model: &SemanticModel,
 ) -> blake3::Hash {
+    digest(&[reduced(module, source, model)], source)
+}
+
+/// The statements of the module that have an effect, with strings as Python reads them.
+fn reduced(module: &ParsedModule, source: &str, model: &SemanticModel) -> Suite {
     let lazy = (model.imports.iter()).filter(|import| import.is_lazy || import.lazy_open);
     let unreached = Unreached {
         model,
@@ -63,11 +71,18 @@ pub fn semantic_fingerprint(
     if source.contains('\r') {
         read_strings(&mut body, source);
     }
-    let mut hash = Digest(blake3::Hasher::new());
-    let statements: Vec<ComparableStmt<'_>> = body.iter().map(ComparableStmt::from).collect();
-    statements.hash(&mut hash);
+    body
+}
+
+/// The hash of `bodies`, parts of a tree of `source`.
+fn digest(bodies: &[Suite], source: &str) -> blake3::Hash {
+    let hash = Digest(blake3::Hasher::new());
     let mut texts = SourceTexts { source, hash };
-    texts.visit_body(&body);
+    for body in bodies {
+        let statements: Vec<ComparableStmt<'_>> = body.iter().map(ComparableStmt::from).collect();
+        statements.hash(&mut texts.hash);
+        texts.visit_body(body);
+    }
     texts.hash.0.finalize()
 }
 
@@ -114,29 +129,31 @@ fn reduce(body: &mut Suite, documented: bool, unreached: Option<&Unreached<'_>>)
             }
             stmt => stmt,
         };
-        let suites: Vec<&mut Suite> = match &mut stmt {
-            Stmt::FunctionDef(def) => {
-                reduce(&mut def.body, true, None);
-                Vec::new()
-            }
-            Stmt::ClassDef(class) => {
-                reduce(&mut class.body, true, None);
-                Vec::new()
-            }
-            Stmt::For(each) => vec![&mut each.body, &mut each.orelse],
-            Stmt::While(each) => vec![&mut each.body, &mut each.orelse],
-            Stmt::With(with) => vec![&mut with.body],
-            Stmt::Match(choice) => (choice.cases.iter_mut()).map(|c| &mut c.body).collect(),
-            Stmt::Try(tried) => (tried.handlers.iter_mut())
-                .map(|ast::ExceptHandler::ExceptHandler(handler)| &mut handler.body)
-                .chain([&mut tried.body, &mut tried.orelse, &mut tried.finalbody])
-                .collect(),
-            _ => Vec::new(),
-        };
-        for suite in suites {
-            reduce(suite, false, unreached);
+        match &mut stmt {
+            Stmt::FunctionDef(def) => reduce(&mut def.body, true, None),
+            Stmt::ClassDef(class) => reduce(&mut class.body, true, None),
+            stmt => (suites(stmt).into_iter()).for_each(|suite| reduce(suite, false, unreached)),
         }
         body.push(stmt);
+    }
+}
+
+/// The suites of a statement that is no definition.
+fn suites(stmt: &mut Stmt) -> Vec<&mut Suite> {
+    match stmt {
+        Stmt::For(each) => vec![&mut each.body, &mut each.orelse],
+        Stmt::While(each) => vec![&mut each.body, &mut each.orelse],
+        Stmt::With(with) => vec![&mut with.body],
+        Stmt::If(branch) => (branch.elif_else_clauses.iter_mut())
+            .map(|clause| &mut clause.body)
+            .chain([&mut branch.body])
+            .collect(),
+        Stmt::Match(choice) => (choice.cases.iter_mut()).map(|c| &mut c.body).collect(),
+        Stmt::Try(tried) => (tried.handlers.iter_mut())
+            .map(|ast::ExceptHandler::ExceptHandler(handler)| &mut handler.body)
+            .chain([&mut tried.body, &mut tried.orelse, &mut tried.finalbody])
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
