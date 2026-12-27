@@ -62,6 +62,10 @@ enum Load {
     Any,
 }
 
+/// A step of the load of a module: a site, and the length of the name of the project module it
+/// loads, as a package holding a module loads before it. A refused import is the last of its site.
+pub type Place = (usize, usize);
+
 /// Whether the site may run while its module loads: in the module body (or a class body it
 /// runs), or a lazy import whose reads heki cannot place.
 fn may_run_while_loading(timing: Answer<Timing>) -> bool {
@@ -261,7 +265,7 @@ impl ImportGraph<'_> {
         budget: &Budget,
     ) -> Answer<BTreeSet<&Named>> {
         let mut placed = BTreeSet::new();
-        let walked = self.any_run(starts, true, budget, |m| {
+        let walked = self.any_run(starts, budget, |m| {
             let facts = self.facts(m).filter(|_| packaged(m));
             placed.extend(facts.into_iter().flat_map(|f| &f.modules_placed));
             false
@@ -270,18 +274,17 @@ impl ImportGraph<'_> {
     }
 
     /// Whether `is` holds for a project module whose code loading any of the project modules
-    /// `starts` may run: one of `starts`, or a module a site of one may load, while its module
-    /// loads or, with `later`, at any time, through the project's modules. A site heki cannot name the module of may load any module
+    /// `starts` may run: one of `starts`, or a module a site of one may load, at any time,
+    /// through the project's modules. A site heki cannot name the module of may load any module
     /// of the project. A module below a project package that the project's files lack is taken to
     /// load nothing here: a circular run that may import one is not plain
     /// ([`CircularFailure::not_plain`]). One walk visits each module once, and all of them
     /// again past a site that may load any. Each module a site may load takes a step of `budget`
     /// (a site naming a package prefix may load every module under it), and past it the answer is
     /// open.
-    pub fn any_run(
+    pub(super) fn any_run(
         &self,
         starts: impl IntoIterator<Item = u32>,
-        later: bool,
         budget: &Budget,
         mut is: impl FnMut(u32) -> bool,
     ) -> Answer<bool> {
@@ -302,7 +305,7 @@ impl ImportGraph<'_> {
             }
             for (j, (site, _)) in self.sites(m).into_iter().flatten().enumerate() {
                 // An import only for type checking never runs.
-                if !(may_run_while_loading(site.timing) || later && may_run_later(site)) {
+                if !(may_run_while_loading(site.timing) || may_run_later(site)) {
                     continue;
                 }
                 loads.clear();
@@ -322,6 +325,70 @@ impl ImportGraph<'_> {
             }
         }
         Answer::Known(false)
+    }
+
+    pub fn place(&self, hop: &ImportHop) -> Place {
+        (hop.site, self.name(ModuleRef::Project(hop.to)).len())
+    }
+
+    /// By project module, the first place where its load, or that of a module `enters` takes, may
+    /// meet an import the project refuses to miss: one, run at any time, that a handler may do more
+    /// with than let the code go on ([`super::ImportSite::answered`]), that is lazy (a handler may
+    /// be around its reads), or whose module heki cannot tell. With `lacks`, where the load surely
+    /// ends without the modules `lacks` takes: at an import always run that is raised again. Past
+    /// `budget`, any import may be the first, and none surely is.
+    pub fn first_refusals(
+        &self,
+        budget: &Budget,
+        enters: impl Fn(u32) -> bool,
+        lacks: Option<&dyn Fn(ModuleRef) -> bool>,
+    ) -> Vec<Option<Place>> {
+        let surely = lacks.is_some();
+        // The modules the imports of a module load, in order; no module is a refusal.
+        let steps = |m: u32| {
+            let sites = self.sites(m).into_iter().flatten().enumerate();
+            budget.take(sites.clone().count());
+            let mut steps = Vec::new();
+            for (j, (site, target)) in sites {
+                let refuses = match (lacks, target) {
+                    _ if site.timing == Answer::Known(Timing::TypeChecking) => continue,
+                    (Some(_), _) if site.lazy || !site.loads_while_its_module_loads() => continue,
+                    (Some(lacks), _) => site.raised_again && target.certain().is_some_and(lacks),
+                    _ if site.answered.is_some() || site.raised_again || site.lazy => true,
+                    _ if site.timing.is_open() || site.form == ImportForm::Star => true,
+                    (_, Target::Module(_)) => false,
+                    // The packages above the module load first, and may be no hop.
+                    (_, Target::Missing(name)) => {
+                        let above = name
+                            .rsplit_once('.')
+                            .and_then(|(above, _)| self.module(above));
+                        above.is_none_or(|p| !self.holds(ModuleRef::Project(p), m))
+                    }
+                    _ => target.certain().is_none_or(|m| m.project().is_some()),
+                };
+                let hops = self.hops(m, j).into_iter().filter(|hop| enters(hop.to));
+                steps.extend(hops.map(|hop| (self.place(&hop), Some(hop.to))));
+                steps.extend(refuses.then_some(((j, usize::MAX), None)));
+            }
+            steps
+        };
+        let closure = Closure::new();
+        let refused = |m| {
+            // A module without import facts may import anything.
+            let own = |m: Option<u32>| m.is_none_or(|m| !surely && self.sites(m).is_none());
+            let next = |m: Option<u32>, out: &mut Vec<_>| {
+                out.extend(m.into_iter().flat_map(steps).map(|(_, to)| to));
+            };
+            (closure.ask(budget, m, own, next)).open_means(Rc::new(!surely))
+        };
+        let first = |m: u32| {
+            let own = refused(Some(m));
+            // A module importing this one in turn may be loading already, and not at its refusal.
+            let ends = |met: Rc<bool>| *met && !(surely && Rc::ptr_eq(&met, &own));
+            let met = steps(m).into_iter().find(|(_, to)| ends(refused(*to)));
+            met.map(|(place, _)| place)
+        };
+        (0..self.module_count()).map(first).collect()
     }
 
     /// Into `out`, what site `j` of the project module `m` may load anew ([`Load`]): the project
@@ -795,7 +862,11 @@ impl<'r, 'i> GroupRun<'r, 'i> {
                 State::Loading { at } => {
                     let sites = self.graph.sites(m).expect("a paused module has sites");
                     let (code, special) = up_to(at);
-                    (code, special || sites.at(at).0.answered)
+                    let answered = sites.at(at).0.answered;
+                    (
+                        code,
+                        special || answered == Some(ImportFailure::AnyImportError),
+                    )
                 }
                 State::Loaded if self.is_member(m) => up_to(usize::MAX),
                 // The run follows none of what a module outside the group loads.

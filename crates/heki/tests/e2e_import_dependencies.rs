@@ -2641,11 +2641,11 @@ fn a_report_only_a_command_runs_into_stays_heuristic() {
 
 const EARLIER_REFUSAL: &str = "Not refused before: earlier-refusal";
 
-/// A project may check an extra with a message of its own, and end the load there: a report after
-/// that is one no user meets. heki decides neither whether the load meets the check first nor whether
-/// the check ends it, so that no report of an extra with one is exact.
+/// A project may check an extra with a message of its own, and end the load there: an import after
+/// that is one no user meets. One after a check that surely ends the load gives no report, and one
+/// after any import that may be a check, of whatever distribution, no exact one.
 #[test]
-fn a_report_of_an_extra_the_load_may_check_stays_heuristic() {
+fn an_import_after_a_check_of_an_extra_is_no_exact_report() {
     const PYPROJECT: &str = r#"[project]
 name = "acme"
 version = "0"
@@ -2657,190 +2657,463 @@ gui = ["opencv-python"]
 headless = ["opencv-python-headless"]
 redis = ["redis"]
 yaml = ["PyYAML"]
+other = ["toolkit-ext"]
+
+[tool.heki.imports]
+module-distributions = { toolkit = ["typer"], "toolkit.ext" = ["toolkit-ext"] }
 "#;
-    const CHECK: &str = "try:\n    import typer\nexcept ImportError as e:\n    raise ImportError(\"install acme[cli]\") from e\n";
-    let open = [
+    type Files = &'static [(&'static str, &'static str)];
+    let shapes: &[(&str, Files, &str, &str)] = &[
         (
             "the package checks, and its modules import the distribution",
-            "try:\n    import cv2\nexcept ModuleNotFoundError as e:\n    if e.name != \"cv2\":\n        raise\n    raise ImportError(\"install it\") from e\n\nfrom .show import View\n",
+            &[
+                (
+                    "acme/__init__.py",
+                    "try:\n    import cv2\nexcept ModuleNotFoundError as e:\n    if e.name != \"cv2\":\n        raise\n    raise ImportError(\"install it\") from e\n\nfrom .show import View\n",
+                ),
+                ("acme/show.py", "import cv2\n"),
+            ],
             "",
-            "import cv2\n",
-            "acme/show.py:1",
+            "gone",
         ),
         (
             "a module loaded before checks for another distribution of the extra",
-            "from .app import app\nfrom . import show\n",
-            "try:\n    import typer\nexcept ImportError:\n    print(\"install it\")\n    raise SystemExit(1)\n",
-            "import logging\n\nimport rich\n",
-            "acme/show.py:3",
+            &[
+                (
+                    "acme/__init__.py",
+                    "from .app import app\nfrom . import show\n",
+                ),
+                (
+                    "acme/app.py",
+                    "try:\n    import typer\nexcept ImportError:\n    print(\"install it\")\n    raise SystemExit(1)\n",
+                ),
+                ("acme/show.py", "import logging\n\nimport rich\n"),
+            ],
+            "",
+            "gone",
+        ),
+        (
+            "a module checks through another one",
+            &[
+                ("acme/__init__.py", "from . import app\nimport rich\n"),
+                ("acme/app.py", "from . import show\n"),
+                (
+                    "acme/show.py",
+                    "try:\n    import typer\nexcept ImportError as e:\n    raise ImportError(\"install acme[cli]\") from e\n",
+                ),
+            ],
+            "",
+            "gone",
         ),
         (
             "another module of the distribution",
-            "try:\n    from redis.client import Redis\nexcept ImportError:\n    raise\nfrom redis.asyncio import Redis as Later\n",
+            &[(
+                "acme/__init__.py",
+                "try:\n    from redis.client import Redis\nexcept ImportError:\n    raise\nfrom redis.asyncio import Redis as Later\n",
+            )],
             "",
-            "",
-            "acme/__init__.py:5",
+            "gone",
         ),
         (
             "an error of another class",
-            "try:\n    import typer\nexcept ModuleNotFoundError as e:\n    raise RuntimeError(\"install it\") from e\nfrom rich import print\n",
+            &[(
+                "acme/__init__.py",
+                "try:\n    import typer\nexcept ModuleNotFoundError as e:\n    raise RuntimeError(\"install it\") from e\nfrom rich import print\n",
+            )],
             "",
+            "gone",
+        ),
+        (
+            "a package above the module checks",
+            &[
+                ("acme/__init__.py", "from .ui.show import View\n"),
+                (
+                    "acme/ui/__init__.py",
+                    "try:\n    import typer\nexcept ImportError as e:\n    raise ImportError(\"install acme[cli]\") from e\n",
+                ),
+                ("acme/ui/show.py", "import rich\n"),
+            ],
             "",
-            "acme/__init__.py:5",
+            "gone",
+        ),
+        (
+            "a name of a package that is another distribution's module",
+            &[(
+                "acme/__init__.py",
+                "try:\n    from toolkit import ext\nexcept ImportError:\n    raise\nimport rich\n",
+            )],
+            "",
+            "gone",
         ),
         (
             "the handler ends the process",
-            "import sys\ntry:\n    import typer\nexcept ImportError:\n    sys.exit(1)\nfrom typer import Typer\n",
-            "",
-            "",
+            &[(
+                "acme/__init__.py",
+                "import sys\ntry:\n    import typer\nexcept ImportError:\n    sys.exit(1)\nfrom typer import Typer\n",
+            )],
             "acme/__init__.py:6",
+            "open",
         ),
         (
             "a handler around it takes the exit",
-            "import sys\ntry:\n    try:\n        import typer\n    except ImportError:\n        sys.exit(1)\nexcept SystemExit:\n    pass\nimport rich\n",
-            "",
-            "",
+            &[(
+                "acme/__init__.py",
+                "import sys\ntry:\n    try:\n        import typer\n    except ImportError:\n        sys.exit(1)\nexcept SystemExit:\n    pass\nimport rich\n",
+            )],
             "acme/__init__.py:9",
+            "open",
         ),
         (
             "a handler around it takes another error",
-            "try:\n    try:\n        import typer\n    except ImportError:\n        raise RuntimeError(\"install it\")\nexcept KeyError:\n    pass\nimport rich\n",
-            "",
-            "",
+            &[(
+                "acme/__init__.py",
+                "try:\n    try:\n        import typer\n    except ImportError:\n        raise RuntimeError(\"install it\")\nexcept KeyError:\n    pass\nimport rich\n",
+            )],
             "acme/__init__.py:8",
+            "open",
+        ),
+        (
+            "one clause ends the process, and one goes on",
+            &[(
+                "acme/__init__.py",
+                "import sys\ntry:\n    import typer\nexcept ModuleNotFoundError:\n    sys.exit(1)\nexcept ImportError:\n    typer = None\nimport rich\n",
+            )],
+            "acme/__init__.py:8",
+            "open",
+        ),
+        (
+            "the handler goes on to a check",
+            &[(
+                "acme/__init__.py",
+                "import os\ntry:\n    import typer\nexcept ImportError:\n    if \"ACME\" in os.environ:\n        raise\nimport rich\n",
+            )],
+            "acme/__init__.py:7",
+            "open",
+        ),
+        (
+            "a `with` block around it",
+            &[(
+                "acme/__init__.py",
+                "from acme.app import needs\nwith needs():\n    import typer\nimport rich\n",
+            )],
+            "acme/__init__.py:4",
+            "open",
         ),
         (
             "the module importing the one that checks takes its error",
-            "try:\n    from . import app\nexcept RuntimeError:\n    app = None\nimport rich\n",
-            "try:\n    import typer\nexcept ImportError:\n    raise RuntimeError(\"install it\")\n",
-            "",
+            &[
+                (
+                    "acme/__init__.py",
+                    "try:\n    from . import app\nexcept RuntimeError:\n    app = None\nimport rich\n",
+                ),
+                (
+                    "acme/app.py",
+                    "try:\n    import typer\nexcept ImportError:\n    raise RuntimeError(\"install it\")\n",
+                ),
+            ],
             "acme/__init__.py:5",
+            "open",
         ),
         (
-            "the import is in the finally body",
-            "try:\n    import typer\nexcept ImportError:\n    raise\nfinally:\n    import rich\n",
-            "",
-            "",
+            "the package's own module, which imports the distribution",
+            &[
+                (
+                    "acme/__init__.py",
+                    "try:\n    from . import app\nexcept ImportError:\n    raise\nimport rich\n",
+                ),
+                ("acme/app.py", "import typer\n"),
+            ],
+            "acme/__init__.py:5",
+            "open",
+        ),
+        (
+            "a function",
+            &[(
+                "acme/__init__.py",
+                "def needs():\n    try:\n        import typer\n    except ImportError:\n        raise SystemExit(1)\n\nneeds()\nimport rich\n",
+            )],
+            "acme/__init__.py:8",
+            "open",
+        ),
+        (
+            "a class body, with a handler around its statement",
+            &[(
+                "acme/__init__.py",
+                "try:\n    class Cli:\n        import typer\nexcept ImportError:\n    raise RuntimeError(\"install it\")\nimport rich\n",
+            )],
             "acme/__init__.py:6",
-        ),
-        (
-            "one of two names",
-            "import importlib\nimport os\ntry:\n    importlib.import_module(\"yaml\" if os.environ.get(\"ACME\") else \"typer\")\nexcept ImportError:\n    raise\nimport rich\n",
-            "",
-            "",
-            "acme/__init__.py:7",
-        ),
-        (
-            "a name heki cannot read",
-            "import importlib\nimport os\ntry:\n    importlib.import_module(os.environ[\"ACME\"])\nexcept ImportError:\n    raise\nimport rich\n",
-            "",
-            "",
-            "acme/__init__.py:7",
-        ),
-        (
-            "one of two modules checks",
-            "import importlib\nimport os\nimportlib.import_module(\"acme.show\" if os.environ.get(\"ACME\") else \"acme.app\")\nimport rich\n",
-            CHECK,
-            "",
-            "acme/__init__.py:4",
+            "open",
         ),
         (
             "on a branch",
-            "import os\nif os.environ.get(\"ACME\"):\n    from . import app\nimport rich\n",
-            CHECK,
-            "",
+            &[
+                (
+                    "acme/__init__.py",
+                    "import os\nif os.environ.get(\"ACME\"):\n    from . import app\nimport rich\n",
+                ),
+                (
+                    "acme/app.py",
+                    "try:\n    import typer\nexcept ImportError as e:\n    raise ImportError(\"install acme[cli]\") from e\n",
+                ),
+            ],
             "acme/__init__.py:4",
+            "open",
+        ),
+        (
+            "one of two names",
+            &[(
+                "acme/__init__.py",
+                "import importlib\nimport os\ntry:\n    importlib.import_module(\"yaml\" if os.environ.get(\"ACME\") else \"typer\")\nexcept ImportError:\n    raise\nimport rich\n",
+            )],
+            "acme/__init__.py:7",
+            "open",
+        ),
+        (
+            "a name heki cannot read",
+            &[(
+                "acme/__init__.py",
+                "import importlib\nimport os\nimportlib.import_module(os.environ[\"ACME\"])\nimport rich\n",
+            )],
+            "acme/__init__.py:4",
+            "open",
+        ),
+        (
+            "a name that starts like the package's",
+            &[(
+                "acme/__init__.py",
+                "import importlib\nimport os\nimportlib.import_module(f\"acme{os.environ['ACME']}\")\nimport rich\n",
+            )],
+            "acme/__init__.py:4",
+            "open",
+        ),
+        (
+            "a package above a module the project's files lack",
+            &[
+                ("acme/__init__.py", "import acme.app._speed\nimport rich\n"),
+                (
+                    "acme/app/__init__.py",
+                    "try:\n    import typer\nexcept ImportError:\n    raise\n",
+                ),
+            ],
+            "acme/__init__.py:2",
+            "open",
+        ),
+        (
+            "a check of another extra",
+            &[
+                ("acme/__init__.py", "from . import app\nimport rich\n"),
+                (
+                    "acme/app.py",
+                    "try:\n    import yaml\nexcept ImportError:\n    raise\n",
+                ),
+            ],
+            "acme/__init__.py:2",
+            "open",
+        ),
+        (
+            "a copy of the distribution the path may not have",
+            &[
+                (
+                    "acme/__init__.py",
+                    "try:\n    import typer\nexcept ImportError as e:\n    raise ImportError(\"install acme[cli]\") from e\nimport rich\n",
+                ),
+                ("vendor/typer.py", ""),
+            ],
+            "acme/__init__.py:5",
+            "open",
+        ),
+        (
+            "a submodule `__all__` lists",
+            &[
+                (
+                    "acme/__init__.py",
+                    "__all__ = [\"app\"]\nfrom . import *\nimport rich\n",
+                ),
+                (
+                    "acme/app.py",
+                    "try:\n    import typer\nexcept ImportError as e:\n    raise ImportError(\"install acme[cli]\") from e\n",
+                ),
+            ],
+            "acme/__init__.py:3",
+            "open",
+        ),
+        (
+            "a module of an import cycle checks after its import",
+            &[
+                ("acme/__init__.py", "from . import app\n"),
+                (
+                    "acme/app.py",
+                    "from . import show\nimport rich\ntry:\n    import typer\nexcept ImportError as e:\n    raise ImportError(\"install acme[cli]\") from e\n",
+                ),
+                ("acme/show.py", "from . import app\n"),
+            ],
+            "acme/app.py:2",
+            "open",
+        ),
+        (
+            "an import listed as lazy",
+            &[(
+                "acme/__init__.py",
+                "__lazy_modules__ = [\"typer\"]\nimport typer\nimport rich\n",
+            )],
+            "acme/__init__.py:3",
+            "open",
+        ),
+        (
+            "the check comes later",
+            &[
+                ("acme/__init__.py", "import rich\nfrom . import app\n"),
+                (
+                    "acme/app.py",
+                    "try:\n    import typer\nexcept ImportError as e:\n    raise ImportError(\"install acme[cli]\") from e\n",
+                ),
+            ],
+            "acme/__init__.py:1",
+            "exact",
+        ),
+        (
+            "the check comes later in the module itself",
+            &[(
+                "acme/__init__.py",
+                "import rich\ntry:\n    import typer\nexcept ImportError as e:\n    raise ImportError(\"install acme[cli]\") from e\n",
+            )],
+            "acme/__init__.py:1",
+            "exact",
+        ),
+        (
+            "the import loads before the check on the longer chain",
+            &[
+                (
+                    "acme/__init__.py",
+                    "from . import app\nfrom . import show\n",
+                ),
+                (
+                    "acme/app.py",
+                    "from . import show\ntry:\n    import typer\nexcept ImportError as e:\n    raise ImportError(\"install acme[cli]\") from e\n",
+                ),
+                ("acme/show.py", "import rich\n"),
+            ],
+            "acme/show.py:1",
+            "exact",
         ),
         (
             "the handler goes on",
-            "try:\n    import typer\nexcept ImportError:\n    typer = None\nimport rich\n",
-            "",
-            "",
+            &[(
+                "acme/__init__.py",
+                "try:\n    import typer\nexcept ImportError:\n    typer = None\nimport rich\n",
+            )],
             "acme/__init__.py:5",
+            "exact",
         ),
         (
-            "after the import",
-            "import rich\nfrom . import app\n",
-            CHECK,
-            "",
-            "acme/__init__.py:1",
-        ),
-    ];
-    let exact = [
-        (
-            "a check of another extra",
-            "import rich\nfrom . import app\n",
-            "try:\n    import yaml\nexcept ImportError:\n    raise\n",
-            "",
+            "a function's handler goes on",
+            &[(
+                "acme/__init__.py",
+                "def color():\n    try:\n        import typer\n    except ImportError:\n        return None\n    return typer\n\nimport rich\n",
+            )],
+            "acme/__init__.py:8",
+            "exact",
         ),
         (
             "no module the load enters checks",
-            "import rich\n",
-            CHECK,
-            "",
+            &[
+                ("acme/__init__.py", "import rich\n"),
+                (
+                    "acme/app.py",
+                    "try:\n    import typer\nexcept ImportError as e:\n    raise ImportError(\"install acme[cli]\") from e\n",
+                ),
+            ],
+            "acme/__init__.py:1",
+            "exact",
         ),
         (
             "only a type checker reads it",
-            "import rich\nfrom typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from . import app\n",
-            CHECK,
-            "",
+            &[
+                (
+                    "acme/__init__.py",
+                    "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from . import app\nimport rich\n",
+                ),
+                (
+                    "acme/app.py",
+                    "try:\n    import typer\nexcept ImportError as e:\n    raise ImportError(\"install acme[cli]\") from e\n",
+                ),
+            ],
+            "acme/__init__.py:4",
+            "exact",
         ),
         (
-            "a function checks when it needs the extra",
-            "import rich\ndef run():\n    try:\n        import typer\n    except ImportError:\n        raise\n",
-            "",
-            "",
+            "a test module checks",
+            &[
+                ("acme/__init__.py", "import tests\nimport rich\n"),
+                (
+                    "tests/__init__.py",
+                    "try:\n    import typer\nexcept ImportError as e:\n    raise ImportError(\"install acme[cli]\") from e\n",
+                ),
+            ],
+            "acme/__init__.py:2",
+            "exact",
         ),
         (
-            "the package's own attribute",
-            "import rich\nversion = 1\ntry:\n    from . import version\nexcept ImportError:\n    raise\n",
-            "",
-            "",
-        ),
-        (
-            "the package's own module",
-            "import rich\ntry:\n    from . import app\nexcept ImportError:\n    raise\n",
-            "",
-            "",
-        ),
-        (
-            "one of the package's own modules",
-            "import rich\nimport importlib\nimport os\ntry:\n    importlib.import_module(f\"acme.{os.environ['ACME']}\")\nexcept ImportError:\n    raise\n",
-            "",
-            "",
+            "the names of the import's own statement",
+            &[(
+                "acme/__init__.py",
+                "try:\n    from typer import Typer, Option\nexcept Exception:\n    raise\n",
+            )],
+            "acme/__init__.py:2",
+            "exact",
         ),
     ];
-    let open = (open.into_iter()).map(|(how, init, app, show, at)| {
-        (how, init, app, show, format!("{at} [{EARLIER_REFUSAL}]"))
-    });
-    let exact = (exact.into_iter())
-        .map(|(how, init, app, show)| (how, init, app, show, "acme/__init__.py:1 []".to_owned()));
-    for (how, init, app, show, expected) in open.chain(exact) {
-        let files = [
-            ("acme/__init__.py", init),
-            ("acme/app.py", app),
-            ("acme/show.py", show),
-        ];
-        let p = project("import_dependencies_refused", PYPROJECT, &files);
-        assert_eq!(open_premises(&p, "IMP302"), [expected], "{how}");
+    for (how, files, at, kind) in shapes {
+        let p = project("import_dependencies_refused", PYPROJECT, files);
+        let expected = match *kind {
+            "gone" => Vec::new(),
+            "open" => vec![format!("{at} [{EARLIER_REFUSAL}]")],
+            _ => vec![format!("{at} []")],
+        };
+        assert_eq!(open_premises(&p, "IMP302"), expected, "{how}");
     }
 }
 
 /// An import whose own handler is one of any exception has its report, and is no check of itself, but
-/// one for the imports after it.
+/// one for the imports after it. So does one on the way to the reported import.
 #[test]
 fn an_import_is_no_earlier_refusal_of_itself() {
-    let init = "try:\n    import typer\nexcept Exception as e:\n    raise RuntimeError(\"install it\") from e\nimport rich\n";
+    let own = "try:\n    import typer\nexcept Exception as e:\n    raise RuntimeError(\"install it\") from e\nimport rich\n";
+    let through = "try:\n    from . import app\nexcept Exception as e:\n    raise RuntimeError(\"install it\") from e\nimport rich\n";
+    for (init, first) in [
+        (own, "acme/__init__.py:2 []"),
+        (through, "acme/app.py:1 []"),
+    ] {
+        let p = project(
+            "import_dependencies_refused_itself",
+            "[project]\nname = \"acme\"\nversion = \"0\"\ndependencies = []\n\n[project.optional-dependencies]\ncli = [\"typer\", \"rich\"]\n",
+            &[
+                ("acme/__init__.py", init),
+                ("acme/app.py", "import typer\n"),
+            ],
+        );
+        let mut expected = [
+            first.to_owned(),
+            format!("acme/__init__.py:5 [{EARLIER_REFUSAL}]"),
+        ];
+        expected.sort();
+        assert_eq!(open_premises(&p, "IMP302"), expected);
+    }
+}
+
+/// A lazy import loads where its name is first read, maybe below a handler.
+#[test]
+fn a_report_after_a_lazy_import_stays_heuristic() {
+    let pyproject = "[project]\nname = \"acme\"\nversion = \"0\"\nrequires-python = \">=3.15\"\ndependencies = []\n\n\
+        [project.optional-dependencies]\ncli = [\"typer\", \"rich\"]\n";
+    let init = "lazy import typer\ntry:\n    typer.Typer\nexcept ImportError:\n    raise RuntimeError(\"install it\")\nimport rich\n";
     let p = project(
-        "import_dependencies_refused_itself",
-        "[project]\nname = \"acme\"\nversion = \"0\"\ndependencies = []\n\n[project.optional-dependencies]\ncli = [\"typer\", \"rich\"]\n",
+        "import_dependencies_refused_lazy",
+        pyproject,
         &[("acme/__init__.py", init)],
     );
-    let expected = [
-        "acme/__init__.py:2 []".to_owned(),
-        format!("acme/__init__.py:5 [{EARLIER_REFUSAL}]"),
-    ];
-    assert_eq!(open_premises(&p, "IMP302"), expected);
+    let expected = format!("acme/__init__.py:6 [{EARLIER_REFUSAL}]");
+    assert_eq!(open_premises(&p, "IMP302"), [expected]);
 }
 
 /// The packages holding a command's module load first, and may check too.

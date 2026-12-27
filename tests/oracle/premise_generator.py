@@ -2095,7 +2095,7 @@ IMP302_WAYS = {
     "Base module": ["unloaded", "plugin", "command"],
     "Load chain": ["function", "branch", "type-checking", "left-out"],
     "Unhandled failure": ["module-not-found", "import-error", "suppress"],
-    "Not refused before": ["raised-again", "own-error", "exits", "system-exit", "of-the-extra", "checking-module", "on-a-branch"],
+    "Not refused before": ["raised-again", "own-error", "exits", "system-exit", "of-the-extra", "checking-module", "on-a-branch", "in-a-function", "in-a-class-body", "of-no-extra"],
     "Distribution": ["mapped", "unknown"],
     "No copy": ["vendored"],
     "Known dependencies": ["dynamic"],
@@ -2208,10 +2208,14 @@ def _imp302_refusal(rng, way, module):
     ending = IMP302_REFUSALS.get(way) or rng.choice(sorted(IMP302_REFUSALS.values()))
     guarded = f"import {module}"
     caught = rng.choice(["ImportError", "ModuleNotFoundError"])
-    code = block("try:", [guarded]) + block(f"except {caught} as error:", [ending])
+    body = block("class Needs:", [guarded]) if way == "in-a-class-body" else [guarded]
+    code = block("try:", body) + block(f"except {caught} as error:", [ending])
     if way == "on-a-branch":
         code = block('if "APP_MORE" not in os.environ:', code)
-    return _module(["import os", "import sys"], code), guarded if ending == "raise" else ending
+    called = ["needs_more()"] if way == "in-a-function" else []
+    if called:
+        code = block("def needs_more():", code)
+    return _module(["import os", "import sys"], code, called), guarded if ending == "raise" else ending
 
 
 def imp302(rng, strip):
@@ -2266,7 +2270,7 @@ def imp302(rng, strip):
 
     refused_at = None
     if strip == "Not refused before":
-        refusal, end = _imp302_refusal(rng, way, "msgpack" if way == "of-the-extra" else module)
+        refusal, end = _imp302_refusal(rng, way, "msgpack" if way in ("of-the-extra", "of-no-extra") else module)
         loaded = rng.choice(chain)
         path = paths[loaded]
         if way == "checking-module":

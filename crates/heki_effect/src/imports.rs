@@ -21,7 +21,7 @@ mod modules;
 mod targets;
 
 pub use change::ImportChange;
-pub use circular::CircularFailure;
+pub use circular::{CircularFailure, Place};
 pub use cuts::{ChainStep, path_cuts};
 pub use distributions::{DeclaredOnly, Distributions, Unsettled};
 pub use established::Unproved;
@@ -197,12 +197,12 @@ pub struct ImportSite {
     /// or the reads loading a lazy import.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub raised_again: bool,
-    /// A handler around the statement or call may do more with a plain `ImportError` of the
-    /// import than raise it again: a clause that may match it and holds more than a bare
-    /// `raise`, a `finally` body, or a `with` block. What the module raises then, a handler of a
-    /// module importing it may take.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub answered: bool,
+    /// The widest failure of the import that a handler around the statement or call may do more
+    /// with than raise it again or let the code after it run on: a clause that may match it, a
+    /// `finally` body, or a `with` block, or, for a missing module, any around a class body. What the
+    /// module raises then, a handler of a module importing it may take.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered: Option<ImportFailure>,
     /// Under a test heki takes for `TYPE_CHECKING`, in a module that imports the flag under another
     /// name too (`from typing import TYPE_CHECKING as flag`), which may hold another value by then.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -419,7 +419,7 @@ fn class_bodies<'m>(ir: &'m ModuleIr, f: &'m IrFunction) -> Vec<ClassBody<'m>> {
     let next = |(id, outer): (u32, Handled), out: &mut Vec<(u32, Handled)>| {
         let g = ir.function(FunctionId(id));
         let shape = FnShape::new(g);
-        let handlers = ImportHandlers::new(&shape, &ir.constants.shadowed);
+        let handlers = ImportHandlers::new(&shape, ir);
         for bb in &g.blocks {
             for inst in &bb.insts {
                 if let InstKind::MakeClosure {
@@ -526,8 +526,7 @@ impl<'m> Placements<'m> {
             ends.get_or_init(|| LastBindings::of(&shape))
                 .always_runs(&shape, bb)
         };
-        let shadowed = &ir.constants.shadowed;
-        let own = ImportHandlers::new(&shape, shadowed);
+        let own = ImportHandlers::new(&shape, ir);
         let bodies = class_bodies(ir, f);
         (self.handled_classes).extend(
             (bodies.iter())
@@ -541,7 +540,7 @@ impl<'m> Placements<'m> {
             let class_handlers;
             let handlers = match &class_shape {
                 Some(class_shape) => {
-                    class_handlers = ImportHandlers::new(class_shape, shadowed);
+                    class_handlers = ImportHandlers::new(class_shape, ir);
                     &class_handlers
                 }
                 None => &own,
@@ -620,7 +619,7 @@ impl<'m> Placements<'m> {
         });
         at.around.handled = at.around.handled.max(around.handled);
         at.around.raised_again |= around.raised_again;
-        at.around.answered |= around.answered;
+        at.around.answered = at.around.answered.max(around.answered);
         at.unconditional |= always;
     }
 }
@@ -1233,7 +1232,7 @@ fn statement_site(
         timing,
         handled: around.handled,
         raised_again: around.raised_again,
-        answered: around.answered,
+        answered: (around.answered).max(at.in_class.then_some(ImportFailure::MissingModule)),
         under_renamed_flag: false,
         unconditional,
         top_level: input.semantic.top_level.holds_import(span),
@@ -1896,58 +1895,47 @@ impl<'i> ImportGraph<'i> {
 
     /// The project modules that loading any of the project modules `starts` loads while it
     /// loads, through imports a missing module below them fails along with their module
-    /// unannounced ([`ImportSite::fails_unannounced`]) of the modules `enters` takes: breadth
+    /// unannounced ([`ImportSite::fails_unannounced`]), and the hops `takes` takes: breadth
     /// first, so that each module is reached by a shortest chain of [`Self::hops`] from the
     /// start nearest to it. One walk from all the starts, linear in the modules and sites and
     /// unmetered: each module is visited once.
-    pub fn loaded_from(
-        &self,
-        starts: impl IntoIterator<Item = u32>,
-        enters: impl Fn(u32) -> bool,
-    ) -> LoadedFrom {
-        let starts: Vec<u32> = starts.into_iter().collect();
-        let is_start: FxHashSet<u32> = starts.iter().copied().collect();
-        let mut into: FxHashMap<u32, ImportHop> = FxHashMap::default();
-        let mut order: Vec<u32> = Vec::new();
+    pub fn loaded_from(&self, starts: &[u32], takes: impl Fn(&ImportHop) -> bool) -> LoadedFrom {
+        let mut into = FxHashMap::from_iter(starts.iter().map(|&start| (start, None)));
         reach_breadth_first::<_, ()>(
             &Budget::unmetered("import_dependencies"),
-            starts,
+            starts.iter().copied(),
             |m, next| {
-                let hops = self.loading_hops(m, &enters).into_iter();
-                for hop in hops.filter(|hop| !is_start.contains(&hop.to)) {
+                for hop in self.loading_hops(m, &takes) {
                     if let Entry::Vacant(entry) = into.entry(hop.to) {
-                        entry.insert(hop);
+                        entry.insert(Some(hop));
                         next.push(hop.to);
                     }
                 }
             },
-            |m| {
-                order.push(m);
-                Visit::Expand
-            },
+            |_| Visit::Expand,
         )
         .open_means(None);
-        LoadedFrom { order, into }
+        LoadedFrom { into }
     }
 
-    /// The hops [`Self::loaded_from`] takes from the project module `m`: of its imports a missing
-    /// module below them fails along with `m` unannounced, into the modules `enters` takes.
-    fn loading_hops(&self, m: u32, enters: &impl Fn(u32) -> bool) -> Vec<ImportHop> {
+    /// The hops [`Self::loaded_from`] takes from the project module `m`: those `takes` takes of
+    /// its imports a missing module below them fails along with `m` unannounced.
+    fn loading_hops(&self, m: u32, takes: &impl Fn(&ImportHop) -> bool) -> Vec<ImportHop> {
         let sites = self.sites(m).into_iter().flatten().enumerate();
         (sites.filter(|(_, (site, _))| site.fails_unannounced()))
             .flat_map(|(j, _)| self.hops(m, j))
-            .filter(|hop| enters(hop.to))
+            .filter(takes)
             .collect()
     }
 
     /// The hops of `chain`, a chain [`Self::loaded_from`] finds from one of `starts` (with the
-    /// same `enters`), whose site carries every chain from `starts` to the module it ends at
+    /// same `takes`), whose site carries every chain from `starts` to the module it ends at
     /// ([`cuts::path_cuts`]), by index into `chain`.
     pub fn loaded_from_cuts(
         &self,
         budget: &Budget,
         starts: impl IntoIterator<Item = u32>,
-        enters: impl Fn(u32) -> bool,
+        takes: impl Fn(&ImportHop) -> bool,
         chain: &[ImportHop],
     ) -> Answer<Vec<usize>> {
         let steps: Vec<cuts::ChainStep<u32>> = chain
@@ -1955,7 +1943,7 @@ impl<'i> ImportGraph<'i> {
             .map(|hop| (hop.from, hop.site, hop.to))
             .collect();
         cuts::path_cuts(budget, starts, &steps, |m, out| {
-            out.extend((self.loading_hops(m, &enters).into_iter()).map(|hop| (hop.site, hop.to)));
+            out.extend((self.loading_hops(m, &takes).into_iter()).map(|hop| (hop.site, hop.to)));
         })
     }
 
@@ -2008,24 +1996,18 @@ impl ImportTime {
 
 /// What loading some project modules loads while they load ([`ImportGraph::loaded_from`]).
 pub struct LoadedFrom {
-    /// The starts, then the modules reached, in the order of their distance from the starts.
-    pub order: Vec<u32>,
-    /// The hop into each module reached that is no start.
-    into: FxHashMap<u32, ImportHop>,
+    /// The hop into each module reached, none for a start.
+    into: FxHashMap<u32, Option<ImportHop>>,
 }
 
 impl LoadedFrom {
-    /// The hops from the start nearest to the module `m` reached into it, in order: none for a
-    /// start.
-    pub fn chain(&self, m: u32) -> Vec<ImportHop> {
-        let mut hops = Vec::new();
-        let mut at = m;
-        while let Some(&hop) = self.into.get(&at) {
-            hops.push(hop);
-            at = hop.from;
-        }
+    /// The hops from the start nearest to the module `m` into it, in order, if it is reached:
+    /// none for a start.
+    pub fn chain(&self, m: u32) -> Option<Vec<ImportHop>> {
+        let back = std::iter::successors(*self.into.get(&m)?, |hop| self.into[&hop.from]);
+        let mut hops = Vec::from_iter(back);
         hops.reverse();
-        hops
+        Some(hops)
     }
 }
 

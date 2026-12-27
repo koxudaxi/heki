@@ -26784,11 +26784,19 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
             "it may refuse to load without the extra",
             vec![save(
                 "pkg/clock.py",
-                "try:\n    import redis\nexcept ImportError:\n    raise SystemExit(\"pip install pkg[redis]\")\n",
+                "import sys\ntry:\n    import redis\nexcept ImportError:\n    sys.exit(\"pip install pkg[redis]\")\n",
             )],
         )
         .present(&[("pkg/cache.py", "IMP302")])
         .leaves_open("pkg/cache.py", &["Not refused before: earlier-refusal"]),
+        Step::new(
+            "it surely does",
+            vec![save(
+                "pkg/clock.py",
+                "try:\n    import redis\nexcept ImportError:\n    raise SystemExit(\"pip install pkg[redis]\")\n",
+            )],
+        )
+        .absent(&[("pkg/cache.py", "IMP302")]),
         Step::new(
             "it no longer does",
             vec![save("pkg/clock.py", "import pytest\n")],

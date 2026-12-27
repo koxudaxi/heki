@@ -895,8 +895,8 @@ impl Extractor<'_> {
         // A class body's own paths say nothing of whether its class statement runs.
         let unconditional =
             !self.f.is_class_body && LastBindings::of(self.shape).always_runs(self.shape, bb);
-        let handlers = (self.import_handlers)
-            .get_or_init(|| ImportHandlers::new(self.shape, &self.cx.ir().constants.shadowed));
+        let handlers =
+            (self.import_handlers).get_or_init(|| ImportHandlers::new(self.shape, self.cx.ir()));
         let around = handlers.around(bb);
         self.imports.push(ImportSite {
             span: call.span,

@@ -66,10 +66,18 @@ Its premises:
   raises (`raise`, `raise ImportError("pip install acme[redis]") from e`, another error), the
   project means the failure, and there is no report. When that first clause names a type heki
   cannot resolve, it does not certainly match, and the report stays.
-- **Not refused before**: no module that loading the base module may load has another import in its
-  body, behind a handler that may take its `ImportError`, of the reported distribution or of one
-  that an extra declares together with it. The project may end the load there with a message of its
-  own, and the reported import then never runs.
+- **Not refused before**: nothing the load may run before the reported import is an import that the
+  project may refuse to miss, whichever module it names. The modules leading to the reported import
+  count up to the import that goes on to it, and every other module they may load by then counts
+  whole, with the packages above it, its functions and its class bodies. The project may refuse to
+  miss an import below an `except` clause that may take its failure, a `finally` body or a `with`
+  block, unless the clause only imports, stores names or returns one, and so lets the code after it
+  run on (`except ImportError: typer = None`). It may refuse any import in a class body, any lazy
+  one, any star import, and any whose module heki cannot tell (`importlib.import_module(name)`). It
+  may end the load there with a message of its own, and the reported import then never runs. An
+  import that surely ends the load before gives no report: it always runs, its handler names
+  `ImportError` or `ModuleNotFoundError` and always raises, no handler takes what it raises, and
+  only extras that declare the reported distribution too declare its own.
 - **Distribution**: the distributions that may provide the imported module are, when
   `[tool.heki.imports] module-distributions` names the module or a package holding it, the ones it
   lists. Otherwise the ones the catalog lists for it (`PyYAML` provides `yaml`, `pytest` provides
@@ -131,8 +139,9 @@ premise open:
   a `setup.cfg` that configures setuptools, or a setting that may add files to the wheel, rename
   them or take them out ([`IMP104`](development-code-import.md) says which). A chain through package
   code only is preferred where there is one.
-- `earlier-refusal` (**Not refused before**): the load may meet such an import. heki does not ask
-  whether it runs before the reported one, nor what its handler does.
+- `earlier-refusal` (**Not refused before**): the load may run such an import first. heki does not
+  ask whether an installation without the reported distribution lacks that one too, nor whether the
+  function holding it runs.
 - `no-lock` (**Not installed otherwise**): the project has dependencies and no `uv.lock` heki can
   use, so heki knows only the part of what they install that the catalog lists, and another
   distribution one of them installs may provide the module.
@@ -224,10 +233,12 @@ No automatic fix.
   catalog lists it. heki reads no other lock file (`pdm.lock`, `poetry.lock`, `pylock.toml`), no
   installed environment, and no `uv.lock` of a workspace the project is a member of. An
   installation that does not follow the lock may resolve other distributions.
-- A project that checks for an extra first, and ends the load with a hint of its own, still gets a
-  report for the imports after the check. It is heuristic (`earlier-refusal`).
-  heki does not see a check in a function the load calls, nor one around the import of a project
-  module that imports the extra: such a check leaves no premise open.
+- An import after a check of its extra that ends the process otherwise than by `raise`
+  (`sys.exit("install acme[cli]")`) still gets a report. It is heuristic (`earlier-refusal`).
+- heki does not see a check that is no import below a handler: a `raise` after
+  `importlib.util.find_spec("typer") is None`, after a flag that an `except ImportError:` clause
+  set, or in a handler around the call of a function that holds the import. Such a check leaves no
+  premise open.
 - Imports inside functions, lazy imports, and imports on a branch of the module body are not
   judged, and neither are the modules of a distribution named neither like them nor by the
   catalog or `module-distributions`.

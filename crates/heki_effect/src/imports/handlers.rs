@@ -3,9 +3,10 @@
 //! of which one whose body may end without raising takes it, and the handlers its exception
 //! reaches when no clause takes it or a clause raises again.
 
+use super::may_run_code;
 use crate::handlers::with_exit;
 use heki_ir::walk::{Budget, FnShape, Visit, reach};
-use heki_ir::{BlockId, CaughtTypes, InstKind, Terminator};
+use heki_ir::{BlockId, CaughtTypes, InstKind, ModuleIr, Terminator};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
@@ -46,9 +47,9 @@ impl ImportFailure {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Raised {
     Failure(ImportFailure),
-    /// A plain `ImportError` no handler did anything with but raise it again: any other that may
-    /// match it counts as taking it.
-    Untouched,
+    /// The import's failure no handler did anything with but raise it again: any other that may
+    /// match it counts as taking it, but one that only lets the code after it run on.
+    Untouched(ImportFailure),
     Other,
 }
 
@@ -79,15 +80,14 @@ pub(crate) struct Around {
     /// [`super::ImportSite::raised_again`].
     pub(crate) raised_again: bool,
     /// [`super::ImportSite::answered`].
-    pub(crate) answered: bool,
+    pub(crate) answered: Option<ImportFailure>,
 }
 
 /// What the handlers of one function take of the failures of its imports, each handler walked
 /// once.
 pub(crate) struct ImportHandlers<'s, 'f> {
+    ir: &'s ModuleIr,
     shape: &'s FnShape<'f>,
-    /// The builtins the module may rebind.
-    shadowed: &'s BTreeSet<String>,
     /// [`Self::around`] by the handler block an import raises into.
     by_handler: RefCell<FxHashMap<BlockId, Around>>,
     /// Built for the functions whose imports a handler may take only.
@@ -95,10 +95,10 @@ pub(crate) struct ImportHandlers<'s, 'f> {
 }
 
 impl<'s, 'f> ImportHandlers<'s, 'f> {
-    pub(crate) fn new(shape: &'s FnShape<'f>, shadowed: &'s BTreeSet<String>) -> Self {
+    pub(crate) fn new(shape: &'s FnShape<'f>, ir: &'s ModuleIr) -> Self {
         Self {
+            ir,
             shape,
-            shadowed,
             by_handler: RefCell::default(),
             body_ends: OnceCell::new(),
         }
@@ -110,12 +110,15 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
             return Around::default();
         };
         let handler = self.shape.raised_into(handler);
-        let around = || Around {
-            handled: [ImportFailure::AnyImportError, ImportFailure::MissingModule]
+        let widest = |raised: fn(ImportFailure) -> Raised| {
+            [ImportFailure::AnyImportError, ImportFailure::MissingModule]
                 .into_iter()
-                .find(|&failure| self.takes(handler, Raised::Failure(failure))),
+                .find(|&failure| self.takes(handler, raised(failure)))
+        };
+        let around = || Around {
+            handled: widest(Raised::Failure),
             raised_again: self.raises_again(handler),
-            answered: self.takes(handler, Raised::Untouched),
+            answered: widest(Raised::Untouched),
         };
         *(self.by_handler.borrow_mut().entry(handler)).or_insert_with(around)
     }
@@ -143,6 +146,7 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
     /// search goes on at the `try` around it. A `with` exit is not followed. One step per clause
     /// test; an open answer reports nothing.
     fn raises_again(&self, handler: BlockId) -> bool {
+        let shadowed = &self.ir.constants.shadowed;
         let missing = Raised::Failure(ImportFailure::MissingModule);
         reach(
             &Budget::unmetered("import_handlers"),
@@ -158,13 +162,13 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
                 // The end of the clauses, or a `finally` body: what it raises again goes on
                 // to the handler around it ([`Self::passed_on`]).
                 None => Visit::Expand,
-                Some((then_bb, _, exc_types)) => match matches(exc_types, missing, self.shadowed) {
+                Some((then_bb, _, exc_types)) => match matches(exc_types, missing, shadowed) {
                     Match::Never => Visit::Expand,
                     Match::May => Visit::Stop(false),
                     Match::Always => {
                         let ends = (self.body_ends).get_or_init(|| BodyEnds::of(self.shape));
                         Visit::Stop(
-                            names_import_failure(exc_types, self.shadowed)
+                            names_import_failure(exc_types, shadowed)
                                 && !ends.completes[then_bb.0 as usize],
                         )
                     }
@@ -226,7 +230,7 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
         }
         let mut to = Vec::new();
         let (body, matched) = if let Some((then_bb, else_bb, exc_types)) = self.clause(b) {
-            let matched = matches(exc_types, raised, self.shadowed);
+            let matched = matches(exc_types, raised, &self.ir.constants.shadowed);
             if matched != Match::Always {
                 to.push((else_bb, raised));
             }
@@ -244,7 +248,16 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
                     matches!(&i.kind, InstKind::CatchException { exc_types, .. }
                         if exc_types.iter().flat_map(|t| &t.classes).all(Option::is_some))
                 });
-            if ends.completes[body.0 as usize] || raised == Raised::Untouched && !raises_only {
+            let untouched = matches!(raised, Raised::Untouched(_));
+            // One block of imports and stores of names that returns or leads to the code after it.
+            let goes_on = untouched
+                && body != b
+                && !(block.insts.iter()).any(|i| may_run_code(self.ir, &i.kind))
+                && match block.terminator {
+                    Terminator::Jump(to) => self.shape.dominators().common(to, body) != body,
+                    ref end => matches!(end, Terminator::Return(_)),
+                };
+            if !goes_on && (ends.completes[body.0 as usize] || untouched && !raises_only) {
                 return Reached::Taken;
             }
             to.extend((ends.raises[body.0 as usize].iter()).map(|r| {
@@ -369,8 +382,7 @@ fn matches(types: Option<&CaughtTypes>, raised: Raised, shadowed: &BTreeSet<Stri
         return Match::Always;
     };
     let failure = match raised {
-        Raised::Failure(failure) => Some(failure),
-        Raised::Untouched => Some(ImportFailure::AnyImportError),
+        Raised::Failure(failure) | Raised::Untouched(failure) => Some(failure),
         Raised::Other => None,
     };
     (types.classes.iter())
