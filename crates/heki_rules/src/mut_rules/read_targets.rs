@@ -8,6 +8,7 @@ use crate::{CheckContext, RuleConfigError};
 use heki_effect::{Asker, EntriesRead, ProjectDecls, TypedFieldReadSite};
 use heki_env::AttributeEntry;
 use rustc_hash::FxHashMap;
+use std::collections::BTreeSet;
 
 /// The targets of every `read-owners` contract, `(contract, target)`, by the classes of their
 /// families: a typed read looks up the targets of its class instead of trying each.
@@ -99,14 +100,33 @@ impl ContractTarget {
     /// read that may read any entry may read the target's, and one more than those the `exclude`
     /// entries name.
     fn names_entry_read(&self, class: &str, attr: &str, entries: &EntriesRead) -> bool {
-        let names = |key: Option<&str>| {
-            self.key().is_none_or(|own| key == Some(own)) && !self.excludes(class, attr, key)
+        let named = |key: &Option<&str>| {
+            self.key().is_none_or(|own| *key == Some(own)) && !self.excludes(class, attr, *key)
         };
-        match entries.keys() {
-            None => names(self.key()),
-            Some(keys) if keys.is_empty() => names(None),
-            Some(keys) => keys.iter().any(|key| names(Some(key))),
-        }
+        self.keys_read(entries).iter().any(named)
+    }
+
+    /// The keys the target tells apart ([`Self::keys_told_apart`]) that a read of `entries` may
+    /// read, `None` standing for every other: all of them for a read of any entry.
+    pub(super) fn keys_read(&self, entries: &EntriesRead) -> Vec<Option<&str>> {
+        let told = self.keys_told_apart();
+        let Some(keys) = entries.keys().filter(|keys| !keys.is_empty()) else {
+            return if entries.is_any() { told } else { vec![None] };
+        };
+        let of_target = |key: &String| {
+            told.iter()
+                .copied()
+                .find(|k| *k == Some(key.as_str()))
+                .flatten()
+        };
+        let read: BTreeSet<Option<&str>> = keys.iter().map(of_target).collect();
+        read.into_iter().collect()
+    }
+
+    /// Whether the locks of a read of the target are those held where the value read is looked up
+    /// in: the target tells entries apart.
+    pub(super) fn reads_entries(&self) -> bool {
+        self.first_keyed().is_some()
     }
 
     /// [`Self::keeps`], for a read of `attr` that may read `entries`.

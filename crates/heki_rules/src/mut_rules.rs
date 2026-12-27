@@ -24,10 +24,8 @@ use heki_effect::{
     Delivery, ELEMENTS_PATH, EffectSummary, EntryStep, ExternalAccess, Facts, FlowSteps, FuncKey,
     Hold, Holds, ITEMS_ATTR, NameEnds, ObjectTarget, ProjectDecls, ProjectIndex,
     PropagatedFieldWrite, ResultCache, ReturnStep, SelfAttrWrite, Shared, SharedHop, SiteRole,
-    TypeCtx, TypedFieldReadSite, TypedFieldWriteSite, Unresolved, UnresolvedWriteSite, Val,
-    WriteHook, WriteKind, at_block_starts, attr_writes, container_call_receiver,
-    initializes_own_self, is_initializer,
-    self_attr_writes,
+    TypeCtx, TypedFieldWriteSite, Unresolved, UnresolvedWriteSite, Val, WriteHook, WriteKind,
+    at_block_starts, attr_writes, initializes_own_self, is_initializer, self_attr_writes,
 };
 use heki_env::modes::{
     self, ATTRIBUTION, FRESH_OBJECTS, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER, UNRESOLVED,
@@ -1173,7 +1171,8 @@ impl ContractTarget {
         decls: &ProjectDecls,
     ) -> Option<GlobNames> {
         let pattern = (self.attr.as_ref()).filter(|p| p.is_glob() || !self.exclude.is_empty())?;
-        Some(self.family_members(members, decls).named_by(pattern))
+        let keys = self.keys_told_apart();
+        Some((self.family_members(members, decls, &keys)).named_by(pattern))
     }
 
     /// What the class family has from project code of the names the target may name on an
@@ -1189,6 +1188,7 @@ impl ContractTarget {
         &self,
         members: &ClassMembers<'a>,
         decls: &'d ProjectDecls,
+        keys: &[Option<&str>],
     ) -> FamilyMembers<'d>
     where
         'a: 'd,
@@ -1200,7 +1200,6 @@ impl ContractTarget {
         let (judged, whole): (Vec<&str>, Vec<&str>) =
             family.partition(|c| self.exclude.iter().any(|e| e.classes.contains(*c)));
         let mut out = members.of_family(decls, whole.into_iter());
-        let keys = self.keys_told_apart();
         let mut taken: FxHashSet<&str> = FxHashSet::default();
         let mut own: FxHashMap<String, Vec<&str>> = FxHashMap::default();
         for class in judged {
@@ -1210,7 +1209,7 @@ impl ContractTarget {
                     .entry(c)
                     .or_insert_with_key(|c| members.own_names(decls, c));
                 for &name in &*names {
-                    match self.leaves(&keys, class, name) {
+                    match self.leaves(keys, class, name) {
                         true => out.names.insert(name),
                         false => taken.insert(name),
                     };
@@ -7696,7 +7695,7 @@ pub(crate) fn mut203<'c>(
                 // the read is reported through. The object is the reader's `self` alike for every
                 // read of a group (`obj_params`).
                 let (guarded, at) = (views.guarded(cx, &rule.allowance), (key, read.span));
-                if guarded.is_some_and(|(locks, l)| locks.holds_at_read(cx, l, at, Some(read))) {
+                if guarded.is_some_and(|(held, l)| held.holds_at_read(cx, l, at, Some((read, t)))) {
                     continue;
                 }
                 let named = read_member(t, read);
@@ -7712,7 +7711,7 @@ pub(crate) fn mut203<'c>(
                 };
                 let add = |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
                     if guarded.is_some_and(|(locks, l)| {
-                        locks.holds_along(cx, l, (key, Some(read)), (&r.func, &r.chain))
+                        locks.holds_along(cx, l, (key, Some((read, t))), (&r.func, &r.chain))
                     }) {
                         return;
                     }

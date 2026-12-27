@@ -5,6 +5,7 @@ use super::modules::ModuleNames;
 use super::{ProjectNames, guards_reads};
 use crate::mut_rules::{
     ContractTarget, FunctionMatcher, FunctionMatchers, call_definitions, named_part, parse_targets,
+    split_item,
 };
 use crate::unchecked::runs;
 use crate::{CheckContext, RuleConfigError};
@@ -68,7 +69,9 @@ fn member_definitions<'a>(
         let mut targets = Vec::new();
         for entries in &lists[cx.config.sources.made_of(kind, table)] {
             targets.extend(parse_targets(cx, &classes, entries, kind, context)?);
-            for text in entries.iter().filter_map(AttributeEntry::pattern) {
+            // Heki keeps no key of a read of a name outside the project.
+            let judged = |text: &&str| !guards_reads(context) || split_item(text).is_none();
+            for text in (entries.iter().filter_map(AttributeEntry::pattern)).filter(judged) {
                 let text = named_part(text);
                 outside.push(FunctionMatcher::outside_names(cx.kb, text, context)?);
                 owners.push(table);

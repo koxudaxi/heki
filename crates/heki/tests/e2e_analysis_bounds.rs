@@ -2727,7 +2727,7 @@ fn a_long_chain_of_in_place_operators_gives_the_display_back() {
 
 /// A project with a contract on the entry `k` of `Order.meta`, and `body` in a function of an
 /// `order`.
-fn entry_reader(name: &str, body: &[String]) -> Project {
+fn entry_reader(name: &str, params: &str, body: &[String]) -> Project {
     let p = Project::new(name);
     p.write(
         "pyproject.toml",
@@ -2738,8 +2738,9 @@ fn entry_reader(name: &str, body: &[String]) -> Project {
     .write(
         "m.py",
         &format!(
-            "class Order:\n    def __init__(self) -> None:\n        self.meta: dict[str, int] = {{}}\n\n\n\
-             def use(order: Order, flags: list[bool]) -> None:\n{}\n",
+            "from typing import Literal\n\n\n\
+             class Order:\n    def __init__(self) -> None:\n        self.meta: dict[str, int] = {{}}\n\n\n\
+             def use(order: Order, {params}) -> None:\n{}\n",
             body.join("\n")
         ),
     );
@@ -2759,7 +2760,8 @@ fn the_uses_of_many_loads_into_one_name_stay_within_one_budget() {
             body.push("        meta = order.meta".to_owned());
         }
         body.push("    print(meta[\"other\"])".to_owned());
-        entry_reader(&format!("bounds_entry_loads_{loads}"), &body)
+        let name = format!("bounds_entry_loads_{loads}");
+        entry_reader(&name, "flags: list[bool]", &body)
     });
     let messages: Vec<&str> = (found.iter())
         .filter(|d| d["rule_code"] == "MUT203")
@@ -2770,13 +2772,34 @@ fn the_uses_of_many_loads_into_one_name_stay_within_one_budget() {
     assert!(messages.iter().all(any), "{messages:#?}");
 }
 
+/// Many loads of one attribute, each looked up by a parameter that is one of as many strings:
+/// every load keeps the strings it may look up, so they count against the budget the loads share,
+/// and the loads past it may read any entry.
+#[test]
+fn the_keys_of_many_lookups_stay_within_one_budget() {
+    let lookups = 1_600;
+    let found = check_past_budgets(lookups, &["summary::entry_reads"], |lookups| {
+        let keys: Vec<String> = (0..lookups).map(|i| format!("\"key{i}\"")).collect();
+        let params = format!("key: Literal[{}]", keys.join(", "));
+        let body = vec!["    print(order.meta[key])".to_owned(); lookups];
+        entry_reader(&format!("bounds_entry_keys_{lookups}"), &params, &body)
+    });
+    let of_entry: Vec<&str> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT203")
+        .map(|d| d["message"].as_str().unwrap())
+        .collect();
+    assert!((lookups / 2..lookups).contains(&of_entry.len()));
+    let any = |m: &&str| m.contains("which may read any key");
+    assert!(of_entry.iter().all(any), "{of_entry:#?}");
+}
+
 /// A value looked up many times takes one step per lookup.
 #[test]
 fn the_lookups_of_one_load_are_read_in_linear_time() {
     let found = check_linear(4_000, |lookups| {
         let mut body = vec!["    meta = order.meta".to_owned()];
         body.extend((0..lookups).map(|i| format!("    print(meta[\"key{i}\"])")));
-        entry_reader(&format!("bounds_entry_lookups_{lookups}"), &body)
+        entry_reader(&format!("bounds_entry_lookups_{lookups}"), "*_", &body)
     });
     assert!(
         found.iter().all(|d| d["rule_code"] != "MUT203"),
@@ -30111,7 +30134,6 @@ fn what_a_caller_reads_of_a_parsed_tree_takes_linear_time() {
     assert_eq!(found, expected);
     assert!(took < limit, "{took:?}, {parsed:?} to parse");
 }
-
 
 /// What a module may do is asked of one with `n` names made from one another and read in as many
 /// calls, a lambda with `n` parameters that reads each, `n` names only a star import can bind and as

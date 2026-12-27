@@ -206,6 +206,11 @@ impl<'a> FnShape<'a> {
         }
     }
 
+    /// Whether `v` is a constant of another type than `str`.
+    pub fn is_no_string(&self, v: VarId) -> bool {
+        (self.literal(v)).is_some_and(|c| !matches!(c, ConstLiteral::Str(_) | ConstLiteral::Other))
+    }
+
     /// The boolean constant `v` is ([`IrFunction::const_bool`]).
     pub fn bool_const(&self, v: VarId) -> Option<bool> {
         match self.literal(v)? {

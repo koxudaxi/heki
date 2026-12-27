@@ -21,6 +21,7 @@ enum Reads {
 use Reads::{Any, Key, Other};
 
 const MODEL: &str = r#"from collections import defaultdict
+from collections.abc import Iterator, Mapping
 from typing import Any, Dict, Final, Literal, Protocol, TypedDict
 
 KEY: Final = "k"
@@ -43,6 +44,17 @@ class Filling(dict[str, Any]):
         return self["k"]
 
 
+class Mapped(Mapping[str, Any]):
+    def __getitem__(self, key: str) -> Any:
+        return KEY
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(())
+
+    def __len__(self) -> int:
+        return 0
+
+
 class Quiet(dict[str, Any]):
     pass
 
@@ -61,8 +73,11 @@ class Part:
 
 
 class Order:
-    def __init__(self) -> None:
+    def __init__(self, given: Any = None) -> None:
         self.meta: dict[str, Any] = {}
+        self.given: Any = given
+        self.either: dict[str, Any] | Loud = {}
+        self.mapped: Mapped = Mapped()
         self.loud: Loud = Loud()
         self.filling: Filling = Filling()
         self.quiet: Quiet = Quiet()
@@ -83,7 +98,7 @@ from operator import attrgetter, itemgetter
 from typing import Literal
 
 import app.model
-from app.model import KEY, OTHER, HasMeta, Order
+from app.model import KEY, OTHER, HasMeta, Loud, Order
 
 
 def take(value): ...
@@ -93,7 +108,7 @@ def take(value): ...
 
 /// The bodies of functions of an `o: Order`, each with what it says of the entry `k`.
 const FORMS: &[(&str, Reads)] = &[
-    // Lookups of a constant key.
+    // Lookups of a constant key, which is an entry's where it is a string.
     ("return o.meta['k']", Key),
     ("return o.meta['other']", Other),
     ("return o.meta.get('k')", Key),
@@ -114,16 +129,24 @@ const FORMS: &[(&str, Reads)] = &[
     ("return [o.meta[key] for key in ('a', 'b')]", Other),
     (
         "match o.meta:\n        case {'k': v}:\n            return v",
-        Key,
+        Any,
     ),
     (
         "match o.meta:\n        case {'other': v}:\n            return v",
-        Other,
+        Any,
     ),
     (
         "match o.meta:\n        case {'other': v, **rest}:\n            return rest",
         Any,
     ),
+    ("return o.meta.get(None)", Other),
+    ("return o.meta.get(True)", Other),
+    ("return o.meta.get(1.5)", Other),
+    ("return o.meta.get(b'k')", Other),
+    ("return o.meta.get(...)", Other),
+    // An unpacking takes the keys in their order.
+    ("a, b = o.meta\n    return a", Any),
+    ("[*rest] = o.meta\n    return rest", Any),
     // The value looked up is another object.
     ("o.meta['other'].append('k')", Other),
     ("return o.meta['other']['k']", Other),
@@ -337,6 +360,37 @@ def filling_get(o: Order):
     return o.filling.get("other")
 
 
+def filling_by_name(o: Order):
+    return o.filling.__getitem__("other")
+
+
+def filling_by_class(o: Order):
+    return dict.__getitem__(o.filling, "other")
+
+
+def mapped_get(o: Order):
+    return o.mapped.get("other")
+
+
+def either_get(o: Order):
+    return o.either.get("other")
+
+
+def either_item(o: Order):
+    return o.either["other"]
+
+
+def given(o: Order):
+    return o.given.get("other")
+
+
+def given_loud(o: Order):
+    value = o.given
+    if isinstance(value, Loud):
+        return value.get("other")
+    return None
+
+
 def quiet(o: Order):
     return o.quiet["other"]
 
@@ -373,8 +427,11 @@ def part(o: Order):
     return take(o.part)
 "#;
 
-/// A class with a lookup of its own may read any entry for any key, and a builtin's lookup reads
-/// the one it is asked for. A table naming every attribute reads none that holds no mapping.
+/// A lookup may read any entry for any key where one of the classes the value may be of, as the
+/// tests before the lookup leave them, has a lookup of its own: the library's `get` and `in` call
+/// `__getitem__`, and that `__missing__`. A builtin's lookup reads the entry it is asked for, and a
+/// value of unknown class is taken as a builtin's. A table naming every attribute reads none that
+/// holds no mapping.
 #[test]
 fn the_class_of_the_value_says_what_a_lookup_reads() {
     let p = project(
@@ -394,25 +451,34 @@ fn the_class_of_the_value_says_what_a_lookup_reads() {
         })
         .collect();
     said.sort_unstable();
-    let any = "(by attribute, which may read any key)";
-    assert_eq!(
-        said,
-        vec![
-            (
-                "aliased_key",
-                "app.model.Order.aliased[\"k\"]` (by attribute)"
-            ),
-            (
-                "filling",
-                &*format!("app.model.Order.filling[\"k\"]` {any}")
-            ),
-            ("loud_get", &*format!("app.model.Order.loud[\"k\"]` {any}")),
-            ("loud_in", &*format!("app.model.Order.loud[\"k\"]` {any}")),
-            ("loud_item", &*format!("app.model.Order.loud[\"k\"]` {any}")),
-            ("quiet_key", "app.model.Order.quiet[\"k\"]` (by attribute)"),
-            ("shape_key", "app.model.Order.shape[\"k\"]` (by attribute)"),
-        ]
-    );
+    let key = |name, attr: &str| {
+        (
+            name,
+            format!("app.model.Order.{attr}[\"k\"]` (by attribute)"),
+        )
+    };
+    let any = |name, attr: &str| {
+        let read = "(by attribute, which may read any key)";
+        (name, format!("app.model.Order.{attr}[\"k\"]` {read}"))
+    };
+    let expected = [
+        key("aliased_key", "aliased"),
+        any("either_get", "either"),
+        any("either_item", "either"),
+        any("filling", "filling"),
+        any("filling_by_class", "filling"),
+        any("filling_by_name", "filling"),
+        any("filling_get", "filling"),
+        any("given_loud", "given"),
+        any("loud_get", "loud"),
+        any("loud_in", "loud"),
+        any("loud_item", "loud"),
+        any("mapped_get", "mapped"),
+        key("quiet_key", "quiet"),
+        key("shape_key", "shape"),
+    ];
+    let expected: Vec<(&str, &str)> = expected.iter().map(|(f, m)| (*f, &**m)).collect();
+    assert_eq!(said, expected);
 }
 
 const PARAMETERS: &str = r#"
@@ -542,6 +608,12 @@ fn tables_name_and_leave_out_entries() {
         "entries_table_exclude",
     );
     assert_eq!(left, ["other", "tests", "whole"]);
+    // Every read but those of the other entries is left out, which leaves the entry's.
+    let nested = names(
+        &format!("{{ {classes}, exclude = [{{ {classes}, {exclude} }}] }}"),
+        "entries_table_nested",
+    );
+    assert_eq!(nested, ["key", "whole"]);
 }
 
 const UNKNOWN: &str = r#"
@@ -598,6 +670,55 @@ fn a_read_of_other_keys_on_an_unknown_object_is_not_told() {
     }
 }
 
+/// The members of the classes of a family decide whether a read on an object of unknown class is
+/// one of a table: a class that has the attribute, with an entry the table names.
+#[test]
+fn the_class_with_the_attribute_is_the_one_that_keeps_the_entry() {
+    let targets = r#"{ classes = 'app.pair.Order*', attributes = 'me*', exclude = ['app.pair.OrderA.meta["k"]'] }"#;
+    let contract = format!("{}unresolved = \"report\"\n", owners(targets));
+    let p = project("entries_pair", &contract, UNKNOWN);
+    p.write(
+        "app/pair.py",
+        "class OrderA:\n    def __init__(self) -> None:\n        self.meta: dict[str, int] = {}\n\n\nclass OrderB:\n    pass\n",
+    );
+    let diags = diagnostics(&p);
+    let read = |f| (f, "MUT206", "meta");
+    assert_eq!(
+        found(&diags),
+        ["by_name", "other", "tests", "whole"].map(read)
+    );
+}
+
+/// Of the contracts a target with a name in braces stands for, a read on an object of unknown
+/// class is one of those whose class has the attribute, whatever another read before it reads.
+#[test]
+fn a_read_of_another_key_changes_no_answer_for_the_entry() {
+    let contract = "[[tool.heki.read-owners]]\nname = \"entry\"\ntargets = ['org.{domain}.model.State.meta[\"k\"]']\n\
+                    allowed-readers = [\"org.{domain}.*\"]\nunresolved = \"report\"\n";
+    for (name, reads) in [
+        ("entries_domains", ["other", "k"]),
+        ("entries_domains_turned", ["k", "other"]),
+    ] {
+        let p = Project::new(name);
+        let read = |key: &str| format!("def read_{key}(x):\n    return x.meta[\"{key}\"]\n");
+        p.write("pyproject.toml", &format!("{CONFIG}{contract}"))
+            .write("org/__init__.py", "")
+            .write("org/sales/__init__.py", "")
+            .write(
+                "org/sales/model.py",
+                "class State:\n    def __init__(self) -> None:\n        self.meta: dict[str, int] = {}\n",
+            )
+            .write("org/stock/__init__.py", "")
+            .write("org/stock/model.py", "class State:\n    pass\n")
+            .write("org/stock/reads.py", &reads.map(read).join("\n\n"));
+        assert_eq!(
+            found(&diagnostics(&p)),
+            [("read_k", "MUT206", "meta")],
+            "{name}"
+        );
+    }
+}
+
 const LOCKED: &str = r#"import threading
 
 
@@ -615,20 +736,80 @@ class Cache:
 
     def other(self) -> int:
         return self.entries["other"]
+
+    def taken_out(self) -> int:
+        with self._lock:
+            entries = self.entries
+        return entries["k"]
+
+    def taken_before(self) -> int:
+        entries = self.entries
+        with self._lock:
+            return entries["k"]
+
+    def another_after(self) -> int:
+        entries = self.entries
+        with self._lock:
+            found = entries["k"]
+        return found + entries["other"]
+
+    def handed_out(self) -> dict[str, int]:
+        with self._lock:
+            return self.entries
+
+    def _look(self) -> int:
+        entries = self.entries
+        return entries["k"]
+
+    def through(self) -> int:
+        with self._lock:
+            return self._look()
+
+    def through_free(self) -> int:
+        return self._look()
+
+
+def of_another(cache: Cache) -> int:
+    entries = cache.entries
+    with cache._lock:
+        return entries["k"]
 "#;
 
-/// `guarded-by` guards the reads of the entry alone.
+/// `guarded-by` guards the reads of the entry alone, where the code looks it up: a contract on
+/// the whole attribute guards the read of the attribute.
 #[test]
 fn a_lock_guards_the_reads_of_one_entry() {
-    let target = r#"app.locked.Cache.entries["k"]"#;
-    let contract = format!(
-        "[[tool.heki.read-owners]]\nname = \"entry\"\ntargets = ['{target}']\nguarded-by = \"app.locked.Cache._lock\"\n"
+    let (whole, key) = (
+        "app.locked.Cache.entries",
+        r#"app.locked.Cache.entries["k"]"#,
     );
-    let p = project("entries_locked", &contract, "");
+    let contract = |name: &str, target: &str| {
+        format!(
+            "[[tool.heki.read-owners]]\nname = \"{name}\"\ntargets = ['{target}']\nguarded-by = \"app.locked.Cache._lock\"\n\n"
+        )
+    };
+    let contracts = format!("{}{}", contract("entry", key), contract("all", whole));
+    let p = project("entries_locked", &contracts, "");
     p.write("app/locked.py", LOCKED);
+    let diags = diagnostics(&p);
+    let of = |target: &str| -> Vec<&str> {
+        let reports = found(&diags).into_iter().filter(|(.., t)| *t == target);
+        reports.map(|(function, ..)| function).collect()
+    };
     assert_eq!(
-        found(&diagnostics(&p)),
-        vec![("Cache.free", "MUT203", target)]
+        of(key),
+        ["Cache.free", "Cache.taken_out", "Cache.through_free"]
+    );
+    assert_eq!(
+        of(whole),
+        [
+            "Cache.another_after",
+            "Cache.free",
+            "Cache.other",
+            "Cache.taken_before",
+            "Cache.through_free",
+            "of_another",
+        ]
     );
 }
 
@@ -697,6 +878,26 @@ fn an_entry_of_no_attribute_matches_nothing() {
         ],
         "{stdout}{stderr}"
     );
+}
+
+/// `heki inspect --contracts` counts no name outside the project for a target with a key, as the
+/// check judges no read of it.
+#[test]
+fn an_entry_of_a_name_outside_the_project_counts_no_definition() {
+    let contracts =
+        ["somelib.state[\"k\"]", "somelib.state"].map(|target| owners(&format!("'{target}'")));
+    let p = project(
+        "entries_definitions",
+        &contracts.join("\n"),
+        "import somelib\n\n\ndef use():\n    return somelib.state[\"k\"]\n",
+    );
+    let (code, stdout, stderr) = p.heki(&["inspect", "--contracts", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let report: Value = serde_json::from_str(&stdout).unwrap();
+    let counts: Vec<u64> = (report["contracts"].as_array().unwrap().iter())
+        .map(|c| c["matched_definitions"].as_u64().unwrap())
+        .collect();
+    assert_eq!(counts, [0, 1], "{stdout}");
 }
 
 /// The facts of `heki inspect --project` give the keys each read looks up: `null` for one that
