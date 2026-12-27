@@ -447,7 +447,9 @@ impl Report {
             .filter(|p| !now.contains_key(*p))
             .chain(deleted)
         {
-            affected.extend(ws.remove(gone, &texts));
+            let out = ws.remove(gone, &texts);
+            affected.extend(out.affected);
+            rechecked.extend(out.rechecked);
             self.diags.remove(gone);
             self.errors.remove(gone);
         }
@@ -465,8 +467,11 @@ impl Report {
                 // re-analyzed.
                 affected.remove(p);
                 rechecked.remove(p);
-                affected.extend(ws.unreadable(p, &texts));
-                self.record_unreadable(ws, p, &FileError::unreadable(p, &e));
+                let error = FileError::unreadable(p, &e);
+                let out = ws.unreadable(p, &error, &texts);
+                affected.extend(out.affected);
+                rechecked.extend(out.rechecked);
+                self.record_unreadable(ws, p, &error);
             }
         }
         rechecked.extend(ws.note_data_directories(heki_effect::ProjectTree::disk()));
@@ -505,7 +510,7 @@ pub(crate) fn run(args: &CheckArgs, styles: &Stylesheet) -> Result<ExitCode> {
     let mut report = Report::of(ws.as_mut().expect("just loaded"), loaded.errors);
     let mut code = w.show(&mut report, ws.as_ref());
     let mut runs = 0;
-    while max_runs.is_none_or(|m| runs < m) {
+    while max_runs.is_none_or(|m| runs < m) && !crate::streams::stopped() {
         std::thread::sleep(POLL);
         let now_config = stamps_of(&config_files, &config);
         let reconfigured = !unchanged(&config, &now_config);

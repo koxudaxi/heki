@@ -99,6 +99,7 @@ mod result_caches;
 mod sentinels;
 mod shared_state;
 pub(crate) mod statements;
+mod stored_values;
 mod unwritten_calls;
 mod validators;
 
@@ -549,6 +550,7 @@ fn extract_module(
         // A definition under `if TYPE_CHECKING:` is never bound when the code runs: no call runs
         // it, so it adds no flow to the definitions a call may run.
         let runs = !input.semantic.in_type_checking(f.span.start);
+        stored_values::keep_stored_value(&cx, (f, runs), &types, &mut summary);
         let cached = (runs
             .then(|| cache_flow::cache_flow(&shape, &key, &sites, &cx, &types, kept)))
         .flatten();
@@ -1642,7 +1644,7 @@ fn prepare_binding_tests(
         AttrStore::Established(t) | AttrStore::Of(t) => {
             known_classes(t.val()).is_some_and(|classes| classes.len() > 1)
         }
-        AttrStore::Open => false,
+        AttrStore::Reads(_) | AttrStore::Open => false,
     };
     let united: FxHashSet<&str> = (cx.module.classes.values())
         .flat_map(|c| c.attr_stores.iter())
@@ -14355,10 +14357,7 @@ impl<'a> Extractor<'a> {
                         }
                     }
                 }
-                let never_returns = f.blocks.first().is_some_and(|entry| {
-                    paths.on_every_return((entry.id, 0), Progress::Called)
-                        == Answer::Known(Must::NeverCompletes)
-                });
+                let never_returns = stored_values::never_returns(paths, f);
                 let mut must_reads = SmallSet::new();
                 for (attr, points) in &read_points {
                     let read = |at: &[Position]| {
