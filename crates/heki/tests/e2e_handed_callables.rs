@@ -1079,3 +1079,81 @@ unresolved = "report"
     ];
     assert_eq!(found(&p), expected);
 }
+
+const NO_CALLBACK: &str = r#"import itertools
+
+
+def key_none(rows: list[int]) -> list[int]:
+    return sorted(rows, key=None)
+
+
+def key_held(rows: list[int]) -> int:
+    key = None
+    return min(rows, key=key) + max(rows, key=key)
+
+
+def in_place(rows: list[int]) -> list[int]:
+    copied = list(rows)
+    copied.sort(key=None)
+    return copied
+
+
+def truthy(rows: list[int]) -> list[int]:
+    return list(filter(None, rows))
+
+
+def falsy(rows: list[int]) -> list[int]:
+    return list(itertools.filterfalse(None, rows))
+
+
+def running(rows: list[int]) -> list[int]:
+    return [len(list(group)) for _, group in itertools.groupby(rows, None)]
+
+
+def key_given(rows: list[int], key) -> list[int]:
+    return sorted(rows, key=key)
+
+
+def key_perhaps(rows: list[int], key, plain: bool) -> list[int]:
+    return sorted(rows, key=None if plain else key)
+
+
+def predicate_given(rows: list[int], keep) -> list[int]:
+    return list(filter(keep, rows))
+"#;
+
+/// `None` in the place of a callable a library function documents as optional calls nothing: a
+/// function that sorts by `key=None` stays pure. A callable heki does not know, also one that may
+/// be `None`, is a call it cannot resolve, and so is the test of each item `filter(None, rows)`
+/// makes, which runs the `__bool__` or the `__len__` of the item.
+#[test]
+fn none_in_the_place_of_a_callback_is_no_call() {
+    let p = Project::new("handed_none");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "core"
+scopes = ["pkg.app.*"]
+forbid = ["pure"]
+"#,
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/app.py", NO_CALLBACK);
+    let r = |q: &str, what: &str| ("EFF201".to_owned(), q.to_owned(), what.to_owned());
+    assert_eq!(
+        found(&p),
+        [
+            r("falsy", "unresolved a value computed in place"),
+            r("key_given", "unresolved key"),
+            r("key_perhaps", "unresolved a value computed in place"),
+            r("predicate_given", "unresolved keep"),
+            r("truthy", "unresolved a value computed in place"),
+        ]
+    );
+}

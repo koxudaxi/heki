@@ -7451,6 +7451,35 @@ fn call_targets_are_looked_up_not_tried_one_by_one() {
     }
 }
 
+/// A target naming a function by the module that takes it with a star import is looked up in that
+/// module alone: as many targets as modules with a star import cost one lookup each. Looking each
+/// target up in every such module costs the targets times the modules.
+#[test]
+fn targets_through_star_imports_are_looked_up_in_the_module_they_name() {
+    let diags = check_linear(800, |n| {
+        let targets: Vec<String> = (0..n).map(|i| format!("\"pkg.m{i}.f{i}\"")).collect();
+        let functions: String = (0..n)
+            .map(|i| format!("def f{i}():\n    return {i}\n\n\n"))
+            .collect();
+        let p = Project::new(&format!("bounds_star_targets_{n}"));
+        p.write(
+            "heki.toml",
+            &format!(
+                "[lint]\nselect = [\"MUT204\"]\n\n[[call-owners]]\nname = \"taken\"\ntargets = [{}]\nforbidden-callers = [\"app\"]\n",
+                targets.join(", ")
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/impl.py", &functions)
+        .write("app.py", "import pkg.m0\n\n\ndef run():\n    return pkg.m0.f0()\n");
+        for i in 0..n {
+            p.write(&format!("pkg/m{i}.py"), "from pkg.impl import *\n");
+        }
+        p
+    });
+    assert_eq!(common::of_rules(diags).len(), 1);
+}
+
 /// A `call-owners` contract whose targets name `targets` functions of `pkg.m`, the first
 /// `defined` of which exist.
 fn function_targets(targets: usize, defined: usize) -> Project {

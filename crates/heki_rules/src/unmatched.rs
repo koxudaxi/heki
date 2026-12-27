@@ -43,8 +43,8 @@ use modules::{
 use crate::imp_rules::{layers::context_of, own_module};
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, FunctionMatcher, Overrides,
-    Subclasses, class_set, items_target, namespace_form, parse_targets, project_classes,
-    split_item,
+    Subclasses, binds_imported_name, class_set, items_target, namespace_form, parse_targets,
+    project_classes, split_item,
 };
 use crate::patterns::ProjectModules;
 use crate::selection::RuleSelection;
@@ -1292,7 +1292,7 @@ pub(crate) fn ambiguous_entry(
 /// The package and the name through which Python reads the dotted name of `entry` two ways:
 /// a module `package.name` of the project on the name's path, which `package` binds to another
 /// object than the module ([`ProjectDecls::from_import`]), when the entry names that object
-/// too: it ends there, or the object is a class `package` defines.
+/// too: it ends there, or the object is a class `package` defines. An unparsed package has none.
 fn two_readings<'e>(decls: &ProjectDecls, entry: &'e str) -> Option<(&'e str, &'e str)> {
     let name = split_item(entry).map_or(entry, |(name, _)| name);
     let literal = |part: &str| !has_glob_syntax(part) && !part.contains([':', '(', '<']);
@@ -1306,7 +1306,7 @@ fn two_readings<'e>(decls: &ProjectDecls, entry: &'e str) -> Option<(&'e str, &'
         let package = &name[..start.saturating_sub(1)];
         if start > 0
             && decls.module(&name[..end]).is_some()
-            && let Some(module) = decls.module(package)
+            && let Some(module) = decls.module(package).filter(|m| !m.unread)
             && !matches!(decls.from_import(package, part), FromImport::Submodule)
             && (end == name.len() || module.classes.contains_key(part))
         {
@@ -2158,24 +2158,6 @@ fn names_definition<'a>(
             !class_set(cx, &p, &names.classes, Subclasses::Excluded).is_empty()
         }
     })
-}
-
-/// Whether `m` names a name a project module binds to an object it imports or aliases, by its
-/// module part or, without one, by its part before the last dot (`pkg.Kind` of `from pkg.enums
-/// import Kind` in `pkg`): a read of it through the module object is a use of the target
-/// ([`heki_effect::CallSite::module_member`]).
-fn binds_imported_name(cx: &CheckContext<'_>, m: &FunctionMatcher) -> bool {
-    let module = match m.whole().module() {
-        Some(part) => part.text(),
-        None => split_last_dot(m.whole().name().text()).map_or("", |(module, _)| module),
-    };
-    let Some(decls) = cx.decls.module(module) else {
-        return false;
-    };
-    let bound = decls.imports.keys().chain(decls.aliases.keys());
-    bound
-        .into_iter()
-        .any(|name| m.names_member(&format!("{module}.{name}")))
 }
 
 /// [`judge_attribute`] for a target naming the items of the instances of `class_part`
