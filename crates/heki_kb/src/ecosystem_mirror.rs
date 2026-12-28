@@ -3,6 +3,9 @@
 use super::*;
 use ExecEffectKind::*;
 
+mod clients;
+pub(super) use clients::{HTTP_CLIENTS, client_libraries, repeated};
+
 fn s(names: &[&str]) -> Vec<String> {
     names.iter().map(|n| (*n).to_owned()).collect()
 }

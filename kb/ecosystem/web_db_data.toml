@@ -2494,8 +2494,13 @@ opaque_to_layer3 = true
 
 # --- DB: SQLAlchemy (sync) ---
 # `create_engine` connects lazily, on the first `connect()` / `begin()`.
-# `sessionmaker()` sessions are not typed: its `class_` argument may make them `AsyncSession`
-# (SQLAlchemy 1.4 style), whose coroutines would then look blocking when not awaited directly.
+# `sessionmaker()` makes `Session`s, or instances of the class passed as `class_`, which may be
+# `AsyncSession` (SQLAlchemy 1.4 style), whose coroutines would look blocking when not awaited
+# directly. So a maker given `class_` keeps its sessions untyped. An `AsyncSession` refuses a
+# synchronous engine (`_get_sync_engine_or_connection`), so a maker bound to an `Engine` is a class
+# of its own here whose sessions are `Session`s. Any other maker may still be given `class_` by an
+# unpacked mapping: its sessions are the class `Session(any class)`, whose calls wait unless
+# configured otherwise. `AsyncSession` has no `query()`, so what that returns is a `Query` of either.
 
 [[entries]]
 symbol = "sqlalchemy.create_engine"
@@ -2613,7 +2618,11 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "sqlalchemy.orm.sessionmaker"
 effects = []
-return_type = "sqlalchemy.orm.sessionmaker"
+return_type = "sqlalchemy.orm.sessionmaker(any class)"
+cases = [
+    { arg = 1, param = "class_", passed = true, return_type = "sqlalchemy.orm.sessionmaker" },
+    { arg = 0, param = "bind", instance_of = ["sqlalchemy.engine.Engine", "sqlalchemy.engine.Connection"], return_type = "sqlalchemy.orm.sessionmaker(engine)" },
+]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -3178,6 +3187,347 @@ opaque_to_layer3 = true
 symbol = "sqlalchemy.orm.Query"
 effects = []
 item_type = "~0"
+opaque_to_layer3 = true
+
+# --- DB: SQLAlchemy sessions made by a `sessionmaker` or held by a `scoped_session` ---
+# The rows of `Session` for the sessions of `sessionmaker()` (above), for the class under the name of
+# its module, and for a `scoped_session`, which calls the session of the thread. A `scoped_session` may
+# hold the maker of an asynchronous class (deprecated in SQLAlchemy 1.4.23).
+
+[[entries]]
+symbol = "sqlalchemy.orm.sessionmaker(engine).__call__"
+api = "sqlalchemy.orm.sessionmaker.__call__"
+effects = []
+return_type = "sqlalchemy.orm.Session"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.sessionmaker(engine).begin"
+api = "sqlalchemy.orm.sessionmaker.begin"
+effects = ["db"]
+sync_lock_or_tx = true
+return_type = "sqlalchemy.orm.Session"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.sessionmaker(any class).__call__"
+api = "sqlalchemy.orm.sessionmaker.__call__"
+effects = []
+return_type = "sqlalchemy.orm.Session(any class)"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.sessionmaker(any class).begin"
+api = "sqlalchemy.orm.sessionmaker.begin"
+effects = ["db"]
+sync_lock_or_tx = true
+return_type = "sqlalchemy.orm.Session(any class)"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.Session(any class).execute"
+api = "sqlalchemy.orm.Session.execute"
+effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
+items = "rows"
+params = ["statement", "params"]
+return_type = "sqlalchemy.engine.Result[$statement~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.Session(any class).query"
+api = "sqlalchemy.orm.Session.query"
+effects = []
+return_type = "sqlalchemy.orm.Query[$0()]"
+cases = [{ arg = 1, passed = true, return_type = "sqlalchemy.orm.Query" }]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.Session(any class).scalars"
+api = "sqlalchemy.orm.Session.scalars"
+effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
+items = "rows"
+params = ["statement", "params"]
+return_type = "sqlalchemy.engine.ScalarResult[*$statement~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.Session(any class).scalar"
+api = "sqlalchemy.orm.Session.scalar"
+effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
+params = ["statement", "params"]
+return_type = "*$statement~0"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.Session(any class).get"
+api = "sqlalchemy.orm.Session.get"
+effects = ["blocking_db", "db_query"]
+emits = "on-identity-map-miss"
+params = ["entity", "ident"]
+return_type = "$entity()"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.Session(any class).get_one"
+api = "sqlalchemy.orm.Session.get_one"
+effects = ["blocking_db", "db_query"]
+emits = "on-identity-map-miss"
+params = ["entity", "ident"]
+return_type = "$entity()"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.Session(any class).refresh"
+api = "sqlalchemy.orm.Session.refresh"
+effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.Session(any class).flush"
+api = "sqlalchemy.orm.Session.flush"
+effects = ["blocking_db", "db_query"]
+emits = "if-pending"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.Session(any class).commit"
+api = "sqlalchemy.orm.Session.commit"
+effects = ["blocking_db", "db_query"]
+emits = "if-pending"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.Session(any class).begin"
+api = "sqlalchemy.orm.Session.begin"
+effects = ["db"]
+sync_lock_or_tx = true
+exit_suppresses = false
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.Session(any class).begin_nested"
+api = "sqlalchemy.orm.Session.begin_nested"
+effects = ["blocking_db"]
+emits = "unless-configured-otherwise"
+sync_lock_or_tx = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.Session(any class).rollback"
+api = "sqlalchemy.orm.Session.rollback"
+effects = ["db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.Session(any class).close"
+api = "sqlalchemy.orm.Session.close"
+effects = ["db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.session.Session.execute"
+api = "sqlalchemy.orm.Session.execute"
+effects = ["blocking_db", "db_query"]
+items = "rows"
+params = ["statement", "params"]
+return_type = "sqlalchemy.engine.Result[$statement~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.session.Session.query"
+api = "sqlalchemy.orm.Session.query"
+effects = []
+return_type = "sqlalchemy.orm.Query[$0()]"
+cases = [{ arg = 1, passed = true, return_type = "sqlalchemy.orm.Query" }]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.session.Session.scalars"
+api = "sqlalchemy.orm.Session.scalars"
+effects = ["blocking_db", "db_query"]
+items = "rows"
+params = ["statement", "params"]
+return_type = "sqlalchemy.engine.ScalarResult[*$statement~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.session.Session.scalar"
+api = "sqlalchemy.orm.Session.scalar"
+effects = ["blocking_db", "db_query"]
+params = ["statement", "params"]
+return_type = "*$statement~0"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.session.Session.get"
+api = "sqlalchemy.orm.Session.get"
+effects = ["blocking_db", "db_query"]
+emits = "on-identity-map-miss"
+params = ["entity", "ident"]
+return_type = "$entity()"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.session.Session.get_one"
+api = "sqlalchemy.orm.Session.get_one"
+effects = ["blocking_db", "db_query"]
+emits = "on-identity-map-miss"
+params = ["entity", "ident"]
+return_type = "$entity()"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.session.Session.refresh"
+api = "sqlalchemy.orm.Session.refresh"
+effects = ["blocking_db", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.session.Session.flush"
+api = "sqlalchemy.orm.Session.flush"
+effects = ["blocking_db", "db_query"]
+emits = "if-pending"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.session.Session.commit"
+api = "sqlalchemy.orm.Session.commit"
+effects = ["blocking_db", "db_query"]
+emits = "if-pending"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.session.Session.begin"
+api = "sqlalchemy.orm.Session.begin"
+effects = ["db"]
+sync_lock_or_tx = true
+exit_suppresses = false
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.session.Session.begin_nested"
+api = "sqlalchemy.orm.Session.begin_nested"
+effects = ["blocking_db"]
+sync_lock_or_tx = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.session.Session.rollback"
+api = "sqlalchemy.orm.Session.rollback"
+effects = ["db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.session.Session.close"
+api = "sqlalchemy.orm.Session.close"
+effects = ["db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.__call__"
+effects = []
+return_type = "sqlalchemy.orm.Session(any class)"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.execute"
+effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
+items = "rows"
+params = ["statement", "params"]
+return_type = "sqlalchemy.engine.Result[$statement~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query"
+effects = []
+return_type = "sqlalchemy.orm.Query[$0()]"
+cases = [{ arg = 1, passed = true, return_type = "sqlalchemy.orm.Query" }]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.scalars"
+effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
+items = "rows"
+params = ["statement", "params"]
+return_type = "sqlalchemy.engine.ScalarResult[*$statement~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.scalar"
+effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
+params = ["statement", "params"]
+return_type = "*$statement~0"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.get"
+effects = ["blocking_db", "db_query"]
+emits = "on-identity-map-miss"
+params = ["entity", "ident"]
+return_type = "$entity()"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.get_one"
+effects = ["blocking_db", "db_query"]
+emits = "on-identity-map-miss"
+params = ["entity", "ident"]
+return_type = "$entity()"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.refresh"
+effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.flush"
+effects = ["blocking_db", "db_query"]
+emits = "if-pending"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.commit"
+effects = ["blocking_db", "db_query"]
+emits = "if-pending"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.begin"
+effects = ["db"]
+sync_lock_or_tx = true
+exit_suppresses = false
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.begin_nested"
+effects = ["blocking_db"]
+emits = "unless-configured-otherwise"
+sync_lock_or_tx = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.rollback"
+effects = ["db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.close"
+effects = ["db"]
 opaque_to_layer3 = true
 
 # --- DB: SQLAlchemy (asyncio) ---
@@ -6063,7 +6413,8 @@ opaque_to_layer3 = true
 # (`pipe.set(k, v).incr(n).execute()`). `watch()` sends `WATCH` at once; the commands a watching
 # pipeline then runs immediately (until `multi()`) are not told apart from buffered ones, the
 # `watch()` call is reported. `scan` is called in a cursor loop by design, so it is no `db_query`.
-# `redis.StrictRedis` is an alias of `redis.Redis`.
+# `redis.StrictRedis` is an alias of `redis.Redis`: a call that passes one of the usual arguments
+# gives a `redis.Redis`, whose rows are not repeated under the second name.
 
 [[entries]]
 symbol = "redis.Redis"
@@ -6074,6 +6425,18 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "redis.StrictRedis"
 effects = ["unpooled_client_alloc"]
+cases = [
+    { arg = 0, param = "host", passed = true, return_type = "redis.Redis" },
+    { arg = 1, param = "port", passed = true, return_type = "redis.Redis" },
+    { arg = 2, param = "db", passed = true, return_type = "redis.Redis" },
+    { arg = 3, param = "password", passed = true, return_type = "redis.Redis" },
+    { arg = 8, param = "connection_pool", passed = true, return_type = "redis.Redis" },
+    { param = "unix_socket_path", passed = true, return_type = "redis.Redis" },
+    { param = "decode_responses", passed = true, return_type = "redis.Redis" },
+    { param = "username", passed = true, return_type = "redis.Redis" },
+    { param = "ssl", passed = true, return_type = "redis.Redis" },
+    { param = "socket_timeout", passed = true, return_type = "redis.Redis" },
+]
 exit_suppresses = false
 opaque_to_layer3 = true
 

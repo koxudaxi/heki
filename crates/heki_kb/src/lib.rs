@@ -4064,12 +4064,7 @@ pub(crate) mod tests {
     fn shared_http_client() -> ArgCase {
         ArgCase {
             param: Some("http_client".into()),
-            instance_of: s(&[
-                "httpx.Client",
-                HTTPX_LOCAL_TRANSPORT,
-                HTTPX_OTHER_TRANSPORT,
-                "httpx.AsyncClient",
-            ]),
+            instance_of: s(ecosystem_mirror::HTTP_CLIENTS),
             effects: Some(vec![]),
             ..ArgCase::default()
         }
@@ -4210,6 +4205,7 @@ pub(crate) mod tests {
             ecosystem_mirror::llm_requests(),
             ecosystem_mirror::duckdb(),
             ecosystem_mirror::event_loop_sdks(),
+            ecosystem_mirror::client_libraries(),
             results::mirror::rows(),
             file_process_and_network_rows(),
             cancellation_rows(),
@@ -6273,7 +6269,6 @@ pub(crate) mod tests {
                     "boto3.client",
                     "boto3.resource",
                     "redis.Redis",
-                    "redis.StrictRedis",
                     "redis.ConnectionPool",
                     "redis.BlockingConnectionPool",
                     "redis.ConnectionPool.from_url",
@@ -6512,11 +6507,6 @@ pub(crate) mod tests {
                     sync_lock_or_tx: true,
                     ..returning("sqlalchemy.engine.Connection", entry(&[BlockingDb]))
                 },
-            ),
-            (
-                // Its sessions stay untyped: `class_=AsyncSession` would make them async.
-                s(&["sqlalchemy.orm.sessionmaker"]),
-                returning("sqlalchemy.orm.sessionmaker", entry(&[])),
             ),
             (
                 // Lazy: they only build a `Query`, which runs when executed or iterated.
@@ -7622,8 +7612,10 @@ pub(crate) mod tests {
         let flagged: BTreeSet<&str> = kb
             .entries
             .values()
-            .filter(|e| e.sync_lock_or_tx)
+            // A state of a class and a `scoped_session` start the transactions of the class.
+            .filter(|e| e.sync_lock_or_tx && e.api.is_none())
             .map(|e| e.symbol.as_str())
+            .filter(|symbol| !symbol.starts_with("sqlalchemy.orm.scoped_session."))
             .collect();
         let expected: BTreeSet<&str> = [LOCK_CLASSES, TRANSACTION_STARTERS]
             .concat()
@@ -8733,7 +8725,7 @@ pub(crate) mod tests {
     #[test]
     fn layer2_load_builtin_contains_exactly_the_required_entries() {
         let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
-        let mut required = BTreeSet::new();
+        let mut required = BTreeMap::new();
         for (symbols, expected) in layer2_required() {
             for symbol in symbols {
                 let emits = CONDITIONAL_EMITTERS
@@ -8816,7 +8808,8 @@ pub(crate) mod tests {
                                 let method = symbol.strip_prefix(&format!("{class}."))?;
                                 Some(format!("httpx.Client.{method}"))
                             })
-                    });
+                    })
+                    .or_else(|| expected.api.clone());
                 let writes_in_order = ORDERED_OUTPUTS
                     .iter()
                     .find(|(.., symbols)| symbols.contains(&symbol.as_str()))
@@ -8901,15 +8894,22 @@ pub(crate) mod tests {
                 };
                 let expected = results::mirror::typed(expected);
                 let found = kb.lookup(&symbol).map(ecosystem_mirror::uncategorized);
-                assert_eq!(found, Some(expected), "{symbol}");
-                required.insert(symbol);
+                assert_eq!(found.as_ref(), Some(&expected), "{symbol}");
+                required.insert(symbol, expected);
             }
+        }
+        for expected in ecosystem_mirror::repeated(&required) {
+            let found = kb
+                .lookup(&expected.symbol)
+                .map(ecosystem_mirror::uncategorized);
+            assert_eq!(found.as_ref(), Some(&expected));
+            required.insert(expected.symbol.clone(), expected);
         }
         // Every entry is pinned: the catalog is the only source of library effects.
         let unpinned: Vec<&String> = kb
             .entries
             .keys()
-            .filter(|k| !required.contains(*k))
+            .filter(|k| !required.contains_key(*k))
             .collect();
         assert!(unpinned.is_empty(), "{unpinned:?}");
         assert_eq!(kb.digest.len(), 64);
@@ -9076,7 +9076,8 @@ pub(crate) mod tests {
                     e.effects
                 );
             }
-            if let Some(ns) = ASYNC_NAMESPACES.iter().find(|ns| symbol.starts_with(**ns)) {
+            let ns = ASYNC_NAMESPACES.iter().find(|ns| symbol.starts_with(**ns));
+            if let Some(ns) = ns.filter(|_| !symbol.starts_with("websockets.sync.")) {
                 assert!(e.async_safe, "{symbol}");
                 seen.insert(*ns);
             }
@@ -9375,7 +9376,7 @@ pub(crate) mod tests {
     /// Calls that do no I/O, or whose effect depends on what the catalog cannot see, are left
     /// out: client-side cursors already hold their rows, boto3 signs URLs locally,
     /// `to_csv()` without a path returns a string, `read_html` parses text as
-    /// often as it fetches, and `sessionmaker()` builds `AsyncSession`s with `class_=AsyncSession`.
+    /// often as it fetches, and a `sessionmaker` given `class_` may build `AsyncSession`s.
     #[test]
     fn layer2_leaves_local_and_undecidable_calls_unregistered() {
         let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
@@ -9386,7 +9387,6 @@ pub(crate) mod tests {
             "psycopg2.extensions.cursor.fetchall",
             "pymysql.cursors.Cursor.fetchall",
             "boto3.client.generate_presigned_url",
-            "boto3.client.get_paginator",
             "httpx.Client.build_request",
             "httpx.AsyncClient.build_request",
             "pandas.DataFrame.to_csv",
