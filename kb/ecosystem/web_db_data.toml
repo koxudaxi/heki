@@ -35,7 +35,8 @@ opaque_packages = [
     "postgrest", "curl_cffi", "playwright", "loguru", "rich", "async_timeout", "pydantic_ai", "mcp", "trio_websocket",
     "orjson", "langchain_core", "litellm", "huggingface_hub", "apscheduler", "telegram", "langgraph",
     "watchfiles", "model2vec", "aiofiles", "aiosqlite",
-    "httpx2", "langchain_openai", "ollama", "langfuse", "fastmcp",
+    "httpx2", "langchain_openai", "ollama", "langfuse", "fastmcp", "transformers",
+    "sentence_transformers", "peft", "diffusers", "faster_whisper", "datasets", "nltk",
 ]
 
 # --- Offloads blocking work (argument index of the offloaded callable) ---
@@ -16048,6 +16049,839 @@ opaque_to_layer3 = true
 symbol = "fastmcp.Client.ping"
 effects = ["net"]
 async_safe = true
+opaque_to_layer3 = true
+
+# --- Model hub: more calls of huggingface-hub ---
+# The functions of the package are the methods of one `HfApi` it makes. A repository listing that is
+# a generator (`list_models`, `list_repo_tree`) sends its request when it is iterated and has no
+# row.
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.create_commit"
+effects = ["blocking_net"]
+cases = [
+    { param = "run_as_future", equals = true, effects = [] },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.create_branch"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.delete_branch"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.create_tag"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.delete_tag"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.list_repo_refs"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.list_repo_commits"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.get_paths_info"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.delete_folder"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.move_repo"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.revision_exists"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.super_squash_history"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.create_pull_request"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.create_discussion"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.upload_file"
+effects = ["blocking_net"]
+cases = [
+    { param = "run_as_future", equals = true, effects = [] },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.upload_folder"
+effects = ["blocking_net"]
+cases = [
+    { param = "run_as_future", equals = true, effects = [] },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.create_commit"
+effects = ["blocking_net"]
+cases = [
+    { param = "run_as_future", equals = true, effects = [] },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.model_info"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.dataset_info"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.space_info"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.repo_info"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.list_repo_files"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.create_repo"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.delete_repo"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.delete_file"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.whoami"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.file_exists"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.repo_exists"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.create_branch"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.create_tag"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.list_repo_refs"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.list_repo_commits"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.InferenceClient.automatic_speech_recognition"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.InferenceClient.text_to_speech"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.InferenceClient.text_to_image"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.InferenceClient.image_to_image"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.InferenceClient.image_to_text"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.InferenceClient.image_classification"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.InferenceClient.object_detection"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.InferenceClient.text_classification"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.InferenceClient.token_classification"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.InferenceClient.zero_shot_classification"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.InferenceClient.sentence_similarity"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.InferenceClient.summarization"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.InferenceClient.translation"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.InferenceClient.question_answering"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.InferenceClient.fill_mask"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.AsyncInferenceClient.automatic_speech_recognition"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.AsyncInferenceClient.text_to_speech"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.AsyncInferenceClient.text_to_image"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.AsyncInferenceClient.image_to_image"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.AsyncInferenceClient.image_to_text"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.AsyncInferenceClient.image_classification"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.AsyncInferenceClient.object_detection"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.AsyncInferenceClient.text_classification"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.AsyncInferenceClient.token_classification"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.AsyncInferenceClient.zero_shot_classification"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.AsyncInferenceClient.sentence_similarity"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.AsyncInferenceClient.summarization"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.AsyncInferenceClient.translation"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.AsyncInferenceClient.question_answering"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.AsyncInferenceClient.fill_mask"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+# --- Model hub: transformers ---
+# `from_pretrained(name)` downloads the files of the model through huggingface-hub unless a folder
+# has the name, and asks the hub for their version when they are in its cache; with
+# `local_files_only=True` it reads the cache alone. `pipeline()` loads its model, tokenizer and
+# processor that way, unless each is handed to it. Checked in releases 4.46.1 and 5.27.1.
+
+[[entries]]
+symbol = "transformers.AutoTokenizer.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoConfig.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoProcessor.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoImageProcessor.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoFeatureExtractor.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModel.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModelForCausalLM.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModelForSeq2SeqLM.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModelForSequenceClassification.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModelForTokenClassification.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModelForQuestionAnswering.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModelForMaskedLM.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModelForImageTextToText.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModelForSpeechSeq2Seq.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModelForDepthEstimation.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModelForImageClassification.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModelForObjectDetection.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModelForMaskGeneration.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.PreTrainedModel.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.PreTrainedTokenizerFast.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.PretrainedConfig.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.GenerationConfig.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.BertTokenizer.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.BertModel.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.CLIPModel.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.CLIPProcessor.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.WhisperProcessor.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.WhisperForConditionalGeneration.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.T5Tokenizer.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.T5ForConditionalGeneration.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.pipeline"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+# --- Model hub: sentence-transformers, peft, diffusers, faster-whisper ---
+# Each loads its model through huggingface-hub like transformers. Checked in releases 3.0.0 and
+# 6.3.0 of sentence-transformers, 0.13.0 and 0.22.0 of peft, 0.31.0 and 0.43.0 of diffusers, 1.0.0
+# and 1.2.1 of faster-whisper.
+
+[[entries]]
+symbol = "sentence_transformers.SentenceTransformer"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sentence_transformers.CrossEncoder"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+# --- Model hub: peft ---
+
+[[entries]]
+symbol = "peft.PeftModel.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "peft.PeftConfig.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "peft.LoraConfig.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "peft.AutoPeftModel.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "peft.AutoPeftModelForCausalLM.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+# --- Model hub: diffusers ---
+
+[[entries]]
+symbol = "diffusers.DiffusionPipeline.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "diffusers.StableDiffusionPipeline.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "diffusers.StableDiffusionXLPipeline.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "diffusers.FluxPipeline.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "diffusers.AutoPipelineForText2Image.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "diffusers.AutoPipelineForImage2Image.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "diffusers.AutoPipelineForInpainting.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "diffusers.AutoencoderKL.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "diffusers.ControlNetModel.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "diffusers.utils.load_image"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { arg = 0, param = "image", prefix = ["http://", "https://"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+# --- Model hub: faster-whisper ---
+
+[[entries]]
+symbol = "faster_whisper.WhisperModel"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "faster_whisper.download_model"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+# --- Model hub: datasets, nltk ---
+# `load_dataset(path)` asks the hub for the dataset unless a folder has the path. `nltk.download()`
+# reads the index of the packages from its server, and keeps it for an hour. Checked in the releases
+# of datasets `>=2.19,<6` admits.
+
+[[entries]]
+symbol = "datasets.load_dataset"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "datasets.load_dataset_builder"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "datasets.get_dataset_config_names"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "datasets.get_dataset_split_names"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+# --- Model hub: nltk ---
+
+[[distributions]]
+name = "nltk"
+packages = ["nltk"]
+verified = ">=3.8,<4"
+
+[[entries]]
+symbol = "nltk.download"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 # --- Tasks and worker threads libraries start ---

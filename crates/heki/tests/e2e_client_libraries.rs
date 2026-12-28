@@ -118,6 +118,47 @@ fn llm_clients_wait_for_their_requests() {
     assert_eq!(found, said);
 }
 
+const MODELS: &str = r#"import asyncio
+
+import nltk
+from datasets import load_dataset
+from diffusers import DiffusionPipeline
+from faster_whisper import WhisperModel
+from huggingface_hub import HfApi, create_commit, model_info
+from peft import PeftModel
+from sentence_transformers import SentenceTransformer
+from transformers import AutoModel, AutoTokenizer, pipeline
+
+
+async def tp_downloads(name, base):
+    AutoTokenizer.from_pretrained(name)  # EFF101 [heuristic]
+    pipeline("summarization", model=name)  # EFF101 [heuristic]
+    SentenceTransformer(name)  # EFF101 [heuristic]
+    PeftModel.from_pretrained(base, name)  # EFF101 [heuristic]
+    DiffusionPipeline.from_pretrained(name)  # EFF101 [heuristic]
+    WhisperModel(name)  # EFF101 [heuristic]
+    load_dataset(name)  # EFF101 [heuristic]
+    nltk.download("punkt")  # EFF101 [heuristic]
+    model_info(name)  # EFF101
+    HfApi().create_branch(name, branch="b")  # EFF101
+
+
+async def tn_elsewhere(name, operations):
+    await asyncio.to_thread(AutoModel.from_pretrained, name)
+    create_commit(name, operations, commit_message="m", run_as_future=True)
+    AutoModel.from_pretrained(name, local_files_only=True)
+
+
+async def tn_inference(model: SentenceTransformer, texts):
+    return model.encode(texts)
+"#;
+
+#[test]
+fn loading_a_model_by_name_may_download_it() {
+    let [said, found] = reports("client_libraries_models", MODELS);
+    assert_eq!(found, said);
+}
+
 const SESSIONS: &str = r#"from sqlalchemy import create_engine
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import scoped_session, sessionmaker

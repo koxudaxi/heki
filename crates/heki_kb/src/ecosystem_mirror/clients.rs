@@ -28,6 +28,25 @@ fn when(param: &str, test: ArgCase, effects: Option<&[ExecEffectKind]>) -> ArgCa
     }
 }
 
+/// With `local_files_only=True` the files come from the cache of the disk.
+fn local_files_only() -> Vec<ArgCase> {
+    let given = ArgCase {
+        equals: Some(ArgLiteral::Bool(true)),
+        emits: Some(Emits::Always),
+        ..ArgCase::default()
+    };
+    vec![when("local_files_only", given, Some(&[BlockingFs]))]
+}
+
+/// With `run_as_future=True` a thread of the client sends the request.
+fn run_as_future() -> Vec<ArgCase> {
+    let given = ArgCase {
+        equals: Some(ArgLiteral::Bool(true)),
+        ..ArgCase::default()
+    };
+    vec![when("run_as_future", given, Some(NONE))]
+}
+
 /// With `stream=True` the request is sent once the result is iterated.
 fn stream() -> Vec<ArgCase> {
     let given = ArgCase {
@@ -229,6 +248,130 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
                 "fastmcp.Client: get_prompt ping",
             ],
         ),
+        // Model hub: more calls of huggingface-hub
+        (
+            with_cases(run_as_future(), entry(NET)),
+            &[
+                "huggingface_hub.HfApi: create_commit",
+                "huggingface_hub: upload_file upload_folder create_commit",
+            ],
+        ),
+        (
+            entry(NET),
+            &[
+                "huggingface_hub.HfApi: create_branch delete_branch create_tag delete_tag",
+                "huggingface_hub.HfApi: list_repo_refs list_repo_commits get_paths_info",
+                "huggingface_hub.HfApi: delete_folder move_repo revision_exists super_squash_history",
+                "huggingface_hub.HfApi: create_pull_request create_discussion",
+                "huggingface_hub: model_info dataset_info space_info repo_info list_repo_files",
+                "huggingface_hub: create_repo delete_repo delete_file whoami file_exists repo_exists",
+                "huggingface_hub: create_branch create_tag list_repo_refs list_repo_commits",
+                "huggingface_hub.InferenceClient: automatic_speech_recognition text_to_speech",
+                "huggingface_hub.InferenceClient: text_to_image image_to_image image_to_text",
+                "huggingface_hub.InferenceClient: image_classification object_detection",
+                "huggingface_hub.InferenceClient: text_classification token_classification",
+                "huggingface_hub.InferenceClient: zero_shot_classification sentence_similarity",
+                "huggingface_hub.InferenceClient: summarization translation question_answering",
+                "huggingface_hub.InferenceClient: fill_mask",
+            ],
+        ),
+        (
+            async_safe(entry(NONE)),
+            &[
+                "huggingface_hub.AsyncInferenceClient: automatic_speech_recognition text_to_speech",
+                "huggingface_hub.AsyncInferenceClient: text_to_image image_to_image image_to_text",
+                "huggingface_hub.AsyncInferenceClient: image_classification object_detection",
+                "huggingface_hub.AsyncInferenceClient: text_classification token_classification",
+                "huggingface_hub.AsyncInferenceClient: zero_shot_classification sentence_similarity",
+                "huggingface_hub.AsyncInferenceClient: summarization translation question_answering",
+                "huggingface_hub.AsyncInferenceClient: fill_mask",
+            ],
+        ),
+        // Model hub: transformers
+        (
+            with_cases(local_files_only(), conditional(NET)),
+            &[
+                "transformers.AutoTokenizer transformers.AutoConfig: from_pretrained",
+                "transformers.AutoProcessor transformers.AutoImageProcessor: from_pretrained",
+                "transformers.AutoFeatureExtractor transformers.AutoModel: from_pretrained",
+                "transformers.AutoModelForCausalLM: from_pretrained",
+                "transformers.AutoModelForSeq2SeqLM: from_pretrained",
+                "transformers.AutoModelForSequenceClassification: from_pretrained",
+                "transformers.AutoModelForTokenClassification: from_pretrained",
+                "transformers.AutoModelForQuestionAnswering: from_pretrained",
+                "transformers.AutoModelForMaskedLM: from_pretrained",
+                "transformers.AutoModelForImageTextToText: from_pretrained",
+                "transformers.AutoModelForSpeechSeq2Seq: from_pretrained",
+                "transformers.AutoModelForDepthEstimation: from_pretrained",
+                "transformers.AutoModelForImageClassification: from_pretrained",
+                "transformers.AutoModelForObjectDetection: from_pretrained",
+                "transformers.AutoModelForMaskGeneration: from_pretrained",
+                "transformers.PreTrainedModel: from_pretrained",
+                "transformers.PreTrainedTokenizerFast: from_pretrained",
+                "transformers.PretrainedConfig transformers.GenerationConfig: from_pretrained",
+                "transformers.BertTokenizer transformers.BertModel: from_pretrained",
+                "transformers.CLIPModel transformers.CLIPProcessor: from_pretrained",
+                "transformers.WhisperProcessor: from_pretrained",
+                "transformers.WhisperForConditionalGeneration: from_pretrained",
+                "transformers.T5Tokenizer: from_pretrained",
+                "transformers.T5ForConditionalGeneration: from_pretrained",
+            ],
+        ),
+        (conditional(NET), &["transformers: pipeline"]),
+        // Model hub: sentence-transformers, peft, diffusers, faster-whisper
+        (
+            with_cases(local_files_only(), conditional(NET)),
+            &["sentence_transformers: SentenceTransformer CrossEncoder"],
+        ),
+        // Model hub: peft
+        (
+            conditional(NET),
+            &[
+                "peft.PeftModel peft.PeftConfig peft.LoraConfig: from_pretrained",
+                "peft.AutoPeftModel peft.AutoPeftModelForCausalLM: from_pretrained",
+            ],
+        ),
+        // Model hub: diffusers
+        (
+            with_cases(local_files_only(), conditional(NET)),
+            &[
+                "diffusers.DiffusionPipeline: from_pretrained",
+                "diffusers.StableDiffusionPipeline: from_pretrained",
+                "diffusers.StableDiffusionXLPipeline diffusers.FluxPipeline: from_pretrained",
+                "diffusers.AutoPipelineForText2Image: from_pretrained",
+                "diffusers.AutoPipelineForImage2Image: from_pretrained",
+                "diffusers.AutoPipelineForInpainting diffusers.AutoencoderKL: from_pretrained",
+                "diffusers.ControlNetModel: from_pretrained",
+            ],
+        ),
+        (
+            with_cases(
+                vec![ArgCase {
+                    arg: Some(0),
+                    param: Some("image".into()),
+                    prefix: s(&["http://", "https://"]),
+                    emits: Some(Emits::Always),
+                    ..ArgCase::default()
+                }],
+                conditional(NET),
+            ),
+            &["diffusers.utils: load_image"],
+        ),
+        // Model hub: faster-whisper
+        (
+            with_cases(local_files_only(), conditional(NET)),
+            &["faster_whisper: WhisperModel download_model"],
+        ),
+        // Model hub: datasets, nltk
+        (
+            conditional(NET),
+            &[
+                "datasets: load_dataset load_dataset_builder get_dataset_config_names",
+                "datasets: get_dataset_split_names",
+            ],
+        ),
+        // Model hub: nltk
+        (conditional(NET), &["nltk: download"]),
     ]
 }
 
