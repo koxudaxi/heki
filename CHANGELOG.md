@@ -8,6 +8,19 @@ that need an action from you under "Breaking changes", with the steps. After rai
 version, run `heki baseline upgrade` once
 ([After upgrading heki](docs/adoption.md#after-upgrading-heki)).
 
+## [0.43.2] - Unreleased
+
+### Changed
+
+- `heki check` also says how many heuristic reports it leaves out in a project with a heki configuration or a baseline: `Not shown: 3 heuristic report(s), which may be wrong about the code (...)`. Before, the line went away with the first `heki.toml`. The exit code does not change. With a baseline the line counts what the baseline does not allow. `--watch` and `--generate-prompt` print it too. Setting `lint.heuristic`, also to `false`, or giving `--no-heuristic` ends the line, also in a run with `--select`.
+- The page of `EFF101` says why entering a `threading` lock with `with lock:` is not reported, and how to count it.
+
+### Fixed
+
+- With `--since`, the line `Not shown: N heuristic report(s)` counts only the reports the change adds. When the change had no other finding, it also counted old ones in and through the changed files. heki now analyzes the base in this case too, and prints no line when git cannot give the files of the base.
+- After an edit, a run with the cache and `--watch` count the heuristic reports they leave out as `--no-cache` does. When lines moved in a file such reports go through, reports that share a cause could be counted one by one instead of once.
+- `heki check --since` analyzes the base once per run. With `--fix` and only new suppression comments, or with `--diff`, a new comment and a file that does not parse, it did so twice.
+
 ## [0.43.1] - 2026-12-28
 
 ### Added

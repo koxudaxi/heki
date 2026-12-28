@@ -198,8 +198,17 @@ fn spawn_watch(
     args: &[&str],
     max_runs: &str,
 ) -> (std::process::Child, Receiver<String>) {
+    let heuristic = ["--heuristic", "--fail-on", "warning"];
+    spawn_watch_with(p, &[&heuristic, args].concat(), max_runs)
+}
+
+fn spawn_watch_with(
+    p: &Project,
+    args: &[&str],
+    max_runs: &str,
+) -> (std::process::Child, Receiver<String>) {
     let mut child = common::heki_command()
-        .args(["check", "--heuristic", "--fail-on", "warning", "--watch"])
+        .args(["check", "--watch"])
         .args(args)
         .current_dir(&p.dir)
         .env("HEKI_WATCH_MAX_RUNS", max_runs)
@@ -1235,22 +1244,36 @@ fn watch_counts_withheld_reports_as_they_fold() {
         stderr.contains("Not shown: 2 heuristic report(s), which may be wrong"),
         "{stderr}"
     );
-    // Once heki is set up in the project, the watch says nothing of what it withholds.
-    p.write(
-        "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki]\ntarget-version = \"py312\"\n",
-    );
-    let out = common::heki_command()
-        .args(["check", "--watch", "--output-format", "concise"])
-        .current_dir(&p.dir)
-        .env("HEKI_WATCH_MAX_RUNS", "0")
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8(out.stderr).unwrap();
-    assert!(
-        stderr.contains("[heki watch] 0 diagnostic(s)") && !stderr.contains("Not shown:"),
-        "{stderr}"
-    );
+    // So does one of a project with a heki configuration, unless that sets `lint.heuristic`.
+    let table = "[project]\nname = \"t\"\n\n[tool.heki]\ntarget-version = \"py312\"\n";
+    let off = format!("{table}\n[tool.heki.lint]\nheuristic = false\n");
+    for (config, told) in [(table, true), (&off, false)] {
+        p.write("pyproject.toml", config);
+        let out = common::heki_command()
+            .args(["check", "--watch", "--output-format", "concise"])
+            .current_dir(&p.dir)
+            .env("HEKI_WATCH_MAX_RUNS", "0")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            stderr.contains("[heki watch] 0 diagnostic(s)")
+                && stderr.contains("Not shown: 2 heuristic report(s)") == told,
+            "{config}: {stderr}"
+        );
+    }
+    // They fold after the waiting call moved and then one of the files calling it.
+    p.write("pyproject.toml", table);
+    let (child, rx) = spawn_watch_with(&p, &["--output-format", "concise"], "2");
+    let counted = "Not shown: 2 heuristic report(s)";
+    for moved in ["app/net.py", "app/a.py"] {
+        let seen = wait_for(&rx, "Not shown:");
+        assert!(seen.last().unwrap().starts_with(counted), "{seen:#?}");
+        p.write(moved, &format!("# a note\n{}", p.read(moved)));
+    }
+    let seen = wait_for(&rx, "Not shown:");
+    assert!(seen.last().unwrap().starts_with(counted), "{seen:#?}");
+    assert_eq!(finish(child).0.code(), Some(0));
 }
 
 #[test]

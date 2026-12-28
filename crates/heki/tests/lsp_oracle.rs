@@ -25084,8 +25084,51 @@ fn steps_rule_selection() -> Vec<Step> {
     ]
 }
 
+/// Reports the rules withhold as heuristic, which an editor shows nothing of: a comment that moves
+/// the waiting call they are counted by checks no caller again.
+fn steps_withheld_reports() -> Vec<Step> {
+    let helper = "import time\n\n\ndef pause(delay):\n    time.sleep(delay)\n";
+    let caller =
+        "from pkg.withheld.helper import pause\n\n\nasync def run(delay):\n    pause(delay)\n";
+    vec![
+        Step::new(
+            "two handlers reach a call that may wait",
+            vec![
+                Action::Create("pkg/withheld/__init__.py", String::new()),
+                Action::Create("pkg/withheld/helper.py", helper.to_owned()),
+                Action::Create("pkg/withheld/one.py", caller.to_owned()),
+                Action::Create("pkg/withheld/two.py", caller.to_owned()),
+            ],
+        )
+        .absent(&[
+            ("pkg/withheld/one.py", "EFF101 [heuristic]"),
+            ("pkg/withheld/two.py", "EFF101 [heuristic]"),
+        ]),
+        Step::new(
+            "a comment moves the call",
+            vec![save(
+                "pkg/withheld/helper.py",
+                &format!("# Waits.\n{helper}"),
+            )],
+        )
+        .cutoff(),
+        Step::new(
+            "the call waits for certain",
+            vec![save(
+                "pkg/withheld/helper.py",
+                &helper.replace("(delay)\n", "(1)\n"),
+            )],
+        )
+        .present(&[
+            ("pkg/withheld/one.py", "EFF101"),
+            ("pkg/withheld/two.py", "EFF101"),
+        ]),
+    ]
+}
+
 sessions!(selection, Session::start_selection, {
     rule_selection: steps_rule_selection,
+    withheld_reports: steps_withheld_reports,
 });
 
 // ------------------------------------------- a project below a Git working tree (session 3)

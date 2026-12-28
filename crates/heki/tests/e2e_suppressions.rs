@@ -816,7 +816,7 @@ fn withheld_report_matches_its_entry(p: &Project) {
     assert!(p.read("b.toml").contains("rule_code = \"EFF102\""));
     let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
     assert_eq!(code, 0, "{stderr}");
-    // A run with a baseline says nothing of the reports it withholds.
+    // The run does not count a report it withholds that the baseline allows.
     assert!(!stderr.contains("Not shown:"), "{stderr}");
     assert!(!stderr.contains("matched no report"), "{stderr}");
     p.write(

@@ -461,15 +461,14 @@ fn since_counts_only_the_withheld_reports_of_the_change() {
         assert!(!stdout.contains("Not shown:"), "{format}: {stdout}");
     }
 
-    // One that was there before is counted where the base is not analyzed: the change has no
-    // report to compare, and the line does not say that the option lists it.
+    // One that was there before is not counted, also when the change has no report to compare.
     r.commit_all("possibly blocking");
     r.write(
         "app.py",
         &possibly_blocking.replace("    time", "    print(1)\n    time"),
     );
     let (_, _, stderr) = r.since_head(&[]);
-    assert!(stderr.ends_with(note), "{stderr}");
+    assert!(!stderr.contains("Not shown:"), "{stderr}");
     let (code, stdout, stderr) = r.since_head(&["--heuristic"]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(stdout.is_empty(), "{stdout}");
@@ -513,6 +512,216 @@ fn since_counts_only_the_withheld_reports_of_the_change() {
     );
     let (_, _, stderr) = r.check(&["--output-format", "github"]);
     assert!(!stderr.contains("Not shown:"), "{stderr}");
+}
+
+/// The count of the withheld reports is the count of those `--heuristic` lists: with a heki
+/// configuration as without one, in a file the change leaves alone, and from the cache.
+#[test]
+fn since_counts_the_new_withheld_reports_of_a_configured_project() {
+    let r = Repo::new("withheld_configured");
+    let maybe = |name: &str| format!("async def {name}(delay):\n    time.sleep(delay)\n");
+    let app = |functions: &str| format!("import time\n\n\n{functions}");
+    let handler = "from waits import pause\n\n\nasync def handler(delay):\n    pause(delay)\n";
+    let configured = "target-version = \"py312\"\n";
+    r.init_git()
+        .write("heki.toml", configured)
+        .write("waits.py", "def pause(delay):\n    return delay\n")
+        .write("api.py", handler)
+        .write("app.py", &app(&maybe("old")))
+        .commit_all("initial");
+    let counts = |new: usize| {
+        let note = format!(
+            "Not shown: {new} heuristic report(s), which may be wrong about the code (`--heuristic` lists those `HEAD` did not have).\n"
+        );
+        // Without the cache, then with the entries this run writes, then from them.
+        for run in [Repo::check, Repo::check_cached, Repo::check_cached] {
+            let (code, stdout, stderr) =
+                run(&r, &["--since", "HEAD", "--output-format", "concise"]);
+            assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
+            assert_eq!(stderr.contains(&note), new > 0, "{stderr}");
+            assert_eq!(stderr.contains("Not shown:"), new > 0, "{stderr}");
+        }
+        let (_, stdout, _) = r.since_head(&["--heuristic"]);
+        assert_eq!(stdout.lines().count(), new, "{stdout}");
+    };
+    // An edit of the function that has one adds none.
+    r.write(
+        "app.py",
+        &app(&maybe("old").replace(":\n", ":\n    print(1)\n")),
+    );
+    counts(0);
+    // A new one beside it.
+    r.write(
+        "app.py",
+        &app(&format!("{}\n\n{}", maybe("old"), maybe("new"))),
+    );
+    counts(1);
+    // One more in the handler of a file the change leaves alone, through the helper it edits.
+    r.write(
+        "waits.py",
+        "import time\n\n\ndef pause(delay):\n    time.sleep(delay)\n",
+    );
+    counts(2);
+
+    // Set, `lint.heuristic` is a choice, and so is the option of the command line.
+    let quiet = |args: &[&str]| {
+        let (code, stdout, stderr) = r.since_head(args);
+        assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
+        assert!(!stderr.contains("Not shown:"), "{stderr}");
+    };
+    quiet(&["--no-heuristic"]);
+    r.write(
+        "heki.toml",
+        &format!("{configured}\n[lint]\nheuristic = false\n"),
+    );
+    quiet(&[]);
+    quiet(&["--select", "ALL"]);
+}
+
+/// How often a run with `HEKI_TIMING` analyzed the base, from its standard error.
+fn base_analyses(stderr: &str) -> usize {
+    let phases = (stderr.lines()).filter_map(|l| l.strip_prefix("heki timing: "));
+    phases
+        .filter(|l| l.trim_start().starts_with("base "))
+        .count()
+}
+
+/// A check decides which files of the base it analyzes before it compares anything: those of the
+/// change for suppression comments alone, every file when a finding, a file that does not parse
+/// or the count of the withheld reports needs them, and not both.
+#[test]
+fn since_analyzes_the_base_once_for_everything_it_compares() {
+    let r = Repo::new("base_once");
+    let config = "[lint.inline-suppressions]\ndeny = \"all\"\n\n[[import-boundaries]]\nname = \"core\"\nimporters = [\"core\"]\nforbid-imports = [\"web\"]\n";
+    r.init_git()
+        .write("heki.toml", config)
+        .write("web.py", "")
+        .write("app.py", "import time\n")
+        .write("core.py", "import time\n")
+        .write("other.py", "import time\n")
+        .commit_all("initial");
+    let parts = [
+        ("app.py", "\n\nx: int = \"a\"  # type: ignore\n"),
+        (
+            "app.py",
+            "\n\nasync def new(delay):\n    time.sleep(delay)\n",
+        ),
+        ("core.py", "\nimport web\n"),
+        ("other.py", "\ndef f(:\n"),
+    ];
+    for chosen in 1..1_u32 << parts.len() {
+        let has = |at: usize| chosen & (1 << at) != 0;
+        for rel in ["app.py", "core.py", "other.py"] {
+            let added = (parts.iter().enumerate()).filter(|(at, part)| has(*at) && part.0 == rel);
+            let added: String = added.map(|(_, part)| part.1).collect();
+            r.write(rel, &format!("import time\n{added}"));
+        }
+        for mode in [&[][..], &["--fix"], &["--diff"]] {
+            let mut command = common::heki_command();
+            let args = ["check", "--since", "HEAD", "--output-format", "concise"];
+            command.args(args).args(mode).current_dir(&r.dir);
+            let (_, stdout, stderr) = common::output(command.env("HEKI_TIMING", "1"));
+            let analyses = base_analyses(&stderr);
+            // A preview counts no withheld report, so it has nothing to ask of the base for one.
+            let preview = mode == ["--diff"];
+            let asks = !preview || chosen != 0b10;
+            // Fixes are chosen before the files that do not parse are compared: comments alone
+            // had the changed files analyzed by then.
+            let of_comments = has(0) && !has(2) && (preview || !has(1));
+            let later = !mode.is_empty() && has(3) && of_comments;
+            let asked = usize::from(asks) + usize::from(later);
+            assert_eq!(analyses, asked, "{chosen:b} {mode:?}: {stderr}");
+            if !preview {
+                let counted = stderr.contains("Not shown: 1 heuristic report(s)");
+                assert_eq!(counted, has(1), "{chosen:b} {mode:?}: {stderr}");
+                assert_eq!(stdout.contains("app.py:4:"), has(0), "{chosen:b}: {stdout}");
+            }
+        }
+    }
+}
+
+/// The count needs the whole base where the reports on suppression comments need its changed files
+/// alone. A base that cannot be analyzed as a whole (its registration module names a class the
+/// change adds) loses the count and changes neither the reports nor the exit code.
+#[test]
+fn since_compares_suppression_comments_without_the_count() {
+    let r = Repo::new("comments_without_count");
+    let config = "[lint.inline-suppressions]\ndeny = \"all\"\n\n[[effect-boundaries]]\nname = \"gate\"\nscopes = [{ passed-to = \"tables.gate\", parameter = \"check\" }]\nforbid-reads = [\"parsers.LocalParser.*\"]\n\n[[lambda-parameters]]\npassed-to = \"tables.gate\"\nparameter = \"check\"\nclasses = [\"parsers.Local*\"]\n";
+    let tables = "def gate(name, check):\n    return check\n\n\nGATE = gate(\"a\", lambda self: bool(self.config))\n";
+    let parser = "\n\nclass LocalParser:\n    results: list[int] = []\n";
+    let handler = "\n\nasync def new(delay):\n    time.sleep(delay)\n";
+    r.init_git()
+        .write("heki.toml", config)
+        .write("tables.py", tables)
+        .write(
+            "parsers.py",
+            "import time\n\nx: int = \"a\"  # type: ignore\n",
+        )
+        .commit_all("initial");
+    let changed = format!("import time\n\nx: int = \"ab\"  # type: ignore\n{parser}{handler}");
+    let since = |more: &[&str]| {
+        let args = ["--since", "HEAD", "--output-format", "concise"];
+        r.check(&[&args[..], more].concat())
+    };
+    r.write("parsers.py", &changed);
+    for more in [&[][..], &["--no-heuristic"]] {
+        let (code, stdout, stderr) = since(more);
+        assert_eq!((code, stdout.as_str()), (0, ""), "{more:?}: {stderr}");
+        assert!(!stderr.contains("Not shown:"), "{more:?}: {stderr}");
+        assert!(!stderr.contains("could not analyze"), "{more:?}: {stderr}");
+    }
+    // An analysis that fails is not tried again, neither for the count nor when the changed files
+    // fail to analyze alone too (the registration module is one of them).
+    let analyses = || {
+        let mut timed = common::heki_command();
+        timed.args(["check", "--since", "HEAD"]).current_dir(&r.dir);
+        let (_, _, stderr) = common::output(timed.env("HEKI_TIMING", "1"));
+        base_analyses(&stderr)
+    };
+    assert_eq!(analyses(), 2);
+    r.write("tables.py", &format!("{tables}\n"));
+    assert_eq!(analyses(), 2);
+    r.write("tables.py", tables);
+    // A pass that fixes a finding needed the whole base, the last one compares comments again.
+    r.write(
+        "parsers.py",
+        &format!("{changed}\n\ndef copied(items):\n    out = []\n    for i in items:\n        out = out + [i]\n    return out\n"),
+    );
+    let (code, stdout, stderr) = since(&["--extend-select", "OPT101", "--fix"]);
+    assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
+    // A finding needs the whole base, and the run says that there is none.
+    r.write("parsers.py", &changed.replace("delay)\n", "1)\n"));
+    let (code, _, stderr) = since(&[]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("could not analyze the project at `HEAD`"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn since_counts_no_withheld_report_when_git_cannot_read_the_base() {
+    let r = Repo::new("withheld_missing_blob");
+    r.init_git()
+        .write("app.py", "ready = True\n")
+        .write("gone.py", "x = 1\n")
+        .commit_all("initial");
+    let blob = r.git(&["rev-parse", "HEAD:gone.py"]);
+    let (dir, name) = blob.trim().split_at(2);
+    let object = r.dir.join(".git/objects").join(dir).join(name);
+    std::fs::remove_file(r.dir.join("gone.py")).unwrap();
+    r.write(
+        "app.py",
+        "import time\n\n\nasync def handler(delay):\n    time.sleep(delay)\n",
+    );
+    let (_, _, stderr) = r.since_head(&[]);
+    assert!(stderr.contains("Not shown: 1 heuristic"), "{stderr}");
+    std::fs::remove_file(object).unwrap();
+    // No report depends on the base, so no note says that it is missing.
+    let (code, stdout, stderr) = r.since_head(&[]);
+    assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
+    assert!(!stderr.contains("Not shown:"), "{stderr}");
+    assert!(!stderr.contains("could not analyze"), "{stderr}");
 }
 
 #[test]

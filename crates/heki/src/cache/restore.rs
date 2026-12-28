@@ -430,6 +430,8 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Wa
         shared,
         derived,
         data_directories: sources.data_directories.clone(),
+        // The base is compared report by report, with no count of its own.
+        counts_withheld: run.base_of.is_none() && run.selection.counts_withheld(),
     };
     let mut ws = Workspace::restore(
         env,

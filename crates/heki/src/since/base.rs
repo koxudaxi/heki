@@ -45,6 +45,8 @@ pub(super) struct Base {
     pub(super) recorded: OnceCell<BTreeMap<BaselineKey, Tally>>,
     /// What its analysis found, or why there is none.
     pub(super) reports: OnceCell<Result<BaseReports, String>>,
+    /// Why its analysis failed, when only a count asked for it ([`Self::reports_to_count`]).
+    not_counted: OnceCell<String>,
     /// The renames ([`Self::renamed_files`]) the reports follow.
     pub(super) renamed: OnceCell<FxHashMap<String, String>>,
 }
@@ -77,6 +79,7 @@ impl Base {
             configuration: OnceCell::new(),
             recorded: OnceCell::new(),
             reports: OnceCell::new(),
+            not_counted: OnceCell::new(),
             renamed: OnceCell::new(),
         }
     }
@@ -92,11 +95,27 @@ impl Base {
 
     /// The reports of the base under its contracts and the other settings of the run.
     pub(super) fn reports(&self, run: SinceRun<'_>) -> Option<&BaseReports> {
-        let reports = self.reports.get_or_init(|| {
-            let reports = self.analyze(run, None);
-            reports.map_err(|cause| format!("{cause:#}"))
+        let reports = (self.reports).get_or_init(|| match self.not_counted.get() {
+            Some(cause) => Err(cause.clone()),
+            None => self.analyze_whole(run),
         });
         reports.as_ref().ok()
+    }
+
+    /// The same for the count of the withheld reports, analyzed when it `needs` them. A failure is
+    /// remembered apart, as [`Self::reports`] has one where the run shows every report for it.
+    pub(super) fn reports_to_count(&self, needs: bool, run: SinceRun<'_>) -> Option<&BaseReports> {
+        if needs && self.reports.get().is_none() && self.not_counted.get().is_none() {
+            match self.analyze_whole(run) {
+                Ok(old) => _ = self.reports.set(Ok(old)),
+                Err(cause) => _ = self.not_counted.set(cause),
+            }
+        }
+        self.reports.get()?.as_ref().ok()
+    }
+
+    fn analyze_whole(&self, run: SinceRun<'_>) -> Result<BaseReports, String> {
+        (self.analyze(run, None)).map_err(|cause| format!("{cause:#}"))
     }
 
     /// The reports of the base. With `changed`, only the files that changed are analyzed, which

@@ -1807,7 +1807,8 @@ To know them, heki also analyzes the project as it was at the merge base of `<re
 memory: the files Git has in that commit, with the text they had. The contracts are those the
 commit has in its configuration. The other settings, the ignore files, the Python environment and
 the files Git ignores are those of the run. It does so only when
-the project has a finding to compare. When it has only comments for other tools to compare, heki
+the project has a finding to compare, or a heuristic report to count that lies in or through a
+changed file. When it has only comments for other tools to compare, heki
 analyzes just the changed files of the base, which takes little time.
 
 The first run against a base takes about one and a half times as long as a check without `--since`,
@@ -1872,11 +1873,11 @@ Of `# noqa: BLE001  # nosec B110`, only `# nosec B110` is new when the line had 
 for other tools that takes the place of a removed one with the same text in the same function is not
 reported, whatever it silences. With `lint.inline-suppressions = "allow"` no comment is reported.
 
-On a project with no heki configuration, run without a baseline, the line
-`Not shown: N heuristic report(s)` counts the heuristic reports `<ref>` did not have. With `--since`
-it is printed on stderr in every output format. heki does not analyze the base for this line alone:
-when the project has no other finding, it counts those in and through the changed files, also ones
-`<ref>` had, and the line says that `--heuristic` lists only the new ones.
+The line `Not shown: N heuristic report(s)` counts the heuristic reports that `<ref>` did not have
+and a baseline does not allow. `--heuristic` lists them. With `--since` the line is printed on
+stderr in every output format. A run that did not analyze the base, or could not, prints no line,
+as it does not know which reports are new. Setting `lint.heuristic`, also to `false`, or giving
+`--no-heuristic` ends the line.
 
 #### A change that edits its own check
 
@@ -11771,9 +11772,11 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
   `heki rule --output-format json` says why a rule is experimental.
 - A report that did not establish every premise of its claim (an `EFF101` report of a blocking
   call that only some paths make) is heuristic.
-- A run of `full` or `concise` output that leaves heuristic reports out says how many, when the
-  project has no heki configuration and the run no baseline, or when the command line has
-  `--select` or `--extend-select`. `heki recommend --all` counts them on any project.
+- A run of `full` or `concise` output that leaves heuristic reports out says how many in its last
+  lines. With a baseline it counts those the baseline does not allow, and with
+  [`--since`](https://heki.koxudaxi.dev/adoption/#continuous-integration) only the new ones. The line only
+  informs, and changes no exit code. Setting `heuristic`, also to `false`, or giving
+  `--no-heuristic` ends it. `heki recommend --all` counts them on any project.
 - The opt-in rules (`DATA102`, `DATA103`, `DATA104`, `DATA105`, `EFF105`,
   `EFF106`, `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF117`, `EFF118`, `EFF119`, `EFF121`, `EFF124`, `EFF125`, `EFF126`, `IMP101`,
   `IMP104`, `IMP105`, `IMP106`, `IMP107`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`,
@@ -14260,10 +14263,10 @@ and every violation of a declared contract, the heuristic ones included.
 - The heuristic reports of a rule are shown with `lint.heuristic = true` (`--heuristic`), or when
   its code or name is selected.
 - A contract rule runs when its contract is declared, whatever its certainty.
-- On a project with no heki configuration, run without a baseline, a run of `full` or `concise`
-  output that leaves heuristic reports out ends with a note saying how many. Once heki is set up,
-  what a run shows is the maintainers' choice, and the note comes only with `--select` or
-  `--extend-select`. [`heki recommend --all`](https://heki.koxudaxi.dev/recommend/) counts the reports withheld on any project.
+- A run of `full` or `concise` output that leaves heuristic reports out ends with a line saying how
+  many, for information, unless the configuration or the command line sets `heuristic`
+  ([Rule selection](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint)).
+  [`heki recommend --all`](https://heki.koxudaxi.dev/recommend/) counts the reports withheld on any project.
 - Only an exact report fails a run by default, and in test code no report of a default rule does:
   it is a `warning` there, exact or heuristic. A heuristic report is a `warning`, whatever its
   rule's default severity, and fails the run only with

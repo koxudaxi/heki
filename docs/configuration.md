@@ -484,9 +484,11 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
   `heki rule --output-format json` says why a rule is experimental.
 - A report that did not establish every premise of its claim (an `EFF101` report of a blocking
   call that only some paths make) is heuristic.
-- A run of `full` or `concise` output that leaves heuristic reports out says how many, when the
-  project has no heki configuration and the run no baseline, or when the command line has
-  `--select` or `--extend-select`. `heki recommend --all` counts them on any project.
+- A run of `full` or `concise` output that leaves heuristic reports out says how many in its last
+  lines. With a baseline it counts those the baseline does not allow, and with
+  [`--since`](adoption.md#continuous-integration) only the new ones. The line only
+  informs, and changes no exit code. Setting `heuristic`, also to `false`, or giving
+  `--no-heuristic` ends it. `heki recommend --all` counts them on any project.
 - The opt-in rules (`DATA102`, `DATA103`, `DATA104`, `DATA105`, `EFF105`,
   `EFF106`, `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF117`, `EFF118`, `EFF119`, `EFF121`, `EFF124`, `EFF125`, `EFF126`, `IMP101`,
   `IMP104`, `IMP105`, `IMP106`, `IMP107`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`,

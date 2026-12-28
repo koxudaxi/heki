@@ -355,7 +355,7 @@ struct Checked {
     examples: bool,
     /// The heuristic reports of exact rules that were withheld.
     withheld: Vec<Diagnostic>,
-    /// The other files the reports point into.
+    /// The other files the reports point into, the withheld ones included.
     shown: FxHashSet<PathBuf>,
     /// The rule option error the check failed on, which left it no diagnostics.
     failure: Option<heki_rules::RuleConfigError>,
@@ -410,6 +410,8 @@ pub struct Workspace {
     /// ([`Self::compare_baseline_by_project`]): the heuristic reports the latest check of each
     /// file withheld, which still match their entries.
     baseline_withheld: Option<FxHashMap<PathBuf, Vec<Diagnostic>>>,
+    /// Whether the run says how many reports it withholds ([`Self::count_withheld`]).
+    counts_withheld: bool,
     /// The directories discovery walks (`ProjectOptions::paths`).
     walked: Vec<PathBuf>,
     exclude: ExcludeSet,
@@ -588,6 +590,8 @@ pub struct Restored {
     pub derived: DerivedPasses,
     /// The facts about files of the run that restores ([`data_directories`]).
     pub data_directories: BTreeMap<String, ModuleFound>,
+    /// Whether the run that restores says how many reports it withholds.
+    pub counts_withheld: bool,
 }
 
 impl Workspace {
@@ -749,6 +753,7 @@ impl Workspace {
                 example_reports: FxHashSet::default(),
                 withheld: FxHashMap::default(),
                 baseline_withheld: None,
+                counts_withheld: false,
                 check_reads: CheckReads::default(),
                 patching_builtins,
                 sentinel_tests,
@@ -792,6 +797,7 @@ impl Workspace {
             shared,
             derived,
             data_directories,
+            counts_withheld,
         } = restored;
         let exclude = exclude_set(&env.cfg).map_err(EngineError::Project)?;
         let IndexFacts {
@@ -838,6 +844,7 @@ impl Workspace {
         let tables = SideTables::of(&env, &selection, snapshot.as_ref(), &index, completed)?;
         let (check_reads, mut read) = CheckReads::restored(reads);
         let mut ws = Self {
+            counts_withheld,
             env,
             selection,
             snapshot,
@@ -876,35 +883,10 @@ impl Workspace {
         for (path, check) in checks {
             let RestoredCheck { diags, withheld } = check;
             let reads = read.remove(&path).unwrap_or(KeySet::All);
-            let checked = ws.checked_from(&path, diags, withheld, reads);
+            let checked = Checked::of(&path, (diags, withheld), reads, ws.counts_withheld);
             ws.take_check(&path, checked);
         }
         Ok(ws)
-    }
-
-    /// What a check of the file at `path` that found `diags` and withheld `withheld` (both
-    /// before the Ratchet baseline) keeps, having read `reads`.
-    fn checked_from(
-        &self,
-        path: &Path,
-        diags: Vec<Diagnostic>,
-        withheld: Vec<Diagnostic>,
-        reads: KeySet,
-    ) -> Checked {
-        let found = || diags.iter().chain(&withheld);
-        let examples = found().any(|d| EXAMPLE_RULES.contains(&d.rule_code.as_str()));
-        let shown = (diags.iter().flat_map(|d| &d.related))
-            .filter(|r| r.path != path)
-            .map(|r| r.path.clone())
-            .collect();
-        Checked {
-            diags,
-            reads,
-            examples,
-            withheld,
-            shown,
-            failure: None,
-        }
     }
 
     /// Stop [`Self::refresh_all`] past `limit` ([`Self::refresh_exceeded`]).
@@ -1686,6 +1668,7 @@ mod tests {
             shared,
             derived: ws.decls.derived(),
             data_directories: BTreeMap::new(),
+            counts_withheld: ws.selection.counts_withheld(),
         };
         tamper(&mut restored);
         let paths = [folder.0.clone()];
