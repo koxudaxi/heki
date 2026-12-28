@@ -14,7 +14,9 @@ interpreter there:
   2. Every `[[entries]]` row resolves, and each of its `aliases` is the row's own object. A
      method listed `async_safe` is a coroutine or async generator function, unless it is a
      builder (3); one with a blocking effect is neither. A row for iterating the result of a
-     call (`watchfiles.watch().__iter__`) names a generator function.
+     call (`watchfiles.watch().__iter__`) names a generator function or one annotated to return
+     an iterator, and a row for entering it (`httpx2.stream().__enter__`) a generator function
+     made a context manager.
   3. A method with `return_type = "Self"` returns an instance of the receiver's class, also on
      an instance of a subclass. A receiver the constructors cannot build comes from a chain of
      calls on a constructed root (`CHAINS`), and a subclass instance is that receiver re-classed.
@@ -273,23 +275,35 @@ for symbol, class_path in rows["held_classes"].items():
     if held is not cls:
         failures.append(f"{symbol}: {held!r}, not {class_path}")
 
+
+def runs_the_call(function, member):
+    # Whether the method `member` of what `function` returns runs the work of the call: the body of
+    # a generator function, or of one `contextlib.contextmanager` wraps. A function that returns
+    # an iterator for some arguments says so (`ollama.Client.chat(stream=True)`).
+    body = inspect.unwrap(function)
+    if member == "__enter__":
+        return body is not function and inspect.isgeneratorfunction(body)
+    returned = str(inspect.signature(function).return_annotation)
+    return member == "__iter__" and (inspect.isgeneratorfunction(function) or "Iterator[" in returned)
+
+
 for symbol, entry in rows["entries"].items():
-    # `watchfiles.watch().__iter__`: iterating what a generator function returns runs its body.
-    call, made, member = symbol.partition("().")
+    # A row for a value of a class made with arguments names the method of the class in `api`.
+    path = entry.get("api", symbol)
+    call, made, member = path.partition("().")
     if made:
         try:
-            iterates = member == "__iter__" and inspect.isgeneratorfunction(resolve(call))
+            runs = runs_the_call(resolve(call), member)
         except Exception as e:
             failures.append(f"{symbol}: does not resolve: {e!r}")
             continue
-        if not iterates:
-            failures.append(f"{symbol}: not the __iter__ of what a generator function returns")
+        if not runs:
+            failures.append(f"{symbol}: {member} does not run what the call returns")
         if entry.get("async_safe") or entry.get("aliases"):
             failures.append(f"{symbol}: async_safe and aliases are not checked for such a row")
         continue
     try:
-        # A row for a value of a class made with arguments names the method of the class in `api`.
-        obj = resolve(entry.get("api", symbol))
+        obj = resolve(path)
     except Exception as e:
         if symbol in rows["twins"]:
             try:
