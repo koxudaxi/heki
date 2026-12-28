@@ -299,7 +299,6 @@ The documentation is at [heki.koxudaxi.dev](https://heki.koxudaxi.dev/), with an
 - [Adopting heki](adoption.md) covers baselines, pre-commit, and CI.
 - [Rules](rules/index.md) lists every rule, and [Rule precision](precision.md) says when a report is exact and how the default rules were checked.
 - [Configuration](configuration.md) and the [CLI reference](cli-reference.md) list every key and option.
-- [Agent evaluation](agent-evaluation.md) describes an experiment with coding agents that were given a project's rules as prose and as contracts.
 - [Design philosophy](philosophy.md) says why heki works the way it does and where its name comes from.
 
 The [Changelog](https://github.com/koxudaxi/heki/blob/main/CHANGELOG.md) lists every release. heki is licensed under the [MIT license](https://github.com/koxudaxi/heki/blob/main/LICENSE).

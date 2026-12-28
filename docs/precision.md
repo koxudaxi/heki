@@ -496,8 +496,7 @@ reports were of real harm. The bug rules (`EFF`, `MUT`) are a different kind. A 
 a defect, and [Measurements of heuristic reports](#measurements-of-heuristic-reports) gives the real-harm share of each in its own row.
 
 The `OPT` rows describe the exact tier as certified in 0.2.0, which held more loops than
-today's tier. Classing today's exact `OPT` reports again is tracked in
-[#1574](https://github.com/koxudaxi/heki/issues/1574).
+today's tier. Today's exact `OPT` reports have not been classed again.
 
 The certification runs of the `OPT` rules classed the harm of their exact reports. The census
 reused the classes of an earlier pre-check, which classed a sample, so some census reports have

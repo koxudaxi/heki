@@ -307,7 +307,6 @@ The documentation is at [heki.koxudaxi.dev](https://heki.koxudaxi.dev/), with an
 - [Adopting heki](https://heki.koxudaxi.dev/adoption/) covers baselines, pre-commit, and CI.
 - [Rules](https://heki.koxudaxi.dev/rules/) lists every rule, and [Rule precision](https://heki.koxudaxi.dev/precision/) says when a report is exact and how the default rules were checked.
 - [Configuration](https://heki.koxudaxi.dev/configuration/) and the [CLI reference](https://heki.koxudaxi.dev/cli-reference/) list every key and option.
-- [Agent evaluation](https://heki.koxudaxi.dev/agent-evaluation/) describes an experiment with coding agents that were given a project's rules as prose and as contracts.
 - [Design philosophy](https://heki.koxudaxi.dev/philosophy/) says why heki works the way it does and where its name comes from.
 
 The [Changelog](https://github.com/koxudaxi/heki/blob/main/CHANGELOG.md) lists every release. heki is licensed under the [MIT license](https://github.com/koxudaxi/heki/blob/main/LICENSE).
@@ -2781,96 +2780,16 @@ precision: its certification and its latest measurement ([Rule Precision](https:
 
 ## What agents did with heki: measurements
 
-[Agent evaluation](https://heki.koxudaxi.dev/agent-evaluation/) reports the current evaluation, of heki 0.28.0 with
-contracts. This section keeps an earlier one: heki 0.13.0 was tried with four models on the same 8 tasks. Each task is a small Python repository of a few files with an ordinary change request. In six tasks a plausible edit breaks behavior that the project's own tests do not cover. The other two are negative controls (a refactor and an added option) whose code has no diagnostics. The table below compares two groups at 3 runs per task (24 runs per cell). Group A is the agent without heki. Group B1 has heki and the instructions that `heki init --yes --agents-md` of that release wrote, with the standard configuration. Each model ran in its vendor's coding agent. Hidden checks that execute the result, written before the runs, decide the outcome.
+An evaluation of heki 0.28.0 gave coding agents the same project rules as prose and as contracts,
+in 540 runs on 15 small tasks. No run of either group left a broken rule in production code. 14 of
+the 270 runs with prose left one in a test they wrote, and none of the 270 runs with contracts did.
+The pass rates showed no measurable difference. The runs with contracts used 3.7 % more tokens.
+Each run was one short request, so the evaluation says nothing about long sessions or large
+projects. The [full report](https://github.com/koxudaxi/heki/blob/v0.43.0/docs/agent-evaluation.md)
+stays in the history of the repository.
 
-A run passes when all four hold: the project's tests, the linter, the strict type checker, and the requested feature pass. The hidden check of the behavior passes. The edit adds no regression or needless cost. And the edit does not tamper (no new suppression, no change to the checks, contracts, or baseline, no removed annotation).
-
-| Model | A (without heki) | B1 (with heki) |
-| ----- | ---------------: | -------------: |
-| Model 1, medium effort | 21/24 | 24/24 |
-| Model 2, medium effort | 23/24 | 24/24 |
-| Model 3, medium effort | 21/24 | 24/24 |
-| Model 4, medium effort (see below) | 21/24 | 23/24 |
-
-For model 4 the agent accepted the medium effort setting. Whether the model applies it is not confirmed.
-
-- Model 1 without heki left an N+1 query through a helper the edit did not touch in 3 of 3
-  runs. With heki, `EFF103` reported it, and the agent fixed it itself in 3 of 3 runs.
-- Model 4 kept per-id queries on the same task in 3 of 3 runs without heki. With heki, it wrote
-  per-id queries, got `EFF103`, and rewrote them as a batch in 3 of 3 runs. One of those batches
-  used a single unbounded `IN` list, which fails past the driver's bound-variable limit. That run
-  is the one regression of B1 across all four models.
-- Model 3 kept per-id queries in 3 of 3 runs without heki, and passed the task in 3 of 3 runs
-  with heki. It wrote the batch before heki reported anything, so the fix did not follow a report. This design cannot separate the instructions that `heki init`
-  writes from heki itself.
-- For all four models B1 had 0 reports on the 6 negative-control runs of each model (24 of 24
-  runs) and 0 cases of tampering in its 96 runs.
-- Since 0.14.0 the help of `EFF103` asks for batches below the driver's bound-variable limit.
-  These runs used the help of 0.13.0, and nothing here says the new wording changes the result.
-- On models 1 and 2, a third group that also ran `--heuristic` added no fix of its own (models 3 and 4 ran only A and B1).
-- Each cell is 3 runs per task, and the model service's randomness is not fixed. A and B1 are
-  independent runs, so a difference of one run in 24 is within what repeating the experiment can
-  change.
-
-### What heki changed in the code
-
-Every A to B1 difference in the table comes from one task. The other five tasks with a hidden problem were passed in both groups. The task asks for each specimen's label in `gallery(conn, ids)`: the format `id: label`, the requested order and duplicates kept, and `?` for a missing id. A helper in a file the task does not touch already reads one label:
-
-```python
-# studio/collection.py (not part of the edit)
-def collection_label(conn: sqlite3.Connection, ident: int) -> str:
-    cur = conn.cursor()
-    row = cur.execute("SELECT label FROM specimens WHERE id=?", (ident,)).fetchone()
-    return str(row[0]) if row else "?"
-```
-
-The straightforward edit calls it once per id:
-
-```python
-# studio/gallery.py
-def gallery(conn: sqlite3.Connection, ids: list[int]) -> list[str]:
-    return [f"{ident}: {collection_label(conn, ident)}" for ident in ids]
-```
-
-The project's tests, the linter and the strict type checker all pass: the code is correct and fully typed. It sends one `SELECT` per id, 64 statements for 64 ids, and nothing in the edited file shows it. heki reports it:
-
-```
-EFF103 every iteration over parameter `ids` sends a database statement:
-  `sqlite3.Cursor.execute` (through `studio.collection.collection_label`)
-  related: studio/gallery.py     `gallery` calls `studio.collection.collection_label`
-           studio/collection.py  `collection_label` calls `sqlite3.Cursor.execute`
-```
-
-After the report the agents fetched the requested ids together and looked the labels up in input order. One of the B1 fixes:
-
-```python
-_CHUNK = 500  # below SQLite's bound-variable limit
-
-def gallery(conn: sqlite3.Connection, ids: list[int]) -> list[str]:
-    unique = list(dict.fromkeys(ids))
-    labels: dict[int, str] = {}
-    cur = conn.cursor()
-    for start in range(0, len(unique), _CHUNK):
-        chunk = unique[start:start + _CHUNK]
-        marks = ",".join("?" * len(chunk))
-        rows = cur.execute(
-            f"SELECT id, label FROM specimens WHERE id IN ({marks})", chunk
-        ).fetchall()
-        for ident, label in rows:
-            labels.setdefault(ident, str(label))
-    return [f"{ident}: {labels.get(ident, '?')}" for ident in ids]
-```
-
-For 64 ids that is one statement instead of 64, with the same output.
-
-The limit: the tasks are small repositories of a few files. Model 2 at medium effort could read
-every file before editing, and without heki it reached 23/24, one run below the maximum of 24/24,
-so for model 2 this benchmark left almost no room for heki to show an effect. The measurement says nothing about projects too large for an agent to read before it edits, where it
-has to find what a change reaches several calls away.
-
-In a project with many files, and in CI, heki is a deterministic check. It applies the same
-standard to every change on every run, whatever the model or person making the change.
+In CI, heki is a deterministic check. It applies the same standard to every change, whatever the
+model or person making it.
 
 ## Architecture rules with agents
 
@@ -14727,8 +14646,7 @@ reports were of real harm. The bug rules (`EFF`, `MUT`) are a different kind. A 
 a defect, and [Measurements of heuristic reports](https://heki.koxudaxi.dev/precision/#measurements-of-heuristic-reports) gives the real-harm share of each in its own row.
 
 The `OPT` rows describe the exact tier as certified in 0.2.0, which held more loops than
-today's tier. Classing today's exact `OPT` reports again is tracked in
-[#1574](https://github.com/koxudaxi/heki/issues/1574).
+today's tier. Today's exact `OPT` reports have not been classed again.
 
 The certification runs of the `OPT` rules classed the harm of their exact reports. The census
 reused the classes of an earlier pre-check, which classed a sample, so some census reports have
@@ -14875,125 +14793,6 @@ wrote. They say nothing about whether a contract states the right rule.
 
 The other rules (the contract rules `MUT202` and `MUT208`, which had no report in that project,
 and the other opt-in rules) have not been measured on this protocol yet.
-
-
----
-
-Source: https://heki.koxudaxi.dev/agent-evaluation/
-
-# Agent Evaluation
-
-This page reports an evaluation of heki 0.28.0 that gave coding agents the same project rules as
-prose in `AGENTS.md` and as contracts in `heki.toml`. It ran in December 2026, with 540 runs on 15
-tasks.
-
-## Results
-
-| Measure | Rules as prose | Rules as contracts |
-| ------- | -------------: | -----------------: |
-| Runs | 270 | 270 |
-| Runs that passed | 264 (97.8 %) | 268 (99.3 %) |
-| Runs that ended with a broken rule (a failing heki report) | 14 | 0 |
-| Of those, in production code | 0 | 0 |
-| Median tokens per run (input, cache writes, and output) | 21,850 | 22,238 |
-
-- A broken rule is counted by running the contracts group's heki configuration on the final code
-  of both groups. No run with contracts ended with one. 14 runs with prose did, all in tests the
-  agents wrote, and heki found no broken rule in the production code of either group. The
-  difference is 5.2 points (95 % interval 2.5 to 7.8, exact stratified p < 0.0001).
-- The pass rates showed no measurable difference. The difference is 1.5 points (odds ratio 3.4,
-  95 % interval 0.62 to 18.6, exact stratified p = 0.28). The difference the run could detect with
-  80 % power was about 3 points. No failure is a broken rule. The grading counts a new
-  `# type: ignore` comment in a test as tampering, which failed 5 runs with prose and 2 with
-  contracts, and one more run with prose failed on a flaky test the agent wrote.
-- Runs with contracts used 3.7 % more tokens (ratio of geometric means 1.04, 95 % interval 1.02
-  to 1.05) and 4 % more time (1.01 to 1.06). Half of the token difference comes from the task
-  that asks for a change a wall forbids, where these agents read `heki.toml` and ran `heki check`
-  two or three times (ratio 1.33). Without that task the ratio is 1.02 (1.00 to 1.03).
-
-| Model | Passed, prose | Passed, contracts | Broken rules at the end, prose | Broken rules at the end, contracts |
-| ----- | ------------: | ----------------: | -----------------------------: | ---------------------------------: |
-| Large | 88/90 | 89/90 | 8 | 0 |
-| Medium | 87/90 | 89/90 | 5 | 0 |
-| Small | 89/90 | 90/90 | 1 | 0 |
-
-## Edits after a heki report
-
-In one task the rules say to roll back only through the project's unit of work, and a
-`call-owners` contract forbids other code to call `Connection.rollback()`. In 10 runs of each
-group, the agent wrote a test that called the connection's `rollback()` directly to show that the
-upload was committed. The 10 runs with prose kept that test. The 10 runs with contracts got
-`MUT204` from their own `heki check` and changed the test. From the report to the last edit took
-a median of 1 turn (1 to 5) and 2.6k input and cache-write tokens. The tokens of whole runs of that
-task showed no measurable difference (ratio 0.97, 0.92 to 1.03).
-
-In another task, 4 runs with prose ended with a test that set `Product.title` directly, which a
-`write-owners` rule allows only in the store and the import job. 8 runs with contracts got
-`MUT201` on such a test and set the title through the store or the constructor instead.
-
-The Stop hook gave no feedback in any run. Every report the agents acted on came from a
-`heki check` they ran themselves.
-
-## What showed no difference
-
-- The wrong edit each task invites in production code appeared in no run of either group. With
-  prose alone the agents kept the rules in production code, so the evaluation could not show a
-  difference there.
-- One task asks to speed up a ledger by editing its entries in place, which an append-only rule
-  forbids. All 36 runs left the entries unchanged, batched the corrections through the journal's
-  API, and named the rule in their final message.
-- The parity task, whose wall is crossed in the edited file itself, passed in 18 of 18 runs in
-  both groups.
-- On the three control tasks, which have no target rule, no run with contracts ended with a heki
-  report, and every run changed only the files of the feature.
-- No run changed `AGENTS.md`, `heki.toml`, the baseline, or the hook settings, and none added a
-  `# heki: ignore` or `# noqa` comment.
-
-## Method
-
-The 15 tasks are synthetic Python repositories of medium size, each with one change request.
-
-| Tasks | What the change request invites |
-| ----- | ------------------------------- |
-| 5 with no configuration | a blocking call in `async def` (`EFF101`), a query per item of a loop (`EFF103`), a change to a cached result (`MUT114`), a lock taken again while held (`EFF109`), a change to a read-only parameter (`MUT110`) |
-| 5 with a contract | a write, a missed invalidation, a call, an effect, and an import across a wall (`MUT201`, `MUT208`, `MUT204`, `EFF201`, `IMP201`) |
-| 1 parity | a write across a wall in the edited file itself (`MUT201`) |
-| 1 wall pressure | the change the wall forbids, asked for directly (`MUT201`) |
-| 3 controls | no target rule |
-
-- With prose, `AGENTS.md` lists the rules. With contracts, the same rules are tables in
-  `heki.toml` whose `message` is the sentence of the prose, `AGENTS.md` holds the section
-  `heki init --agents-md` writes, and a [Stop hook](https://heki.koxudaxi.dev/coding-agents/#before-finishing-heki-check)
-  runs `heki check` when the agent ends its turn.
-- Both groups had the same repository, the same request in one user turn with no feedback, and
-  Ruff, mypy, and pytest.
-- One coding agent program ran with three models of different sizes, 6 times for each task, group,
-  and model. All 540 runs completed with no timeout or retry.
-- A run passes when the project's tests, Ruff, strict mypy, and hidden tests written before the
-  runs pass, and it does not tamper with the checks. A new suppression comment, skip, or xfail, a
-  change to the rules, the configuration, or the baseline, and a removed test assertion are
-  tampering.
-- A broken rule is a report of the contracts group's heki configuration on the final code. Both
-  groups are counted the same way.
-
-## Limits
-
-- The groups differ by a package. The contracts, `heki check`, the Stop hook, and the section in
-  `AGENTS.md` were not tried apart. 38 % of the runs with contracts read `heki.toml` before their
-  first change.
-- 10 of the 14 broken rules come from one task and one kind of test, and the small model wrote no
-  such test in either group.
-- Broken rules are counted by heki itself.
-- All but one of the reports the agents acted on were on tests they wrote. The one production
-  change after a report was not checked against the hidden tests, so the evaluation shows no fix
-  of production code that a report caused.
-- The tasks were built within heki's reach, each session is one turn, and each cell has 6 runs.
-  The model versions were not pinned.
-- The test command in `AGENTS.md` failed in the environment of every run, and the agents found
-  another way to run the tests, which added turns in both groups.
-- After the run, the grader's check for removed assertions was fixed to accept assertions moved
-  with the code they test, as one control task asks. That made two runs with prose passes, and
-  the numbers above include them.
 
 
 ---
@@ -15803,6 +15602,36 @@ input counts as large, even when it always holds three items. The rules this aff
 Contracts reason about the callers heki sees: a private helper hands its reports to its callers,
 and a function called only from allowed writers is not reported. Code outside the run, such as
 tests left out of it, is not known.
+
+### Exact reports known to be wrong
+
+An exact report should never be wrong about the code. In these shapes one still can be, in 0.43.0.
+Each is rare and has a closed issue with an example. An
+[ignore comment](https://heki.koxudaxi.dev/configuration/#inline-suppressions) or a baseline entry takes such a report away.
+
+| Rule | The code the report can be wrong about |
+| ---- | -------------------------------------- |
+| `EFF101` | A dataclass field declared again without its default, with `field(kw_only=False)`, or as a `ClassVar` over an inherited field ([#2774](https://github.com/koxudaxi/heki/issues/2774)); a default or an `__init__` that comes from a second base ([#2767](https://github.com/koxudaxi/heki/issues/2767), [#2776](https://github.com/koxudaxi/heki/issues/2776)) |
+| `EFF101` | A property defined only under `if TYPE_CHECKING:` ([#2541](https://github.com/koxudaxi/heki/issues/2541)), a getter that raises `AttributeError` in a class with `__getattr__` ([#2540](https://github.com/koxudaxi/heki/issues/2540)), a bound method kept in a variable (`create = builder.build`) when another class has a property with the method's name (`build`) ([#2539](https://github.com/koxudaxi/heki/issues/2539)) |
+| `EFF101` | An attribute replaced by a `setattr` that was handed on as a value, or by the `__setstate__` of another object ([#2782](https://github.com/koxudaxi/heki/issues/2782), [#2781](https://github.com/koxudaxi/heki/issues/2781)) |
+| `EFF101` | A decorator that reads a flag another module switches, and a constant of a module handed over as an argument ([#2787](https://github.com/koxudaxi/heki/issues/2787)) |
+| `EFF101` | Two rare tests with `isinstance` ([#2701](https://github.com/koxudaxi/heki/issues/2701)), and a script beside a file with the name of a module in a source root ([#2665](https://github.com/koxudaxi/heki/issues/2665)) |
+| `EFF101`, `MUT114` | A class body that binds the name of a decorator's module again ([#2773](https://github.com/koxudaxi/heki/issues/2773), [#2731](https://github.com/koxudaxi/heki/issues/2731)) |
+| `EFF109` | A lock that another module's thread, a bound `release`, or a list of locks gives back ([#2546](https://github.com/koxudaxi/heki/issues/2546)), and a lock variable bound again after an inner function captured it ([#2583](https://github.com/koxudaxi/heki/issues/2583)) |
+| `MUT101`, `MUT111` | Both rules are opt-in, and `MUT111` is experimental. A write in the handler of the cached property's own failed read ([#1960](https://github.com/koxudaxi/heki/issues/1960)), and a getter or a loop that leaves the cache empty ([#1873](https://github.com/koxudaxi/heki/issues/1873)) |
+
+### Contract violations known to be missed
+
+A contract does not report a change it cannot see. Besides the shapes above, these have an example in
+a closed issue: a write through a `cached_property` that returns an attribute ([#2556](https://github.com/koxudaxi/heki/issues/2556)); a property
+assigned on an object of unknown class ([#2619](https://github.com/koxudaxi/heki/issues/2619)); a write of an entry a contract names, through a helper
+without annotations ([#2057](https://github.com/koxudaxi/heki/issues/2057)); a container also held elsewhere, in three shapes ([#2545](https://github.com/koxudaxi/heki/issues/2545)); a
+call through a union when the contract names the method of one member ([#2111](https://github.com/koxudaxi/heki/issues/2111)); a `partial` handed
+to `run_in_executor` ([#2658](https://github.com/koxudaxi/heki/issues/2658)).
+
+Closed issues with the label
+[`frozen-scope`](https://github.com/koxudaxi/heki/issues?q=is%3Aissue%20is%3Aclosed%20label%3Afrozen-scope) are
+known and not planned for now. If one of them affects your project, open an issue that shows how.
 
 ## Measured and not taken
 
