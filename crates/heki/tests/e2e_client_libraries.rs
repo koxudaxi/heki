@@ -159,6 +159,74 @@ fn loading_a_model_by_name_may_download_it() {
     assert_eq!(found, said);
 }
 
+const CLOUD: &str = r#"import boto3
+import botocore.session
+import grpc
+from google.cloud import bigquery, firestore, pubsub_v1, secretmanager, storage
+
+buckets = storage.Client()
+warehouse = bigquery.Client()
+documents = firestore.Client()
+s3 = boto3.client("s3")
+
+
+async def tp_requests(name, sql):
+    buckets.bucket("b").blob(name).upload_from_string("x")  # EFF101
+    for blob in buckets.list_blobs("b"):  # EFF101 [heuristic]
+        print(blob)
+    warehouse.query(sql).result()  # EFF101, EFF101 [heuristic]
+    documents.collection("c").document(name).get()  # EFF101
+    for found in documents.collection("c").where("a", "==", 1).stream():  # EFF101 [heuristic]
+        print(found)
+    secretmanager.SecretManagerServiceClient().access_secret_version(name=name)  # EFF101
+    pubsub_v1.SubscriberClient().pull(subscription=name)  # EFF101
+    boto3.session.Session().client("ecs").run_task(taskDefinition=name)  # EFF101
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket="b"):  # EFF101 [heuristic]
+        print(page)
+    s3.get_waiter("object_exists").wait(Bucket="b", Key=name)  # EFF101
+
+
+async def tn_names_only(name, data, topic):
+    buckets.bucket("b").blob(name)
+    buckets.list_blobs("b")
+    documents.collection("c").order_by("a").limit(3)
+    pubsub_v1.PublisherClient().publish(topic, data)
+    s3.get_paginator("list_objects_v2").paginate(Bucket="b")
+    s3.generate_presigned_url("get_object")
+
+
+async def tn_async_clients(name):
+    adocuments = firestore.AsyncClient()
+    await adocuments.collection("c").document(name).get()
+    async for found in adocuments.collection("c").stream():
+        print(found)
+    await secretmanager.SecretManagerServiceAsyncClient().get_secret(name=name)
+    grpc.aio.insecure_channel(name)
+
+
+def tp_per_item(names, sqls):
+    for name in names:
+        storage.Client()  # EFF102
+        grpc.insecure_channel(name)  # EFF102
+        botocore.session.get_session().create_client("s3")  # EFF102
+        documents.collection("c").document(name).get()  # EFF103
+    for sql in sqls:
+        warehouse.query(sql)  # EFF103
+
+
+def tn_batch(names):
+    batch = documents.batch()
+    for name in names:
+        batch.set(documents.collection("c").document(name), {})
+    batch.commit()
+"#;
+
+#[test]
+fn cloud_clients_wait_for_their_requests() {
+    let [said, found] = reports("client_libraries_cloud", CLOUD);
+    assert_eq!(found, said);
+}
+
 const SESSIONS: &str = r#"from sqlalchemy import create_engine
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import scoped_session, sessionmaker

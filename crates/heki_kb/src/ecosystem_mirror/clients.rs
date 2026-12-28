@@ -5,6 +5,8 @@ use super::*;
 
 const NONE: &[ExecEffectKind] = &[];
 const NET: &[ExecEffectKind] = &[BlockingNet];
+const NET_QUERY: &[ExecEffectKind] = &[BlockingNet, DbQuery];
+const QUERY: &[ExecEffectKind] = &[DbQuery];
 const CLIENT: &[ExecEffectKind] = &[UnpooledClientAlloc];
 const THREADS: &[ExecEffectKind] = &[BlockingSync];
 
@@ -372,6 +374,285 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
         ),
         // Model hub: nltk
         (conditional(NET), &["nltk: download"]),
+        // Google Cloud: storage
+        (entry(CLIENT), &["google.cloud.storage: Client"]),
+        (
+            returning("google.cloud.storage.Bucket", entry(NONE)),
+            &["google.cloud.storage.Client: bucket"],
+        ),
+        (
+            returning("google.cloud.storage.Bucket", entry(NET)),
+            &["google.cloud.storage.Client: get_bucket create_bucket lookup_bucket"],
+        ),
+        (
+            returning("google.api_core.page_iterator.HTTPIterator", entry(NONE)),
+            &[
+                "google.cloud.storage.Client: list_blobs list_buckets",
+                "google.cloud.storage.Bucket: list_blobs",
+            ],
+        ),
+        (
+            returning("google.cloud.storage.Blob", entry(NONE)),
+            &["google.cloud.storage.Bucket: blob"],
+        ),
+        (
+            returning("google.cloud.storage.Blob", entry(NET)),
+            &["google.cloud.storage.Bucket: get_blob copy_blob"],
+        ),
+        (
+            entry(NET),
+            &[
+                "google.cloud.storage.Bucket: create exists reload patch delete delete_blob",
+                "google.cloud.storage.Bucket: delete_blobs",
+                "google.cloud.storage.Blob: upload_from_filename upload_from_string upload_from_file",
+                "google.cloud.storage.Blob: download_as_bytes download_as_text download_as_string",
+                "google.cloud.storage.Blob: download_to_filename download_to_file exists delete",
+                "google.cloud.storage.Blob: reload patch rewrite compose make_public",
+                "google.api_core.page_iterator.HTTPIterator: __iter__",
+            ],
+        ),
+        // Google Cloud: bigquery
+        (entry(CLIENT), &["google.cloud.bigquery: Client"]),
+        (
+            returning("google.cloud.bigquery.QueryJob", entry(NET_QUERY)),
+            &["google.cloud.bigquery.Client: query"],
+        ),
+        (
+            entry(NET_QUERY),
+            &["google.cloud.bigquery.Client: query_and_wait"],
+        ),
+        (
+            returning("google.cloud.bigquery.LoadJob", entry(NET)),
+            &[
+                "google.cloud.bigquery.Client: load_table_from_uri load_table_from_file",
+                "google.cloud.bigquery.Client: load_table_from_json load_table_from_dataframe",
+            ],
+        ),
+        (
+            entry(NET),
+            &[
+                "google.cloud.bigquery.Client: get_table create_table delete_table update_table",
+                "google.cloud.bigquery.Client: get_dataset create_dataset delete_dataset insert_rows",
+                "google.cloud.bigquery.Client: insert_rows_json get_job",
+            ],
+        ),
+        (
+            returning("google.api_core.page_iterator.HTTPIterator", entry(NONE)),
+            &["google.cloud.bigquery.Client: list_tables list_datasets list_jobs list_rows"],
+        ),
+        (
+            conditional(NET),
+            &[
+                "google.cloud.bigquery.QueryJob: result",
+                "google.cloud.bigquery.LoadJob: result",
+            ],
+        ),
+        // Google Cloud: firestore
+        (entry(CLIENT), &["google.cloud.firestore: Client"]),
+        (
+            returning("google.cloud.firestore.CollectionReference", entry(NONE)),
+            &[
+                "google.cloud.firestore.Client: collection",
+                "google.cloud.firestore.DocumentReference: collection",
+            ],
+        ),
+        (
+            returning("google.cloud.firestore.Query", entry(NONE)),
+            &[
+                "google.cloud.firestore.Client: collection_group",
+                "google.cloud.firestore.CollectionReference: where order_by limit offset select",
+                "google.cloud.firestore.CollectionReference: start_at start_after end_at end_before",
+                "google.cloud.firestore.Query: where order_by limit offset select start_at",
+                "google.cloud.firestore.Query: start_after end_at end_before",
+            ],
+        ),
+        (
+            returning("google.cloud.firestore.DocumentReference", entry(NONE)),
+            &[
+                "google.cloud.firestore.Client: document",
+                "google.cloud.firestore.CollectionReference: document",
+            ],
+        ),
+        (
+            returning("google.cloud.firestore.WriteBatch", entry(NONE)),
+            &["google.cloud.firestore.Client: batch"],
+        ),
+        (
+            entry(NET_QUERY),
+            &[
+                "google.cloud.firestore.DocumentReference: get set update create delete",
+                "google.cloud.firestore.CollectionReference: add get",
+                "google.cloud.firestore.Query: get",
+                "google.cloud.firestore_v1.stream_generator.StreamGenerator: __iter__",
+            ],
+        ),
+        (entry(NET), &["google.cloud.firestore.WriteBatch: commit"]),
+        (
+            returning(
+                "google.cloud.firestore_v1.stream_generator.StreamGenerator",
+                entry(NONE),
+            ),
+            &[
+                "google.cloud.firestore.CollectionReference: stream",
+                "google.cloud.firestore.Query: stream",
+            ],
+        ),
+        (
+            async_safe(entry(CLIENT)),
+            &["google.cloud.firestore: AsyncClient"],
+        ),
+        (
+            returning(
+                "google.cloud.firestore.AsyncCollectionReference",
+                entry(NONE),
+            ),
+            &[
+                "google.cloud.firestore.AsyncClient: collection",
+                "google.cloud.firestore.AsyncDocumentReference: collection",
+            ],
+        ),
+        (
+            returning("google.cloud.firestore.AsyncQuery", entry(NONE)),
+            &[
+                "google.cloud.firestore.AsyncClient: collection_group",
+                "google.cloud.firestore.AsyncCollectionReference: where order_by limit offset select",
+                "google.cloud.firestore.AsyncCollectionReference: start_at start_after end_at",
+                "google.cloud.firestore.AsyncCollectionReference: end_before",
+                "google.cloud.firestore.AsyncQuery: where order_by limit offset select start_at",
+                "google.cloud.firestore.AsyncQuery: start_after end_at end_before",
+            ],
+        ),
+        (
+            returning("google.cloud.firestore.AsyncDocumentReference", entry(NONE)),
+            &[
+                "google.cloud.firestore.AsyncClient: document",
+                "google.cloud.firestore.AsyncCollectionReference: document",
+            ],
+        ),
+        (
+            returning("google.cloud.firestore.AsyncWriteBatch", entry(NONE)),
+            &["google.cloud.firestore.AsyncClient: batch"],
+        ),
+        (
+            async_safe(entry(QUERY)),
+            &[
+                "google.cloud.firestore.AsyncDocumentReference: get set update create delete",
+                "google.cloud.firestore.AsyncCollectionReference: add get",
+                "google.cloud.firestore.AsyncQuery: get",
+            ],
+        ),
+        (
+            async_safe(entry(NONE)),
+            &["google.cloud.firestore.AsyncWriteBatch: commit"],
+        ),
+        // Google Cloud: secret-manager, pubsub
+        (
+            entry(CLIENT),
+            &["google.cloud.secretmanager: SecretManagerServiceClient"],
+        ),
+        (
+            entry(NET),
+            &[
+                "google.cloud.secretmanager.SecretManagerServiceClient: access_secret_version",
+                "google.cloud.secretmanager.SecretManagerServiceClient: get_secret create_secret",
+                "google.cloud.secretmanager.SecretManagerServiceClient: add_secret_version",
+                "google.cloud.secretmanager.SecretManagerServiceClient: delete_secret list_secrets",
+            ],
+        ),
+        (
+            async_safe(entry(CLIENT)),
+            &["google.cloud.secretmanager: SecretManagerServiceAsyncClient"],
+        ),
+        (
+            async_safe(entry(NONE)),
+            &[
+                "google.cloud.secretmanager.SecretManagerServiceAsyncClient: access_secret_version",
+                "google.cloud.secretmanager.SecretManagerServiceAsyncClient: get_secret",
+                "google.cloud.secretmanager.SecretManagerServiceAsyncClient: create_secret",
+                "google.cloud.secretmanager.SecretManagerServiceAsyncClient: add_secret_version",
+                "google.cloud.secretmanager.SecretManagerServiceAsyncClient: delete_secret",
+                "google.cloud.secretmanager.SecretManagerServiceAsyncClient: list_secrets",
+            ],
+        ),
+        // Google Cloud: pubsub
+        (
+            entry(CLIENT),
+            &["google.cloud.pubsub_v1: PublisherClient SubscriberClient"],
+        ),
+        (
+            entry(NET),
+            &[
+                "google.cloud.pubsub_v1.PublisherClient: create_topic delete_topic get_topic",
+                "google.cloud.pubsub_v1.SubscriberClient: pull acknowledge modify_ack_deadline",
+                "google.cloud.pubsub_v1.SubscriberClient: create_subscription delete_subscription",
+                "google.cloud.pubsub_v1.SubscriberClient: get_subscription",
+            ],
+        ),
+        // RPC: grpc
+        (
+            entry(CLIENT),
+            &["grpc grpc.aio: insecure_channel secure_channel"],
+        ),
+        // AWS: more of boto3 and botocore
+        (
+            returning("boto3.client", entry(CLIENT)),
+            &[
+                "boto3.session.Session: client",
+                "botocore.session.Session: create_client",
+            ],
+        ),
+        (
+            returning("boto3.resource", entry(CLIENT)),
+            &["boto3.session.Session: resource"],
+        ),
+        (
+            returning("botocore.session.Session", entry(NONE)),
+            &["botocore.session: get_session"],
+        ),
+        (
+            returning("botocore.paginate.Paginator", entry(NONE)),
+            &["boto3.client: get_paginator"],
+        ),
+        (
+            returning("botocore.paginate.PageIterator", entry(NONE)),
+            &["botocore.paginate.Paginator: paginate"],
+        ),
+        (
+            entry(NET),
+            &[
+                "botocore.paginate.PageIterator: __iter__ build_full_result",
+                "botocore.waiter.Waiter: wait",
+                "boto3.client: head_bucket create_bucket delete_bucket upload_part_copy",
+                "boto3.client: abort_multipart_upload list_object_versions get_object_tagging",
+                "boto3.client: put_object_tagging get_bucket_location create_queue get_queue_url",
+                "boto3.client: get_queue_attributes change_message_visibility purge_queue",
+                "boto3.client: create_topic subscribe publish_batch invoke_model",
+                "boto3.client: invoke_model_with_response_stream converse converse_stream retrieve",
+                "boto3.client: retrieve_and_generate invoke_agent create_secret put_secret_value",
+                "boto3.client: update_secret describe_secret delete_secret put_parameter",
+                "boto3.client: delete_parameter send_command send_raw_email send_templated_email",
+                "boto3.client: put_log_events get_log_events filter_log_events start_query",
+                "boto3.client: create_log_stream create_log_group describe_log_streams",
+                "boto3.client: put_metric_data get_metric_data get_metric_statistics start_execution",
+                "boto3.client: describe_execution send_task_success send_task_failure",
+                "boto3.client: start_query_execution get_query_execution get_query_results run_task",
+                "boto3.client: describe_tasks stop_task describe_services update_service",
+                "boto3.client: register_task_definition describe_instances run_instances",
+                "boto3.client: start_instances stop_instances terminate_instances get_function",
+                "boto3.client: list_functions update_function_code submit_job create_table",
+                "boto3.client: describe_table delete_table execute_statement initiate_auth sign_up",
+                "boto3.client: admin_get_user admin_create_user analyze_document",
+                "boto3.client: detect_document_text start_document_text_detection",
+                "boto3.client: get_document_text_detection detect_labels detect_text",
+                "boto3.client: detect_sentiment synthesize_speech start_transcription_job",
+                "boto3.client: get_transcription_job generate_data_key sign invoke_endpoint",
+                "boto3.client: describe_stacks create_schedule delete_schedule",
+            ],
+        ),
+        (
+            returning("botocore.waiter.Waiter", entry(NONE)),
+            &["boto3.client: get_waiter"],
+        ),
     ]
 }
 

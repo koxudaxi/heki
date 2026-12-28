@@ -2153,9 +2153,9 @@ opaque_to_layer3 = true
 # `boto3.client(...)` is `boto3.client` itself and its operations are `boto3.client.<operation>`
 # (likewise `boto3.resource.<Resource>.<action>`). Every listed operation is a network call;
 # DynamoDB item reads and writes are database queries too (`query` / `scan` page through
-# results in loops by design, so they are not). Local helpers (`generate_presigned_url`,
-# `get_paginator`) are not listed. A `boto3.Session(...)` only holds configuration (profile,
-# region, credentials): its `client()` / `resource()` allocate the clients, so it is not listed.
+# results in loops by design, so they are not). `generate_presigned_url` works locally and is not
+# listed. A `boto3.Session(...)` only holds configuration (profile, region, credentials): its
+# `client()` / `resource()` allocate the clients, so it is not listed.
 
 [[entries]]
 symbol = "boto3.client"
@@ -16882,6 +16882,1442 @@ verified = ">=3.8,<4"
 symbol = "nltk.download"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+# --- Google Cloud: storage ---
+# A client opens its connections on the first request. `bucket()` and `blob()` only name an object.
+# The listings return a page iterator, which sends a request per page while it is iterated.
+
+[[distributions]]
+name = "google-cloud-storage"
+packages = ["google.cloud.storage", "google.api_core.page_iterator"]
+verified = ">=2.10,<4"
+
+[[entries]]
+symbol = "google.cloud.storage.Client"
+effects = ["unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Client.bucket"
+effects = []
+return_type = "google.cloud.storage.Bucket"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Client.get_bucket"
+effects = ["blocking_net"]
+return_type = "google.cloud.storage.Bucket"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Client.create_bucket"
+effects = ["blocking_net"]
+return_type = "google.cloud.storage.Bucket"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Client.lookup_bucket"
+effects = ["blocking_net"]
+return_type = "google.cloud.storage.Bucket"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Client.list_blobs"
+effects = []
+return_type = "google.api_core.page_iterator.HTTPIterator"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Client.list_buckets"
+effects = []
+return_type = "google.api_core.page_iterator.HTTPIterator"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Bucket.blob"
+effects = []
+return_type = "google.cloud.storage.Blob"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Bucket.get_blob"
+effects = ["blocking_net"]
+return_type = "google.cloud.storage.Blob"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Bucket.copy_blob"
+effects = ["blocking_net"]
+return_type = "google.cloud.storage.Blob"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Bucket.list_blobs"
+effects = []
+return_type = "google.api_core.page_iterator.HTTPIterator"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Bucket.create"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Bucket.exists"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Bucket.reload"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Bucket.patch"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Bucket.delete"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Bucket.delete_blob"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Bucket.delete_blobs"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Blob.upload_from_filename"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Blob.upload_from_string"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Blob.upload_from_file"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Blob.download_as_bytes"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Blob.download_as_text"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Blob.download_as_string"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Blob.download_to_filename"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Blob.download_to_file"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Blob.exists"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Blob.delete"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Blob.reload"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Blob.patch"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Blob.rewrite"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Blob.compose"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Blob.make_public"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.api_core.page_iterator.HTTPIterator.__iter__"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+# --- Google Cloud: bigquery ---
+# `query()` sends the job and returns it; `result()` waits for its end, unless the job is known to
+# be done. The listings return a page iterator.
+
+[[distributions]]
+name = "google-cloud-bigquery"
+packages = ["google.cloud.bigquery"]
+verified = ">=3.20,<4"
+
+[[entries]]
+symbol = "google.cloud.bigquery.Client"
+effects = ["unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.bigquery.Client.query"
+effects = ["blocking_net", "db_query"]
+return_type = "google.cloud.bigquery.QueryJob"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.bigquery.Client.query_and_wait"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.bigquery.Client.load_table_from_uri"
+effects = ["blocking_net"]
+return_type = "google.cloud.bigquery.LoadJob"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.bigquery.Client.load_table_from_file"
+effects = ["blocking_net"]
+return_type = "google.cloud.bigquery.LoadJob"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.bigquery.Client.load_table_from_json"
+effects = ["blocking_net"]
+return_type = "google.cloud.bigquery.LoadJob"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.bigquery.Client.load_table_from_dataframe"
+effects = ["blocking_net"]
+return_type = "google.cloud.bigquery.LoadJob"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.bigquery.Client.get_table"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.bigquery.Client.create_table"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.bigquery.Client.delete_table"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.bigquery.Client.update_table"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.bigquery.Client.get_dataset"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.bigquery.Client.create_dataset"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.bigquery.Client.delete_dataset"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.bigquery.Client.insert_rows"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.bigquery.Client.insert_rows_json"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.bigquery.Client.get_job"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.bigquery.Client.list_tables"
+effects = []
+return_type = "google.api_core.page_iterator.HTTPIterator"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.bigquery.Client.list_datasets"
+effects = []
+return_type = "google.api_core.page_iterator.HTTPIterator"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.bigquery.Client.list_jobs"
+effects = []
+return_type = "google.api_core.page_iterator.HTTPIterator"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.bigquery.Client.list_rows"
+effects = []
+return_type = "google.api_core.page_iterator.HTTPIterator"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.bigquery.QueryJob.result"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.bigquery.LoadJob.result"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+# --- Google Cloud: firestore ---
+# A reference, a query and a batch are built without a request; reading or writing one document and
+# running one query is a statement. A batch sends its writes at `commit()`: no `db_query`.
+# `stream()` runs its query when its result is iterated. The classes of `AsyncClient` do the same
+# from coroutine functions and async generators.
+
+[[distributions]]
+name = "google-cloud-firestore"
+packages = ["google.cloud.firestore", "google.cloud.firestore_v1"]
+verified = ">=2.20,<3"
+
+[[entries]]
+symbol = "google.cloud.firestore.Client"
+effects = ["unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.Client.collection"
+effects = []
+return_type = "google.cloud.firestore.CollectionReference"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.Client.collection_group"
+effects = []
+return_type = "google.cloud.firestore.Query"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.Client.document"
+effects = []
+return_type = "google.cloud.firestore.DocumentReference"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.Client.batch"
+effects = []
+return_type = "google.cloud.firestore.WriteBatch"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.CollectionReference.document"
+effects = []
+return_type = "google.cloud.firestore.DocumentReference"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.DocumentReference.collection"
+effects = []
+return_type = "google.cloud.firestore.CollectionReference"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.CollectionReference.where"
+effects = []
+return_type = "google.cloud.firestore.Query"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.CollectionReference.order_by"
+effects = []
+return_type = "google.cloud.firestore.Query"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.CollectionReference.limit"
+effects = []
+return_type = "google.cloud.firestore.Query"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.CollectionReference.offset"
+effects = []
+return_type = "google.cloud.firestore.Query"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.CollectionReference.select"
+effects = []
+return_type = "google.cloud.firestore.Query"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.CollectionReference.start_at"
+effects = []
+return_type = "google.cloud.firestore.Query"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.CollectionReference.start_after"
+effects = []
+return_type = "google.cloud.firestore.Query"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.CollectionReference.end_at"
+effects = []
+return_type = "google.cloud.firestore.Query"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.CollectionReference.end_before"
+effects = []
+return_type = "google.cloud.firestore.Query"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.Query.where"
+effects = []
+return_type = "google.cloud.firestore.Query"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.Query.order_by"
+effects = []
+return_type = "google.cloud.firestore.Query"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.Query.limit"
+effects = []
+return_type = "google.cloud.firestore.Query"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.Query.offset"
+effects = []
+return_type = "google.cloud.firestore.Query"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.Query.select"
+effects = []
+return_type = "google.cloud.firestore.Query"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.Query.start_at"
+effects = []
+return_type = "google.cloud.firestore.Query"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.Query.start_after"
+effects = []
+return_type = "google.cloud.firestore.Query"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.Query.end_at"
+effects = []
+return_type = "google.cloud.firestore.Query"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.Query.end_before"
+effects = []
+return_type = "google.cloud.firestore.Query"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.DocumentReference.get"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.DocumentReference.set"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.DocumentReference.update"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.DocumentReference.create"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.DocumentReference.delete"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.CollectionReference.add"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.CollectionReference.get"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.Query.get"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.WriteBatch.commit"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.CollectionReference.stream"
+effects = []
+return_type = "google.cloud.firestore_v1.stream_generator.StreamGenerator"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.Query.stream"
+effects = []
+return_type = "google.cloud.firestore_v1.stream_generator.StreamGenerator"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore_v1.stream_generator.StreamGenerator.__iter__"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncClient"
+effects = ["unpooled_client_alloc"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncClient.collection"
+effects = []
+return_type = "google.cloud.firestore.AsyncCollectionReference"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncClient.collection_group"
+effects = []
+return_type = "google.cloud.firestore.AsyncQuery"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncClient.document"
+effects = []
+return_type = "google.cloud.firestore.AsyncDocumentReference"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncClient.batch"
+effects = []
+return_type = "google.cloud.firestore.AsyncWriteBatch"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncCollectionReference.document"
+effects = []
+return_type = "google.cloud.firestore.AsyncDocumentReference"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncDocumentReference.collection"
+effects = []
+return_type = "google.cloud.firestore.AsyncCollectionReference"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncCollectionReference.where"
+effects = []
+return_type = "google.cloud.firestore.AsyncQuery"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncCollectionReference.order_by"
+effects = []
+return_type = "google.cloud.firestore.AsyncQuery"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncCollectionReference.limit"
+effects = []
+return_type = "google.cloud.firestore.AsyncQuery"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncCollectionReference.offset"
+effects = []
+return_type = "google.cloud.firestore.AsyncQuery"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncCollectionReference.select"
+effects = []
+return_type = "google.cloud.firestore.AsyncQuery"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncCollectionReference.start_at"
+effects = []
+return_type = "google.cloud.firestore.AsyncQuery"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncCollectionReference.start_after"
+effects = []
+return_type = "google.cloud.firestore.AsyncQuery"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncCollectionReference.end_at"
+effects = []
+return_type = "google.cloud.firestore.AsyncQuery"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncCollectionReference.end_before"
+effects = []
+return_type = "google.cloud.firestore.AsyncQuery"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncQuery.where"
+effects = []
+return_type = "google.cloud.firestore.AsyncQuery"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncQuery.order_by"
+effects = []
+return_type = "google.cloud.firestore.AsyncQuery"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncQuery.limit"
+effects = []
+return_type = "google.cloud.firestore.AsyncQuery"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncQuery.offset"
+effects = []
+return_type = "google.cloud.firestore.AsyncQuery"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncQuery.select"
+effects = []
+return_type = "google.cloud.firestore.AsyncQuery"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncQuery.start_at"
+effects = []
+return_type = "google.cloud.firestore.AsyncQuery"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncQuery.start_after"
+effects = []
+return_type = "google.cloud.firestore.AsyncQuery"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncQuery.end_at"
+effects = []
+return_type = "google.cloud.firestore.AsyncQuery"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncQuery.end_before"
+effects = []
+return_type = "google.cloud.firestore.AsyncQuery"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncDocumentReference.get"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncDocumentReference.set"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncDocumentReference.update"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncDocumentReference.create"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncDocumentReference.delete"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncCollectionReference.add"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncCollectionReference.get"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncQuery.get"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.AsyncWriteBatch.commit"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+# --- Google Cloud: secret-manager, pubsub ---
+# `publish()` of Pub/Sub returns a future and `subscribe()` one that a thread feeds: they have no
+# row.
+
+[[distributions]]
+name = "google-cloud-secret-manager"
+packages = ["google.cloud.secretmanager"]
+verified = ">=2.16,<3"
+
+[[entries]]
+symbol = "google.cloud.secretmanager.SecretManagerServiceClient"
+effects = ["unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.secretmanager.SecretManagerServiceClient.access_secret_version"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.secretmanager.SecretManagerServiceClient.get_secret"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.secretmanager.SecretManagerServiceClient.create_secret"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.secretmanager.SecretManagerServiceClient.add_secret_version"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.secretmanager.SecretManagerServiceClient.delete_secret"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.secretmanager.SecretManagerServiceClient.list_secrets"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.secretmanager.SecretManagerServiceAsyncClient"
+effects = ["unpooled_client_alloc"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.secretmanager.SecretManagerServiceAsyncClient.access_secret_version"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.secretmanager.SecretManagerServiceAsyncClient.get_secret"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.secretmanager.SecretManagerServiceAsyncClient.create_secret"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.secretmanager.SecretManagerServiceAsyncClient.add_secret_version"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.secretmanager.SecretManagerServiceAsyncClient.delete_secret"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.secretmanager.SecretManagerServiceAsyncClient.list_secrets"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+# --- Google Cloud: pubsub ---
+
+[[distributions]]
+name = "google-cloud-pubsub"
+packages = ["google.cloud.pubsub_v1"]
+verified = ">=2.18,<3"
+
+[[entries]]
+symbol = "google.cloud.pubsub_v1.PublisherClient"
+effects = ["unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.pubsub_v1.SubscriberClient"
+effects = ["unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.pubsub_v1.PublisherClient.create_topic"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.pubsub_v1.PublisherClient.delete_topic"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.pubsub_v1.PublisherClient.get_topic"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.pubsub_v1.SubscriberClient.pull"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.pubsub_v1.SubscriberClient.acknowledge"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.pubsub_v1.SubscriberClient.modify_ack_deadline"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.pubsub_v1.SubscriberClient.create_subscription"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.pubsub_v1.SubscriberClient.delete_subscription"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.pubsub_v1.SubscriberClient.get_subscription"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+# --- RPC: grpc ---
+# A channel holds the connections of the stubs made with it, and opens them on the first call. The
+# calls go through the stub a program generates, which has no name of the library.
+
+[[distributions]]
+name = "grpcio"
+packages = ["grpc"]
+verified = ">=1.50,<2"
+
+[[entries]]
+symbol = "grpc.insecure_channel"
+effects = ["unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "grpc.secure_channel"
+effects = ["unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "grpc.aio.insecure_channel"
+effects = ["unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "grpc.aio.secure_channel"
+effects = ["unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+# --- AWS: more of boto3 and botocore ---
+
+[[entries]]
+symbol = "boto3.session.Session.client"
+effects = ["unpooled_client_alloc"]
+return_type = "boto3.client"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.session.Session.resource"
+effects = ["unpooled_client_alloc"]
+return_type = "boto3.resource"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "botocore.session.get_session"
+effects = []
+return_type = "botocore.session.Session"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "botocore.session.Session.create_client"
+effects = ["unpooled_client_alloc"]
+return_type = "boto3.client"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.get_paginator"
+effects = []
+return_type = "botocore.paginate.Paginator"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "botocore.paginate.Paginator.paginate"
+effects = []
+return_type = "botocore.paginate.PageIterator"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "botocore.paginate.PageIterator.__iter__"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "botocore.paginate.PageIterator.build_full_result"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.get_waiter"
+effects = []
+return_type = "botocore.waiter.Waiter"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "botocore.waiter.Waiter.wait"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.head_bucket"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.create_bucket"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.delete_bucket"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.upload_part_copy"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.abort_multipart_upload"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.list_object_versions"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.get_object_tagging"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.put_object_tagging"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.get_bucket_location"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.create_queue"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.get_queue_url"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.get_queue_attributes"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.change_message_visibility"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.purge_queue"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.create_topic"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.subscribe"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.publish_batch"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.invoke_model"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.invoke_model_with_response_stream"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.converse"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.converse_stream"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.retrieve"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.retrieve_and_generate"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.invoke_agent"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.create_secret"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.put_secret_value"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.update_secret"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.describe_secret"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.delete_secret"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.put_parameter"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.delete_parameter"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.send_command"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.send_raw_email"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.send_templated_email"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.put_log_events"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.get_log_events"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.filter_log_events"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.start_query"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.create_log_stream"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.create_log_group"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.describe_log_streams"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.put_metric_data"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.get_metric_data"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.get_metric_statistics"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.start_execution"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.describe_execution"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.send_task_success"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.send_task_failure"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.start_query_execution"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.get_query_execution"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.get_query_results"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.run_task"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.describe_tasks"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.stop_task"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.describe_services"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.update_service"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.register_task_definition"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.describe_instances"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.run_instances"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.start_instances"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.stop_instances"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.terminate_instances"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.get_function"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.list_functions"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.update_function_code"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.submit_job"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.create_table"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.describe_table"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.delete_table"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.execute_statement"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.initiate_auth"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.sign_up"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.admin_get_user"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.admin_create_user"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.analyze_document"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.detect_document_text"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.start_document_text_detection"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.get_document_text_detection"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.detect_labels"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.detect_text"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.detect_sentiment"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.synthesize_speech"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.start_transcription_job"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.get_transcription_job"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.generate_data_key"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.sign"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.invoke_endpoint"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.describe_stacks"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.create_schedule"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "boto3.client.delete_schedule"
+effects = ["blocking_net"]
 opaque_to_layer3 = true
 
 # --- Tasks and worker threads libraries start ---
