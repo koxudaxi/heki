@@ -166,7 +166,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: koxudaxi/heki@v0.42.0
+      - uses: koxudaxi/heki@v0.43.0
 ```
 
 It needs no baseline and no configuration. heki compares the project with the base of the pull
@@ -226,7 +226,7 @@ contracts the code keeps today, with the evidence for each. Give `heki.toml` an 
 
 ## In CI, pre-commit, and coding agents
 
-heki is pre-release, so pin the version: `uvx heki==0.42.0 check`, the tag of the action, and `rev`
+heki is pre-release, so pin the version: `uvx heki==0.43.0 check`, the tag of the action, and `rev`
 in the pre-commit hook. `uv tool install heki`, `pipx install heki`, or `pip install heki` installs
 it, and the prebuilt wheels for Linux, macOS, and Windows need no Rust toolchain
 ([Installation](installation.md)).
@@ -235,12 +235,12 @@ it, and the prebuilt wheels for Linux, macOS, and Windows need no Rust toolchain
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.42.0
+    rev: v0.43.0
     hooks:
       - id: heki
 ```
 
-- In [CI](adoption.md#continuous-integration), `uses: koxudaxi/heki@v0.42.0` runs `heki check --since` on a pull request, which needs no baseline. A project with a baseline runs `uvx heki==0.42.0 check` to check the whole repository.
+- In [CI](adoption.md#continuous-integration), `uses: koxudaxi/heki@v0.43.0` runs `heki check --since` on a pull request, which needs no baseline. A project with a baseline runs `uvx heki==0.43.0 check` to check the whole repository.
 - The [pre-commit hook](adoption.md#pre-commit) fails a commit on the reports in the staged files and on those whose call chain reaches them.
 - A coding agent runs `heki check` once before it ends its turn, through a [Stop hook](coding-agents.md#a-stop-hook-for-claude-code) or the lines `heki init --agents-md` writes, and reads the help of a report as the fix to make. [Coding agents](coding-agents.md#the-whole-setup-end-to-end) shows the whole setup.
 - Editors show the reports through heki's [language server](lsp.md), and programs read them as JSON (`--output-format json`).
