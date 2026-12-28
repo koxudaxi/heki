@@ -4346,7 +4346,6 @@ pub(crate) mod tests {
                 "mcp.client.sse.sse_client",
                 "mcp.client.streamable_http.streamablehttp_client",
                 "mcp.client.streamable_http.streamable_http_client",
-                "mcp.ClientSession",
                 "mcp.client.session.ClientSession",
                 "trio_websocket.open_websocket",
                 "trio_websocket.open_websocket_url",
@@ -7787,6 +7786,7 @@ pub(crate) mod tests {
             &[
                 "sqlalchemy.orm.Session.flush",
                 "sqlalchemy.orm.Session.commit",
+                "sqlalchemy.orm.Session.begin_nested",
                 "sqlalchemy.ext.asyncio.AsyncSession.flush",
                 "sqlalchemy.ext.asyncio.AsyncSession.commit",
                 "sqlmodel.Session.flush",
@@ -9390,8 +9390,6 @@ pub(crate) mod tests {
             "httpx.Client.build_request",
             "httpx.AsyncClient.build_request",
             "pandas.DataFrame.to_csv",
-            // A session only holds configuration; its `client()` / `resource()` allocate.
-            "boto3.Session",
             "pandas.read_html",
             "sqlalchemy.orm.sessionmaker.__call__",
         ] {

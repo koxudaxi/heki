@@ -25,10 +25,13 @@ fn reports(name: &str, source: &str) -> [Vec<(u64, String)>; 2] {
     let mut found: Vec<(u64, String)> = Vec::new();
     for report in serde_json::from_str::<Vec<Value>>(&stdout).unwrap() {
         let line = report["line"].as_u64().unwrap();
-        let code = common::tiered_code(&report);
+        let mut code = report["rule_code"].as_str().unwrap().to_owned();
+        if report["certainty"] == "heuristic" {
+            code.push_str(" [heuristic]");
+        }
         match found.iter_mut().find(|(at, _)| *at == line) {
             Some((_, codes)) => *codes = format!("{codes}, {code}"),
-            None => found.push((line, code.to_owned())),
+            None => found.push((line, code)),
         }
     }
     found.sort();
@@ -56,11 +59,11 @@ async def tp_requests(url, messages, file):
     httpx2.get(url)  # EFF101
     with httpx2.Client() as http:
         http.post(url)  # EFF101
-    client.chat.completions.parse(model="m", messages=messages)  # EFF101
-    client.audio.transcriptions.create(model="m", file=file)  # EFF101
-    anthropic_client.messages.count_tokens(model="m", messages=messages)  # EFF101
-    anthropic_client.beta.messages.create(model="m", messages=messages)  # EFF101
-    google_client.files.upload(file=file)  # EFF101
+    client.chat.completions.parse(model="m", messages=messages)  # EFF101 [heuristic]
+    client.audio.transcriptions.create(model="m", file=file)  # EFF101 [heuristic]
+    anthropic_client.messages.count_tokens(model="m", messages=messages)  # EFF101 [heuristic]
+    anthropic_client.beta.messages.create(model="m", messages=messages)  # EFF101 [heuristic]
+    google_client.files.upload(file=file)  # EFF101 [heuristic]
     ollama.chat(model="m", messages=messages)  # EFF101
     traces.flush()  # EFF101 [heuristic]
     model.invoke(messages)  # EFF101 [heuristic]
@@ -68,7 +71,7 @@ async def tp_requests(url, messages, file):
 
 async def tp_chunks(messages, stream):
     chat = google_client.chats.create(model="m")
-    chat.send_message("hi")  # EFF101
+    chat.send_message("hi")  # EFF101 [heuristic]
     for chunk in chat.send_message_stream("hi"):  # EFF101 [heuristic]
         print(chunk)
     ollama.chat(model="m", messages=messages, stream=stream)  # EFF101 [heuristic]
@@ -311,7 +314,7 @@ async def tp_statements(query, rows):
     clickhouse_connect.get_client().query(query)  # EFF101, EFF101
     search.search(index="i")  # EFF101
     search.indices.refresh(index="i")  # EFF101
-    helpers.bulk(search, rows)  # EFF101
+    helpers.bulk(search, rows)  # EFF101 [heuristic]
     OpenSearch().info()  # EFF101
     vectors.get_collection("c").query(query_texts=[query])  # EFF101, EFF101
     cache.get("key")  # EFF101
@@ -373,9 +376,9 @@ async def tp_sessions(statement, model, typed: Session):
         session.scalars(statement)  # EFF101
     with Later() as session:
         session.execute(statement)  # EFF101 [heuristic]
-        session.query(model).all()  # EFF101
+        session.query(model).all()  # EFF101 [heuristic]
     Threads.execute(statement)  # EFF101 [heuristic]
-    Threads().query(model).all()  # EFF101
+    Threads().query(model).all()  # EFF101 [heuristic]
     typed.execute(statement)  # EFF101
 
 
@@ -395,9 +398,219 @@ def tp_statement_per_item(statements):
 "#;
 
 /// The sessions of a `sessionmaker` are synchronous for certain when it is bound to an `Engine`,
-/// which an `AsyncSession` refuses, and untyped when it is given their class.
+/// which an `AsyncSession` refuses, and untyped when it is given their class. The others may be
+/// of a class of the program, and so may their queries.
 #[test]
 fn a_session_maker_tells_the_class_of_its_sessions() {
     let [said, found] = reports("client_libraries_sessions", SESSIONS);
     assert_eq!(found, said);
+}
+
+const LATER: &str = r#"import httpx2
+import ollama
+import openai
+from google.cloud import bigquery
+from huggingface_hub import create_commit
+from websockets.sync.client import connect
+
+client = openai.OpenAI()
+warehouse = bigquery.Client()
+
+
+async def tp_sent_later(url, messages, wait):
+    with httpx2.stream("GET", url) as response:  # EFF101 [heuristic]
+        print(response)
+    with client.responses.stream(model="m", input="hi") as events:  # EFF101 [heuristic]
+        print(events)
+    for part in ollama.chat(model="m", messages=messages, stream=True):  # EFF101 [heuristic]
+        print(part)
+    for table in warehouse.list_tables("d"):  # EFF101 [heuristic]
+        print(table)
+    create_commit("r", [], commit_message="m", run_as_future=wait)  # EFF101 [heuristic]
+
+
+async def tn_only_made(url, messages):
+    httpx2.stream("GET", url)
+    client.responses.stream(model="m", input="hi")
+    ollama.chat(model="m", messages=messages, stream=True)
+    warehouse.list_tables("d")
+    create_commit("r", [], commit_message="m", run_as_future=True)
+
+
+async def tp_sent_at_once(messages, name):
+    ollama.chat(model="m", messages=messages, stream=False)  # EFF101
+    create_commit("r", [], commit_message="m", run_as_future=False)  # EFF101
+    warehouse.list_rows(name)  # EFF101 [heuristic]
+
+
+async def tp_waits(url, wait):
+    with connect(url) as socket:  # EFF101
+        socket.recv(timeout=None)  # EFF101
+        socket.recv(timeout=wait)  # EFF101 [heuristic]
+
+
+async def tn_does_not_wait(url):
+    with connect(url) as socket:  # EFF101
+        socket.recv(0)
+        socket.recv(timeout=0)
+"#;
+
+/// A request is reported where it is sent: at the call, where its context manager is entered, or
+/// where its result is iterated. The arguments tell which, by position and by name.
+#[test]
+fn a_request_is_reported_where_it_is_sent() {
+    let [said, found] = reports("client_libraries_later", LATER);
+    assert_eq!(found, said);
+}
+
+const NOTHING_TO_SEND: &str = r#"import git
+import mysql.connector
+from elasticsearch import Elasticsearch, helpers
+from huggingface_hub import whoami
+from langfuse import Langfuse
+from sqlalchemy.orm import Session
+
+search = Elasticsearch("https://example.com")
+traces = Langfuse()
+
+
+async def tp_maybe_nothing(rows, session: Session, name):
+    cursor = mysql.connector.connect().cursor()  # EFF101, EFF101
+    cursor.executemany("INSERT INTO t VALUES (%s)", rows)  # EFF101 [heuristic]
+    helpers.bulk(search, rows)  # EFF101 [heuristic]
+    session.begin_nested()  # EFF101 [heuristic]
+    traces.get_prompt(name)  # EFF101 [heuristic]
+    git.Repo(name).is_dirty()  # EFF101 [heuristic]
+    whoami(cache=True)  # EFF101 [heuristic]
+
+
+async def tp_always_something(rows):
+    search.bulk(operations=rows)  # EFF101
+    whoami()  # EFF101
+
+
+def tp_statement_given_by_name(tables):
+    cursor = mysql.connector.connect().cursor()
+    for table in tables:
+        cursor.execute(operation=f"CREATE TABLE {table} (i INT)")
+        cursor.execute(operation=f"SELECT * FROM {table}")  # EFF103
+"#;
+
+/// A call that sends nothing for an empty list, with nothing pending, or while a cache has the
+/// answer is no certain wait. A statement passed by its name is read as one passed first is.
+#[test]
+fn a_call_with_nothing_to_send_is_no_certain_wait() {
+    let [said, found] = reports("client_libraries_nothing", NOTHING_TO_SEND);
+    assert_eq!(found, said);
+}
+
+const OWN_CLASSES: &str = r#"import httpx2
+import mysql.connector
+import openai
+import slack_sdk
+import slack_sdk.web.client
+import sqlalchemy.orm.session
+from elasticsearch import Elasticsearch
+from google.cloud import pubsub_v1
+from sqlalchemy.orm import Session
+
+
+class Silent(slack_sdk.web.client.WebClient):
+    def chat_postMessage(self, **message):
+        print(message)
+
+
+class Printing(slack_sdk.WebClient):
+    def api_call(self, method, **arguments):
+        print(method)
+
+
+class Counting(sqlalchemy.orm.session.Session):
+    def execute(self, statement):
+        print(statement)
+
+
+async def tp_requests_of_the_library(url, statement):
+    Silent().chat_update(channel="c", ts="1")  # EFF101
+    Counting().scalars(statement)  # EFF101
+    Elasticsearch(url, node_class="requests").search(index="i")  # EFF101
+    pubsub_v1.SubscriberClient(transport="grpc").pull(subscription="s")  # EFF101
+    httpx2.Client(transport=httpx2.HTTPTransport()).get(url)  # EFF101
+
+
+async def tp_maybe_the_library(answer, url, session: Session, settings):
+    session.execute("SELECT 1")  # EFF101 [heuristic]
+    Printing().chat_postMessage(channel="c", text="t")  # EFF101 [heuristic]
+    local = httpx2.Client(transport=httpx2.MockTransport(answer))
+    openai.OpenAI(http_client=local).models.list()  # EFF101 [heuristic]
+    httpx2.Client(transport=answer).get(url)  # EFF101 [heuristic]
+    Elasticsearch(url, node_class=answer).search(index="i")  # EFF101 [heuristic]
+    pubsub_v1.SubscriberClient(**settings).pull(subscription="s")  # EFF101 [heuristic]
+
+
+async def tn_calls_of_the_program(answer, url, statement):
+    Silent().chat_postMessage(channel="c", text="t")
+    Counting().execute(statement)
+    httpx2.Client(transport=httpx2.MockTransport(answer)).get(url)
+
+
+def tp_pool_per_item(hosts, transport):
+    for host in hosts:
+        httpx2.Client(base_url=host)  # EFF102
+        httpx2.Client(base_url=host, transport=transport)  # EFF102 [heuristic]
+        pubsub_v1.SubscriberClient(transport=transport)  # EFF102 [heuristic]
+
+
+def tn_no_pool_per_item(hosts, answer):
+    for host in hosts:
+        httpx2.Client(base_url=host, transport=httpx2.MockTransport(answer))
+        mysql.connector.connect(host=host, pool_reset_session=False)
+"#;
+
+/// A class has one set of rows under all its names, for the program's subclasses too; a client
+/// over a transport or a class of the program's own is no certain wait, nor a pool of its own.
+#[test]
+fn a_client_of_the_programs_own_is_no_certain_wait() {
+    let [said, found] = reports("client_libraries_own", OWN_CLASSES);
+    assert_eq!(found, said);
+}
+
+const MANY_ROWS: &str = r#"import boto3
+from elasticsearch import Elasticsearch, helpers
+from google.cloud import bigquery, storage
+
+
+def bulk(rows):
+    helpers.bulk(Elasticsearch("https://example.com"), rows)
+
+
+def insert(rows):
+    bigquery.Client().insert_rows_json("d.t", rows)
+
+
+def make(name):
+    boto3.client("dynamodb").create_table(TableName=name)
+
+
+def upload(name):
+    storage.Client().bucket("b").blob(name).upload_from_string("x")
+"#;
+
+/// A call that sends no single statement is a database call to an effect boundary all the same.
+#[test]
+fn a_write_of_many_rows_reaches_the_database() {
+    let p = Project::new("client_libraries_many_rows");
+    p.write(
+        "pyproject.toml",
+        "[[tool.heki.effect-boundaries]]\nname = \"no-database\"\nscopes = [\"rows\"]\nforbid = [\"db\"]\n",
+    );
+    p.write("rows.py", MANY_ROWS);
+    let (code, stdout, stderr) = p.check(&["--output-format", "json", "--select", "EFF201"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let reports: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let lines: Vec<u64> = reports
+        .iter()
+        .map(|r| r["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(lines, [7, 11, 15], "{stdout}");
 }

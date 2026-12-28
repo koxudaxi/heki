@@ -592,7 +592,7 @@ fn sqlalchemy_sync_apis_block_and_async_ones_only_count_queries() {
                 "tp_async_queries_and_engines_in_loops",
                 "sqlalchemy.ext.asyncio.create_async_engine"
             ),
-            // `SAVEPOINT` is sent at the call; the session flushes its pending changes first.
+            // A connection sends `SAVEPOINT` at the call; a session flushes its pending changes.
             d(
                 89,
                 "EFF101",
@@ -601,7 +601,7 @@ fn sqlalchemy_sync_apis_block_and_async_ones_only_count_queries() {
             ),
             d(
                 91,
-                "EFF101",
+                "EFF101 [heuristic]",
                 "tp_savepoints",
                 "sqlalchemy.orm.Session.begin_nested"
             ),

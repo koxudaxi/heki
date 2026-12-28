@@ -2504,7 +2504,8 @@ opaque_to_layer3 = true
 # synchronous engine (`_get_sync_engine_or_connection`), so a maker bound to an `Engine` is a class
 # of its own here whose sessions are `Session`s. Any other maker may still be given `class_` by an
 # unpacked mapping: its sessions are the class `Session(any class)`, whose calls wait unless
-# configured otherwise. `AsyncSession` has no `query()`, so what that returns is a `Query` of either.
+# configured otherwise, and so do those of the class `scoped_session.query()`, what its `query()`
+# returns: a class of the program may answer without a database.
 
 [[entries]]
 symbol = "sqlalchemy.create_engine"
@@ -2552,6 +2553,12 @@ opaque_to_layer3 = true
 symbol = "sqlalchemy.engine.Connection.rollback"
 effects = ["blocking_db"]
 emits = "if-pending"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.Session"
+effects = []
+aliases = ["sqlalchemy.orm.session.Session"]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -2872,7 +2879,7 @@ versions = "SQLAlchemy 2.0.59, 2.1.10; Flask-SQLAlchemy 3.1.1"
 
 [relations.loads]
 rows = ["query"]
-classes = ["sqlalchemy.orm.Query", "flask_sqlalchemy.BaseQuery", "flask_sqlalchemy.query.Query"]
+classes = ["sqlalchemy.orm.Query", "sqlalchemy.orm.scoped_session.query()", "flask_sqlalchemy.BaseQuery", "flask_sqlalchemy.query.Query"]
 runs = ["execute", "scalar", "scalars", "stream", "stream_scalars", "exec"]
 options = "options"
 loaders = ["selectinload", "joinedload", "subqueryload", "immediateload", "contains_eager"]
@@ -3194,9 +3201,9 @@ item_type = "~0"
 opaque_to_layer3 = true
 
 # --- DB: SQLAlchemy sessions made by a `sessionmaker` or held by a `scoped_session` ---
-# The rows of `Session` for the sessions of `sessionmaker()` (above), for the class under the name of
-# its module, and for a `scoped_session`, which calls the session of the thread. A `scoped_session` may
-# hold the maker of an asynchronous class (deprecated in SQLAlchemy 1.4.23).
+# The rows of `Session` for the sessions of `sessionmaker()` (above) and for a `scoped_session`, which
+# calls the session of the thread, and the rows of `Query` for their queries. A `scoped_session` may
+# hold the maker of an asynchronous class (deprecated in SQLAlchemy 1.4.23), or of the program's own.
 
 [[entries]]
 symbol = "sqlalchemy.orm.sessionmaker(engine).__call__"
@@ -3242,8 +3249,8 @@ opaque_to_layer3 = true
 symbol = "sqlalchemy.orm.Session(any class).query"
 api = "sqlalchemy.orm.Session.query"
 effects = []
-return_type = "sqlalchemy.orm.Query[$0()]"
-cases = [{ arg = 1, passed = true, return_type = "sqlalchemy.orm.Query" }]
+return_type = "sqlalchemy.orm.scoped_session.query()[$0()]"
+cases = [{ arg = 1, passed = true, return_type = "sqlalchemy.orm.scoped_session.query()" }]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -3316,7 +3323,7 @@ opaque_to_layer3 = true
 symbol = "sqlalchemy.orm.Session(any class).begin_nested"
 api = "sqlalchemy.orm.Session.begin_nested"
 effects = ["blocking_db"]
-emits = "unless-configured-otherwise"
+emits = "if-pending"
 sync_lock_or_tx = true
 opaque_to_layer3 = true
 
@@ -3333,102 +3340,269 @@ effects = ["db"]
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "sqlalchemy.orm.session.Session.execute"
-api = "sqlalchemy.orm.Session.execute"
-effects = ["blocking_db", "db_query"]
-items = "rows"
-params = ["statement", "params"]
-return_type = "sqlalchemy.engine.Result[$statement~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.session.Session.query"
-api = "sqlalchemy.orm.Session.query"
+symbol = "sqlalchemy.orm.scoped_session.query().filter"
+api = "sqlalchemy.orm.Query.filter"
 effects = []
-return_type = "sqlalchemy.orm.Query[$0()]"
-cases = [{ arg = 1, passed = true, return_type = "sqlalchemy.orm.Query" }]
+return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "sqlalchemy.orm.session.Session.scalars"
-api = "sqlalchemy.orm.Session.scalars"
+symbol = "sqlalchemy.orm.scoped_session.query().filter_by"
+api = "sqlalchemy.orm.Query.filter_by"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().where"
+api = "sqlalchemy.orm.Query.where"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().join"
+api = "sqlalchemy.orm.Query.join"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().outerjoin"
+api = "sqlalchemy.orm.Query.outerjoin"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().order_by"
+api = "sqlalchemy.orm.Query.order_by"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().group_by"
+api = "sqlalchemy.orm.Query.group_by"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().having"
+api = "sqlalchemy.orm.Query.having"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().limit"
+api = "sqlalchemy.orm.Query.limit"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().offset"
+api = "sqlalchemy.orm.Query.offset"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().slice"
+api = "sqlalchemy.orm.Query.slice"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().distinct"
+api = "sqlalchemy.orm.Query.distinct"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().options"
+api = "sqlalchemy.orm.Query.options"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().with_entities"
+api = "sqlalchemy.orm.Query.with_entities"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().add_columns"
+api = "sqlalchemy.orm.Query.add_columns"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().select_from"
+api = "sqlalchemy.orm.Query.select_from"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().execution_options"
+api = "sqlalchemy.orm.Query.execution_options"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().populate_existing"
+api = "sqlalchemy.orm.Query.populate_existing"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().with_for_update"
+api = "sqlalchemy.orm.Query.with_for_update"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().params"
+api = "sqlalchemy.orm.Query.params"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().yield_per"
+api = "sqlalchemy.orm.Query.yield_per"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().union"
+api = "sqlalchemy.orm.Query.union"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().union_all"
+api = "sqlalchemy.orm.Query.union_all"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().correlate"
+api = "sqlalchemy.orm.Query.correlate"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().enable_eagerloads"
+api = "sqlalchemy.orm.Query.enable_eagerloads"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().from_statement"
+api = "sqlalchemy.orm.Query.from_statement"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().with_parent"
+api = "sqlalchemy.orm.Query.with_parent"
+effects = []
+return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().all"
+api = "sqlalchemy.orm.Query.all"
 effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
 items = "rows"
-params = ["statement", "params"]
-return_type = "sqlalchemy.engine.ScalarResult[*$statement~0]"
+return_type = "builtins.list[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "sqlalchemy.orm.session.Session.scalar"
-api = "sqlalchemy.orm.Session.scalar"
+symbol = "sqlalchemy.orm.scoped_session.query().first"
+api = "sqlalchemy.orm.Query.first"
 effects = ["blocking_db", "db_query"]
-params = ["statement", "params"]
-return_type = "*$statement~0"
+emits = "unless-configured-otherwise"
+return_type = "~0"
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "sqlalchemy.orm.session.Session.get"
-api = "sqlalchemy.orm.Session.get"
+symbol = "sqlalchemy.orm.scoped_session.query().one"
+api = "sqlalchemy.orm.Query.one"
+effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
+return_type = "~0"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().one_or_none"
+api = "sqlalchemy.orm.Query.one_or_none"
+effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
+return_type = "~0"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().scalar"
+api = "sqlalchemy.orm.Query.scalar"
+effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
+return_type = "~0"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().count"
+api = "sqlalchemy.orm.Query.count"
+effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.scoped_session.query().get"
+api = "sqlalchemy.orm.Query.get"
 effects = ["blocking_db", "db_query"]
 emits = "on-identity-map-miss"
-params = ["entity", "ident"]
-return_type = "$entity()"
+return_type = "~0"
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "sqlalchemy.orm.session.Session.get_one"
-api = "sqlalchemy.orm.Session.get_one"
+symbol = "sqlalchemy.orm.scoped_session.query().update"
+api = "sqlalchemy.orm.Query.update"
 effects = ["blocking_db", "db_query"]
-emits = "on-identity-map-miss"
-params = ["entity", "ident"]
-return_type = "$entity()"
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "sqlalchemy.orm.session.Session.refresh"
-api = "sqlalchemy.orm.Session.refresh"
+symbol = "sqlalchemy.orm.scoped_session.query().delete"
+api = "sqlalchemy.orm.Query.delete"
 effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "sqlalchemy.orm.session.Session.flush"
-api = "sqlalchemy.orm.Session.flush"
+symbol = "sqlalchemy.orm.scoped_session.query().__iter__"
+api = "sqlalchemy.orm.Query.__iter__"
 effects = ["blocking_db", "db_query"]
-emits = "if-pending"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.session.Session.commit"
-api = "sqlalchemy.orm.Session.commit"
-effects = ["blocking_db", "db_query"]
-emits = "if-pending"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.session.Session.begin"
-api = "sqlalchemy.orm.Session.begin"
-effects = ["db"]
-sync_lock_or_tx = true
-exit_suppresses = false
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.session.Session.begin_nested"
-api = "sqlalchemy.orm.Session.begin_nested"
-effects = ["blocking_db"]
-sync_lock_or_tx = true
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.session.Session.rollback"
-api = "sqlalchemy.orm.Session.rollback"
-effects = ["db"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.session.Session.close"
-api = "sqlalchemy.orm.Session.close"
-effects = ["db"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -3455,8 +3629,8 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "sqlalchemy.orm.scoped_session.query"
 effects = []
-return_type = "sqlalchemy.orm.Query[$0()]"
-cases = [{ arg = 1, passed = true, return_type = "sqlalchemy.orm.Query" }]
+return_type = "sqlalchemy.orm.scoped_session.query()[$0()]"
+cases = [{ arg = 1, passed = true, return_type = "sqlalchemy.orm.scoped_session.query()" }]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -3520,7 +3694,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "sqlalchemy.orm.scoped_session.begin_nested"
 effects = ["blocking_db"]
-emits = "unless-configured-otherwise"
+emits = "if-pending"
 sync_lock_or_tx = true
 opaque_to_layer3 = true
 
@@ -4480,6 +4654,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "mcp.ClientSession"
 effects = []
+aliases = ["mcp.client.session.ClientSession"]
 task_scope = true
 opaque_to_layer3 = true
 
@@ -6418,7 +6593,8 @@ opaque_to_layer3 = true
 # pipeline then runs immediately (until `multi()`) are not told apart from buffered ones, the
 # `watch()` call is reported. `scan` is called in a cursor loop by design, so it is no `db_query`.
 # `redis.StrictRedis` is an alias of `redis.Redis`: a call that passes one of the usual arguments
-# gives a `redis.Redis`, whose rows are not repeated under the second name.
+# gives a `redis.Redis`, whose rows are not repeated under the second name, and one that passes
+# `connection_pool` makes no connections of its own.
 
 [[entries]]
 symbol = "redis.Redis"
@@ -6434,7 +6610,7 @@ cases = [
     { arg = 1, param = "port", passed = true, return_type = "redis.Redis" },
     { arg = 2, param = "db", passed = true, return_type = "redis.Redis" },
     { arg = 3, param = "password", passed = true, return_type = "redis.Redis" },
-    { arg = 8, param = "connection_pool", passed = true, return_type = "redis.Redis" },
+    { arg = 8, param = "connection_pool", passed = true, effects = [], return_type = "redis.Redis" },
     { param = "unix_socket_path", passed = true, return_type = "redis.Redis" },
     { param = "decode_responses", passed = true, return_type = "redis.Redis" },
     { param = "username", passed = true, return_type = "redis.Redis" },
@@ -11763,9 +11939,10 @@ opaque_to_layer3 = true
 
 # --- DB transaction starters (EFF106, opt-in) ---
 # A `with` block over the result of the call holds a transaction (and its pooled connection).
-# `Connection.begin_nested()` sends `SAVEPOINT` at the call and `Session.begin_nested()` flushes
-# the pending changes first, so both block; like a driver's `commit()`, transaction control is
-# no `db_query`. `begin()` sends nothing until the first statement.
+# `Connection.begin_nested()` sends `SAVEPOINT` at the call, so it blocks. `Session.begin_nested()`
+# flushes the pending changes, and with none sends nothing: its `SAVEPOINT` goes out with the next
+# statement. Like a driver's `commit()`, transaction control is no `db_query`. `begin()` sends
+# nothing until the first statement.
 
 [[entries]]
 symbol = "sqlalchemy.orm.Session.begin"
@@ -11777,6 +11954,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "sqlalchemy.orm.Session.begin_nested"
 effects = ["blocking_db"]
+emits = "if-pending"
 sync_lock_or_tx = true
 opaque_to_layer3 = true
 
@@ -14238,7 +14416,8 @@ opaque_to_layer3 = true
 # --- HTTP: httpx2 ---
 # The API of httpx under another name, and the HTTP client of the OpenAI and Anthropic SDKs from
 # their 3.0 and 2.0 releases on: the rows are those of `httpx`, a client over a local transport or
-# over another one a class of its own as there.
+# over another one a class of its own as there. `stream()` makes a context manager, which sends the
+# request when it is entered.
 
 [[distributions]]
 name = "httpx2"
@@ -14287,6 +14466,12 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx2.stream"
+effects = []
+return_type = "httpx2.stream()"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.stream().__enter__"
 effects = ["blocking_net", "unpooled_client_alloc"]
 opaque_to_layer3 = true
 
@@ -14300,12 +14485,12 @@ opaque_to_layer3 = true
 symbol = "httpx2.Client"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "mounts", passed = true, return_type = "httpx2.Client(other transport)" },
-    { param = "transport", instance_of = ["httpx2.HTTPTransport"], return_type = "httpx2.Client" },
+    { param = "mounts", passed = true, emits = "unless-configured-otherwise", return_type = "httpx2.Client(other transport)" },
+    { param = "transport", instance_of = ["httpx2.HTTPTransport"], emits = "unless-configured-otherwise", return_type = "httpx2.Client" },
     { param = "proxy", nonempty = true, also = { param = "transport", instance_of = ["httpx2.WSGITransport", "httpx2.ASGITransport", "httpx2.MockTransport"] }, return_type = "httpx2.Client" },
-    { param = "proxy", passed = true, also = { param = "transport", instance_of = ["httpx2.WSGITransport", "httpx2.ASGITransport", "httpx2.MockTransport"] }, return_type = "httpx2.Client(other transport)" },
-    { param = "transport", instance_of = ["httpx2.WSGITransport", "httpx2.ASGITransport", "httpx2.MockTransport"], return_type = "httpx2.Client(local transport)" },
-    { param = "transport", passed = true, return_type = "httpx2.Client(other transport)" },
+    { param = "proxy", passed = true, also = { param = "transport", instance_of = ["httpx2.WSGITransport", "httpx2.ASGITransport", "httpx2.MockTransport"] }, emits = "unless-configured-otherwise", return_type = "httpx2.Client(other transport)" },
+    { param = "transport", instance_of = ["httpx2.WSGITransport", "httpx2.ASGITransport", "httpx2.MockTransport"], effects = [], return_type = "httpx2.Client(local transport)" },
+    { param = "transport", passed = true, emits = "unless-configured-otherwise", return_type = "httpx2.Client(other transport)" },
 ]
 delegates_to = ["_init_proxy_transport", "_init_transport"]
 exit_suppresses = false
@@ -14420,7 +14605,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx2.Client.stream"
-effects = ["blocking_net"]
+effects = []
+return_type = "httpx2.Client.stream()"
 delegates_to = [
     "_build_auth", "_build_redirect_request", "_build_request_auth", "_merge_cookies",
     "_merge_headers", "_merge_queryparams", "_merge_url", "_mounts", "_redirect_headers",
@@ -14428,6 +14614,11 @@ delegates_to = [
     "_send_handling_redirects", "_send_single_request", "_set_timeout", "_transport",
     "_transport_for_url", "build_request", "send",
 ]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client.stream().__enter__"
+effects = ["blocking_net"]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -14556,6 +14747,13 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "httpx2.Client(other transport).stream"
 api = "httpx2.Client.stream"
+effects = []
+return_type = "httpx2.Client(other transport).stream()"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(other transport).stream().__enter__"
+api = "httpx2.Client.stream().__enter__"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
@@ -14563,6 +14761,10 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "httpx2.AsyncClient"
 effects = ["unpooled_client_alloc"]
+cases = [
+    { param = "transport", passed = true, emits = "unless-configured-otherwise" },
+    { param = "mounts", passed = true, emits = "unless-configured-otherwise" },
+]
 async_safe = true
 exit_suppresses = false
 opaque_to_layer3 = true
@@ -14628,11 +14830,13 @@ async_safe = true
 opaque_to_layer3 = true
 
 # --- LLM APIs: more calls of openai, anthropic, google-genai ---
-# The other resources of the clients above, typed step by step the same way. `stream()` of the
-# OpenAI and Anthropic resources returns a context manager that sends the request when it is
-# entered. `generate_content_stream()` and `send_message_stream()` of google-genai's synchronous
-# client are generators: they send the request while their result is iterated. A chat holds the
-# `Models` it calls.
+# The other resources of the clients above, typed step by step the same way. A client may have been
+# made with an HTTP client of its own (`http_client`, `http_options`) whose transport answers
+# without a network, and a resource does not tell which client it belongs to: these requests are
+# `unless-configured-otherwise`. `stream()` of the OpenAI and Anthropic resources returns a context
+# manager that sends the request when it is entered. `generate_content_stream()` and
+# `send_message_stream()` of google-genai's synchronous client are generators: they send the request
+# while their result is iterated. A chat holds the `Models` it calls.
 
 [[attributes]]
 symbol = "openai.OpenAI.images"
@@ -14757,17 +14961,25 @@ type = "openai.resources.AsyncBatches"
 [[entries]]
 symbol = "openai.resources.chat.Completions.parse"
 effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "openai.resources.chat.Completions.stream"
-effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.resources.chat.AsyncCompletions.parse"
 effects = ["net"]
 async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.chat.Completions.stream"
+effects = []
+return_type = "openai.lib.streaming.chat.ChatCompletionStreamManager"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.lib.streaming.chat.ChatCompletionStreamManager.__enter__"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -14779,31 +14991,23 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "openai.resources.responses.Responses.parse"
 effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "openai.resources.responses.Responses.stream"
-effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.resources.responses.Responses.retrieve"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.resources.responses.Responses.cancel"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.resources.responses.AsyncResponses.parse"
-effects = ["net"]
-async_safe = true
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "openai.resources.responses.AsyncResponses.stream"
 effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
@@ -14821,18 +15025,39 @@ async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
+symbol = "openai.resources.responses.Responses.stream"
+effects = []
+return_type = "openai.lib.streaming.responses.ResponseStreamManager"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.lib.streaming.responses.ResponseStreamManager.__enter__"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.responses.AsyncResponses.stream"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
 symbol = "openai.resources.Images.generate"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.resources.Images.edit"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.resources.Images.create_variation"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -14856,6 +15081,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "openai.resources.audio.Transcriptions.create"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -14867,6 +15093,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "openai.resources.audio.Translations.create"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -14878,6 +15105,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "openai.resources.audio.Speech.create"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -14889,21 +15117,25 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "openai.resources.Files.create"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.resources.Files.retrieve"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.resources.Files.delete"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.resources.Files.content"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -14933,6 +15165,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "openai.resources.Moderations.create"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -14944,6 +15177,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "openai.resources.Models.retrieve"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -14955,16 +15189,19 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "openai.resources.Batches.create"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.resources.Batches.retrieve"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.resources.Batches.cancel"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -14988,16 +15225,19 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "openai.resources.Files.list"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.resources.Models.list"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.resources.Batches.list"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 # --- LLM APIs: anthropic ---
@@ -15035,19 +15275,9 @@ symbol = "anthropic.resources.AsyncBeta.messages"
 type = "anthropic.resources.beta.AsyncMessages"
 
 [[entries]]
-symbol = "anthropic.resources.Messages.stream"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
 symbol = "anthropic.resources.Messages.count_tokens"
 effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "anthropic.resources.AsyncMessages.stream"
-effects = ["net"]
-async_safe = true
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -15057,23 +15287,45 @@ async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
+symbol = "anthropic.resources.Messages.stream"
+effects = []
+return_type = "anthropic.lib.streaming.MessageStreamManager"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.lib.streaming.MessageStreamManager.__enter__"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.resources.AsyncMessages.stream"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
 symbol = "anthropic.resources.messages.Batches.create"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anthropic.resources.messages.Batches.retrieve"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anthropic.resources.messages.Batches.cancel"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anthropic.resources.messages.Batches.results"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -15103,11 +15355,13 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "anthropic.resources.messages.Batches.list"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anthropic.resources.Models.retrieve"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -15119,21 +15373,19 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "anthropic.resources.Models.list"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anthropic.resources.beta.Messages.create"
 effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "anthropic.resources.beta.Messages.stream"
-effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anthropic.resources.beta.Messages.count_tokens"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -15143,13 +15395,25 @@ async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "anthropic.resources.beta.AsyncMessages.stream"
+symbol = "anthropic.resources.beta.AsyncMessages.count_tokens"
 effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "anthropic.resources.beta.AsyncMessages.count_tokens"
+symbol = "anthropic.resources.beta.Messages.stream"
+effects = []
+return_type = "anthropic.lib.streaming.BetaMessageStreamManager"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.lib.streaming.BetaMessageStreamManager.__enter__"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.resources.beta.AsyncMessages.stream"
 effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
@@ -15199,31 +15463,37 @@ type = "google.genai.chats.AsyncChats"
 [[entries]]
 symbol = "google.genai.models.Models.count_tokens"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.genai.models.Models.generate_images"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.genai.models.Models.edit_image"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.genai.models.Models.generate_videos"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.genai.models.Models.get"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.genai.models.Models.list"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -15271,6 +15541,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "google.genai.models.Models.generate_content_stream().__iter__"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -15282,26 +15553,31 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "google.genai.files.Files.upload"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.genai.files.Files.get"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.genai.files.Files.list"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.genai.files.Files.delete"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.genai.files.Files.download"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -15337,26 +15613,31 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "google.genai.caches.Caches.create"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.genai.caches.Caches.get"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.genai.caches.Caches.list"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.genai.caches.Caches.update"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.genai.caches.Caches.delete"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -15392,26 +15673,31 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "google.genai.batches.Batches.create"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.genai.batches.Batches.get"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.genai.batches.Batches.list"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.genai.batches.Batches.cancel"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.genai.batches.Batches.delete"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -15447,6 +15733,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "google.genai.operations.Operations.get"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -15470,6 +15757,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "google.genai.chats.Chat.send_message"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -15487,6 +15775,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "google.genai.chats.Chat.send_message_stream().__iter__"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -15496,8 +15785,9 @@ async_safe = true
 opaque_to_layer3 = true
 
 # --- LLM APIs: google-generativeai ---
-# The SDK before google-genai. `generate_content(stream=True)` waits for the first response. Checked
-# in the releases of google-generativeai `>=0.5,<1` admits.
+# The SDK before google-genai. `generate_content(stream=True)` waits for the first response.
+# `embed_content()` sends one request per batch of its contents, none for an empty list. Checked in
+# the releases of google-generativeai `>=0.5,<1` admits.
 
 [[entries]]
 symbol = "google.generativeai.GenerativeModel.generate_content"
@@ -15528,6 +15818,12 @@ return_type = "google.generativeai.ChatSession"
 opaque_to_layer3 = true
 
 [[entries]]
+symbol = "google.generativeai.ChatSession"
+effects = []
+delegates_to = ["_handle_afc"]
+opaque_to_layer3 = true
+
+[[entries]]
 symbol = "google.generativeai.ChatSession.send_message"
 effects = ["blocking_net"]
 opaque_to_layer3 = true
@@ -15541,6 +15837,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "google.generativeai.embed_content"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -15670,7 +15967,8 @@ opaque_to_layer3 = true
 
 # --- LLM APIs: ollama ---
 # The functions of the module are methods of one client it makes. With `stream=True` the call
-# returns a generator, which sends the request when it is iterated.
+# returns a generator, which sends the request when it is first iterated. The waits of a client over
+# a transport of its own are heuristic.
 
 [[distributions]]
 name = "ollama"
@@ -15680,31 +15978,19 @@ verified = ">=0.4,<1"
 [[entries]]
 symbol = "ollama.Client"
 effects = ["unpooled_client_alloc"]
+cases = [
+    { param = "transport", passed = true, emits = "unless-configured-otherwise", return_type = "ollama.Client(other transport)" },
+    { param = "mounts", passed = true, emits = "unless-configured-otherwise", return_type = "ollama.Client(other transport)" },
+]
+delegates_to = ["_request", "_request_raw"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "ollama.chat"
 effects = ["blocking_net"]
 cases = [
-    { param = "stream", equals = true, effects = [] },
-    { param = "stream", passed = true, emits = "unless-configured-otherwise" },
-]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "ollama.generate"
-effects = ["blocking_net"]
-cases = [
-    { param = "stream", equals = true, effects = [] },
-    { param = "stream", passed = true, emits = "unless-configured-otherwise" },
-]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "ollama.pull"
-effects = ["blocking_net"]
-cases = [
-    { param = "stream", equals = true, effects = [] },
+    { param = "stream", equals = true, effects = [], return_type = "ollama.Client.chat()" },
+    { param = "stream", equals = false, emits = "always" },
     { param = "stream", passed = true, emits = "unless-configured-otherwise" },
 ]
 opaque_to_layer3 = true
@@ -15713,7 +15999,18 @@ opaque_to_layer3 = true
 symbol = "ollama.Client.chat"
 effects = ["blocking_net"]
 cases = [
-    { param = "stream", equals = true, effects = [] },
+    { param = "stream", equals = true, effects = [], return_type = "ollama.Client.chat()" },
+    { param = "stream", equals = false, emits = "always" },
+    { param = "stream", passed = true, emits = "unless-configured-otherwise" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.generate"
+effects = ["blocking_net"]
+cases = [
+    { param = "stream", equals = true, effects = [], return_type = "ollama.Client.generate()" },
+    { param = "stream", equals = false, emits = "always" },
     { param = "stream", passed = true, emits = "unless-configured-otherwise" },
 ]
 opaque_to_layer3 = true
@@ -15722,7 +16019,18 @@ opaque_to_layer3 = true
 symbol = "ollama.Client.generate"
 effects = ["blocking_net"]
 cases = [
-    { param = "stream", equals = true, effects = [] },
+    { param = "stream", equals = true, effects = [], return_type = "ollama.Client.generate()" },
+    { param = "stream", equals = false, emits = "always" },
+    { param = "stream", passed = true, emits = "unless-configured-otherwise" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.pull"
+effects = ["blocking_net"]
+cases = [
+    { param = "stream", equals = true, effects = [], return_type = "ollama.Client.pull()" },
+    { param = "stream", equals = false, emits = "always" },
     { param = "stream", passed = true, emits = "unless-configured-otherwise" },
 ]
 opaque_to_layer3 = true
@@ -15731,9 +16039,28 @@ opaque_to_layer3 = true
 symbol = "ollama.Client.pull"
 effects = ["blocking_net"]
 cases = [
-    { param = "stream", equals = true, effects = [] },
+    { param = "stream", equals = true, effects = [], return_type = "ollama.Client.pull()" },
+    { param = "stream", equals = false, emits = "always" },
     { param = "stream", passed = true, emits = "unless-configured-otherwise" },
 ]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.Client.chat().__iter__"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.Client.generate().__iter__"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.Client.pull().__iter__"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -15797,8 +16124,84 @@ effects = ["blocking_net"]
 opaque_to_layer3 = true
 
 [[entries]]
+symbol = "ollama.Client(other transport).chat"
+api = "ollama.Client.chat"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "stream", equals = true, effects = [], return_type = "ollama.Client.chat()" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.Client(other transport).generate"
+api = "ollama.Client.generate"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "stream", equals = true, effects = [], return_type = "ollama.Client.generate()" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.Client(other transport).pull"
+api = "ollama.Client.pull"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "stream", equals = true, effects = [], return_type = "ollama.Client.pull()" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.Client(other transport).embed"
+api = "ollama.Client.embed"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.Client(other transport).embeddings"
+api = "ollama.Client.embeddings"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.Client(other transport).list"
+api = "ollama.Client.list"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.Client(other transport).show"
+api = "ollama.Client.show"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.Client(other transport).ps"
+api = "ollama.Client.ps"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.Client(other transport).delete"
+api = "ollama.Client.delete"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
 symbol = "ollama.AsyncClient"
 effects = ["unpooled_client_alloc"]
+cases = [
+    { param = "transport", passed = true, emits = "unless-configured-otherwise" },
+    { param = "mounts", passed = true, emits = "unless-configured-otherwise" },
+]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -15859,7 +16262,9 @@ opaque_to_layer3 = true
 # --- LLM observability: langfuse ---
 # The observations a program makes are queued and sent by threads of the client. `flush()` and
 # `shutdown()` wait for the queues, unless tracing is turned off; `get_prompt()` answers from a
-# cache while the prompt is fresh. The clients of one public key share one HTTP client.
+# cache while the prompt is fresh. A client without keys, or one turned off, sends nothing, and
+# `httpx_client` may be a client over another transport. The clients of one public key share one
+# HTTP client.
 
 [[distributions]]
 name = "langfuse"
@@ -15893,31 +16298,37 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "langfuse.Langfuse.auth_check"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langfuse.Langfuse.create_prompt"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langfuse.Langfuse.update_prompt"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langfuse.Langfuse.get_dataset"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langfuse.Langfuse.create_dataset"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langfuse.Langfuse.create_dataset_item"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 # --- MCP sessions ---
@@ -15961,48 +16372,6 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "mcp.ClientSession.get_prompt"
-effects = ["net"]
-async_safe = true
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "mcp.client.session.ClientSession.initialize"
-effects = ["net"]
-async_safe = true
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "mcp.client.session.ClientSession.list_tools"
-effects = ["net"]
-async_safe = true
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "mcp.client.session.ClientSession.call_tool"
-effects = ["net"]
-async_safe = true
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "mcp.client.session.ClientSession.list_resources"
-effects = ["net"]
-async_safe = true
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "mcp.client.session.ClientSession.read_resource"
-effects = ["net"]
-async_safe = true
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "mcp.client.session.ClientSession.list_prompts"
-effects = ["net"]
-async_safe = true
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "mcp.client.session.ClientSession.get_prompt"
 effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
@@ -16056,13 +16425,25 @@ opaque_to_layer3 = true
 # --- Model hub: more calls of huggingface-hub ---
 # The functions of the package are the methods of one `HfApi` it makes. A repository listing that is
 # a generator (`list_models`, `list_repo_tree`) sends its request when it is iterated and has no
-# row.
+# row. `whoami(cache=True)` asks once per token.
+
+[[entries]]
+symbol = "huggingface_hub.HfApi"
+effects = []
+delegates_to = [
+    "_duplicate_lfs_files", "_validate_yaml", "create_commit", "create_discussion", "dataset_info",
+    "get_discussion_details", "kernel_info", "list_repo_refs", "model_info", "preupload_lfs_files",
+    "repo_info", "space_info",
+]
+opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.HfApi.create_commit"
 effects = ["blocking_net"]
 cases = [
     { param = "run_as_future", equals = true, effects = [] },
+    { param = "run_as_future", equals = false, emits = "always" },
+    { param = "run_as_future", passed = true, emits = "unless-configured-otherwise" },
 ]
 opaque_to_layer3 = true
 
@@ -16136,6 +16517,8 @@ symbol = "huggingface_hub.upload_file"
 effects = ["blocking_net"]
 cases = [
     { param = "run_as_future", equals = true, effects = [] },
+    { param = "run_as_future", equals = false, emits = "always" },
+    { param = "run_as_future", passed = true, emits = "unless-configured-otherwise" },
 ]
 opaque_to_layer3 = true
 
@@ -16144,6 +16527,8 @@ symbol = "huggingface_hub.upload_folder"
 effects = ["blocking_net"]
 cases = [
     { param = "run_as_future", equals = true, effects = [] },
+    { param = "run_as_future", equals = false, emits = "always" },
+    { param = "run_as_future", passed = true, emits = "unless-configured-otherwise" },
 ]
 opaque_to_layer3 = true
 
@@ -16152,6 +16537,8 @@ symbol = "huggingface_hub.create_commit"
 effects = ["blocking_net"]
 cases = [
     { param = "run_as_future", equals = true, effects = [] },
+    { param = "run_as_future", equals = false, emits = "always" },
+    { param = "run_as_future", passed = true, emits = "unless-configured-otherwise" },
 ]
 opaque_to_layer3 = true
 
@@ -16196,11 +16583,6 @@ effects = ["blocking_net"]
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "huggingface_hub.whoami"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
 symbol = "huggingface_hub.file_exists"
 effects = ["blocking_net"]
 opaque_to_layer3 = true
@@ -16228,6 +16610,21 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "huggingface_hub.list_repo_commits"
 effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.whoami"
+effects = ["blocking_net"]
+cases = [
+    { param = "cache", equals = false, emits = "always" },
+    { param = "cache", passed = true, emits = "unless-configured-otherwise" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.InferenceClient"
+effects = []
+delegates_to = ["_inner_post"]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -16888,7 +17285,9 @@ opaque_to_layer3 = true
 
 # --- Google Cloud: storage ---
 # A client opens its connections on the first request. `bucket()` and `blob()` only name an object.
-# The listings return a page iterator, which sends a request per page while it is iterated.
+# The listings return a page iterator, which sends a request per page while it is iterated. Inside
+# `with client.batch():` a call about an object or a bucket is kept, and the batch sends them all
+# when it ends: only uploads, downloads and `rewrite()` send their own request there.
 
 [[distributions]]
 name = "google-cloud-storage"
@@ -16909,18 +17308,21 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "google.cloud.storage.Client.get_bucket"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 return_type = "google.cloud.storage.Bucket"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.storage.Client.create_bucket"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 return_type = "google.cloud.storage.Bucket"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.storage.Client.lookup_bucket"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 return_type = "google.cloud.storage.Bucket"
 opaque_to_layer3 = true
 
@@ -16945,12 +17347,14 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "google.cloud.storage.Bucket.get_blob"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 return_type = "google.cloud.storage.Blob"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.storage.Bucket.copy_blob"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 return_type = "google.cloud.storage.Blob"
 opaque_to_layer3 = true
 
@@ -16963,36 +17367,54 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "google.cloud.storage.Bucket.create"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.storage.Bucket.exists"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.storage.Bucket.reload"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.storage.Bucket.patch"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.storage.Bucket.delete"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.storage.Bucket.delete_blob"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.storage.Bucket.delete_blobs"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Blob"
+effects = []
+delegates_to = [
+    "_do_download", "_do_resumable_upload", "_do_upload", "_handle_filename_and_download",
+    "_handle_filename_and_upload", "_initiate_resumable_upload", "_patch_property",
+    "_prep_and_do_download", "_prep_and_do_upload", "delete", "download_as_bytes", "kms_key_name",
+    "upload_from_file",
+]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -17036,38 +17458,50 @@ effects = ["blocking_net"]
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "google.cloud.storage.Blob.exists"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "google.cloud.storage.Blob.delete"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "google.cloud.storage.Blob.reload"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "google.cloud.storage.Blob.patch"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
 symbol = "google.cloud.storage.Blob.rewrite"
 effects = ["blocking_net"]
 opaque_to_layer3 = true
 
 [[entries]]
+symbol = "google.cloud.storage.Blob.exists"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Blob.delete"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Blob.reload"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.Blob.patch"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
 symbol = "google.cloud.storage.Blob.compose"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.storage.Blob.make_public"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.api_core.page_iterator.HTTPIterator"
+effects = []
+delegates_to = ["_get_next_page_response", "_items_iter", "_next_page", "_page_iter"]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -17077,7 +17511,8 @@ opaque_to_layer3 = true
 
 # --- Google Cloud: bigquery ---
 # `query()` sends the job and returns it; `result()` waits for its end, unless the job is known to
-# be done. The listings return a page iterator.
+# be done. The listings return a page iterator; `list_rows()` of a table given by its name first
+# asks for its columns.
 
 [[distributions]]
 name = "google-cloud-bigquery"
@@ -17087,6 +17522,10 @@ verified = ">=3.20,<4"
 [[entries]]
 symbol = "google.cloud.bigquery.Client"
 effects = ["unpooled_client_alloc"]
+delegates_to = [
+    "_call_api", "_do_multipart_upload", "_do_resumable_upload", "_query_and_wait_bigframes",
+    "get_dataset", "get_table", "insert_rows_json", "load_table_from_file",
+]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -17102,119 +17541,126 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.bigquery.Client.load_table_from_uri"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 return_type = "google.cloud.bigquery.LoadJob"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.bigquery.Client.load_table_from_file"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 return_type = "google.cloud.bigquery.LoadJob"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.bigquery.Client.load_table_from_json"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 return_type = "google.cloud.bigquery.LoadJob"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.bigquery.Client.load_table_from_dataframe"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 return_type = "google.cloud.bigquery.LoadJob"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.bigquery.Client.get_table"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.bigquery.Client.create_table"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.bigquery.Client.delete_table"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.bigquery.Client.update_table"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.bigquery.Client.get_dataset"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.bigquery.Client.create_dataset"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.bigquery.Client.delete_dataset"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.bigquery.Client.insert_rows"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.bigquery.Client.insert_rows_json"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.bigquery.Client.get_job"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.bigquery.Client.list_tables"
 effects = []
-return_type = "google.api_core.page_iterator.HTTPIterator"
+return_type = "google.api_core.page_iterator.HTTPIterator(bigquery)"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.bigquery.Client.list_datasets"
 effects = []
-return_type = "google.api_core.page_iterator.HTTPIterator"
+return_type = "google.api_core.page_iterator.HTTPIterator(bigquery)"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.bigquery.Client.list_jobs"
 effects = []
-return_type = "google.api_core.page_iterator.HTTPIterator"
+return_type = "google.api_core.page_iterator.HTTPIterator(bigquery)"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.bigquery.Client.list_rows"
-effects = []
-return_type = "google.api_core.page_iterator.HTTPIterator"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+return_type = "google.api_core.page_iterator.HTTPIterator(bigquery)"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.api_core.page_iterator.HTTPIterator(bigquery).__iter__"
+api = "google.api_core.page_iterator.HTTPIterator.__iter__"
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.bigquery.QueryJob.result"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.bigquery.LoadJob.result"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 # --- Google Cloud: firestore ---
 # A reference, a query and a batch are built without a request; reading or writing one document and
 # running one query is a statement. A batch sends its writes at `commit()`: no `db_query`.
-# `stream()` runs its query when its result is iterated. The classes of `AsyncClient` do the same
-# from coroutine functions and async generators.
+# `stream()` runs its query when its result is first iterated. The classes of `AsyncClient` do the
+# same from coroutine functions and async generators.
 
 [[distributions]]
 name = "google-cloud-firestore"
@@ -17254,6 +17700,12 @@ opaque_to_layer3 = true
 symbol = "google.cloud.firestore.CollectionReference.document"
 effects = []
 return_type = "google.cloud.firestore.DocumentReference"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.DocumentReference"
+effects = []
+delegates_to = ["_prep_create"]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -17314,6 +17766,12 @@ opaque_to_layer3 = true
 symbol = "google.cloud.firestore.CollectionReference.end_before"
 effects = []
 return_type = "google.cloud.firestore.Query"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.firestore.Query"
+effects = []
+delegates_to = ["_get_stream_iterator", "_make_stream", "_retry_query_after_exception", "stream"]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -17412,7 +17870,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.firestore.WriteBatch.commit"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -17430,6 +17888,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "google.cloud.firestore_v1.stream_generator.StreamGenerator.__iter__"
 effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -17632,13 +18091,13 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.firestore.AsyncWriteBatch.commit"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 # --- Google Cloud: secret-manager, pubsub ---
 # `publish()` of Pub/Sub returns a future and `subscribe()` one that a thread feeds: they have no
-# row.
+# row. The waits of a client over a `transport` made by the program are heuristic.
 
 [[distributions]]
 name = "google-cloud-secret-manager"
@@ -17648,6 +18107,10 @@ verified = ">=2.16,<3"
 [[entries]]
 symbol = "google.cloud.secretmanager.SecretManagerServiceClient"
 effects = ["unpooled_client_alloc"]
+cases = [
+    { param = "transport", one_of = ["grpc", "rest"], emits = "always" },
+    { param = "transport", passed = true, emits = "unless-configured-otherwise", return_type = "google.cloud.secretmanager.SecretManagerServiceClient(other transport)" },
+]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -17681,8 +18144,54 @@ effects = ["blocking_net"]
 opaque_to_layer3 = true
 
 [[entries]]
+symbol = "google.cloud.secretmanager.SecretManagerServiceClient(other transport).access_secret_version"
+api = "google.cloud.secretmanager.SecretManagerServiceClient.access_secret_version"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.secretmanager.SecretManagerServiceClient(other transport).get_secret"
+api = "google.cloud.secretmanager.SecretManagerServiceClient.get_secret"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.secretmanager.SecretManagerServiceClient(other transport).create_secret"
+api = "google.cloud.secretmanager.SecretManagerServiceClient.create_secret"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.secretmanager.SecretManagerServiceClient(other transport).add_secret_version"
+api = "google.cloud.secretmanager.SecretManagerServiceClient.add_secret_version"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.secretmanager.SecretManagerServiceClient(other transport).delete_secret"
+api = "google.cloud.secretmanager.SecretManagerServiceClient.delete_secret"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.secretmanager.SecretManagerServiceClient(other transport).list_secrets"
+api = "google.cloud.secretmanager.SecretManagerServiceClient.list_secrets"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
 symbol = "google.cloud.secretmanager.SecretManagerServiceAsyncClient"
 effects = ["unpooled_client_alloc"]
+cases = [
+    { param = "transport", one_of = ["grpc_asyncio"], emits = "always" },
+    { param = "transport", passed = true, emits = "unless-configured-otherwise" },
+]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -17732,11 +18241,19 @@ verified = ">=2.18,<3"
 [[entries]]
 symbol = "google.cloud.pubsub_v1.PublisherClient"
 effects = ["unpooled_client_alloc"]
+cases = [
+    { param = "transport", one_of = ["grpc", "rest"], emits = "always" },
+    { param = "transport", passed = true, emits = "unless-configured-otherwise", return_type = "google.cloud.pubsub_v1.PublisherClient(other transport)" },
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.pubsub_v1.SubscriberClient"
 effects = ["unpooled_client_alloc"]
+cases = [
+    { param = "transport", one_of = ["grpc", "rest"], emits = "always" },
+    { param = "transport", passed = true, emits = "unless-configured-otherwise", return_type = "google.cloud.pubsub_v1.SubscriberClient(other transport)" },
+]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -17752,6 +18269,27 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "google.cloud.pubsub_v1.PublisherClient.get_topic"
 effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.pubsub_v1.PublisherClient(other transport).create_topic"
+api = "google.cloud.pubsub_v1.PublisherClient.create_topic"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.pubsub_v1.PublisherClient(other transport).delete_topic"
+api = "google.cloud.pubsub_v1.PublisherClient.delete_topic"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.pubsub_v1.PublisherClient(other transport).get_topic"
+api = "google.cloud.pubsub_v1.PublisherClient.get_topic"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -17782,6 +18320,48 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "google.cloud.pubsub_v1.SubscriberClient.get_subscription"
 effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.pubsub_v1.SubscriberClient(other transport).pull"
+api = "google.cloud.pubsub_v1.SubscriberClient.pull"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.pubsub_v1.SubscriberClient(other transport).acknowledge"
+api = "google.cloud.pubsub_v1.SubscriberClient.acknowledge"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.pubsub_v1.SubscriberClient(other transport).modify_ack_deadline"
+api = "google.cloud.pubsub_v1.SubscriberClient.modify_ack_deadline"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.pubsub_v1.SubscriberClient(other transport).create_subscription"
+api = "google.cloud.pubsub_v1.SubscriberClient.create_subscription"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.pubsub_v1.SubscriberClient(other transport).delete_subscription"
+api = "google.cloud.pubsub_v1.SubscriberClient.delete_subscription"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.pubsub_v1.SubscriberClient(other transport).get_subscription"
+api = "google.cloud.pubsub_v1.SubscriberClient.get_subscription"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 # --- RPC: grpc ---
@@ -17816,15 +18396,9 @@ opaque_to_layer3 = true
 # --- AWS: more of boto3 and botocore ---
 
 [[entries]]
-symbol = "boto3.session.Session.client"
-effects = ["unpooled_client_alloc"]
-return_type = "boto3.client"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "boto3.session.Session.resource"
-effects = ["unpooled_client_alloc"]
-return_type = "boto3.resource"
+symbol = "boto3.Session"
+effects = []
+aliases = ["boto3.session.Session"]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -17849,6 +18423,12 @@ opaque_to_layer3 = true
 symbol = "botocore.paginate.Paginator.paginate"
 effects = []
 return_type = "botocore.paginate.PageIterator"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "botocore.paginate.PageIterator"
+effects = []
+delegates_to = ["_make_request"]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -18204,22 +18784,22 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "boto3.client.create_table"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "boto3.client.describe_table"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "boto3.client.delete_table"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "boto3.client.execute_statement"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -18324,30 +18904,84 @@ opaque_to_layer3 = true
 
 # --- Sockets: websockets (threads) ---
 # `websockets.sync` waits on the calling thread: `connect()` for the handshake, `recv()` for a
-# message, `serve_forever()` for connections.
+# message, `serve_forever()` for connections. `connect(legacy=False)` makes a manager that connects
+# when it is entered. The waits of a connection of a class the program hands over are heuristic.
 
 [[entries]]
 symbol = "websockets.sync.client.connect"
 effects = ["blocking_net"]
 cases = [
-    { param = "legacy", equals = false, effects = [] },
+    { param = "create_connection", passed = true, emits = "unless-configured-otherwise", return_type = "websockets.sync.client.ClientConnection(any class)" },
+    { param = "legacy", equals = false, effects = [], return_type = "websockets.sync.client.reconnect" },
+    { param = "legacy", equals = true, emits = "always" },
+    { param = "legacy", passed = true, emits = "unless-configured-otherwise", return_type = "websockets.sync.client.ClientConnection(any class)" },
 ]
 return_type = "websockets.sync.client.ClientConnection"
 opaque_to_layer3 = true
 
 [[entries]]
+symbol = "websockets.sync.client.reconnect.__enter__"
+effects = ["blocking_net"]
+return_type = "websockets.sync.client.ClientConnection"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "websockets.sync.client.reconnect.connect"
+effects = ["blocking_net"]
+return_type = "websockets.sync.client.ClientConnection"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "websockets.sync.client.ClientConnection"
+effects = []
+delegates_to = ["close_socket", "send_context", "send_data"]
+opaque_to_layer3 = true
+
+[[entries]]
 symbol = "websockets.sync.client.ClientConnection.recv"
 effects = ["blocking_net"]
+cases = [
+    { arg = 0, param = "timeout", equals = 0, effects = [] },
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "websockets.sync.client.ClientConnection.send"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { arg = 0, param = "message", instance_of = ["builtins.str", "builtins.bytes"], emits = "always" },
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "websockets.sync.client.ClientConnection.__iter__"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "websockets.sync.client.ClientConnection(any class).recv"
+api = "websockets.sync.client.ClientConnection.recv"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { arg = 0, param = "timeout", equals = 0, effects = [] },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "websockets.sync.client.ClientConnection(any class).send"
+api = "websockets.sync.client.ClientConnection.send"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "websockets.sync.client.ClientConnection(any class).__iter__"
+api = "websockets.sync.client.ClientConnection.__iter__"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -18359,6 +18993,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "websockets.sync.server.Server.serve_forever"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 # --- WebSockets: websocket-client ---
@@ -18373,7 +19008,16 @@ verified = ">=1.5,<2"
 [[entries]]
 symbol = "websocket.create_connection"
 effects = ["blocking_net"]
+cases = [
+    { arg = 2, param = "class_", passed = true, emits = "unless-configured-otherwise", return_type = "websocket.WebSocket(any class)" },
+]
 return_type = "websocket.WebSocket"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "websocket.WebSocket"
+effects = []
+delegates_to = ["_send", "pong", "recv_data", "recv_data_frame", "send", "send_close", "send_frame"]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -18407,10 +19051,52 @@ effects = ["blocking_net"]
 opaque_to_layer3 = true
 
 [[entries]]
+symbol = "websocket.WebSocket(any class).connect"
+api = "websocket.WebSocket.connect"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "websocket.WebSocket(any class).recv"
+api = "websocket.WebSocket.recv"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "websocket.WebSocket(any class).recv_data"
+api = "websocket.WebSocket.recv_data"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "websocket.WebSocket(any class).send"
+api = "websocket.WebSocket.send"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "websocket.WebSocket(any class).send_binary"
+api = "websocket.WebSocket.send_binary"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "websocket.WebSocket(any class).ping"
+api = "websocket.WebSocket.ping"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
 symbol = "websocket.WebSocketApp.run_forever"
 effects = ["blocking_net"]
 cases = [
-    { param = "dispatcher", passed = true, emits = "unless-configured-otherwise" },
+    { arg = 13, param = "dispatcher", passed = true, emits = "unless-configured-otherwise" },
 ]
 opaque_to_layer3 = true
 
@@ -18501,12 +19187,19 @@ opaque_to_layer3 = true
 
 # --- Child processes: gitpython ---
 # Each of these runs `git` and waits for it. `repo.git.<command>()` does too, through a method made
-# at run time, which has no name to list. `iter_commits()` starts `git` and reads it once iterated.
+# at run time, which has no name to list. `iter_commits()` starts `git` and reads it once iterated,
+# as `blame(incremental=True)` does. A bare repository is never dirty, and no `git` runs to say so.
 
 [[distributions]]
 name = "gitpython"
 packages = ["git"]
 verified = ">=3.1.30,<4"
+
+[[entries]]
+symbol = "git.Repo"
+effects = []
+delegates_to = ["_clone", "blame_incremental"]
+opaque_to_layer3 = true
 
 [[entries]]
 symbol = "git.Repo.clone_from"
@@ -18529,11 +19222,17 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "git.Repo.is_dirty"
 effects = ["blocking_subprocess"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "git.Repo.blame"
 effects = ["blocking_subprocess"]
+cases = [
+    { arg = 2, param = "incremental", equals = true, effects = [] },
+    { arg = 2, param = "incremental", equals = false, emits = "always" },
+    { arg = 2, param = "incremental", passed = true, emits = "unless-configured-otherwise" },
+]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -18564,6 +19263,12 @@ return_type = "git.Remote"
 opaque_to_layer3 = true
 
 [[entries]]
+symbol = "git.Remote"
+effects = []
+delegates_to = ["_get_fetch_info_from_stderr", "_get_push_info"]
+opaque_to_layer3 = true
+
+[[entries]]
 symbol = "git.Remote.fetch"
 effects = ["blocking_subprocess"]
 opaque_to_layer3 = true
@@ -18585,7 +19290,8 @@ opaque_to_layer3 = true
 
 # --- Web APIs: pygithub ---
 # An object read by its name is completed by a request unless the client or the call is lazy. The
-# listings return a `PaginatedList`, which sends a request per page while it is iterated.
+# listings return a `PaginatedList`, which sends a request per page while it is iterated and keeps
+# the pages it has read.
 
 [[distributions]]
 name = "pygithub"
@@ -18629,6 +19335,15 @@ opaque_to_layer3 = true
 symbol = "github.Github.search_code"
 effects = []
 return_type = "github.PaginatedList.PaginatedList"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Repository.Repository"
+effects = []
+delegates_to = [
+    "__complete", "_complete", "_completeIfNeeded", "_completeIfNotSet", "_makeClassAttribute",
+    "_storeAndUseAttributes", "_useAttributes", "url",
+]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -18728,6 +19443,15 @@ return_type = "github.PaginatedList.PaginatedList"
 opaque_to_layer3 = true
 
 [[entries]]
+symbol = "github.Issue.Issue"
+effects = []
+delegates_to = [
+    "__complete", "_complete", "_completeIfNeeded", "_completeIfNotSet", "_makeClassAttribute",
+    "_makeListOfClassesAttribute", "_storeAndUseAttributes", "_useAttributes", "url",
+]
+opaque_to_layer3 = true
+
+[[entries]]
 symbol = "github.Issue.Issue.create_comment"
 effects = ["blocking_net"]
 opaque_to_layer3 = true
@@ -18746,6 +19470,16 @@ opaque_to_layer3 = true
 symbol = "github.Issue.Issue.get_comments"
 effects = []
 return_type = "github.PaginatedList.PaginatedList"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.PullRequest.PullRequest"
+effects = []
+delegates_to = [
+    "__complete", "_complete", "_completeIfNeeded", "_completeIfNotSet", "_makeClassAttribute",
+    "_makeListOfClassesAttribute", "_storeAndUseAttributes", "_useAttributes", "head", "issue_url",
+    "url",
+]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -18783,11 +19517,22 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "github.PaginatedList.PaginatedList.__iter__"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 # --- Web APIs: slack-sdk ---
-# The clients keep no connection between two calls. Checked in the releases of slack-sdk `>=3.19,<4`
-# admits.
+# The clients keep no connection between two calls. Each class is imported under several names.
+# Checked in the releases of slack-sdk `>=3.19,<4` admits.
+
+[[entries]]
+symbol = "slack_sdk.WebClient"
+effects = []
+aliases = ["slack_sdk.web.WebClient", "slack_sdk.web.client.WebClient"]
+delegates_to = [
+    "_perform_urllib_http_request", "_perform_urllib_http_request_internal", "_sync_send",
+    "_urllib_api_call", "api_call", "files_completeUploadExternal", "files_getUploadURLExternal",
+]
+opaque_to_layer3 = true
 
 [[entries]]
 symbol = "slack_sdk.WebClient.chat_postMessage"
@@ -18901,121 +19646,6 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "slack_sdk.WebClient.api_call"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "slack_sdk.web.WebClient.chat_postMessage"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "slack_sdk.web.WebClient.chat_postEphemeral"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "slack_sdk.web.WebClient.chat_update"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "slack_sdk.web.WebClient.chat_delete"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "slack_sdk.web.WebClient.conversations_list"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "slack_sdk.web.WebClient.conversations_history"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "slack_sdk.web.WebClient.conversations_replies"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "slack_sdk.web.WebClient.conversations_info"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "slack_sdk.web.WebClient.conversations_members"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "slack_sdk.web.WebClient.conversations_open"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "slack_sdk.web.WebClient.conversations_join"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "slack_sdk.web.WebClient.users_info"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "slack_sdk.web.WebClient.users_list"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "slack_sdk.web.WebClient.users_lookupByEmail"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "slack_sdk.web.WebClient.files_upload_v2"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "slack_sdk.web.WebClient.files_info"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "slack_sdk.web.WebClient.reactions_add"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "slack_sdk.web.WebClient.reactions_remove"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "slack_sdk.web.WebClient.views_open"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "slack_sdk.web.WebClient.views_publish"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "slack_sdk.web.WebClient.views_update"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "slack_sdk.web.WebClient.auth_test"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "slack_sdk.web.WebClient.api_call"
 effects = ["blocking_net"]
 opaque_to_layer3 = true
 
@@ -19158,13 +19788,10 @@ async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "slack_sdk.webhook.WebhookClient.send"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "slack_sdk.webhook.WebhookClient.send_dict"
-effects = ["blocking_net"]
+symbol = "slack_sdk.WebhookClient"
+effects = []
+aliases = ["slack_sdk.webhook.WebhookClient", "slack_sdk.webhook.client.WebhookClient"]
+delegates_to = ["_perform_http_request", "_perform_http_request_internal", "send_dict"]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -19190,7 +19817,8 @@ async_safe = true
 opaque_to_layer3 = true
 
 # --- Web APIs: gspread ---
-# Opening a spreadsheet reads its metadata; each read or write of a range is a request.
+# Opening a spreadsheet reads its metadata; each read or write of a range is a request. The waits of
+# a client over an HTTP client of the program's own class, or a session of its own, are heuristic.
 
 [[distributions]]
 name = "gspread"
@@ -19200,25 +19828,48 @@ verified = ">=6.0,<7"
 [[entries]]
 symbol = "gspread.authorize"
 effects = ["unpooled_client_alloc"]
+cases = [
+    { arg = 2, param = "session", passed = true, emits = "unless-configured-otherwise", return_type = "gspread.Client(other transport)" },
+    { arg = 1, param = "http_client", flag = ["gspread.HTTPClient", "gspread.BackOffHTTPClient", "gspread.http_client.HTTPClient", "gspread.http_client.BackOffHTTPClient"], emits = "always" },
+    { arg = 1, param = "http_client", passed = true, emits = "unless-configured-otherwise", return_type = "gspread.Client(other transport)" },
+]
 return_type = "gspread.Client"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "gspread.service_account"
 effects = ["unpooled_client_alloc"]
+cases = [
+    { arg = 2, param = "http_client", flag = ["gspread.HTTPClient", "gspread.BackOffHTTPClient", "gspread.http_client.HTTPClient", "gspread.http_client.BackOffHTTPClient"], emits = "always" },
+    { arg = 2, param = "http_client", passed = true, emits = "unless-configured-otherwise", return_type = "gspread.Client(other transport)" },
+]
 return_type = "gspread.Client"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "gspread.service_account_from_dict"
 effects = ["unpooled_client_alloc"]
+cases = [
+    { arg = 2, param = "http_client", flag = ["gspread.HTTPClient", "gspread.BackOffHTTPClient", "gspread.http_client.HTTPClient", "gspread.http_client.BackOffHTTPClient"], emits = "always" },
+    { arg = 2, param = "http_client", passed = true, emits = "unless-configured-otherwise", return_type = "gspread.Client(other transport)" },
+]
 return_type = "gspread.Client"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "gspread.oauth"
 effects = ["unpooled_client_alloc"]
+cases = [
+    { arg = 4, param = "http_client", flag = ["gspread.HTTPClient", "gspread.BackOffHTTPClient", "gspread.http_client.HTTPClient", "gspread.http_client.BackOffHTTPClient"], emits = "always" },
+    { arg = 4, param = "http_client", passed = true, emits = "unless-configured-otherwise", return_type = "gspread.Client(other transport)" },
+]
 return_type = "gspread.Client"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Client"
+effects = []
+delegates_to = ["_list_spreadsheet_files", "open_by_key"]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -19243,6 +19894,40 @@ opaque_to_layer3 = true
 symbol = "gspread.Client.create"
 effects = ["blocking_net"]
 return_type = "gspread.Spreadsheet"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Client(other transport).open"
+api = "gspread.Client.open"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Client(other transport).open_by_key"
+api = "gspread.Client.open_by_key"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Client(other transport).open_by_url"
+api = "gspread.Client.open_by_url"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Client(other transport).create"
+api = "gspread.Client.create"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Spreadsheet"
+effects = []
+delegates_to = ["fetch_sheet_metadata"]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -19291,6 +19976,15 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "gspread.Spreadsheet.share"
 effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Worksheet"
+effects = []
+delegates_to = [
+    "_finder", "append_rows", "batch_format", "cell", "delete_dimension", "get", "get_values",
+    "insert_rows", "update_cell",
+]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -19395,9 +20089,12 @@ opaque_to_layer3 = true
 
 # --- DB: snowflake-connector, databricks-sql, mysql-connector ---
 # `connect()` logs in; `cursor()` of mysql-connector asks the server whether the connection lives,
-# and so does taking a connection of a pool (`pool_name`). An `execute()` waits for the statement;
-# `execute_async()` does not and has no row. Checked in the releases of snowflake-connector-python
-# `>=3.0,<6` admits.
+# and so does taking a connection of a pool, which each of `pool_name`, `pool_size` and
+# `pool_reset_session` asks for, whatever its value, as an option file may. An `execute()` waits for
+# the statement; `execute_async()` does not and has no row. `executemany()` sends nothing for an
+# empty list. Snowflake's `execute` calls its statement `command` before release 5 and `operation`
+# since: one of them can be its name here, and a statement passed by the other is not read. Checked
+# in the releases of snowflake-connector-python `>=3.0,<6` admits.
 
 [[entries]]
 symbol = "snowflake.connector.connect"
@@ -19408,6 +20105,10 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "snowflake.connector.SnowflakeConnection.cursor"
 effects = []
+cases = [
+    { arg = 0, param = "cursor_class", flag = ["snowflake.connector.DictCursor", "snowflake.connector.cursor.DictCursor", "snowflake.connector.SnowflakeCursor", "snowflake.connector.cursor.SnowflakeCursor"], emits = "always" },
+    { arg = 0, param = "cursor_class", passed = true, return_type = "snowflake.connector.cursor.SnowflakeCursor(any class)" },
+]
 return_type = "snowflake.connector.cursor.SnowflakeCursor"
 opaque_to_layer3 = true
 
@@ -19422,13 +20123,41 @@ effects = ["blocking_db"]
 opaque_to_layer3 = true
 
 [[entries]]
+symbol = "snowflake.connector.cursor.SnowflakeCursor"
+effects = []
+delegates_to = ["_execute", "_execute_helper", "_execute_query"]
+opaque_to_layer3 = true
+
+[[entries]]
 symbol = "snowflake.connector.cursor.SnowflakeCursor.execute"
 effects = ["blocking_db", "db_query"]
+cases = [
+    { param = "operation", passed = true, emits = "unless-configured-otherwise" },
+]
+params = ["command"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "snowflake.connector.cursor.SnowflakeCursor.executemany"
 effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
+params = ["command"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "snowflake.connector.cursor.SnowflakeCursor(any class).execute"
+api = "snowflake.connector.cursor.SnowflakeCursor.execute"
+effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
+params = ["command"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "snowflake.connector.cursor.SnowflakeCursor(any class).executemany"
+api = "snowflake.connector.cursor.SnowflakeCursor.executemany"
+effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
+params = ["command"]
 opaque_to_layer3 = true
 
 # --- DB: databricks-sql-connector ---
@@ -19449,11 +20178,14 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "databricks.sql.client.Cursor.execute"
 effects = ["blocking_db", "db_query"]
+params = ["operation"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "databricks.sql.client.Cursor.executemany"
 effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
+params = ["operation"]
 opaque_to_layer3 = true
 
 # --- DB: mysql-connector-python ---
@@ -19469,13 +20201,28 @@ effects = ["blocking_db", "unpooled_client_alloc"]
 cases = [
     { param = "pool_name", passed = true, effects = ["blocking_db"] },
     { param = "pool_size", passed = true, effects = ["blocking_db"] },
+    { param = "pool_reset_session", passed = true, effects = ["blocking_db"] },
+    { param = "option_files", passed = true, effects = ["blocking_db"] },
+    { param = "read_default_file", passed = true, effects = ["blocking_db"] },
 ]
 return_type = "mysql.connector.connection.MySQLConnection"
 opaque_to_layer3 = true
 
 [[entries]]
+symbol = "mysql.connector.connection.MySQLConnection"
+effects = []
+delegates_to = [
+    "_execute_query", "_handle_load_data_infile", "_handle_result", "_send_cmd", "_send_data",
+    "cmd_ping", "cmd_query", "is_connected",
+]
+opaque_to_layer3 = true
+
+[[entries]]
 symbol = "mysql.connector.connection.MySQLConnection.cursor"
 effects = ["blocking_db"]
+cases = [
+    { arg = 3, param = "cursor_class", passed = true, return_type = "mysql.connector.cursor.MySQLCursor(any class)" },
+]
 return_type = "mysql.connector.cursor.MySQLCursor"
 opaque_to_layer3 = true
 
@@ -19490,13 +20237,26 @@ effects = ["blocking_db"]
 opaque_to_layer3 = true
 
 [[entries]]
+symbol = "mysql.connector.cursor.MySQLCursor"
+effects = []
+delegates_to = ["execute"]
+opaque_to_layer3 = true
+
+[[entries]]
 symbol = "mysql.connector.cursor.MySQLCursor.execute"
 effects = ["blocking_db", "db_query"]
+cases = [
+    { param = "multi", equals = false, emits = "always" },
+    { arg = 2, param = "multi", passed = true, emits = "unless-configured-otherwise" },
+]
+params = ["operation"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "mysql.connector.cursor.MySQLCursor.executemany"
 effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
+params = ["operation"]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -19505,24 +20265,63 @@ effects = ["blocking_db", "db_query"]
 opaque_to_layer3 = true
 
 [[entries]]
+symbol = "mysql.connector.cursor.MySQLCursor(any class).execute"
+api = "mysql.connector.cursor.MySQLCursor.execute"
+effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
+params = ["operation"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mysql.connector.cursor.MySQLCursor(any class).executemany"
+api = "mysql.connector.cursor.MySQLCursor.executemany"
+effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
+params = ["operation"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mysql.connector.cursor.MySQLCursor(any class).callproc"
+api = "mysql.connector.cursor.MySQLCursor.callproc"
+effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
 symbol = "mysql.connector.aio.connect"
 effects = ["db", "unpooled_client_alloc"]
+cases = [
+    { param = "pool_name", passed = true, effects = ["db"] },
+    { param = "pool_size", passed = true, effects = ["db"] },
+    { param = "pool_reset_session", passed = true, effects = ["db"] },
+    { param = "option_files", passed = true, effects = ["db"] },
+    { param = "read_default_file", passed = true, effects = ["db"] },
+]
 async_safe = true
 opaque_to_layer3 = true
 
 # --- DB: clickhouse-connect ---
 # `get_client()` asks the server for its version and settings; the clients share one pool of
 # connections. With the interface `chdb` the engine runs in the process, as DuckDB's does. An insert
-# sends many rows: no `db_query`. Checked in the releases of clickhouse-connect `>=0.8,<2` admits.
+# sends many rows: no `db_query`; `insert()` of no rows sends nothing. Checked in the releases of
+# clickhouse-connect `>=0.8,<2` admits.
 
 [[entries]]
 symbol = "clickhouse_connect.get_client"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 cases = [
     { param = "interface", one_of = ["chdb"], effects = [], return_type = "clickhouse_connect.driver._chdbclient.ChdbClient" },
     { param = "dsn", prefix = ["chdb:"], effects = [], return_type = "clickhouse_connect.driver._chdbclient.ChdbClient" },
 ]
 return_type = "clickhouse_connect.driver.client.Client"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.client.Client"
+effects = []
+delegates_to = [
+    "_context_query", "_query_with_context", "_raw_request", "command", "raw_insert", "raw_query",
+]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -19557,27 +20356,35 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "clickhouse_connect.driver.client.Client.insert"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "clickhouse_connect.driver.client.Client.insert_df"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "clickhouse_connect.driver.client.Client.insert_arrow"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "clickhouse_connect.driver.client.Client.raw_insert"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "clickhouse_connect.driver.client.Client.ping"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver._chdbclient.ChdbClient"
+effects = []
+delegates_to = ["_query_with_context", "command"]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -19592,7 +20399,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "clickhouse_connect.get_async_client"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 return_type = "clickhouse_connect.driver.asyncclient.AsyncClient"
 opaque_to_layer3 = true
@@ -19635,37 +20442,38 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.insert"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.insert_df"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.insert_arrow"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.raw_insert"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.ping"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 # --- Search: elasticsearch ---
-# A call for one document and a search are one statement; the bulk calls and the helpers send many.
-# The indices are managed through the `indices` attribute.
+# A call for one document and a search are one statement; the bulk calls and the helpers send many,
+# `helpers.bulk()` none for an empty list. The indices are managed through the `indices` attribute.
+# The waits of a client over a transport or a node class of the program's own are heuristic.
 
 [[distributions]]
 name = "elasticsearch"
@@ -19679,6 +20487,13 @@ type = "elasticsearch.client.IndicesClient"
 [[entries]]
 symbol = "elasticsearch.Elasticsearch"
 effects = ["unpooled_client_alloc"]
+cases = [
+    { param = "transport_class", passed = true, emits = "unless-configured-otherwise", return_type = "elasticsearch.Elasticsearch(other transport)" },
+    { param = "node_class", one_of = ["requests", "urllib3"], emits = "always" },
+    { param = "node_class", flag = ["elastic_transport.RequestsHttpNode", "elastic_transport.Urllib3HttpNode"], emits = "always" },
+    { param = "node_class", passed = true, emits = "unless-configured-otherwise", return_type = "elasticsearch.Elasticsearch(other transport)" },
+]
+delegates_to = ["_perform_request", "perform_request", "transport"]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -19723,57 +20538,181 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.Elasticsearch.bulk"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.Elasticsearch.mget"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.Elasticsearch.msearch"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.Elasticsearch.scroll"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.Elasticsearch.delete_by_query"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.Elasticsearch.update_by_query"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.Elasticsearch.reindex"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.Elasticsearch.info"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.Elasticsearch.ping"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch(other transport).get"
+api = "elasticsearch.Elasticsearch.get"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch(other transport).index"
+api = "elasticsearch.Elasticsearch.index"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch(other transport).create"
+api = "elasticsearch.Elasticsearch.create"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch(other transport).update"
+api = "elasticsearch.Elasticsearch.update"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch(other transport).delete"
+api = "elasticsearch.Elasticsearch.delete"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch(other transport).exists"
+api = "elasticsearch.Elasticsearch.exists"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch(other transport).search"
+api = "elasticsearch.Elasticsearch.search"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch(other transport).count"
+api = "elasticsearch.Elasticsearch.count"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch(other transport).bulk"
+api = "elasticsearch.Elasticsearch.bulk"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch(other transport).mget"
+api = "elasticsearch.Elasticsearch.mget"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch(other transport).msearch"
+api = "elasticsearch.Elasticsearch.msearch"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch(other transport).scroll"
+api = "elasticsearch.Elasticsearch.scroll"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch(other transport).delete_by_query"
+api = "elasticsearch.Elasticsearch.delete_by_query"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch(other transport).update_by_query"
+api = "elasticsearch.Elasticsearch.update_by_query"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch(other transport).reindex"
+api = "elasticsearch.Elasticsearch.reindex"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch(other transport).info"
+api = "elasticsearch.Elasticsearch.info"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch(other transport).ping"
+api = "elasticsearch.Elasticsearch.ping"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.helpers.bulk"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.AsyncElasticsearch"
 effects = ["unpooled_client_alloc"]
+cases = [
+    { param = "transport_class", passed = true, emits = "unless-configured-otherwise" },
+    { param = "node_class", passed = true, emits = "unless-configured-otherwise" },
+]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -19827,102 +20766,108 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.AsyncElasticsearch.bulk"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.AsyncElasticsearch.mget"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.AsyncElasticsearch.msearch"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.AsyncElasticsearch.scroll"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.AsyncElasticsearch.delete_by_query"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.AsyncElasticsearch.update_by_query"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.AsyncElasticsearch.reindex"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.AsyncElasticsearch.info"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.AsyncElasticsearch.ping"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.helpers.async_bulk"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
+symbol = "elasticsearch.client.IndicesClient"
+effects = []
+delegates_to = ["perform_request"]
+opaque_to_layer3 = true
+
+[[entries]]
 symbol = "elasticsearch.client.IndicesClient.create"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.client.IndicesClient.delete"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.client.IndicesClient.exists"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.client.IndicesClient.refresh"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.client.IndicesClient.get"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.client.IndicesClient.get_mapping"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.client.IndicesClient.put_mapping"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "elasticsearch.client.IndicesClient.put_settings"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 # --- Search: opensearch-py ---
@@ -19931,6 +20876,11 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "opensearchpy.OpenSearch"
 effects = ["unpooled_client_alloc"]
+cases = [
+    { arg = 1, param = "transport_class", passed = true, emits = "unless-configured-otherwise", return_type = "opensearchpy.OpenSearch(other transport)" },
+    { param = "connection_class", flag = ["opensearchpy.RequestsHttpConnection", "opensearchpy.Urllib3HttpConnection", "opensearchpy.connection.RequestsHttpConnection", "opensearchpy.connection.Urllib3HttpConnection"], emits = "always" },
+    { param = "connection_class", passed = true, emits = "unless-configured-otherwise", return_type = "opensearchpy.OpenSearch(other transport)" },
+]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -19975,57 +20925,181 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opensearchpy.OpenSearch.bulk"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opensearchpy.OpenSearch.mget"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opensearchpy.OpenSearch.msearch"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opensearchpy.OpenSearch.scroll"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opensearchpy.OpenSearch.delete_by_query"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opensearchpy.OpenSearch.update_by_query"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opensearchpy.OpenSearch.reindex"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opensearchpy.OpenSearch.info"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opensearchpy.OpenSearch.ping"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch(other transport).get"
+api = "opensearchpy.OpenSearch.get"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch(other transport).index"
+api = "opensearchpy.OpenSearch.index"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch(other transport).create"
+api = "opensearchpy.OpenSearch.create"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch(other transport).update"
+api = "opensearchpy.OpenSearch.update"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch(other transport).delete"
+api = "opensearchpy.OpenSearch.delete"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch(other transport).exists"
+api = "opensearchpy.OpenSearch.exists"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch(other transport).search"
+api = "opensearchpy.OpenSearch.search"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch(other transport).count"
+api = "opensearchpy.OpenSearch.count"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch(other transport).bulk"
+api = "opensearchpy.OpenSearch.bulk"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch(other transport).mget"
+api = "opensearchpy.OpenSearch.mget"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch(other transport).msearch"
+api = "opensearchpy.OpenSearch.msearch"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch(other transport).scroll"
+api = "opensearchpy.OpenSearch.scroll"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch(other transport).delete_by_query"
+api = "opensearchpy.OpenSearch.delete_by_query"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch(other transport).update_by_query"
+api = "opensearchpy.OpenSearch.update_by_query"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch(other transport).reindex"
+api = "opensearchpy.OpenSearch.reindex"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch(other transport).info"
+api = "opensearchpy.OpenSearch.info"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch(other transport).ping"
+api = "opensearchpy.OpenSearch.ping"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opensearchpy.helpers.bulk"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opensearchpy.AsyncOpenSearch"
 effects = ["unpooled_client_alloc"]
+cases = [
+    { arg = 1, param = "transport_class", passed = true, emits = "unless-configured-otherwise" },
+    { param = "connection_class", passed = true, emits = "unless-configured-otherwise" },
+]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -20079,61 +21153,61 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opensearchpy.AsyncOpenSearch.bulk"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opensearchpy.AsyncOpenSearch.mget"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opensearchpy.AsyncOpenSearch.msearch"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opensearchpy.AsyncOpenSearch.scroll"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opensearchpy.AsyncOpenSearch.delete_by_query"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opensearchpy.AsyncOpenSearch.update_by_query"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opensearchpy.AsyncOpenSearch.reindex"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opensearchpy.AsyncOpenSearch.info"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opensearchpy.AsyncOpenSearch.ping"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opensearchpy.helpers.async_bulk"
-effects = ["net"]
+effects = ["net", "db"]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -20147,46 +21221,46 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "chromadb.HttpClient"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "chromadb.HttpClient.create_collection"
 api = "chromadb.api.client.Client.create_collection"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 return_type = "chromadb.Collection(server)"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "chromadb.HttpClient.get_collection"
 api = "chromadb.api.client.Client.get_collection"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 return_type = "chromadb.Collection(server)"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "chromadb.HttpClient.get_or_create_collection"
 api = "chromadb.api.client.Client.get_or_create_collection"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 return_type = "chromadb.Collection(server)"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "chromadb.HttpClient.list_collections"
 api = "chromadb.api.client.Client.list_collections"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "chromadb.HttpClient.delete_collection"
 api = "chromadb.api.client.Client.delete_collection"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "chromadb.HttpClient.heartbeat"
 api = "chromadb.api.client.Client.heartbeat"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -20216,25 +21290,25 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "chromadb.Collection(server).add"
 api = "chromadb.Collection.add"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "chromadb.Collection(server).upsert"
 api = "chromadb.Collection.upsert"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "chromadb.Collection(server).update"
 api = "chromadb.Collection.update"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "chromadb.Collection(server).delete"
 api = "chromadb.Collection.delete"
-effects = ["blocking_net"]
+effects = ["blocking_net", "db"]
 opaque_to_layer3 = true
 
 [[entries]]
