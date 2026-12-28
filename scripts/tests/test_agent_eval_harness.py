@@ -339,9 +339,9 @@ def test_a_session_gets_every_ticket_in_one_list() -> None:
     [day] = tasks.days(tasks.load(["bin-swap", "best-offers"]), 2, 1)
     assert day.prompt.startswith("These are the 2 tickets for today.")
     first, second = (ticket.prompt for ticket in day.tickets)
-    assert day.prompt.endswith(f"## 1\n\n{first}\n## 2\n\n{second}")
+    assert day.prompt.endswith(f"so keep each change small.\n\n## 1\n\n{first}\n## 2\n\n{second}")
     assert day.messages[0].startswith("There are 2 tickets for today. You get them one after")
-    assert day.messages[0].endswith(f"\n\n{first}")
+    assert day.messages[0].endswith(f"so keep each change small.\n\n{first}")
     assert day.messages[1:] == (second,)
 
 

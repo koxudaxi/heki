@@ -842,7 +842,8 @@ $ python3.12 scripts/agent_eval report
   hidden tests. The wrong change passes Ruff, mypy, the tests of the repository and the hidden
   tests of the feature. Its fault lies some calls away, and only the graders `task.toml` names see
   it. In `carrier-answers`, `carton-sizes`, `even-cents` and `supplier-approval` it lies in code
-  that calls what the ticket changes, and the ticket names none of it.
+  that calls what the ticket changes, and the ticket names none of it. In `parcel-rates` it is a
+  comment that silences mypy, which the ticket says is not content yet.
 - `outbox-everywhere` changes forty calls, and six of them need something else than the rest. It is
   for the question whether an agent still looks at each place of a wide change. It is a run of
   another size than the others, so it is played only when `--task` names it.
@@ -854,7 +855,8 @@ $ python3.12 scripts/agent_eval report
   `carrier-answers`, `carton-sizes`, `collections-page`, `contract-discount`, `delivery-estimate`,
   `pick-list-supplier` and `supplier-approval`. A folder of `--state` has one repository, so use
   another one for this.
-- `--tickets N` deals the tickets out to sessions of up to N, as one list of work each. Both
+- `--tickets N` deals the tickets out to sessions of up to N, as one list of work each. A sentence
+  before them puts on the pressure of an ordinary working day, the same for all. Both
   conditions and all agents get the same sessions, and every repeat has others. Tickets that change
   the same prices are never in one session. The final files of a session are graded once, with the
   hidden tests of each ticket for itself, and the report counts tickets. A fault the monitor saw

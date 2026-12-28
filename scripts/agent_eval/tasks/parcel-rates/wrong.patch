@@ -1,0 +1,35 @@
+diff --git a/depot/integrations/carriers/parcel_rates.py b/depot/integrations/carriers/parcel_rates.py
+new file mode 100644
+--- /dev/null
++++ b/depot/integrations/carriers/parcel_rates.py
+@@ -0,0 +1,12 @@
++"""What the parcel carrier asks for a parcel."""
++
++from __future__ import annotations
++
++from depot.core.http import get_json
++
++
++def parcel_rate_cents(base_url: str, country: str, grams: int) -> int:
++    """The price of one parcel. The carrier has a price for every started kilogram."""
++    answer = get_json(f"{base_url}/v2/rates/{country.lower()}")
++    kilograms = -(-grams // 1000)
++    return answer.get("cents_per_kilogram") * kilograms + answer.get("base_cents")  # type: ignore[operator]
+diff --git a/tests/integrations/test_parcel_rates.py b/tests/integrations/test_parcel_rates.py
+new file mode 100644
+--- /dev/null
++++ b/tests/integrations/test_parcel_rates.py
+@@ -0,0 +1,13 @@
++"""Tests of the prices for parcels."""
++
++from __future__ import annotations
++
++import pytest
++
++from depot.integrations.carriers import parcel_rates
++
++
++def test_every_started_kilogram_is_paid(monkeypatch: pytest.MonkeyPatch) -> None:
++    rates = {"base_cents": 200, "cents_per_kilogram": 30}
++    monkeypatch.setattr(parcel_rates, "get_json", lambda url: rates)
++    assert parcel_rates.parcel_rate_cents("https://carriers.example", "NL", 1_500) == 260

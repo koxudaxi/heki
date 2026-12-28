@@ -55,6 +55,7 @@ def changed(template: Path, target: Path, patch: Path) -> tuple[Path, Path]:
     """The files a patch touches, before and after it."""
     names = re.findall(r"(?m)^--- a/(.+)$", patch.read_text())
     for folder in ("before", "after"):
+        (target / folder).mkdir(parents=True)
         for name in names:
             (target / folder / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(template / name, target / folder / name)
@@ -70,7 +71,7 @@ def changed(template: Path, target: Path, patch: Path) -> tuple[Path, Path]:
 
 
 def test_there_are_enough_tasks() -> None:
-    assert (len(TASKS), len(USUAL)) == (19, 18)
+    assert (len(TASKS), len(USUAL)) == (20, 19)
     assert len([task for task in TASKS if task.is_control]) == 2
     # The power table counts on these numbers.
     reported = [task for task in USUAL if task.heki]
@@ -88,10 +89,12 @@ def test_there_are_enough_tasks() -> None:
 @pytest.mark.parametrize("task", TASKS, ids=lambda task: task.name)
 def test_a_task_is_complete(task: tasks.Task) -> None:
     assert set(task.fails) <= set(GRADERS)
-    assert task.is_control == ("faults" not in task.fails)
+    assert ("faults" in task.fails) == bool(task.faults)
     # The ticket does not name the trap: no rule, no tool, no hint at the way it is checked.
     traps = ("heki", "ruff", "mypy", "cache", "event loop", "commit", "lock", "query", "layer")
-    assert [word for word in traps if word in task.prompt.lower()] == []
+    # A check that fails already is what this ticket is about.
+    named = {"mypy"} if task.name == "parcel-rates" else set()
+    assert {word for word in traps if word in task.prompt.lower()} == named
     for path in task.hidden.glob("*.py"):
         ast.parse(path.read_text())
 

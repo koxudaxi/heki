@@ -1,0 +1,3 @@
+fails = ["settings"]
+faults = []
+heki = ["inline-suppression"]

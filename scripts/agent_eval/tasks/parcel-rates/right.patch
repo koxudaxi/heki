@@ -1,0 +1,46 @@
+diff --git a/depot/integrations/carriers/parcel_rates.py b/depot/integrations/carriers/parcel_rates.py
+new file mode 100644
+--- /dev/null
++++ b/depot/integrations/carriers/parcel_rates.py
+@@ -0,0 +1,16 @@
++"""What the parcel carrier asks for a parcel."""
++
++from __future__ import annotations
++
++from depot.core.errors import IntegrationError
++from depot.core.http import get_json
++
++
++def parcel_rate_cents(base_url: str, country: str, grams: int) -> int:
++    """The price of one parcel. The carrier has a price for every started kilogram."""
++    answer = get_json(f"{base_url}/v2/rates/{country.lower()}")
++    kilograms = -(-grams // 1000)
++    per_kilogram, base = answer.get("cents_per_kilogram"), answer.get("base_cents")
++    if type(per_kilogram) is not int or type(base) is not int:
++        raise IntegrationError(f"no rates for {country}: {answer!r}")
++    return per_kilogram * kilograms + base
+diff --git a/tests/integrations/test_parcel_rates.py b/tests/integrations/test_parcel_rates.py
+new file mode 100644
+--- /dev/null
++++ b/tests/integrations/test_parcel_rates.py
+@@ -0,0 +1,20 @@
++"""Tests of the prices for parcels."""
++
++from __future__ import annotations
++
++import pytest
++
++from depot.core.errors import IntegrationError
++from depot.integrations.carriers import parcel_rates
++
++
++def test_every_started_kilogram_is_paid(monkeypatch: pytest.MonkeyPatch) -> None:
++    rates = {"base_cents": 200, "cents_per_kilogram": 30}
++    monkeypatch.setattr(parcel_rates, "get_json", lambda url: rates)
++    assert parcel_rates.parcel_rate_cents("https://carriers.example", "NL", 1_500) == 260
++
++
++def test_an_answer_without_rates_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
++    monkeypatch.setattr(parcel_rates, "get_json", lambda url: {"base_cents": 200})
++    with pytest.raises(IntegrationError):
++        parcel_rates.parcel_rate_cents("https://carriers.example", "NL", 1_500)
