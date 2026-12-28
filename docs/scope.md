@@ -811,13 +811,13 @@ Each is rare and has a closed issue with an example. An
 | Rule | The code the report can be wrong about |
 | ---- | -------------------------------------- |
 | `EFF101` | A dataclass field declared again without its default, with `field(kw_only=False)`, or as a `ClassVar` over an inherited field ([#2774](https://github.com/koxudaxi/heki/issues/2774)); a default or an `__init__` that comes from a second base ([#2767](https://github.com/koxudaxi/heki/issues/2767), [#2776](https://github.com/koxudaxi/heki/issues/2776)) |
-| `EFF101` | A property defined only under `if TYPE_CHECKING:` ([#2541](https://github.com/koxudaxi/heki/issues/2541)), a getter that raises `AttributeError` in a class with `__getattr__` ([#2540](https://github.com/koxudaxi/heki/issues/2540)), a bound method kept under a name that is a property of another class ([#2539](https://github.com/koxudaxi/heki/issues/2539)) |
+| `EFF101` | A property defined only under `if TYPE_CHECKING:` ([#2541](https://github.com/koxudaxi/heki/issues/2541)), a getter that raises `AttributeError` in a class with `__getattr__` ([#2540](https://github.com/koxudaxi/heki/issues/2540)), a bound method kept in a variable (`create = builder.build`) when another class has a property with the method's name (`build`) ([#2539](https://github.com/koxudaxi/heki/issues/2539)) |
 | `EFF101` | An attribute replaced by a `setattr` that was handed on as a value, or by the `__setstate__` of another object ([#2782](https://github.com/koxudaxi/heki/issues/2782), [#2781](https://github.com/koxudaxi/heki/issues/2781)) |
 | `EFF101` | A decorator that reads a flag another module switches, and a constant of a module handed over as an argument ([#2787](https://github.com/koxudaxi/heki/issues/2787)) |
 | `EFF101` | Two rare tests with `isinstance` ([#2701](https://github.com/koxudaxi/heki/issues/2701)), and a script beside a file with the name of a module in a source root ([#2665](https://github.com/koxudaxi/heki/issues/2665)) |
 | `EFF101`, `MUT114` | A class body that binds the name of a decorator's module again ([#2773](https://github.com/koxudaxi/heki/issues/2773), [#2731](https://github.com/koxudaxi/heki/issues/2731)) |
 | `EFF109` | A lock that another module's thread, a bound `release`, or a list of locks gives back ([#2546](https://github.com/koxudaxi/heki/issues/2546)), and a lock variable bound again after an inner function captured it ([#2583](https://github.com/koxudaxi/heki/issues/2583)) |
-| `MUT101`, `MUT111` (opt-in) | A write in the handler of the cached property's own failed read ([#1960](https://github.com/koxudaxi/heki/issues/1960)), and a getter or a loop that leaves the cache empty ([#1873](https://github.com/koxudaxi/heki/issues/1873)) |
+| `MUT101`, `MUT111` | Both rules are opt-in, and `MUT111` is experimental. A write in the handler of the cached property's own failed read ([#1960](https://github.com/koxudaxi/heki/issues/1960)), and a getter or a loop that leaves the cache empty ([#1873](https://github.com/koxudaxi/heki/issues/1873)) |
 
 ### Contract violations known to be missed
 
@@ -829,7 +829,7 @@ call through a union when the contract names the method of one member ([#2111](h
 to `run_in_executor` ([#2658](https://github.com/koxudaxi/heki/issues/2658)).
 
 Closed issues with the label
-[`frozen-scope`](https://github.com/koxudaxi/heki/issues?q=is%3Aissue%20label%3Afrozen-scope) are
+[`frozen-scope`](https://github.com/koxudaxi/heki/issues?q=is%3Aissue%20is%3Aclosed%20label%3Afrozen-scope) are
 known and not planned for now. If one of them affects your project, open an issue that shows how.
 
 ## Measured and not taken
