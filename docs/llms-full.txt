@@ -12006,7 +12006,7 @@ stubs keep their reports exact.
 ## Ecosystem knowledge: `[[tool.heki.ecosystem]]`
 
 heki ships a catalog of blocking, async-safe, and offloading APIs of the standard library and
-common packages (`requests`, `httpx`, `aiohttp`, `sqlalchemy`, `django`, `redis`, `pandas`, …).
+common packages (`requests`, `httpx`, `aiohttp`, `sqlalchemy`, `django`, `redis`, `boto3`, `openai`, `pandas`, …).
 Add your own or override an entry:
 
 ```toml

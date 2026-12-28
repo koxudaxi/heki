@@ -10,14 +10,18 @@ A call in `async def` that always runs a network, database, subprocess, or sleep
 Checks `async def` functions that reach a blocking call on the event loop, directly or through
 synchronous helpers: network I/O (`requests`, `httpx.Client`, `urllib`, `curl_cffi.requests` and its
 `Session`, the synchronous `xinference_client.RESTfulClient`
-and its model handles, the `execute()` of a supabase-py / postgrest query), the synchronous
+and its model handles, the `execute()` of a supabase-py / postgrest query), the synchronous clients
+of web services (`openai.OpenAI`, `anthropic.Anthropic`, `google.genai.Client`, `boto3` clients,
+`google.cloud.storage`, `slack_sdk`, `elasticsearch`, ...), loading a model by its name
+(`from_pretrained("org/model")`), which asks the model hub unless a cache or a local directory has it
+(heuristic), the synchronous
 Playwright API, which waits for its driver process (`sync_playwright()`, `Page.goto(...)`), host name lookups
 (`socket.getaddrinfo` / `gethostbyname` / `getfqdn`. The event loop has `loop.getaddrinfo()`.
 `getaddrinfo` with the `AI_NUMERICHOST` flag only parses an address, and `getaddrinfo(None, port)`
 with a number or `None` as the port builds the wildcard or loopback address without asking a
 resolver, so neither is reported. A service-name port, which can be a network lookup, still is),
 database drivers
-(`sqlite3`, `psycopg`, `pymongo`, ..., and the fetches of a named, server-side psycopg cursor
+(`sqlite3`, `psycopg`, `pymongo`, `mysql.connector`, ..., and the fetches of a named, server-side psycopg cursor
 `conn.cursor("name")` too), subprocesses waiting for completion, `time.sleep`, and
 waits on other threads (acquiring a `threading` lock, `Event.wait()`, `Thread.join()`,
 `queue.Queue.get()`, `put()` on a queue known to be bounded (see below), `Future.result()`,
@@ -139,7 +143,8 @@ It does not report:
   that a `mongodb+srv://` URI literal is resolved in the constructor unless `connect=False`,
   `pymysql.connect(..., defer_connect=True)`, `sqlalchemy.create_engine(...)`) and calls that
   only build an object (`Redis.pipeline()`, a
-  lazy Django `QuerySet.filter(...)`): the call that does the I/O is the one reported.
+  lazy Django `QuerySet.filter(...)`, a listing that asks for its first page once it is iterated,
+  such as `storage.Client().list_blobs(...)`): the call or loop that does the I/O is the one reported.
 - spawning a process without waiting (`subprocess.Popen(...)`).
 - private coroutine functions that only run through a synchronous driver without an event loop
   (`.send(None)`, a `run_sync` function). `asyncio.run(...)` runs its coroutine on an event loop,
