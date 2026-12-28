@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +68,14 @@ def is_paid(record: Mapping[str, Any]) -> bool:
     """Whether a model was paid for this. It is a fact of the run, whatever its agent is today. A
     record that does not tell counts as paid."""
     return bool(record.get("paid", True))
+
+
+def spent(records: Iterable[Mapping[str, Any]]) -> float:
+    """What the paid runs cost in USD, as their agents told it. One that told nothing, because it
+    still runs or was stopped, counts as much as the dearest of the others."""
+    costs = [record.get("cost_usd") for record in records if is_paid(record)]
+    known = [cost for cost in costs if cost is not None]
+    return sum(known) + (len(costs) - len(known)) * max(known, default=0.0)
 
 
 def write(folder: Path, record: Mapping[str, Any]) -> None:

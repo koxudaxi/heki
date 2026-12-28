@@ -125,6 +125,12 @@ def parser() -> argparse.ArgumentParser:
         help="start an agent that reaches a model, which costs money",
     )
     step.add_argument(
+        "--budget-usd",
+        type=float,
+        help="start no paid run once those in the folder of the results cost this much together; "
+        "the ones that have begun go on, so it can end a little above",
+    )
+    step.add_argument(
         "--again",
         action="store_true",
         help="play the paid runs that broke off once more, which costs money again; what is there "
@@ -234,10 +240,16 @@ def _run(options: argparse.Namespace) -> int:
     conditions = [condition for condition in overlay.CONDITIONS if condition in asked]
     with _harness(options, limits, may_pay=options.allow_model_calls) as harness:
         chosen = _to_play(options)
-        harness = replace(harness, sessions=_dealt(chosen, options.tickets))
+        harness = replace(
+            harness,
+            sessions=_dealt(chosen, options.tickets),
+            budget_usd=options.budget_usd,
+        )
         runs = schedule(chosen, conditions, [agent], options.repeats, tickets=options.tickets)
         done = harness.run_all(runs, options.jobs, again=options.again)
         status = _take(harness, done, _show)
+        if harness.is_spent():
+            print(f"the budget of {options.budget_usd:g} USD is spent", file=sys.stderr)
         troubles = _troubles(harness.results, [run.id for run in runs])
     return status or min(troubles, 1)
 

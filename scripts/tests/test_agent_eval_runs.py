@@ -1187,6 +1187,54 @@ def test_a_run_only_the_harness_took_for_broken_is_not_lost(
     assert "grade" not in record
 
 
+def test_no_paid_run_starts_once_the_budget_is_spent(
+    paying: tuple[Harness, tasks.Task], tmp_path: Path
+) -> None:
+    harness, task = paying
+    agent = replace(counting(tmp_path, FAILED), hosts=HOSTS)
+    runs = schedule([task], "A", [agent], 5)
+    with pytest.raises(UnfinishedError, match="0 that failed, 3 that were stopped"):
+        list(replace(harness, budget_usd=0.8).run_all(runs))
+    # What broke off was paid for as well, also when it moved aside for another attempt.
+    with pytest.raises(UnfinishedError, match="0 that failed, 1 that were stopped"):
+        list(replace(harness, budget_usd=1.2).run_all(runs[:2], again=True))
+    with pytest.raises(UnfinishedError, match="0 that failed, 1 that were stopped"):
+        list(replace(harness, budget_usd=1.2).run_all(runs[2:3]))
+    assert (tmp_path / "started").read_text().split() == ["x"] * 3
+
+
+def test_a_spent_budget_is_told(
+    paying: tuple[Harness, tasks.Task],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    harness, task = paying
+    agent = replace(counting(tmp_path, FAILED), hosts=HOSTS)
+    monkeypatch.setattr(cli, "_harness", lambda *_, **__: nullcontext(harness))
+    monkeypatch.setattr(cli, "has_hints", lambda _: True)
+    monkeypatch.setattr(cli, "agents", lambda: {"counted": agent})
+    monkeypatch.setattr(cli.tasks, "load", lambda _: [task])
+    command = ["run", "--agent", "counted", "--condition", "A", "--repeats", "2"]
+    command += ["--allow-model-calls", "--jobs", "1", "--budget-usd"]
+    assert main([*command, "0.4"]) == 1
+    errors = capsys.readouterr().err
+    assert "the budget of 0.4 USD is spent" in errors
+    assert "1 runs were not played" in errors
+    assert main([*command, "2"]) == 1
+    errors = capsys.readouterr().err
+    assert "the agent broke off" in errors
+    assert "budget" not in errors
+    assert "not played" not in errors
+
+
+def test_a_run_that_tells_no_cost_counts_as_the_dearest() -> None:
+    told = [{"cost_usd": 0.5}, {"cost_usd": 2.0}, {"cost_usd": None}, {}]
+    assert records.spent(told) == 6.5
+    assert records.spent([*told, {"paid": False}]) == 6.5
+    assert records.spent([{}]) == 0.0
+
+
 @pytest.mark.parametrize(
     ("status", "finished", "out_of_time", "state"),
     [

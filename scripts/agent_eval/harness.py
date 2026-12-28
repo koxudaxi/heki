@@ -108,6 +108,10 @@ class PaidError(Exception):
     """An agent that costs money would start, and nobody allowed it."""
 
 
+class SpentError(StoppedError):
+    """The runs of a folder cost as much as somebody agreed to, so no other starts."""
+
+
 class UnfinishedError(Exception):
     """Some runs have no grade, though everything else is done."""
 
@@ -117,7 +121,8 @@ class UnfinishedError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class Harness:
-    """`may_pay` is the word of somebody who agreed to the costs of a model. The tickets and the
+    """`may_pay` is the word of somebody who agreed to the costs of a model, and `budget_usd` how
+    far it goes: no paid run starts once those in `results` cost that much. The tickets and the
     hidden tests of all tasks lie in `tasks`. `sessions` tells how the tickets were dealt out."""
 
     sandbox: Sandbox
@@ -125,6 +130,7 @@ class Harness:
     results: Path
     limits: Limits
     may_pay: bool = False
+    budget_usd: float | None = None
     tasks: Path = FOLDER
     sessions: str = records.ONE_TICKET
     _digests: dict[Path, str] = field(default_factory=dict, compare=False)
@@ -192,8 +198,15 @@ class Harness:
     def _run(self, run: Run) -> Record:
         record = records.read(self.results / run.id)
         if record is None or not records.has_result(record) or not self._is_played(run, record):
+            if run.agent.hosts and self.is_spent():
+                raise SpentError
             record = self._play(run)
         return self.grade(run.task, record)
+
+    def is_spent(self) -> bool:
+        """Whether the runs of the folder cost as much as somebody agreed to."""
+        paid = [*records.load(self.results), *records.load(self.results / "earlier")]
+        return self.budget_usd is not None and records.spent(paid) >= self.budget_usd
 
     def _is_played(self, run: Run, record: Record) -> bool:
         same = record.get("played_with") == self._inputs(run.agent)

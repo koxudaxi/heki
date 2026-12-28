@@ -870,6 +870,10 @@ $ python3.12 scripts/agent_eval report
   off, whose run stays without a grade, and for a heki that gives no answer: it has found nothing
   and denied nothing. `grade` tries both again. `report` first tells how many runs have no grade
   and what all of them cost, also when there is nothing to compare.
+- `run --budget-usd N` starts no paid run once those in the folder of results, with the ones that
+  moved to `earlier`, cost N together. A run that told no cost counts as much as the dearest of the
+  others. The runs that have begun go on, so with `--jobs 1` it ends at most one run above N. The
+  same command with a higher N continues.
 - Nothing a model was paid for is deleted or started a second time. `run.json` tells from before
   the start that a run is paid. One that was stopped or broke off stays as it is and `run` names
   it: with `--again` it moves to `earlier` and is played once more, and it comes back when the new
