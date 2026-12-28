@@ -106,15 +106,6 @@ fn also_named(names: &[&str], e: EcosystemEntry) -> EcosystemEntry {
     }
 }
 
-/// The class `e`, whose methods look the names listed in `lines` up on the instance.
-fn delegating(lines: &[&str], e: EcosystemEntry) -> EcosystemEntry {
-    let names = lines.iter().flat_map(|line| line.split_whitespace());
-    EcosystemEntry {
-        delegates_to: names.map(str::to_owned).collect(),
-        ..e
-    }
-}
-
 /// What a call does, and the calls that do it: the classes and modules they are members of, a
 /// colon, and their names.
 fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
@@ -154,14 +145,14 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
         (
             returning(
                 "openai.lib.streaming.chat.ChatCompletionStreamManager",
-                entry(NONE),
+                conditional(NONE),
             ),
             &["openai.resources.chat.Completions: stream"],
         ),
         (
             returning(
                 "openai.lib.streaming.responses.ResponseStreamManager",
-                entry(NONE),
+                conditional(NONE),
             ),
             &["openai.resources.responses.Responses: stream"],
         ),
@@ -187,13 +178,16 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             ],
         ),
         (
-            returning("anthropic.lib.streaming.MessageStreamManager", entry(NONE)),
+            returning(
+                "anthropic.lib.streaming.MessageStreamManager",
+                conditional(NONE),
+            ),
             &["anthropic.resources.Messages: stream"],
         ),
         (
             returning(
                 "anthropic.lib.streaming.BetaMessageStreamManager",
-                entry(NONE),
+                conditional(NONE),
             ),
             &["anthropic.resources.beta.Messages: stream"],
         ),
@@ -227,7 +221,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
         (
             returning(
                 "google.genai.models.Models.generate_content_stream()",
-                entry(NONE),
+                conditional(NONE),
             ),
             &["google.genai.models.Models: generate_content_stream"],
         ),
@@ -240,7 +234,10 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             &["google.genai.chats.AsyncChats: create"],
         ),
         (
-            returning("google.genai.chats.Chat.send_message_stream()", entry(NONE)),
+            returning(
+                "google.genai.chats.Chat.send_message_stream()",
+                conditional(NONE),
+            ),
             &["google.genai.chats.Chat: send_message_stream"],
         ),
         // LLM APIs: google-generativeai
@@ -338,7 +335,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
         ),
         // LLM observability: langfuse
         (
-            returning("langfuse.Langfuse", entry(NONE)),
+            returning("langfuse.Langfuse", conditional(NONE)),
             &["langfuse: get_client"],
         ),
         (conditional(THREADS), &["langfuse.Langfuse: flush shutdown"]),
@@ -367,17 +364,6 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
         ),
         // Model hub: more calls of huggingface-hub
         (
-            delegating(
-                &[
-                    "_duplicate_lfs_files _validate_yaml create_commit create_discussion",
-                    "dataset_info get_discussion_details kernel_info list_repo_refs model_info",
-                    "preupload_lfs_files repo_info space_info",
-                ],
-                entry(NONE),
-            ),
-            &["huggingface_hub: HfApi"],
-        ),
-        (
             with_cases(
                 vec![does(NONE, by("run_as_future", is(ArgLiteral::Bool(true))))],
                 conditional(NET),
@@ -405,10 +391,6 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
                 "huggingface_hub.InferenceClient: summarization translation question_answering",
                 "huggingface_hub.InferenceClient: fill_mask",
             ],
-        ),
-        (
-            delegating(&["_inner_post"], entry(NONE)),
-            &["huggingface_hub: InferenceClient"],
         ),
         (
             async_safe(conditional(NONE)),
@@ -506,7 +488,10 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             &["google.cloud.storage.Client: get_bucket create_bucket lookup_bucket"],
         ),
         (
-            returning("google.api_core.page_iterator.HTTPIterator", entry(NONE)),
+            returning(
+                "google.api_core.page_iterator.HTTPIterator",
+                conditional(NONE),
+            ),
             &[
                 "google.cloud.storage.Client: list_blobs list_buckets",
                 "google.cloud.storage.Bucket: list_blobs",
@@ -530,6 +515,9 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
                 "google.cloud.storage.Blob: download_to_filename download_to_file rewrite exists",
                 "google.cloud.storage.Blob: delete reload patch compose make_public",
                 "google.api_core.page_iterator.HTTPIterator: __iter__",
+                "google.cloud.storage.acl.BucketACL: __iter__",
+                "google.cloud.storage.acl.DefaultObjectACL: __iter__",
+                "google.cloud.storage.acl.ObjectACL: __iter__",
             ],
         ),
         // Google Cloud: bigquery
@@ -562,7 +550,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
         (
             returning(
                 "google.api_core.page_iterator.HTTPIterator(bigquery)",
-                entry(NONE),
+                conditional(NONE),
             ),
             &["google.cloud.bigquery.Client: list_tables list_datasets list_jobs"],
         ),
@@ -600,7 +588,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             ],
         ),
         (
-            returning("google.cloud.firestore.WriteBatch", entry(NONE)),
+            returning("google.cloud.firestore.WriteBatch", conditional(NONE)),
             &["google.cloud.firestore.Client: batch"],
         ),
         (
@@ -619,7 +607,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
         (
             returning(
                 "google.cloud.firestore_v1.stream_generator.StreamGenerator",
-                entry(NONE),
+                conditional(NONE),
             ),
             &[
                 "google.cloud.firestore.CollectionReference: stream",
@@ -659,7 +647,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             ],
         ),
         (
-            returning("google.cloud.firestore.AsyncWriteBatch", entry(NONE)),
+            returning("google.cloud.firestore.AsyncWriteBatch", conditional(NONE)),
             &["google.cloud.firestore.AsyncClient: batch"],
         ),
         (
@@ -724,23 +712,19 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
         ),
         // AWS: more of boto3 and botocore
         (
-            also_named(&["boto3.session.Session"], entry(NONE)),
-            &["boto3: Session"],
-        ),
-        (
-            returning("botocore.session.Session", entry(NONE)),
+            returning("botocore.session.Session", conditional(NONE)),
             &["botocore.session: get_session"],
         ),
         (
-            returning("boto3.client", conditional(CLIENT)),
+            conditional(CLIENT),
             &["botocore.session.Session: create_client"],
         ),
         (
-            returning("botocore.paginate.Paginator", entry(NONE)),
+            returning("botocore.paginate.Paginator", conditional(NONE)),
             &["boto3.client: get_paginator"],
         ),
         (
-            returning("botocore.paginate.PageIterator", entry(NONE)),
+            returning("botocore.paginate.PageIterator", conditional(NONE)),
             &["botocore.paginate.Paginator: paginate"],
         ),
         (
@@ -776,26 +760,13 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             ],
         ),
         (
-            returning("botocore.waiter.Waiter", entry(NONE)),
+            returning("botocore.waiter.Waiter", conditional(NONE)),
             &["boto3.client: get_waiter"],
         ),
         // Sockets: websockets (threads)
         (
-            with_cases(
-                vec![does(
-                    NONE,
-                    gives(
-                        "websockets.sync.client.reconnect",
-                        by("legacy", is(ArgLiteral::Bool(false))),
-                    ),
-                )],
-                returning("websockets.sync.client.ClientConnection", conditional(NET)),
-            ),
-            &["websockets.sync.client: connect"],
-        ),
-        (
             returning("websockets.sync.client.ClientConnection", conditional(NET)),
-            &["websockets.sync.client.reconnect: __enter__ connect"],
+            &["websockets.sync.client: connect"],
         ),
         (
             with_cases(
@@ -812,7 +783,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             ],
         ),
         (
-            returning("websockets.sync.server.Server", entry(NONE)),
+            returning("websockets.sync.server.Server", conditional(NONE)),
             &["websockets.sync.server: serve"],
         ),
         // WebSockets: websocket-client
@@ -846,18 +817,14 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
         (
             conditional(CHILD),
             &[
-                "git.Repo: is_dirty archive merge_base ignored",
+                "git.Repo: is_dirty blame archive merge_base ignored",
                 "git.Remote: fetch pull push update",
             ],
         ),
         (
-            with_cases(
-                vec![does(NONE, at(2, "incremental", is(ArgLiteral::Bool(true))))],
-                conditional(CHILD),
-            ),
-            &["git.Repo: blame"],
+            returning("git.Remote", conditional(NONE)),
+            &["git.Repo: remote"],
         ),
-        (returning("git.Remote", entry(NONE)), &["git.Repo: remote"]),
         (
             returning("git.Remote", conditional(CHILD)),
             &["git.Repo: create_remote"],
@@ -884,7 +851,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             ],
         ),
         (
-            returning("github.PaginatedList.PaginatedList", entry(NONE)),
+            returning("github.PaginatedList.PaginatedList", conditional(NONE)),
             &[
                 "github.Github: search_repositories search_issues search_code",
                 "github.Repository.Repository: get_issues get_pulls get_commits get_branches",
@@ -1205,25 +1172,16 @@ pub(crate) fn client_libraries() -> Vec<(Vec<String>, EcosystemEntry)> {
         .chain(session_makers())
         .chain([
             method_of(
+                "httpx2.Client",
+                "httpx2.Client(local transport)",
+                "close",
+                entry(NONE),
+            ),
+            method_of(
                 PAGES,
                 &format!("{PAGES}(bigquery)"),
                 "__iter__",
                 conditional(NET),
-            ),
-            (
-                s(&["redis.Redis"]),
-                also_named(&["redis.StrictRedis"], entry(CLIENT)),
-            ),
-            (
-                s(&["sqlalchemy.orm.session.Session"]),
-                with_cases(own_queries(), entry(NONE)),
-            ),
-            (
-                s(&[SESSION]),
-                also_named(
-                    &["sqlalchemy.orm.session.Session"],
-                    with_cases(own_queries(), entry(NONE)),
-                ),
             ),
             (
                 s(&["mcp.ClientSession"]),
@@ -1280,7 +1238,6 @@ fn chroma(
     rows
 }
 
-const SESSION: &str = "sqlalchemy.orm.Session";
 /// The listings of Google Cloud, those of BigQuery a class of their own.
 const PAGES: &str = "google.api_core.page_iterator.HTTPIterator";
 const SESSION_OF_ANY_CLASS: &str = "sqlalchemy.orm.Session(any class)";
@@ -1288,54 +1245,19 @@ const QUERY_CLASS: &str = "sqlalchemy.orm.Query";
 /// What `query()` of a session of any class gives.
 const QUERY_OF_ANY_SESSION: &str = "sqlalchemy.orm.scoped_session.query()";
 
-/// The makers of sessions: bound to a synchronous engine, and those whose sessions may be of any
-/// class; and the registry that holds one.
+/// The makers of sessions, which may be of any class, and the registry that holds one.
 fn session_makers() -> Vec<(Vec<String>, EcosystemEntry)> {
-    let library = "sqlalchemy.orm.sessionmaker";
-    let any = returning("sqlalchemy.orm.sessionmaker(any class)", entry(NONE));
     let held = "sqlalchemy.orm.scoped_session";
-    let mut rows = vec![
-        (s(&[library]), with_cases(session_classes(), any)),
-        (s(&[held]), returning(held, entry(NONE))),
-        (
-            vec![format!("{held}.__call__")],
-            returning(SESSION_OF_ANY_CLASS, entry(NONE)),
-        ),
-    ];
-    for (class, session) in [
-        ("sqlalchemy.orm.sessionmaker(engine)", SESSION),
-        (
-            "sqlalchemy.orm.sessionmaker(any class)",
-            SESSION_OF_ANY_CLASS,
-        ),
-    ] {
-        let made = returning(session, entry(NONE));
-        let called = match session == SESSION {
-            true => with_cases(own_queries(), made.clone()),
-            false => made.clone(),
-        };
-        rows.push(method_of(library, class, "__call__", called));
-        let begun = EcosystemEntry {
-            sync_lock_or_tx: true,
-            ..made
-        };
-        rows.push(method_of(library, class, "begin", begun));
-    }
-    rows
-}
-
-/// A session given the class of its queries is one of any class.
-fn own_queries() -> Vec<ArgCase> {
-    vec![gives(SESSION_OF_ANY_CLASS, by("query_cls", passed()))]
-}
-
-/// A maker keeps its sessions untyped when it is given their class, or that of their queries.
-fn session_classes() -> Vec<ArgCase> {
-    let engine = instance(&["sqlalchemy.engine.Engine", "sqlalchemy.engine.Connection"]);
+    let made = || returning(SESSION_OF_ANY_CLASS, entry(NONE));
+    let begun = EcosystemEntry {
+        sync_lock_or_tx: true,
+        ..made()
+    };
     vec![
-        gives("sqlalchemy.orm.sessionmaker", at(1, "class_", passed())),
-        gives("sqlalchemy.orm.sessionmaker", by("query_cls", passed())),
-        gives("sqlalchemy.orm.sessionmaker(engine)", at(0, "bind", engine)),
+        (s(&["sqlalchemy.orm.sessionmaker.__call__"]), made()),
+        (s(&["sqlalchemy.orm.sessionmaker.begin"]), begun),
+        (s(&[held]), returning(held, entry(NONE))),
+        (vec![format!("{held}.__call__")], made()),
     ]
 }
 
@@ -1346,10 +1268,14 @@ const SESSIONS: [(&str, bool); 2] = [
     ("sqlalchemy.orm.scoped_session", false),
 ];
 
-/// `row` of `Session` or `Query` as the method `symbol` of one that may be of any class: a call
-/// that waits may not, and its queries are of any session.
+/// The methods whose effect is a category alone, which is not listed here.
+const CATEGORY_ALONE: [&str; 4] = ["begin", "rollback", "close", "query"];
+
+/// `row` of `Session` or `Query` as the method `symbol` of one that may be of any class: what a
+/// call does is not certain, and its queries are of any session.
 fn of_any_class(symbol: String, row: &EcosystemEntry, api: bool) -> EcosystemEntry {
-    let waits = row.effects.contains(&BlockingDb) && row.emits == Emits::Always;
+    let name = row.symbol.rsplit('.').next().unwrap();
+    let acts = !row.effects.is_empty() || CATEGORY_ALONE.contains(&name);
     let queries = |class: &String| class.replacen(QUERY_CLASS, QUERY_OF_ANY_SESSION, 1);
     let case = |case: &ArgCase| ArgCase {
         return_type: case.return_type.as_ref().map(queries),
@@ -1358,10 +1284,11 @@ fn of_any_class(symbol: String, row: &EcosystemEntry, api: bool) -> EcosystemEnt
     EcosystemEntry {
         symbol,
         api: api.then(|| row.symbol.clone()),
-        emits: match waits {
+        emits: match acts && row.emits == Emits::Always {
             true => Emits::UnlessConfiguredOtherwise,
             false => row.emits,
         },
+        sync_lock_or_tx: false,
         return_type: row.return_type.as_ref().map(queries),
         cases: row.cases.iter().map(case).collect(),
         ..row.clone()
@@ -1401,7 +1328,6 @@ fn made_and_entered(row: EcosystemEntry) -> [EcosystemEntry; 2] {
     };
     let made = EcosystemEntry {
         effects: Vec::new(),
-        emits: Emits::Always,
         return_type: Some(format!("{}()", row.symbol)),
         ..row
     };
@@ -1432,9 +1358,10 @@ pub(crate) fn repeated(rows: &BTreeMap<String, EcosystemEntry>) -> Vec<Ecosystem
         };
         let sends = !row.async_safe && !row.effects.is_empty();
         match name {
-            // The states of a client over another transport are those of any client here.
+            // A client over another transport has the rows of any client here, and what a request
+            // over a local one runs is not known.
             "HTTPTransport" => Vec::new(),
-            _ if name.starts_with("Client(other transport)") => Vec::new(),
+            _ if name.starts_with("Client(") => Vec::new(),
             _ if sends && name.ends_with("stream") => Vec::from(made_and_entered(row)),
             _ => vec![row],
         }

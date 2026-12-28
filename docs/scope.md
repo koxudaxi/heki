@@ -613,7 +613,7 @@ Catalog lookups are exact. These contribute no effect until you add them with
 [`[[tool.heki.ecosystem]]`](configuration.md#ecosystem-knowledge-toolhekiecosystem):
 
 - a class reached through another public name: `from sqlalchemy import Engine` for
-  `sqlalchemy.engine.Engine`;
+  `sqlalchemy.engine.Engine`, `redis.StrictRedis` for `redis.Redis`;
 - a method the catalog does not list;
 - objects reached through subscripts, which have no known class: `client["app"]["users"]`.
 

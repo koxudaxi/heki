@@ -1,11 +1,12 @@
 //! The clients of network services, databases and model hubs in the ecosystem catalog, end to end:
 //! a synchronous call in `async def` and a client or a statement per iteration are reported; the
 //! asynchronous twin, a client built once, a call that only builds, and one on a thread are not.
-//! Each line of a source that is reported ends with the reports it gets. The calls of these
-//! libraries give heuristic reports; those of the sessions of a `sessionmaker` and of a
-//! `redis.StrictRedis` are exact. The libraries are not installed: heki resolves imports by name.
+//! Each line of a source that is reported ends with the reports it gets, all of them heuristic.
+//! The libraries are not installed: heki resolves imports by name.
 
 mod common;
+
+use std::collections::BTreeSet;
 
 use common::Project;
 use serde_json::Value;
@@ -184,7 +185,7 @@ async def tp_requests(name, sql):
         print(found)
     secretmanager.SecretManagerServiceClient().access_secret_version(name=name)  # EFF101 [heuristic]
     pubsub_v1.SubscriberClient().pull(subscription=name)  # EFF101 [heuristic]
-    boto3.session.Session().client("ecs").run_task(taskDefinition=name)  # EFF101 [heuristic]
+    boto3.client("ecs").run_task(taskDefinition=name)  # EFF101 [heuristic]
     for page in s3.get_paginator("list_objects_v2").paginate(Bucket="b"):  # EFF101 [heuristic]
         print(page)
     s3.get_waiter("object_exists").wait(Bucket="b", Key=name)  # EFF101 [heuristic]
@@ -297,7 +298,6 @@ fn web_api_clients_wait_for_their_requests() {
 const DATABASES: &str = r#"import chromadb
 import clickhouse_connect
 import mysql.connector
-import redis
 import snowflake.connector
 from databricks import sql as databricks_sql
 from elasticsearch import AsyncElasticsearch, Elasticsearch, helpers
@@ -305,7 +305,6 @@ from opensearchpy import OpenSearch
 
 search = Elasticsearch("https://example.com")
 vectors = chromadb.PersistentClient("data")
-cache = redis.StrictRedis(host="cache")
 
 
 async def tp_statements(query, rows):
@@ -318,7 +317,6 @@ async def tp_statements(query, rows):
     helpers.bulk(search, rows)  # EFF101 [heuristic]
     OpenSearch().info()  # EFF101 [heuristic]
     vectors.get_collection("c").query(query_texts=[query])  # EFF101 [heuristic], EFF101 [heuristic]
-    cache.get("key")  # EFF101
 
 
 async def tn_async_twins(query, rows, asearch: AsyncElasticsearch):
@@ -337,15 +335,13 @@ def tp_statement_per_item(ids):
     for i in ids:
         search.get(index="i", id=i)  # EFF103 [heuristic]
         collection.get(ids=[i])  # EFF103 [heuristic]
-        cache.get(i)  # EFF103
 
 
-def tp_connection_per_item(hosts, pool):
+def tp_connection_per_item(hosts):
     for host in hosts:
         mysql.connector.connect(host=host)  # EFF102 [heuristic]
         mysql.connector.connect(host=host, pool_name="p")
         clickhouse_connect.get_client(host=host)
-        redis.StrictRedis(connection_pool=pool)  # EFF102
 
 
 def tn_one_call(rows, ids):
@@ -362,7 +358,6 @@ fn database_and_search_clients_wait_for_their_statements() {
 const SESSIONS: &str = r#"from sqlalchemy import create_engine
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import scoped_session, sessionmaker
-from sqlalchemy.orm.session import Session
 
 from caching import CachedQuery
 
@@ -371,52 +366,37 @@ Bound = sessionmaker(bind=engine)
 Later = sessionmaker(expire_on_commit=False)
 Threads = scoped_session(sessionmaker())
 Classed = sessionmaker(create_async_engine("postgresql+asyncpg://"), class_=AsyncSession)
-Cached = sessionmaker(engine, query_cls=CachedQuery)
-Several = sessionmaker(engine, binds={}, twophase=True, autobegin=False)
+Later.configure(query_cls=CachedQuery)
 
 
-async def tp_sessions(statement, model, typed: Session):
+async def tp_sessions(statement, model):
     with Bound() as session:
-        session.execute(statement)  # EFF101
-    with Bound.begin() as session:
-        session.scalars(statement)  # EFF101
-    with Later() as session:
         session.execute(statement)  # EFF101 [heuristic]
+    with Bound.begin() as session:
+        session.scalars(statement)  # EFF101 [heuristic]
+    with Later() as session:
         session.query(model).all()  # EFF101 [heuristic]
+        session.begin_nested()  # EFF101 [heuristic]
     Threads.execute(statement)  # EFF101 [heuristic]
     Threads().query(model).all()  # EFF101 [heuristic]
-    typed.execute(statement)  # EFF101
-    Several().query(model).all()  # EFF101
 
 
-async def tp_sessions_with_their_own_queries(model, settings):
-    Bound(query_cls=CachedQuery).query(model).all()  # EFF101 [heuristic]
-    Bound(**settings).query(model).all()  # EFF101 [heuristic]
-    Session(engine, query_cls=CachedQuery).query(model).all()  # EFF101 [heuristic]
-
-
-async def tn_sessions(statement, model, settings):
-    Cached().query(model).all()
-    sessionmaker(engine, **settings)().query(model).all()
+async def tn_sessions(statement, model):
     async with Classed() as session:
-        waiting = session.execute(statement)
-        await waiting
+        await session.execute(statement)
     Bound().query(model).filter()
 
 
 def tp_statement_per_item(statements):
     session = Bound()
-    later = Later()
     for statement in statements:
-        session.execute(statement)  # EFF103
-        later.execute(statement)  # EFF103 [heuristic]
+        session.execute(statement)  # EFF103 [heuristic]
 "#;
 
-/// The sessions of a `sessionmaker` are synchronous for certain when it is bound to an `Engine`,
-/// which an `AsyncSession` refuses, and untyped when it is given their class or that of their
-/// queries. The others may be of a class of the program, and so may their queries.
+/// A `sessionmaker` may be given another class for its sessions or for their queries, when it is
+/// made and later: their calls may wait.
 #[test]
-fn a_session_maker_tells_the_class_of_its_sessions() {
+fn the_sessions_of_a_session_maker_may_wait() {
     let [said, found] = reports("client_libraries_sessions", SESSIONS);
     assert_eq!(found, said);
 }
@@ -482,17 +462,15 @@ import mysql.connector
 from elasticsearch import Elasticsearch, helpers
 from huggingface_hub import whoami
 from langfuse import Langfuse
-from sqlalchemy.orm import Session
 
 search = Elasticsearch("https://example.com")
 traces = Langfuse()
 
 
-async def tp_maybe_nothing(rows, session: Session, name):
+async def tp_maybe_nothing(rows, name):
     cursor = mysql.connector.connect().cursor()  # EFF101 [heuristic], EFF101 [heuristic]
     cursor.executemany("INSERT INTO t VALUES (%s)", rows)  # EFF101 [heuristic]
     helpers.bulk(search, rows)  # EFF101 [heuristic]
-    session.begin_nested()  # EFF101 [heuristic]
     traces.get_prompt(name)  # EFF101 [heuristic]
     git.Repo(name).is_dirty()  # EFF101 [heuristic]
     whoami(cache=True)  # EFF101 [heuristic]
@@ -505,7 +483,7 @@ def tp_statement_given_by_name(tables):
         cursor.execute(operation=f"SELECT * FROM {table}")  # EFF103 [heuristic]
 "#;
 
-/// A call that sends nothing for an empty list, with nothing pending, or while a cache has the
+/// A call that sends nothing for an empty list, or while a cache has the
 /// answer may wait. A statement passed by its name is read as one passed first is.
 #[test]
 fn a_call_with_nothing_to_send_may_wait() {
@@ -517,8 +495,6 @@ const OWN_CLASSES: &str = r#"import httpx2
 import mysql.connector
 import openai
 import slack_sdk.web.client
-import sqlalchemy.orm.session
-from sqlalchemy.orm import Session
 
 
 class Silent(slack_sdk.web.client.WebClient):
@@ -526,14 +502,7 @@ class Silent(slack_sdk.web.client.WebClient):
         print(message)
 
 
-class Counting(sqlalchemy.orm.session.Session):
-    def execute(self, statement):
-        print(statement)
-
-
-async def tp_maybe_the_library(answer, url, statement, session: Session):
-    Counting().scalars(statement)  # EFF101
-    session.execute("SELECT 1")  # EFF101 [heuristic]
+async def tp_maybe_the_library(answer, url):
     Silent().chat_update(channel="c", ts="1")  # EFF101 [heuristic]
     local = httpx2.MockTransport(answer)
     openai.OpenAI(http_client=httpx2.Client(transport=local)).models.list()  # EFF101 [heuristic]
@@ -542,9 +511,8 @@ async def tp_maybe_the_library(answer, url, statement, session: Session):
     httpx2.Client(transport=local, mounts={"https://": answer}).get(url)  # EFF101 [heuristic]
 
 
-async def tn_calls_of_the_program(answer, url, statement):
+async def tn_calls_of_the_program(answer, url):
     Silent().chat_postMessage(channel="c", text="t")
-    Counting().execute(statement)
     httpx2.Client(transport=httpx2.MockTransport(answer)).get(url)
 
 
@@ -583,8 +551,9 @@ def upload(name):
     storage.Client().bucket("b").blob(name).upload_from_string("x")
 "#;
 
-/// The lines of `source` that `EFF201` reports where the effect `forbidden` is forbidden.
-fn reaching(name: &str, forbidden: &str, source: &str) -> Vec<u64> {
+/// The names of the functions of `source` that `EFF201` reports where the effect `forbidden` is
+/// forbidden.
+fn reaching(name: &str, forbidden: &str, source: &str) -> Vec<String> {
     let p = Project::new(name);
     p.write(
         "pyproject.toml",
@@ -596,28 +565,142 @@ fn reaching(name: &str, forbidden: &str, source: &str) -> Vec<u64> {
     let (code, stdout, stderr) = p.check(&["--output-format", "json", "--select", "EFF201"]);
     assert_eq!(code, 1, "{stdout}{stderr}");
     let reports: Vec<Value> = serde_json::from_str(&stdout).unwrap();
-    (reports.iter())
-        .map(|r| r["line"].as_u64().unwrap())
-        .collect()
+    let lines = BTreeSet::from_iter(reports.iter().map(|r| r["line"].as_u64().unwrap()));
+    let mut inside = "";
+    let mut functions = Vec::new();
+    for (line, text) in (1..).zip(source.lines()) {
+        if let Some((name, _)) = text.strip_prefix("def ").and_then(|t| t.split_once('(')) {
+            inside = name;
+        }
+        if lines.contains(&line) && !inside.is_empty() {
+            functions.push(inside.to_owned());
+        }
+    }
+    functions.dedup();
+    functions
 }
 
 /// A call that sends no single statement is a database call to an effect boundary all the same.
 #[test]
 fn a_write_of_many_rows_reaches_the_database() {
-    let lines = reaching("client_libraries_many_rows", "db", MANY_ROWS);
-    assert_eq!(lines, [7, 11, 15]);
+    let found = reaching("client_libraries_many_rows", "db", MANY_ROWS);
+    assert_eq!(found, ["bulk", "insert", "make"]);
 }
 
-const IN_THE_BACKGROUND: &str = r#"from huggingface_hub import upload_file
+const READ_LATER: &str = r#"from clickhouse_connect import get_client
+from git import Repo
+from github import Github
+from google.cloud import bigquery, firestore, storage
+from google.cloud.storage import Bucket
+from httpx2 import Client, MockTransport, stream
+from huggingface_hub import upload_file
+from ollama import chat
+from openai import OpenAI
+from sqlalchemy.orm import scoped_session, sessionmaker
+from websockets.sync.client import connect
+from websockets.sync.server import serve
+
+Later = sessionmaker()
+Threads = scoped_session(Later)
+local = Client(transport=MockTransport(print))
 
 
-def publish(path):
+def upload_in_the_background(path):
     return upload_file(path_or_fileobj=path, path_in_repo="m", repo_id="r", run_as_future=True)
+
+
+def pages(client: storage.Client):
+    return client.list_blobs("b").pages
+
+
+def next_table(client: bigquery.Client):
+    return next(client.list_tables("d"))
+
+
+def access_list(bucket: Bucket):
+    return [entry for entry in bucket.blob("x").acl]
+
+
+def committed_at_the_end(client: firestore.Client):
+    with client.batch():
+        pass
+
+
+def count(hub: Github):
+    return hub.search_issues("x").totalCount
+
+
+def first(hub: Github):
+    return hub.search_issues("x")[0]
+
+
+def completed_later(hub: Github):
+    return hub.get_repo("a/b", lazy=True).description
+
+
+def made_stream(url):
+    return stream("GET", url)
+
+
+def made_answer(client: OpenAI):
+    return client.responses.stream(model="m", input="hi")
+
+
+def next_part(messages):
+    return next(chat(model="m", messages=messages, stream=True))
+
+
+def blamed(repo: Repo):
+    return list(repo.blame("HEAD", "f", incremental=True))
+
+
+def urls(repo: Repo):
+    return repo.remote().urls
+
+
+def reconnecting(url):
+    for socket in connect(url, legacy=False):
+        return socket
+
+
+def received(socket_url):
+    return connect(socket_url).recv(timeout=0)
+
+
+def listening(handler):
+    return serve(handler, "localhost", 80)
+
+
+def in_process():
+    return get_client(interface="chdb")
+
+
+def first_row(model):
+    return Later().query(model)[0]
+
+
+def first_row_of_the_thread(model):
+    return Threads.query(model).filter()[0]
+
+
+def answered_by_the_program(url):
+    return local.get(url)
+
+
+def only_named(client: storage.Client, documents: firestore.Client):
+    return client.bucket("b").blob("x"), documents.collection("c").document("d")
 "#;
 
-/// An upload on a thread of the library does not wait here, and uses the network all the same.
+/// What a call returns may do its work, when it is iterated, entered, indexed or read. Where every
+/// effect is forbidden, such a call is refused as one the catalog does not know is.
 #[test]
-fn an_upload_in_the_background_reaches_the_network() {
-    let lines = reaching("client_libraries_background", "net", IN_THE_BACKGROUND);
-    assert_eq!(lines, [5]);
+fn a_call_whose_result_does_the_work_is_not_pure() {
+    let found = reaching("client_libraries_read_later", "pure", READ_LATER);
+    let all = READ_LATER
+        .lines()
+        .filter_map(|line| Some(line.strip_prefix("def ")?.split_once('(')?.0));
+    assert_eq!(
+        found,
+        Vec::from_iter(all.filter(|name| *name != "only_named"))
+    );
 }

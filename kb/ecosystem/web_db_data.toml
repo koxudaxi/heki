@@ -2498,17 +2498,9 @@ opaque_to_layer3 = true
 
 # --- DB: SQLAlchemy (sync) ---
 # `create_engine` connects lazily, on the first `connect()` / `begin()`.
-# `sessionmaker()` makes `Session`s, or instances of the class passed as `class_`, which may be
-# `AsyncSession` (SQLAlchemy 1.4 style), whose coroutines would look blocking when not awaited
-# directly. So a maker given `class_` keeps its sessions untyped, and so does one given `query_cls`,
-# the class of what `Session.query()` gives; the other arguments (`binds`, `twophase`, `autobegin`)
-# choose the engine and the transaction of a call that sends its statement. A session given
-# `query_cls` itself is a `Session(any class)`. An `AsyncSession` refuses a
-# synchronous engine (`_get_sync_engine_or_connection`), so a maker bound to an `Engine` is a class
-# of its own here whose sessions are `Session`s. Any other maker may still be given `class_` by an
-# unpacked mapping: its sessions are the class `Session(any class)`, whose calls wait unless
-# configured otherwise, and so do those of the class `scoped_session.query()`, what its `query()`
-# returns: a class of the program may answer without a database.
+# The sessions of a `sessionmaker()` are the class `Session(any class)`, whose calls wait unless
+# configured otherwise: its arguments, or `configure()` later, may give it another class
+# (`class_`) or another class of queries (`query_cls`).
 
 [[entries]]
 symbol = "sqlalchemy.create_engine"
@@ -2556,19 +2548,6 @@ opaque_to_layer3 = true
 symbol = "sqlalchemy.engine.Connection.rollback"
 effects = ["blocking_db"]
 emits = "if-pending"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.Session"
-effects = []
-cases = [{ param = "query_cls", passed = true, return_type = "sqlalchemy.orm.Session(any class)" }]
-aliases = ["sqlalchemy.orm.session.Session"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.session.Session"
-effects = []
-cases = [{ param = "query_cls", passed = true, return_type = "sqlalchemy.orm.Session(any class)" }]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -2639,12 +2618,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "sqlalchemy.orm.sessionmaker"
 effects = []
-return_type = "sqlalchemy.orm.sessionmaker(any class)"
-cases = [
-    { arg = 1, param = "class_", passed = true, return_type = "sqlalchemy.orm.sessionmaker" },
-    { param = "query_cls", passed = true, return_type = "sqlalchemy.orm.sessionmaker" },
-    { arg = 0, param = "bind", instance_of = ["sqlalchemy.engine.Engine", "sqlalchemy.engine.Connection"], return_type = "sqlalchemy.orm.sessionmaker(engine)" },
-]
+return_type = "sqlalchemy.orm.sessionmaker"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -3213,37 +3187,12 @@ opaque_to_layer3 = true
 
 # --- DB: SQLAlchemy sessions made by a `sessionmaker` or held by a `scoped_session` ---
 # The rows of `Session` for the sessions of `sessionmaker()` (above) and for a `scoped_session`, which
-# calls the session of the thread, and the rows of `Query` for their queries. A `scoped_session` may
-# hold the maker of an asynchronous class (deprecated in SQLAlchemy 1.4.23), or of the program's own.
+# calls the session of the thread, and the rows of `Query` for their queries. `query()` has the
+# category `db`: a query runs when it is iterated or indexed.
 
 [[entries]]
-symbol = "sqlalchemy.orm.sessionmaker(engine).__call__"
-api = "sqlalchemy.orm.sessionmaker.__call__"
+symbol = "sqlalchemy.orm.sessionmaker.__call__"
 effects = []
-return_type = "sqlalchemy.orm.Session"
-cases = [{ param = "query_cls", passed = true, return_type = "sqlalchemy.orm.Session(any class)" }]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.sessionmaker(engine).begin"
-api = "sqlalchemy.orm.sessionmaker.begin"
-effects = ["db"]
-sync_lock_or_tx = true
-return_type = "sqlalchemy.orm.Session"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.sessionmaker(any class).__call__"
-api = "sqlalchemy.orm.sessionmaker.__call__"
-effects = []
-return_type = "sqlalchemy.orm.Session(any class)"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.sessionmaker(any class).begin"
-api = "sqlalchemy.orm.sessionmaker.begin"
-effects = ["db"]
-sync_lock_or_tx = true
 return_type = "sqlalchemy.orm.Session(any class)"
 opaque_to_layer3 = true
 
@@ -3260,7 +3209,8 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "sqlalchemy.orm.Session(any class).query"
 api = "sqlalchemy.orm.Session.query"
-effects = []
+effects = ["db"]
+emits = "unless-configured-otherwise"
 return_type = "sqlalchemy.orm.scoped_session.query()[$0()]"
 cases = [{ arg = 1, passed = true, return_type = "sqlalchemy.orm.scoped_session.query()" }]
 opaque_to_layer3 = true
@@ -3327,7 +3277,7 @@ opaque_to_layer3 = true
 symbol = "sqlalchemy.orm.Session(any class).begin"
 api = "sqlalchemy.orm.Session.begin"
 effects = ["db"]
-sync_lock_or_tx = true
+emits = "unless-configured-otherwise"
 exit_suppresses = false
 opaque_to_layer3 = true
 
@@ -3335,20 +3285,21 @@ opaque_to_layer3 = true
 symbol = "sqlalchemy.orm.Session(any class).begin_nested"
 api = "sqlalchemy.orm.Session.begin_nested"
 effects = ["blocking_db"]
-emits = "if-pending"
-sync_lock_or_tx = true
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Session(any class).rollback"
 api = "sqlalchemy.orm.Session.rollback"
 effects = ["db"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Session(any class).close"
 api = "sqlalchemy.orm.Session.close"
 effects = ["db"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -3640,7 +3591,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.scoped_session.query"
-effects = []
+effects = ["db"]
+emits = "unless-configured-otherwise"
 return_type = "sqlalchemy.orm.scoped_session.query()[$0()]"
 cases = [{ arg = 1, passed = true, return_type = "sqlalchemy.orm.scoped_session.query()" }]
 opaque_to_layer3 = true
@@ -3699,25 +3651,26 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "sqlalchemy.orm.scoped_session.begin"
 effects = ["db"]
-sync_lock_or_tx = true
+emits = "unless-configured-otherwise"
 exit_suppresses = false
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.scoped_session.begin_nested"
 effects = ["blocking_db"]
-emits = "if-pending"
-sync_lock_or_tx = true
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.scoped_session.rollback"
 effects = ["db"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.scoped_session.close"
 effects = ["db"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 # --- DB: SQLAlchemy (asyncio) ---
@@ -6604,12 +6557,11 @@ opaque_to_layer3 = true
 # (`pipe.set(k, v).incr(n).execute()`). `watch()` sends `WATCH` at once; the commands a watching
 # pipeline then runs immediately (until `multi()`) are not told apart from buffered ones, the
 # `watch()` call is reported. `scan` is called in a cursor loop by design, so it is no `db_query`.
-# `redis.StrictRedis` is an alias of `redis.Redis`; its own row is for a call by that name.
+# `redis.StrictRedis` is an alias of `redis.Redis`.
 
 [[entries]]
 symbol = "redis.Redis"
 effects = ["unpooled_client_alloc"]
-aliases = ["redis.StrictRedis"]
 exit_suppresses = false
 opaque_to_layer3 = true
 
@@ -11938,10 +11890,9 @@ opaque_to_layer3 = true
 
 # --- DB transaction starters (EFF106, opt-in) ---
 # A `with` block over the result of the call holds a transaction (and its pooled connection).
-# `Connection.begin_nested()` sends `SAVEPOINT` at the call, so it blocks. `Session.begin_nested()`
-# flushes the pending changes, and with none sends nothing: its `SAVEPOINT` goes out with the next
-# statement. Like a driver's `commit()`, transaction control is no `db_query`. `begin()` sends
-# nothing until the first statement.
+# `Connection.begin_nested()` sends `SAVEPOINT` at the call and `Session.begin_nested()` flushes
+# the pending changes first, so both block; like a driver's `commit()`, transaction control is
+# no `db_query`. `begin()` sends nothing until the first statement.
 
 [[entries]]
 symbol = "sqlalchemy.orm.Session.begin"
@@ -11953,7 +11904,6 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "sqlalchemy.orm.Session.begin_nested"
 effects = ["blocking_db"]
-emits = "if-pending"
 sync_lock_or_tx = true
 opaque_to_layer3 = true
 
@@ -11961,6 +11911,7 @@ opaque_to_layer3 = true
 symbol = "sqlalchemy.orm.sessionmaker.begin"
 effects = ["db"]
 sync_lock_or_tx = true
+return_type = "sqlalchemy.orm.Session(any class)"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -14414,13 +14365,15 @@ opaque_to_layer3 = true
 
 # --- Client libraries: from here to the vector stores ---
 # Every effect of these rows is `unless-configured-otherwise`: a client may be given a transport of
-# its own, answer from a cache, or be disabled, which the call does not show.
+# its own, answer from a cache, or be disabled, which the call does not show. A call that waits for
+# nothing itself has the category (`net`, `db`, `fs`) of what reading, entering or iterating the
+# object it returns does: only a row for that object names the wait.
 
 # --- HTTP: httpx2 ---
 # The API of httpx under another name, and the HTTP client of the OpenAI and Anthropic SDKs from
-# their 3.0 and 2.0 releases on: the rows are those of `httpx`, a client over a local transport a
-# class of its own as there. `stream()` makes a context manager, which sends the request when it is
-# entered.
+# their 3.0 and 2.0 releases on: the rows are those of `httpx`, a client over a local transport,
+# whose requests run an application of the program and have no row. `stream()` makes a context
+# manager, which sends the request when it is entered.
 
 [[distributions]]
 name = "httpx2"
@@ -14477,7 +14430,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx2.stream"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "httpx2.stream()"
 opaque_to_layer3 = true
 
@@ -14555,7 +14509,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx2.Client.stream"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "httpx2.Client.stream()"
 opaque_to_layer3 = true
 
@@ -14566,62 +14521,8 @@ emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "httpx2.Client(local transport).get"
-api = "httpx2.Client.get"
-effects = []
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "httpx2.Client(local transport).post"
-api = "httpx2.Client.post"
-effects = []
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "httpx2.Client(local transport).put"
-api = "httpx2.Client.put"
-effects = []
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "httpx2.Client(local transport).delete"
-api = "httpx2.Client.delete"
-effects = []
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "httpx2.Client(local transport).patch"
-api = "httpx2.Client.patch"
-effects = []
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "httpx2.Client(local transport).head"
-api = "httpx2.Client.head"
-effects = []
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "httpx2.Client(local transport).options"
-api = "httpx2.Client.options"
-effects = []
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "httpx2.Client(local transport).request"
-api = "httpx2.Client.request"
-effects = []
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "httpx2.Client(local transport).send"
-api = "httpx2.Client.send"
-effects = []
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "httpx2.Client(local transport).stream"
-api = "httpx2.Client.stream"
+symbol = "httpx2.Client(local transport).close"
+api = "httpx2.Client.close"
 effects = []
 opaque_to_layer3 = true
 
@@ -14845,7 +14746,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.resources.chat.Completions.stream"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "openai.lib.streaming.chat.ChatCompletionStreamManager"
 opaque_to_layer3 = true
 
@@ -14903,7 +14805,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.resources.responses.Responses.stream"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "openai.lib.streaming.responses.ResponseStreamManager"
 opaque_to_layer3 = true
 
@@ -15182,7 +15085,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anthropic.resources.Messages.stream"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "anthropic.lib.streaming.MessageStreamManager"
 opaque_to_layer3 = true
 
@@ -15304,7 +15208,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anthropic.resources.beta.Messages.stream"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "anthropic.lib.streaming.BetaMessageStreamManager"
 opaque_to_layer3 = true
 
@@ -15443,7 +15348,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.genai.models.Models.generate_content_stream"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "google.genai.models.Models.generate_content_stream()"
 opaque_to_layer3 = true
 
@@ -15695,7 +15601,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.genai.chats.Chat.send_message_stream"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "google.genai.chats.Chat.send_message_stream()"
 opaque_to_layer3 = true
 
@@ -15925,7 +15832,7 @@ symbol = "ollama.chat"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
 cases = [
-    { param = "stream", equals = true, effects = [], return_type = "ollama.Client.chat()" },
+    { param = "stream", equals = true, effects = ["net"], return_type = "ollama.Client.chat()" },
 ]
 opaque_to_layer3 = true
 
@@ -15934,7 +15841,7 @@ symbol = "ollama.Client.chat"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
 cases = [
-    { param = "stream", equals = true, effects = [], return_type = "ollama.Client.chat()" },
+    { param = "stream", equals = true, effects = ["net"], return_type = "ollama.Client.chat()" },
 ]
 opaque_to_layer3 = true
 
@@ -15943,7 +15850,7 @@ symbol = "ollama.generate"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
 cases = [
-    { param = "stream", equals = true, effects = [], return_type = "ollama.Client.generate()" },
+    { param = "stream", equals = true, effects = ["net"], return_type = "ollama.Client.generate()" },
 ]
 opaque_to_layer3 = true
 
@@ -15952,7 +15859,7 @@ symbol = "ollama.Client.generate"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
 cases = [
-    { param = "stream", equals = true, effects = [], return_type = "ollama.Client.generate()" },
+    { param = "stream", equals = true, effects = ["net"], return_type = "ollama.Client.generate()" },
 ]
 opaque_to_layer3 = true
 
@@ -15961,7 +15868,7 @@ symbol = "ollama.pull"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
 cases = [
-    { param = "stream", equals = true, effects = [], return_type = "ollama.Client.pull()" },
+    { param = "stream", equals = true, effects = ["net"], return_type = "ollama.Client.pull()" },
 ]
 opaque_to_layer3 = true
 
@@ -15970,7 +15877,7 @@ symbol = "ollama.Client.pull"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
 cases = [
-    { param = "stream", equals = true, effects = [], return_type = "ollama.Client.pull()" },
+    { param = "stream", equals = true, effects = ["net"], return_type = "ollama.Client.pull()" },
 ]
 opaque_to_layer3 = true
 
@@ -16148,7 +16055,8 @@ verified = ">=3.0,<6"
 
 [[entries]]
 symbol = "langfuse.get_client"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "langfuse.Langfuse"
 opaque_to_layer3 = true
 
@@ -16315,16 +16223,6 @@ opaque_to_layer3 = true
 # The functions of the package are the methods of one `HfApi` it makes. A repository listing that is
 # a generator (`list_models`, `list_repo_tree`) sends its request when it is iterated and has no
 # row. `whoami(cache=True)` asks once per token.
-
-[[entries]]
-symbol = "huggingface_hub.HfApi"
-effects = []
-delegates_to = [
-    "_duplicate_lfs_files", "_validate_yaml", "create_commit", "create_discussion", "dataset_info",
-    "get_discussion_details", "kernel_info", "list_repo_refs", "model_info", "preupload_lfs_files",
-    "repo_info", "space_info",
-]
-opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.HfApi.create_commit"
@@ -16528,12 +16426,6 @@ opaque_to_layer3 = true
 symbol = "huggingface_hub.whoami"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "huggingface_hub.InferenceClient"
-effects = []
-delegates_to = ["_inner_post"]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -17220,15 +17112,28 @@ emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 # --- Google Cloud: storage ---
-# A client opens its connections on the first request. `bucket()` and `blob()` only name an object.
-# The listings return a page iterator, which sends a request per page while it is iterated. Inside
-# `with client.batch():` a call about an object or a bucket is kept, and the batch sends them all
-# when it ends: only uploads, downloads and `rewrite()` send their own request there.
+# A client opens its connections on the first request. `bucket()` and `blob()` only name an object,
+# whose access list is asked for when it is iterated. The listings return a page iterator, which
+# sends a request per page while it is iterated. Inside `with client.batch():` a call about an
+# object or a bucket is kept, and the batch sends them all when it ends: only uploads, downloads and
+# `rewrite()` send their own request there.
 
 [[distributions]]
 name = "google-cloud-storage"
 packages = ["google.cloud.storage", "google.api_core.page_iterator"]
 verified = ">=2.19,<4"
+
+[[attributes]]
+symbol = "google.cloud.storage.Bucket.acl"
+type = "google.cloud.storage.acl.BucketACL"
+
+[[attributes]]
+symbol = "google.cloud.storage.Bucket.default_object_acl"
+type = "google.cloud.storage.acl.DefaultObjectACL"
+
+[[attributes]]
+symbol = "google.cloud.storage.Blob.acl"
+type = "google.cloud.storage.acl.ObjectACL"
 
 [[entries]]
 symbol = "google.cloud.storage.Client"
@@ -17265,13 +17170,15 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.storage.Client.list_blobs"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "google.api_core.page_iterator.HTTPIterator"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.storage.Client.list_buckets"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "google.api_core.page_iterator.HTTPIterator"
 opaque_to_layer3 = true
 
@@ -17297,7 +17204,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.storage.Bucket.list_blobs"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "google.api_core.page_iterator.HTTPIterator"
 opaque_to_layer3 = true
 
@@ -17439,6 +17347,24 @@ effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
+[[entries]]
+symbol = "google.cloud.storage.acl.BucketACL.__iter__"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.acl.DefaultObjectACL.__iter__"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.cloud.storage.acl.ObjectACL.__iter__"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
 # --- Google Cloud: bigquery ---
 # `query()` sends the job and returns it; `result()` waits for its end, unless the job is known to
 # be done. The listings return a page iterator; `list_rows()` of a table given by its name first
@@ -17558,19 +17484,22 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.bigquery.Client.list_tables"
-effects = []
+effects = ["net", "db"]
+emits = "unless-configured-otherwise"
 return_type = "google.api_core.page_iterator.HTTPIterator(bigquery)"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.bigquery.Client.list_datasets"
-effects = []
+effects = ["net", "db"]
+emits = "unless-configured-otherwise"
 return_type = "google.api_core.page_iterator.HTTPIterator(bigquery)"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.bigquery.Client.list_jobs"
-effects = []
+effects = ["net", "db"]
+emits = "unless-configured-otherwise"
 return_type = "google.api_core.page_iterator.HTTPIterator(bigquery)"
 opaque_to_layer3 = true
 
@@ -17602,9 +17531,9 @@ opaque_to_layer3 = true
 
 # --- Google Cloud: firestore ---
 # A reference, a query and a batch are built without a request; reading or writing one document and
-# running one query is a statement. A batch sends its writes at `commit()`: no `db_query`.
-# `stream()` runs its query when its result is first iterated. The classes of `AsyncClient` do the
-# same from coroutine functions and async generators.
+# running one query is a statement. A batch sends its writes at `commit()`, or when its `with` block
+# ends: no `db_query`. `stream()` runs its query when its result is first iterated. The classes of
+# `AsyncClient` do the same from coroutine functions and async generators.
 
 [[distributions]]
 name = "google-cloud-firestore"
@@ -17637,7 +17566,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.firestore.Client.batch"
-effects = []
+effects = ["net", "db"]
+emits = "unless-configured-otherwise"
 return_type = "google.cloud.firestore.WriteBatch"
 opaque_to_layer3 = true
 
@@ -17817,13 +17747,15 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.firestore.CollectionReference.stream"
-effects = []
+effects = ["net", "db"]
+emits = "unless-configured-otherwise"
 return_type = "google.cloud.firestore_v1.stream_generator.StreamGenerator"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.firestore.Query.stream"
-effects = []
+effects = ["net", "db"]
+emits = "unless-configured-otherwise"
 return_type = "google.cloud.firestore_v1.stream_generator.StreamGenerator"
 opaque_to_layer3 = true
 
@@ -17860,7 +17792,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.firestore.AsyncClient.batch"
-effects = []
+effects = ["net", "db"]
+emits = "unless-configured-otherwise"
 return_type = "google.cloud.firestore.AsyncWriteBatch"
 opaque_to_layer3 = true
 
@@ -18254,16 +18187,13 @@ emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 # --- AWS: more of boto3 and botocore ---
-
-[[entries]]
-symbol = "boto3.Session"
-effects = []
-aliases = ["boto3.session.Session"]
-opaque_to_layer3 = true
+# A session reads its configuration files once one of its attributes needs them, and a paginator and
+# a waiter are read from the data files of botocore.
 
 [[entries]]
 symbol = "botocore.session.get_session"
-effects = []
+effects = ["fs"]
+emits = "unless-configured-otherwise"
 return_type = "botocore.session.Session"
 opaque_to_layer3 = true
 
@@ -18271,18 +18201,19 @@ opaque_to_layer3 = true
 symbol = "botocore.session.Session.create_client"
 effects = ["unpooled_client_alloc"]
 emits = "unless-configured-otherwise"
-return_type = "boto3.client"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "boto3.client.get_paginator"
-effects = []
+effects = ["fs"]
+emits = "unless-configured-otherwise"
 return_type = "botocore.paginate.Paginator"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "botocore.paginate.Paginator.paginate"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "botocore.paginate.PageIterator"
 opaque_to_layer3 = true
 
@@ -18300,7 +18231,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "boto3.client.get_waiter"
-effects = []
+effects = ["fs"]
+emits = "unless-configured-otherwise"
 return_type = "botocore.waiter.Waiter"
 opaque_to_layer3 = true
 
@@ -18852,28 +18784,12 @@ opaque_to_layer3 = true
 
 # --- Sockets: websockets (threads) ---
 # `websockets.sync` waits on the calling thread: `connect()` for the handshake, `recv()` for a
-# message, `serve_forever()` for connections. `connect(legacy=False)` makes a manager that connects
-# when it is entered.
+# message, `serve_forever()` for connections. `serve()` opens the socket it listens on.
+# `connect(legacy=False)` makes a manager that connects when it is entered or iterated; its row is
+# that of `connect()`.
 
 [[entries]]
 symbol = "websockets.sync.client.connect"
-effects = ["blocking_net"]
-emits = "unless-configured-otherwise"
-cases = [
-    { param = "legacy", equals = false, effects = [], return_type = "websockets.sync.client.reconnect" },
-]
-return_type = "websockets.sync.client.ClientConnection"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "websockets.sync.client.reconnect.__enter__"
-effects = ["blocking_net"]
-emits = "unless-configured-otherwise"
-return_type = "websockets.sync.client.ClientConnection"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "websockets.sync.client.reconnect.connect"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
 return_type = "websockets.sync.client.ClientConnection"
@@ -18884,7 +18800,7 @@ symbol = "websockets.sync.client.ClientConnection.recv"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
 cases = [
-    { arg = 0, param = "timeout", equals = 0, effects = [] },
+    { arg = 0, param = "timeout", equals = 0, effects = ["net"] },
 ]
 opaque_to_layer3 = true
 
@@ -18902,7 +18818,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "websockets.sync.server.serve"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "websockets.sync.server.Server"
 opaque_to_layer3 = true
 
@@ -19058,8 +18975,10 @@ opaque_to_layer3 = true
 
 # --- Child processes: gitpython ---
 # Each of these runs `git` and waits for it. `repo.git.<command>()` does too, through a method made
-# at run time, which has no name to list. `iter_commits()` starts `git` and reads it once iterated,
-# as `blame(incremental=True)` does. A bare repository is never dirty, and no `git` runs to say so.
+# at run time, which has no name to list. `iter_commits()` starts `git` and reads it once iterated.
+# `blame(incremental=True)` does so too, and has the row of `blame()`. `remote()` reads the
+# configuration of the repository, and an attribute of a remote may run `git`. A bare repository is
+# never dirty, and no `git` runs to say so.
 
 [[distributions]]
 name = "gitpython"
@@ -19097,9 +19016,6 @@ opaque_to_layer3 = true
 symbol = "git.Repo.blame"
 effects = ["blocking_subprocess"]
 emits = "unless-configured-otherwise"
-cases = [
-    { arg = 2, param = "incremental", equals = true, effects = [] },
-]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -19122,7 +19038,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "git.Repo.remote"
-effects = []
+effects = ["fs", "subprocess"]
+emits = "unless-configured-otherwise"
 return_type = "git.Remote"
 opaque_to_layer3 = true
 
@@ -19158,9 +19075,9 @@ emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 # --- Web APIs: pygithub ---
-# An object read by its name is completed by a request unless the client or the call is lazy. The
-# listings return a `PaginatedList`, which sends a request per page while it is iterated and keeps
-# the pages it has read.
+# An object read by its name is completed by a request, at once or, when the client or the call is
+# lazy, once an attribute is read. The listings return a `PaginatedList`, which sends a request per
+# page while it is iterated and keeps the pages it has read.
 
 [[distributions]]
 name = "pygithub"
@@ -19178,7 +19095,7 @@ symbol = "github.Github.get_repo"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
 cases = [
-    { arg = 1, param = "lazy", equals = true, effects = [] },
+    { arg = 1, param = "lazy", equals = true, effects = ["net"] },
 ]
 return_type = "github.Repository.Repository"
 opaque_to_layer3 = true
@@ -19191,19 +19108,22 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "github.Github.search_repositories"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "github.PaginatedList.PaginatedList"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "github.Github.search_issues"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "github.PaginatedList.PaginatedList"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "github.Github.search_code"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "github.PaginatedList.PaginatedList"
 opaque_to_layer3 = true
 
@@ -19285,31 +19205,36 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "github.Repository.Repository.get_issues"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "github.PaginatedList.PaginatedList"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "github.Repository.Repository.get_pulls"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "github.PaginatedList.PaginatedList"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "github.Repository.Repository.get_commits"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "github.PaginatedList.PaginatedList"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "github.Repository.Repository.get_branches"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "github.PaginatedList.PaginatedList"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "github.Repository.Repository.get_releases"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "github.PaginatedList.PaginatedList"
 opaque_to_layer3 = true
 
@@ -19333,7 +19258,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "github.Issue.Issue.get_comments"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "github.PaginatedList.PaginatedList"
 opaque_to_layer3 = true
 
@@ -19363,13 +19289,15 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "github.PullRequest.PullRequest.get_files"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "github.PaginatedList.PaginatedList"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "github.PullRequest.PullRequest.get_commits"
-effects = []
+effects = ["net"]
+emits = "unless-configured-otherwise"
 return_type = "github.PaginatedList.PaginatedList"
 opaque_to_layer3 = true
 
@@ -20124,8 +20052,8 @@ symbol = "clickhouse_connect.get_client"
 effects = ["blocking_net", "db"]
 emits = "unless-configured-otherwise"
 cases = [
-    { param = "interface", one_of = ["chdb"], effects = [], return_type = "clickhouse_connect.driver._chdbclient.ChdbClient" },
-    { param = "dsn", prefix = ["chdb:"], effects = [], return_type = "clickhouse_connect.driver._chdbclient.ChdbClient" },
+    { param = "interface", one_of = ["chdb"], effects = ["db", "fs"], return_type = "clickhouse_connect.driver._chdbclient.ChdbClient" },
+    { param = "dsn", prefix = ["chdb:"], effects = ["db", "fs"], return_type = "clickhouse_connect.driver._chdbclient.ChdbClient" },
 ]
 return_type = "clickhouse_connect.driver.client.Client"
 opaque_to_layer3 = true

@@ -6267,6 +6267,7 @@ pub(crate) mod tests {
                     "urllib3.HTTPSConnectionPool",
                     "boto3.client",
                     "boto3.resource",
+                    "redis.Redis",
                     "redis.StrictRedis",
                     "redis.ConnectionPool",
                     "redis.BlockingConnectionPool",
@@ -6506,6 +6507,10 @@ pub(crate) mod tests {
                     sync_lock_or_tx: true,
                     ..returning("sqlalchemy.engine.Connection", entry(&[BlockingDb]))
                 },
+            ),
+            (
+                s(&["sqlalchemy.orm.sessionmaker"]),
+                returning("sqlalchemy.orm.sessionmaker", entry(&[])),
             ),
             (
                 // Lazy: they only build a `Query`, which runs when executed or iterated.
@@ -7302,12 +7307,13 @@ pub(crate) mod tests {
     fn locks_and_transactions() -> Vec<(Vec<String>, EcosystemEntry)> {
         vec![
             (
-                // `sqlalchemy.engine.Engine.begin` (`sync_databases`) also connects and types its result.
+                // The two `begin` left out here type their result; that of an engine connects too.
                 [LOCK_CLASSES, TRANSACTION_STARTERS]
                     .concat()
                     .iter()
                     .filter(|n| {
                         **n != "sqlalchemy.engine.Engine.begin"
+                            && **n != "sqlalchemy.orm.sessionmaker.begin"
                             && !SAVEPOINTS.contains(*n)
                             && !NON_REENTRANT_LOCKS.contains(*n)
                     })
@@ -7611,10 +7617,8 @@ pub(crate) mod tests {
         let flagged: BTreeSet<&str> = kb
             .entries
             .values()
-            // A state of a class and a `scoped_session` start the transactions of the class.
-            .filter(|e| e.sync_lock_or_tx && e.api.is_none())
+            .filter(|e| e.sync_lock_or_tx)
             .map(|e| e.symbol.as_str())
-            .filter(|symbol| !symbol.starts_with("sqlalchemy.orm.scoped_session."))
             .collect();
         let expected: BTreeSet<&str> = [LOCK_CLASSES, TRANSACTION_STARTERS]
             .concat()
@@ -7786,7 +7790,6 @@ pub(crate) mod tests {
             &[
                 "sqlalchemy.orm.Session.flush",
                 "sqlalchemy.orm.Session.commit",
-                "sqlalchemy.orm.Session.begin_nested",
                 "sqlalchemy.ext.asyncio.AsyncSession.flush",
                 "sqlalchemy.ext.asyncio.AsyncSession.commit",
                 "sqlmodel.Session.flush",
@@ -8899,9 +8902,8 @@ pub(crate) mod tests {
             }
         }
         for expected in ecosystem_mirror::repeated(&required) {
-            let found = kb
-                .lookup(&expected.symbol)
-                .map(ecosystem_mirror::uncategorized);
+            let found = kb.lookup(&expected.symbol);
+            let found = found.map(ecosystem_mirror::uncategorized);
             assert_eq!(found.as_ref(), Some(&expected));
             required.insert(expected.symbol.clone(), expected);
         }
@@ -9107,7 +9109,7 @@ pub(crate) mod tests {
     /// spelled another way), unless the class itself is the fact ([`FUTURE_CLASSES`]) or a
     /// builtin type, whose methods the receiver typing knows. A call of a capitalized name is typed as
     /// an instance of that name (`TypeCtx::call_result`), so a `return_type` there would be
-    /// ignored: a second name such as `redis.StrictRedis` goes into the `aliases` of the class.
+    /// ignored: aliases such as `redis.StrictRedis` cannot be declared this way.
     #[test]
     fn layer2_return_types_name_catalogued_classes() {
         let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
@@ -9375,8 +9377,7 @@ pub(crate) mod tests {
 
     /// Calls that do no I/O, or whose effect depends on what the catalog cannot see, are left
     /// out: client-side cursors already hold their rows, boto3 signs URLs locally,
-    /// `to_csv()` without a path returns a string, `read_html` parses text as
-    /// often as it fetches, and a `sessionmaker` given `class_` may build `AsyncSession`s.
+    /// `to_csv()` without a path returns a string, and `read_html` parses text or fetches.
     #[test]
     fn layer2_leaves_local_and_undecidable_calls_unregistered() {
         let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
@@ -9390,8 +9391,9 @@ pub(crate) mod tests {
             "httpx.Client.build_request",
             "httpx.AsyncClient.build_request",
             "pandas.DataFrame.to_csv",
+            // A session only holds configuration; its `client()` / `resource()` allocate.
+            "boto3.Session",
             "pandas.read_html",
-            "sqlalchemy.orm.sessionmaker.__call__",
         ] {
             assert_eq!(kb.lookup(symbol), None, "{symbol}");
         }
