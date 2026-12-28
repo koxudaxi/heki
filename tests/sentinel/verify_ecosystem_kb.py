@@ -57,6 +57,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import subprocess
 import sys
@@ -104,6 +105,7 @@ CONSTRUCTORS: dict[str, dict[str, str]] = {
     "anthropic.Anthropic": {"api_key": "sentinel"},
     "anthropic.AsyncAnthropic": {"api_key": "sentinel"},
     "google.genai.Client": {"api_key": "sentinel"},
+    "elasticsearch.Elasticsearch": {"hosts": "https://sentinel.invalid:9200"},
     "postgrest.SyncPostgrestClient": {"base_url": "https://sentinel.invalid"},
 }
 
@@ -698,8 +700,32 @@ def under(symbol: str, packages: list[str]) -> bool:
     return any(symbol == p or symbol.startswith(p + ".") for p in packages)
 
 
+@functools.cache
+def installed_tags() -> frozenset:
+    """The tags of the wheels the interpreter of the environments (`PYTHON`) installs on this
+    machine. Another interpreter may run this script, so `packaging.tags.sys_tags` is not asked."""
+    from packaging.tags import compatible_tags, cpython_tags
+
+    version = tuple(map(int, PYTHON.split(".")))
+    interpreter = "cp" + PYTHON.replace(".", "")
+    return frozenset(
+        [*cpython_tags(version, [interpreter]), *compatible_tags(version, interpreter)]
+    )
+
+
+def is_installed(filename: str) -> bool:
+    """Whether `filename` is a wheel the environments install."""
+    from packaging.utils import InvalidWheelFilename, parse_wheel_filename
+
+    try:
+        return not installed_tags().isdisjoint(parse_wheel_filename(filename)[3])
+    except InvalidWheelFilename:
+        return False
+
+
 def releases(name: str) -> dict[str, datetime]:
-    """Final, not yanked releases of `name` on PyPI, with their first upload time."""
+    """Final, not yanked releases of `name` on PyPI, with the time from which they can be installed
+    here: some projects upload the files of a release over several days."""
     request = urllib.request.Request(
         f"https://pypi.org/pypi/{name}/json", headers={"User-Agent": "heki-sentinel"}
     )
@@ -708,7 +734,8 @@ def releases(name: str) -> dict[str, datetime]:
     out = {}
     for version, files in data["releases"].items():
         if files and not any(f.get("yanked") for f in files):
-            out[version] = min(datetime.fromisoformat(f["upload_time"]) for f in files)
+            wheels = [f for f in files if is_installed(f["filename"])]
+            out[version] = min(datetime.fromisoformat(f["upload_time"]) for f in wheels or files)
     return out
 
 

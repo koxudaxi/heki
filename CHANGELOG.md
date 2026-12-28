@@ -8,6 +8,21 @@ that need an action from you under "Breaking changes", with the steps. After rai
 version, run `heki baseline upgrade` once
 ([After upgrading heki](docs/adoption.md#after-upgrading-heki)).
 
+## [0.43.1] - Unreleased
+
+### Added
+
+- The catalog of library calls knows nine more libraries: `httpx2`, `gitpython`, `transformers`, `sentence-transformers`, `faster-whisper`, `datasets`, `elasticsearch`, `clickhouse-connect`, and `chromadb`, and the functions of `huggingface-hub` that ask the hub, such as `whoami()` and `model_info()`. `EFF101` reports their blocking calls in an `async def`, `EFF102` a client of `httpx2` or `elasticsearch` made on every iteration, and `EFF103` a statement sent on every iteration. All these reports are heuristic, so a default run does not show them: a client may be given a transport of its own, and a call may find its answer on the disk or in a cache, which the call does not show. `EFF201` reports the calls where an effect boundary forbids `net`, `db`, `fs`, or `subprocess`, as it reports any effect it is not certain of.
+
+### Changed
+
+- With `library-types` on, heki no longer reads type declarations of the nine newly listed libraries from the environment, as for every library of its catalog.
+
+### Fixed
+
+- `EFF102` no longer reports `openai.OpenAI(...)`, `anthropic.Anthropic(...)` and their asynchronous clients made on every iteration when they are given one shared `httpx2` client as `http_client`, as it does not with an `httpx` client. They send over its pool.
+- `EFF116` no longer says for certain that a body does not run when the call is made under a decorator that may compile the source of the function, or of a definition around it. Such a library may give `yield` a meaning of its own and inline the call. The report is heuristic now. It stays exact under the decorators of the standard library (but not `@functools.partial(jit)`, which is handed another callable), pytest's marks, those heki's catalog describes as decorators (FastAPI, Typer, attrs), and project decorators that return the function or a function calling it.
+
 ## [0.43.0] - 2026-12-28
 
 ### Breaking changes

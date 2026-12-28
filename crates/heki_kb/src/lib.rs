@@ -4064,12 +4064,7 @@ pub(crate) mod tests {
     fn shared_http_client() -> ArgCase {
         ArgCase {
             param: Some("http_client".into()),
-            instance_of: s(&[
-                "httpx.Client",
-                HTTPX_LOCAL_TRANSPORT,
-                HTTPX_OTHER_TRANSPORT,
-                "httpx.AsyncClient",
-            ]),
+            instance_of: s(ecosystem_mirror::HTTP_CLIENTS),
             effects: Some(vec![]),
             ..ArgCase::default()
         }
@@ -4210,6 +4205,7 @@ pub(crate) mod tests {
             ecosystem_mirror::llm_requests(),
             ecosystem_mirror::duckdb(),
             ecosystem_mirror::event_loop_sdks(),
+            ecosystem_mirror::client_libraries(),
             results::mirror::rows(),
             file_process_and_network_rows(),
             cancellation_rows(),
@@ -8816,7 +8812,8 @@ pub(crate) mod tests {
                                 let method = symbol.strip_prefix(&format!("{class}."))?;
                                 Some(format!("httpx.Client.{method}"))
                             })
-                    });
+                    })
+                    .or_else(|| expected.api.clone());
                 let writes_in_order = ORDERED_OUTPUTS
                     .iter()
                     .find(|(.., symbols)| symbols.contains(&symbol.as_str()))
@@ -8905,12 +8902,9 @@ pub(crate) mod tests {
                 required.insert(symbol);
             }
         }
+        required.extend(ecosystem_mirror::repeated_by_httpx2(&kb));
         // Every entry is pinned: the catalog is the only source of library effects.
-        let unpinned: Vec<&String> = kb
-            .entries
-            .keys()
-            .filter(|k| !required.contains(*k))
-            .collect();
+        let unpinned = Vec::from_iter(kb.entries.keys().filter(|k| !required.contains(*k)));
         assert!(unpinned.is_empty(), "{unpinned:?}");
         assert_eq!(kb.digest.len(), 64);
     }

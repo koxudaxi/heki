@@ -35,6 +35,8 @@ opaque_packages = [
     "postgrest", "curl_cffi", "playwright", "loguru", "rich", "async_timeout", "pydantic_ai", "mcp", "trio_websocket",
     "orjson", "langchain_core", "litellm", "huggingface_hub", "apscheduler", "telegram", "langgraph",
     "watchfiles", "model2vec", "aiofiles", "aiosqlite",
+    "httpx2", "transformers", "sentence_transformers", "faster_whisper", "datasets", "git",
+    "clickhouse_connect", "elasticsearch", "chromadb",
 ]
 
 # --- Offloads blocking work (argument index of the offloaded callable) ---
@@ -10017,7 +10019,7 @@ opaque_to_layer3 = true
 symbol = "openai.OpenAI"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
+    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient", "httpx2.Client", "httpx2.Client(local transport)", "httpx2.Client(other transport)", "httpx2.AsyncClient"], effects = [] },
 ]
 opaque_to_layer3 = true
 
@@ -10025,7 +10027,7 @@ opaque_to_layer3 = true
 symbol = "openai.AzureOpenAI"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
+    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient", "httpx2.Client", "httpx2.Client(local transport)", "httpx2.Client(other transport)", "httpx2.AsyncClient"], effects = [] },
 ]
 opaque_to_layer3 = true
 
@@ -10033,7 +10035,7 @@ opaque_to_layer3 = true
 symbol = "openai.AsyncOpenAI"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
+    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient", "httpx2.Client", "httpx2.Client(local transport)", "httpx2.Client(other transport)", "httpx2.AsyncClient"], effects = [] },
 ]
 async_safe = true
 opaque_to_layer3 = true
@@ -10042,7 +10044,7 @@ opaque_to_layer3 = true
 symbol = "openai.AsyncAzureOpenAI"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
+    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient", "httpx2.Client", "httpx2.Client(local transport)", "httpx2.Client(other transport)", "httpx2.AsyncClient"], effects = [] },
 ]
 async_safe = true
 opaque_to_layer3 = true
@@ -10051,7 +10053,7 @@ opaque_to_layer3 = true
 symbol = "anthropic.Anthropic"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
+    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient", "httpx2.Client", "httpx2.Client(local transport)", "httpx2.Client(other transport)", "httpx2.AsyncClient"], effects = [] },
 ]
 opaque_to_layer3 = true
 
@@ -10059,7 +10061,7 @@ opaque_to_layer3 = true
 symbol = "anthropic.AsyncAnthropic"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
+    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient", "httpx2.Client", "httpx2.Client(local transport)", "httpx2.Client(other transport)", "httpx2.AsyncClient"], effects = [] },
 ]
 async_safe = true
 opaque_to_layer3 = true
@@ -13847,6 +13849,1489 @@ verified = ">=0.5,<1"
 [[entries]]
 symbol = "model2vec.StaticModel.from_pretrained"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+# --- Client libraries: from here to the vector stores ---
+# Every effect of these rows is `unless-configured-otherwise`: a client may be given a transport of
+# its own, and a call may find its answer on the disk or in a cache, which the call does not show.
+# Only the rows of `httpx2` tell arguments apart; any other row says all that its call may do.
+
+# --- HTTP: httpx2 ---
+# The API of httpx under another name: the rows are those of `httpx` above, all heuristic.
+# `delegates_to`, which only tells an exact report from a heuristic one, is left out.
+
+[[distributions]]
+name = "httpx2"
+packages = ["httpx2"]
+verified = ">=2.0,<3"
+
+[[entries]]
+symbol = "httpx2.get"
+effects = ["blocking_net", "unpooled_client_alloc"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.post"
+effects = ["blocking_net", "unpooled_client_alloc"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.put"
+effects = ["blocking_net", "unpooled_client_alloc"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.delete"
+effects = ["blocking_net", "unpooled_client_alloc"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.patch"
+effects = ["blocking_net", "unpooled_client_alloc"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.head"
+effects = ["blocking_net", "unpooled_client_alloc"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.options"
+effects = ["blocking_net", "unpooled_client_alloc"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.request"
+effects = ["blocking_net", "unpooled_client_alloc"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.stream"
+effects = ["blocking_net", "unpooled_client_alloc"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.HTTPTransport"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client"
+effects = ["unpooled_client_alloc"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "mounts", passed = true, return_type = "httpx2.Client(other transport)" },
+    { param = "transport", instance_of = ["httpx2.HTTPTransport"], return_type = "httpx2.Client" },
+    { param = "proxy", nonempty = true, also = { param = "transport", instance_of = ["httpx2.WSGITransport", "httpx2.ASGITransport", "httpx2.MockTransport"] }, return_type = "httpx2.Client" },
+    { param = "proxy", passed = true, also = { param = "transport", instance_of = ["httpx2.WSGITransport", "httpx2.ASGITransport", "httpx2.MockTransport"] }, return_type = "httpx2.Client(other transport)" },
+    { param = "transport", instance_of = ["httpx2.WSGITransport", "httpx2.ASGITransport", "httpx2.MockTransport"], return_type = "httpx2.Client(local transport)" },
+    { param = "transport", passed = true, return_type = "httpx2.Client(other transport)" },
+]
+exit_suppresses = false
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client.get"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client.post"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client.put"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client.delete"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client.patch"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client.head"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client.options"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client.request"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client.send"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client.stream"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(local transport).get"
+api = "httpx2.Client.get"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(local transport).post"
+api = "httpx2.Client.post"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(local transport).put"
+api = "httpx2.Client.put"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(local transport).delete"
+api = "httpx2.Client.delete"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(local transport).patch"
+api = "httpx2.Client.patch"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(local transport).head"
+api = "httpx2.Client.head"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(local transport).options"
+api = "httpx2.Client.options"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(local transport).request"
+api = "httpx2.Client.request"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(local transport).send"
+api = "httpx2.Client.send"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(local transport).stream"
+api = "httpx2.Client.stream"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(other transport).get"
+api = "httpx2.Client.get"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(other transport).post"
+api = "httpx2.Client.post"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(other transport).put"
+api = "httpx2.Client.put"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(other transport).delete"
+api = "httpx2.Client.delete"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(other transport).patch"
+api = "httpx2.Client.patch"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(other transport).head"
+api = "httpx2.Client.head"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(other transport).options"
+api = "httpx2.Client.options"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(other transport).request"
+api = "httpx2.Client.request"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(other transport).send"
+api = "httpx2.Client.send"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(other transport).stream"
+api = "httpx2.Client.stream"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.AsyncClient"
+effects = ["unpooled_client_alloc"]
+emits = "unless-configured-otherwise"
+async_safe = true
+exit_suppresses = false
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.AsyncClient.get"
+effects = ["net"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.AsyncClient.post"
+effects = ["net"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.AsyncClient.put"
+effects = ["net"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.AsyncClient.delete"
+effects = ["net"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.AsyncClient.patch"
+effects = ["net"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.AsyncClient.head"
+effects = ["net"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.AsyncClient.options"
+effects = ["net"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.AsyncClient.request"
+effects = ["net"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.AsyncClient.send"
+effects = ["net"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.AsyncClient.stream"
+effects = ["net"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+# --- Model hub: more calls of huggingface-hub ---
+# The functions of the package that ask the hub: they are the methods of one `HfApi` it makes. A
+# listing that is a generator (`list_models`, `list_repo_tree`) sends its request when it is
+# iterated and has no row.
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.list_repo_refs"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.list_repo_commits"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.get_paths_info"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.revision_exists"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.model_info"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.dataset_info"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.space_info"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.repo_info"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.list_repo_files"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.file_exists"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.repo_exists"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.list_repo_refs"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.list_repo_commits"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.whoami"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+# --- Model hub: transformers ---
+# `from_pretrained(name)` downloads the files of the model through huggingface-hub unless a folder
+# has the name, and asks the hub for their version when they are in its cache. `pipeline()` loads
+# its model, tokenizer and processor that way, unless each is handed to it. Checked in releases
+# 4.46.1 and 5.27.1.
+
+[[entries]]
+symbol = "transformers.AutoTokenizer.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoConfig.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoProcessor.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoImageProcessor.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoFeatureExtractor.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModel.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModelForCausalLM.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModelForSeq2SeqLM.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModelForSequenceClassification.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModelForTokenClassification.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModelForQuestionAnswering.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModelForMaskedLM.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModelForImageTextToText.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModelForSpeechSeq2Seq.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModelForDepthEstimation.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModelForImageClassification.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModelForObjectDetection.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.AutoModelForMaskGeneration.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.PreTrainedModel.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.PreTrainedTokenizerFast.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.PretrainedConfig.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.GenerationConfig.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.BertTokenizer.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.BertModel.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.CLIPModel.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.CLIPProcessor.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.WhisperProcessor.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.WhisperForConditionalGeneration.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.T5Tokenizer.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.T5ForConditionalGeneration.from_pretrained"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "transformers.pipeline"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+# --- Model hub: sentence-transformers ---
+# Loads its model through huggingface-hub like transformers. Checked in releases 3.0.0 and 6.3.0.
+
+[[entries]]
+symbol = "sentence_transformers.SentenceTransformer"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sentence_transformers.CrossEncoder"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+# --- Model hub: faster-whisper ---
+# Loads its model through huggingface-hub too. Checked in releases 1.0.0 and 1.2.1.
+
+[[entries]]
+symbol = "faster_whisper.WhisperModel"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "faster_whisper.download_model"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+# --- Model hub: datasets ---
+# `load_dataset(path)` asks the hub for the dataset unless a folder has the path. Checked in the
+# releases of datasets `>=2.19,<6` admits.
+
+[[entries]]
+symbol = "datasets.load_dataset"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "datasets.load_dataset_builder"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "datasets.get_dataset_config_names"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "datasets.get_dataset_split_names"
+effects = ["blocking_net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+# --- Child processes: gitpython ---
+# Each of these but `remote()` runs `git` and waits for it. `repo.git.<command>()` does too, through
+# a method made at run time, which has no name to list. `iter_commits()` starts `git` and reads it
+# once iterated. `remote()` reads the configuration of the repository to see that the remote exists,
+# and an attribute of a remote may run `git`. `archive()` reads the head of the repository when it
+# is given no revision.
+
+[[distributions]]
+name = "gitpython"
+packages = ["git"]
+verified = ">=3.1.30,<4"
+
+[[entries]]
+symbol = "git.Repo.clone_from"
+effects = ["blocking_subprocess", "fs"]
+emits = "unless-configured-otherwise"
+return_type = "git.Repo"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Repo.clone"
+effects = ["blocking_subprocess", "fs"]
+emits = "unless-configured-otherwise"
+return_type = "git.Repo"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Repo.init"
+effects = ["blocking_subprocess", "fs"]
+emits = "unless-configured-otherwise"
+return_type = "git.Repo"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Repo.is_dirty"
+effects = ["blocking_subprocess", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Repo.archive"
+effects = ["blocking_subprocess", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Repo.blame"
+effects = ["blocking_subprocess"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Repo.merge_base"
+effects = ["blocking_subprocess"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Repo.ignored"
+effects = ["blocking_subprocess"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Repo.remote"
+effects = ["blocking_fs"]
+emits = "unless-configured-otherwise"
+return_type = "git.Remote"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Repo.create_remote"
+effects = ["blocking_subprocess"]
+emits = "unless-configured-otherwise"
+return_type = "git.Remote"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Remote.fetch"
+effects = ["blocking_subprocess", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Remote.pull"
+effects = ["blocking_subprocess", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Remote.push"
+effects = ["blocking_subprocess"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Remote.update"
+effects = ["blocking_subprocess"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+# --- DB: clickhouse-connect ---
+# `get_client()` asks the server for its version and settings; the clients share one pool of
+# connections. With the interface `chdb` the engine runs in the process, which the rows do not tell.
+# An insert sends many rows: no `db_query`. Checked in the releases of clickhouse-connect `>=0.8,<2`
+# admits.
+
+[[entries]]
+symbol = "clickhouse_connect.get_client"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+return_type = "clickhouse_connect.driver.client.Client"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.client.Client.query"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.client.Client.query_df"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.client.Client.query_np"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.client.Client.query_arrow"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.client.Client.raw_query"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.client.Client.command"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.client.Client.insert"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.client.Client.insert_df"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.client.Client.insert_arrow"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.client.Client.raw_insert"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.client.Client.ping"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.get_async_client"
+effects = ["net", "db"]
+emits = "unless-configured-otherwise"
+async_safe = true
+return_type = "clickhouse_connect.driver.asyncclient.AsyncClient"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.query"
+effects = ["net", "db_query"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.query_df"
+effects = ["net", "db_query"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.query_np"
+effects = ["net", "db_query"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.query_arrow"
+effects = ["net", "db_query"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.raw_query"
+effects = ["net", "db_query"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.command"
+effects = ["net", "db_query"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.insert"
+effects = ["net", "db"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.insert_df"
+effects = ["net", "db"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.insert_arrow"
+effects = ["net", "db"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.raw_insert"
+effects = ["net", "db"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.ping"
+effects = ["net", "db"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+# --- Search: elasticsearch ---
+# A call for one document and a search are one statement; the bulk calls and the helpers send many.
+# The indices are managed through the `indices` attribute.
+
+[[distributions]]
+name = "elasticsearch"
+packages = ["elasticsearch"]
+verified = ">=8.0,<10"
+
+[[attributes]]
+symbol = "elasticsearch.Elasticsearch.indices"
+type = "elasticsearch.client.IndicesClient"
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch"
+effects = ["unpooled_client_alloc", "net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.get"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.index"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.create"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.update"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.delete"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.exists"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.search"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.count"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.bulk"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.mget"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.msearch"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.scroll"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.delete_by_query"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.update_by_query"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.reindex"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.info"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.ping"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.helpers.bulk"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch"
+effects = ["unpooled_client_alloc"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.get"
+effects = ["net", "db_query"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.index"
+effects = ["net", "db_query"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.create"
+effects = ["net", "db_query"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.update"
+effects = ["net", "db_query"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.delete"
+effects = ["net", "db_query"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.exists"
+effects = ["net", "db_query"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.search"
+effects = ["net", "db_query"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.count"
+effects = ["net", "db_query"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.bulk"
+effects = ["net", "db"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.mget"
+effects = ["net", "db"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.msearch"
+effects = ["net", "db"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.scroll"
+effects = ["net", "db"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.delete_by_query"
+effects = ["net", "db"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.update_by_query"
+effects = ["net", "db"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.reindex"
+effects = ["net", "db"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.info"
+effects = ["net", "db"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.ping"
+effects = ["net", "db"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.helpers.async_bulk"
+effects = ["net", "db"]
+emits = "unless-configured-otherwise"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.client.IndicesClient.create"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.client.IndicesClient.delete"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.client.IndicesClient.exists"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.client.IndicesClient.refresh"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.client.IndicesClient.get"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.client.IndicesClient.get_mapping"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.client.IndicesClient.put_mapping"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.client.IndicesClient.put_settings"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+# --- Vector stores: chromadb ---
+# `HttpClient()` makes a `Client` that talks to a server and checks the tenant at once;
+# `PersistentClient()` one that works on a database file in the process. A call of a capitalized
+# name gives an instance of that name here, so each has the methods of `Client`, and its collections
+# are a class of their own. Clients of one address or file share one connection. A write takes a
+# list of records: no `db_query`. `EphemeralClient` keeps its data in memory and has no row. Checked
+# in the releases of chromadb `>=0.5,<2` admits.
+
+[[entries]]
+symbol = "chromadb.HttpClient"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.HttpClient.create_collection"
+api = "chromadb.api.client.Client.create_collection"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+return_type = "chromadb.Collection(server)"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.HttpClient.get_collection"
+api = "chromadb.api.client.Client.get_collection"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+return_type = "chromadb.Collection(server)"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.HttpClient.get_or_create_collection"
+api = "chromadb.api.client.Client.get_or_create_collection"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+return_type = "chromadb.Collection(server)"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.HttpClient.list_collections"
+api = "chromadb.api.client.Client.list_collections"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.HttpClient.delete_collection"
+api = "chromadb.api.client.Client.delete_collection"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.HttpClient.heartbeat"
+api = "chromadb.api.client.Client.heartbeat"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(server).query"
+api = "chromadb.Collection.query"
+effects = ["blocking_net", "db_query", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(server).get"
+api = "chromadb.Collection.get"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(server).peek"
+api = "chromadb.Collection.peek"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(server).count"
+api = "chromadb.Collection.count"
+effects = ["blocking_net", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(server).add"
+api = "chromadb.Collection.add"
+effects = ["blocking_net", "db", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(server).upsert"
+api = "chromadb.Collection.upsert"
+effects = ["blocking_net", "db", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(server).update"
+api = "chromadb.Collection.update"
+effects = ["blocking_net", "db", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(server).delete"
+api = "chromadb.Collection.delete"
+effects = ["blocking_net", "db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.PersistentClient"
+effects = ["blocking_db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.PersistentClient.create_collection"
+api = "chromadb.api.client.Client.create_collection"
+effects = ["blocking_db"]
+emits = "unless-configured-otherwise"
+return_type = "chromadb.Collection(file)"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.PersistentClient.get_collection"
+api = "chromadb.api.client.Client.get_collection"
+effects = ["blocking_db"]
+emits = "unless-configured-otherwise"
+return_type = "chromadb.Collection(file)"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.PersistentClient.get_or_create_collection"
+api = "chromadb.api.client.Client.get_or_create_collection"
+effects = ["blocking_db"]
+emits = "unless-configured-otherwise"
+return_type = "chromadb.Collection(file)"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.PersistentClient.list_collections"
+api = "chromadb.api.client.Client.list_collections"
+effects = ["blocking_db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.PersistentClient.delete_collection"
+api = "chromadb.api.client.Client.delete_collection"
+effects = ["blocking_db"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(file).query"
+api = "chromadb.Collection.query"
+effects = ["blocking_db", "db_query", "net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(file).get"
+api = "chromadb.Collection.get"
+effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(file).peek"
+api = "chromadb.Collection.peek"
+effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(file).count"
+api = "chromadb.Collection.count"
+effects = ["blocking_db", "db_query"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(file).add"
+api = "chromadb.Collection.add"
+effects = ["blocking_db", "net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(file).upsert"
+api = "chromadb.Collection.upsert"
+effects = ["blocking_db", "net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(file).update"
+api = "chromadb.Collection.update"
+effects = ["blocking_db", "net", "fs"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(file).delete"
+api = "chromadb.Collection.delete"
+effects = ["blocking_db"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 

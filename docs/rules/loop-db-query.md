@@ -13,8 +13,9 @@ too), the SQLAlchemy `Query` methods that run the query (`all`, `first`, `one`, 
 and iterating a `Query` (`for row in session.query(User):` in an outer loop, a comprehension,
 `list(query)`),
 the Django `QuerySet` methods that run the query (`get`, `first`, `count`, ... and their `a*`
-variants), `pymongo`, `redis`, and DynamoDB commands, the `execute()` of a supabase-py / postgrest
-query, `pandas.read_sql`, and project functions
+variants), `pymongo`, `redis`, and DynamoDB commands, those of Elasticsearch, ClickHouse, and Chroma
+(heuristic, as for `EFF101`), the `execute()` of a supabase-py / postgrest query,
+`pandas.read_sql`, and project functions
 that reach them, also when an offloading API runs them on a worker thread per item (`await
 asyncio.to_thread(load, i)`, a function decorated with `@sync_to_async`, a `concurrent.futures`
 pool's `executor.submit(load, i)` in a loop and `executor.map(load, ids)`), including the getter of a property read in the loop and a generator iterated in
@@ -30,7 +31,8 @@ does the waiting.
 It does not report reading the rows of a statement already executed (`cursor.fetchone()`),
 calls that only build a query (`session.query(User).filter(...)`, `QuerySet.filter(...)`,
 `Redis.pipeline()`), the bulk APIs, which send many rows in one statement and are called per
-batch by design (`QuerySet.bulk_create`, `in_bulk`, pymongo's `insert_many`, `bulk_write`), DDL
+batch by design (`QuerySet.bulk_create`, `in_bulk`, pymongo's `insert_many`, `bulk_write`,
+`elasticsearch.helpers.bulk`), DDL
 statements (SQL starting with `CREATE`, `ALTER`, `DROP`, or `PRAGMA` run by a DB-API
 `execute` / `executemany` / `executescript` or SQLAlchemy's `exec_driver_sql`, also inside a
 helper the loop calls: a literal, an f-string, `%`, or `.format()` whose literal start is one,
