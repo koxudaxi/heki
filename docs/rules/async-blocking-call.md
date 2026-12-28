@@ -237,8 +237,12 @@ Each step of the chain is established, not assumed:
   stored under another attribute, joined with another value where branches meet, iterated over,
   captured by a closure, awaited, entered by `with`, or bound by `functools.partial`), a call on it
   takes the class the stores bind, unless an instance may hold no value of its own and a class body
-  binds the name to an object of another class, or to a display holding one (`clients = [Quiet()]`,
-  `if live: self.clients = [Client()]`): that class is one candidate only there too.
+  binds the name to an object of another class (`client = Quiet()`, `if live: self.client = Client()`
+  in `__init__`): that class is one candidate only there too. So is that of every item of a container
+  the stores bind where the class body binds one with items, unless one class makes all items of
+  both, the keys of a dictionary and each item of a tuple too. An `__init__` storing the attribute on
+  each branch of an `if` counts as one that may not, and a subclass in a test module counts for test
+  code only.
   A class the module defines in more than one `class` statement it runs (both
   branches of an `if`, an `ImportError` fallback, also with the same bases) is the class the
   statement that ran made, and heki reads the body of the last statement only: a method call,
