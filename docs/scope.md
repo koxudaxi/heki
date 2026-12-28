@@ -804,8 +804,8 @@ tests left out of it, is not known.
 
 ### Exact reports known to be wrong
 
-An exact report should never be wrong about the code. In these shapes one still can be, in 0.43.0.
-Each is rare and has a closed issue with an example. An
+An exact report should never be wrong about the code. In these shapes one still can be, in 0.43.1.
+Each is rare and has an issue with an example, most of them closed. An
 [ignore comment](configuration.md#inline-suppressions) or a baseline entry takes such a report away.
 
 | Rule | The code the report can be wrong about |
@@ -814,8 +814,10 @@ Each is rare and has a closed issue with an example. An
 | `EFF101` | A property defined only under `if TYPE_CHECKING:` ([#2541](https://github.com/koxudaxi/heki/issues/2541)), a getter that raises `AttributeError` in a class with `__getattr__` ([#2540](https://github.com/koxudaxi/heki/issues/2540)), a bound method kept in a variable (`create = builder.build`) when another class has a property with the method's name (`build`) ([#2539](https://github.com/koxudaxi/heki/issues/2539)) |
 | `EFF101` | An attribute replaced by a `setattr` that was handed on as a value, or by the `__setstate__` of another object ([#2782](https://github.com/koxudaxi/heki/issues/2782), [#2781](https://github.com/koxudaxi/heki/issues/2781)) |
 | `EFF101` | A decorator that reads a flag another module switches, and a constant of a module handed over as an argument ([#2787](https://github.com/koxudaxi/heki/issues/2787)) |
+| `EFF101` | An attribute whose class value a metaclass sets, or a subclass sets on one platform only, when `__init__` stores another object on some paths ([#1828](https://github.com/koxudaxi/heki/issues/1828)) |
 | `EFF101` | Two rare tests with `isinstance` ([#2701](https://github.com/koxudaxi/heki/issues/2701)), and a script beside a file with the name of a module in a source root ([#2665](https://github.com/koxudaxi/heki/issues/2665)) |
 | `EFF101`, `MUT114` | A class body that binds the name of a decorator's module again ([#2773](https://github.com/koxudaxi/heki/issues/2773), [#2731](https://github.com/koxudaxi/heki/issues/2731)) |
+| `EFF109` | A lock attribute `__init__` stores on some paths only, when the class body gives it an object that is no lock ([#1828](https://github.com/koxudaxi/heki/issues/1828)) |
 | `EFF109` | A lock that another module's thread, a bound `release`, or a list of locks gives back ([#2546](https://github.com/koxudaxi/heki/issues/2546)), and a lock variable bound again after an inner function captured it ([#2583](https://github.com/koxudaxi/heki/issues/2583)) |
 | `MUT101`, `MUT111` | Both rules are opt-in, and `MUT111` is experimental. A write in the handler of the cached property's own failed read ([#1960](https://github.com/koxudaxi/heki/issues/1960)), and a getter or a loop that leaves the cache empty ([#1873](https://github.com/koxudaxi/heki/issues/1873)) |
 
