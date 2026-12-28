@@ -8,6 +8,7 @@ const NET: &[ExecEffectKind] = &[BlockingNet];
 const NET_QUERY: &[ExecEffectKind] = &[BlockingNet, DbQuery];
 const QUERY: &[ExecEffectKind] = &[DbQuery];
 const CLIENT: &[ExecEffectKind] = &[UnpooledClientAlloc];
+const CHILD: &[ExecEffectKind] = &[BlockingSubprocess];
 const THREADS: &[ExecEffectKind] = &[BlockingSync];
 
 /// The clients of `httpx` and of `httpx2`, whose pool an LLM client built over one uses.
@@ -652,6 +653,206 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
         (
             returning("botocore.waiter.Waiter", entry(NONE)),
             &["boto3.client: get_waiter"],
+        ),
+        // Sockets: websockets (threads)
+        (
+            with_cases(
+                vec![ArgCase {
+                    param: Some("legacy".into()),
+                    equals: Some(ArgLiteral::Bool(false)),
+                    effects: Some(vec![]),
+                    ..ArgCase::default()
+                }],
+                returning("websockets.sync.client.ClientConnection", entry(NET)),
+            ),
+            &["websockets.sync.client: connect"],
+        ),
+        (
+            entry(NET),
+            &[
+                "websockets.sync.client.ClientConnection: recv send __iter__",
+                "websockets.sync.server.Server: serve_forever",
+            ],
+        ),
+        (
+            returning("websockets.sync.server.Server", entry(NONE)),
+            &["websockets.sync.server: serve"],
+        ),
+        // WebSockets: websocket-client
+        (
+            returning("websocket.WebSocket", entry(NET)),
+            &["websocket: create_connection"],
+        ),
+        (
+            entry(NET),
+            &["websocket.WebSocket: connect recv recv_data send send_binary ping"],
+        ),
+        (
+            with_cases(
+                vec![ArgCase {
+                    param: Some("dispatcher".into()),
+                    passed: true,
+                    emits: Some(Emits::UnlessConfiguredOtherwise),
+                    ..ArgCase::default()
+                }],
+                entry(NET),
+            ),
+            &["websocket.WebSocketApp: run_forever"],
+        ),
+        // DNS: dnspython
+        (
+            conditional(NET),
+            &["dns.resolver dns.resolver.Resolver: resolve resolve_address query"],
+        ),
+        (
+            async_safe(entry(NONE)),
+            &["dns.asyncresolver dns.asyncresolver.Resolver: resolve resolve_address"],
+        ),
+        // Feeds: feedparser
+        (
+            with_cases(
+                vec![ArgCase {
+                    arg: Some(0),
+                    param: Some("url_file_stream_or_string".into()),
+                    prefix: s(&["http://", "https://"]),
+                    emits: Some(Emits::Always),
+                    ..ArgCase::default()
+                }],
+                conditional(NET),
+            ),
+            &["feedparser: parse"],
+        ),
+        // Child processes: gitpython
+        (
+            returning("git.Repo", entry(CHILD)),
+            &["git.Repo: clone_from clone init"],
+        ),
+        (
+            entry(CHILD),
+            &[
+                "git.Repo: is_dirty blame archive merge_base ignored",
+                "git.Remote: fetch pull push update",
+            ],
+        ),
+        (returning("git.Remote", entry(NONE)), &["git.Repo: remote"]),
+        (
+            returning("git.Remote", entry(CHILD)),
+            &["git.Repo: create_remote"],
+        ),
+        // Web APIs: pygithub
+        (entry(CLIENT), &["github: Github"]),
+        (
+            with_cases(
+                vec![ArgCase {
+                    arg: Some(1),
+                    param: Some("lazy".into()),
+                    equals: Some(ArgLiteral::Bool(true)),
+                    effects: Some(vec![]),
+                    ..ArgCase::default()
+                }],
+                returning("github.Repository.Repository", conditional(NET)),
+            ),
+            &["github.Github: get_repo"],
+        ),
+        (conditional(NET), &["github.Github: get_organization"]),
+        (
+            returning("github.PaginatedList.PaginatedList", entry(NONE)),
+            &[
+                "github.Github: search_repositories search_issues search_code",
+                "github.Repository.Repository: get_issues get_pulls get_commits get_branches",
+                "github.Repository.Repository: get_releases",
+                "github.Issue.Issue: get_comments",
+                "github.PullRequest.PullRequest: get_files get_commits",
+            ],
+        ),
+        (
+            returning("github.Issue.Issue", conditional(NET)),
+            &["github.Repository.Repository: get_issue"],
+        ),
+        (
+            returning("github.PullRequest.PullRequest", conditional(NET)),
+            &["github.Repository.Repository: get_pull"],
+        ),
+        (
+            returning("github.Issue.Issue", entry(NET)),
+            &["github.Repository.Repository: create_issue"],
+        ),
+        (
+            returning("github.PullRequest.PullRequest", entry(NET)),
+            &["github.Repository.Repository: create_pull"],
+        ),
+        (
+            entry(NET),
+            &[
+                "github.Repository.Repository: get_contents create_file update_file delete_file",
+                "github.Repository.Repository: get_branch get_readme create_git_ref",
+                "github.Repository.Repository: create_git_release",
+                "github.Issue.Issue: create_comment edit add_to_labels",
+                "github.PullRequest.PullRequest: create_issue_comment create_review merge edit",
+                "github.PaginatedList.PaginatedList: __iter__",
+            ],
+        ),
+        // Web APIs: slack-sdk
+        (
+            entry(NET),
+            &[
+                "slack_sdk.WebClient slack_sdk.web.WebClient: chat_postMessage chat_postEphemeral",
+                "slack_sdk.WebClient slack_sdk.web.WebClient: chat_update chat_delete",
+                "slack_sdk.WebClient slack_sdk.web.WebClient: conversations_list",
+                "slack_sdk.WebClient slack_sdk.web.WebClient: conversations_history",
+                "slack_sdk.WebClient slack_sdk.web.WebClient: conversations_replies",
+                "slack_sdk.WebClient slack_sdk.web.WebClient: conversations_info",
+                "slack_sdk.WebClient slack_sdk.web.WebClient: conversations_members",
+                "slack_sdk.WebClient slack_sdk.web.WebClient: conversations_open conversations_join",
+                "slack_sdk.WebClient slack_sdk.web.WebClient: users_info users_list",
+                "slack_sdk.WebClient slack_sdk.web.WebClient: users_lookupByEmail files_upload_v2",
+                "slack_sdk.WebClient slack_sdk.web.WebClient: files_info reactions_add",
+                "slack_sdk.WebClient slack_sdk.web.WebClient: reactions_remove views_open",
+                "slack_sdk.WebClient slack_sdk.web.WebClient: views_publish views_update auth_test",
+                "slack_sdk.WebClient slack_sdk.web.WebClient: api_call",
+                "slack_sdk.webhook.WebhookClient slack_sdk.WebhookClient: send send_dict",
+            ],
+        ),
+        (
+            async_safe(entry(NONE)),
+            &[
+                "slack_sdk.web.async_client.AsyncWebClient: chat_postMessage chat_postEphemeral",
+                "slack_sdk.web.async_client.AsyncWebClient: chat_update chat_delete",
+                "slack_sdk.web.async_client.AsyncWebClient: conversations_list conversations_history",
+                "slack_sdk.web.async_client.AsyncWebClient: conversations_replies conversations_info",
+                "slack_sdk.web.async_client.AsyncWebClient: conversations_members conversations_open",
+                "slack_sdk.web.async_client.AsyncWebClient: conversations_join users_info users_list",
+                "slack_sdk.web.async_client.AsyncWebClient: users_lookupByEmail files_upload_v2",
+                "slack_sdk.web.async_client.AsyncWebClient: files_info reactions_add",
+                "slack_sdk.web.async_client.AsyncWebClient: reactions_remove views_open",
+                "slack_sdk.web.async_client.AsyncWebClient: views_publish views_update auth_test",
+                "slack_sdk.web.async_client.AsyncWebClient: api_call",
+                "slack_sdk.webhook.async_client.AsyncWebhookClient: send send_dict",
+            ],
+        ),
+        // Web APIs: gspread
+        (
+            returning("gspread.Client", entry(CLIENT)),
+            &["gspread: authorize service_account service_account_from_dict oauth"],
+        ),
+        (
+            returning("gspread.Spreadsheet", entry(NET)),
+            &["gspread.Client: open open_by_key open_by_url create"],
+        ),
+        (
+            returning("gspread.Worksheet", entry(NET)),
+            &["gspread.Spreadsheet: worksheet get_worksheet add_worksheet"],
+        ),
+        (
+            entry(NET),
+            &[
+                "gspread.Spreadsheet: worksheets values_get values_update values_append batch_update",
+                "gspread.Spreadsheet: share",
+                "gspread.Worksheet: get get_all_values get_all_records get_values row_values",
+                "gspread.Worksheet: col_values cell acell find update update_cell update_acell",
+                "gspread.Worksheet: batch_get batch_update append_row append_rows insert_row",
+                "gspread.Worksheet: delete_rows clear format",
+            ],
         ),
     ]
 }

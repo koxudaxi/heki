@@ -227,6 +227,69 @@ fn cloud_clients_wait_for_their_requests() {
     assert_eq!(found, said);
 }
 
+const SOCKETS: &str = r#"import dns.asyncresolver
+import dns.resolver
+import feedparser
+import websocket
+from fastmcp import Client
+from mcp import ClientSession
+from websockets.sync.client import connect
+
+
+async def tp_waits(url, name):
+    with connect(url) as socket:  # EFF101
+        socket.recv()  # EFF101
+        for message in socket:  # EFF101 [heuristic]
+            print(message)
+    websocket.create_connection(url).recv()  # EFF101, EFF101
+    dns.resolver.resolve(name)  # EFF101 [heuristic]
+    feedparser.parse("https://example.com/feed")  # EFF101
+    feedparser.parse(url)  # EFF101 [heuristic]
+
+
+async def tn_asynchronous(name, session: ClientSession, tools: Client):
+    await dns.asyncresolver.resolve(name)
+    await session.call_tool(name)
+    await tools.list_tools()
+"#;
+
+#[test]
+fn socket_clients_wait_on_the_calling_thread() {
+    let [said, found] = reports("client_libraries_sockets", SOCKETS);
+    assert_eq!(found, said);
+}
+
+const WEB_APIS: &str = r#"import git
+import gspread
+from github import Github
+from slack_sdk import WebClient
+from slack_sdk.web.async_client import AsyncWebClient
+
+hub = Github()
+slack = WebClient()
+
+
+async def tp_requests(url, path, key):
+    git.Repo.clone_from(url, path).remote().fetch()  # EFF101, EFF101
+    hub.get_repo("a/b").create_issue("t")  # EFF101 [heuristic], EFF101
+    for issue in hub.get_repo("a/b", lazy=True).get_issues():  # EFF101 [heuristic]
+        print(issue)
+    slack.chat_postMessage(channel="c", text="t")  # EFF101
+    gspread.service_account().open_by_key(key).worksheet("w").get_all_values()  # EFF101, EFF101, EFF101
+
+
+async def tn_no_request(path):
+    git.Repo(path).remote()
+    hub.get_repo("a/b", lazy=True).get_issues()
+    await AsyncWebClient().chat_postMessage(channel="c", text="t")
+"#;
+
+#[test]
+fn web_api_clients_wait_for_their_requests() {
+    let [said, found] = reports("client_libraries_web_apis", WEB_APIS);
+    assert_eq!(found, said);
+}
+
 const SESSIONS: &str = r#"from sqlalchemy import create_engine
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import scoped_session, sessionmaker

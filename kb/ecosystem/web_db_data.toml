@@ -36,7 +36,8 @@ opaque_packages = [
     "orjson", "langchain_core", "litellm", "huggingface_hub", "apscheduler", "telegram", "langgraph",
     "watchfiles", "model2vec", "aiofiles", "aiosqlite",
     "httpx2", "langchain_openai", "ollama", "langfuse", "fastmcp", "transformers",
-    "sentence_transformers", "peft", "diffusers", "faster_whisper", "datasets", "nltk",
+    "sentence_transformers", "peft", "diffusers", "faster_whisper", "datasets", "nltk", "websocket",
+    "dns", "feedparser", "git", "github", "slack_sdk", "gspread",
 ]
 
 # --- Offloads blocking work (argument index of the offloaded callable) ---
@@ -18317,6 +18318,1077 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "boto3.client.delete_schedule"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+# --- Sockets: websockets (threads) ---
+# `websockets.sync` waits on the calling thread: `connect()` for the handshake, `recv()` for a
+# message, `serve_forever()` for connections.
+
+[[entries]]
+symbol = "websockets.sync.client.connect"
+effects = ["blocking_net"]
+cases = [
+    { param = "legacy", equals = false, effects = [] },
+]
+return_type = "websockets.sync.client.ClientConnection"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "websockets.sync.client.ClientConnection.recv"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "websockets.sync.client.ClientConnection.send"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "websockets.sync.client.ClientConnection.__iter__"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "websockets.sync.server.serve"
+effects = []
+return_type = "websockets.sync.server.Server"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "websockets.sync.server.Server.serve_forever"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+# --- WebSockets: websocket-client ---
+# `run_forever()` runs the loop of the connection on the calling thread, unless a dispatcher of
+# another loop is handed to it.
+
+[[distributions]]
+name = "websocket-client"
+packages = ["websocket"]
+verified = ">=1.5,<2"
+
+[[entries]]
+symbol = "websocket.create_connection"
+effects = ["blocking_net"]
+return_type = "websocket.WebSocket"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "websocket.WebSocket.connect"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "websocket.WebSocket.recv"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "websocket.WebSocket.recv_data"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "websocket.WebSocket.send"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "websocket.WebSocket.send_binary"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "websocket.WebSocket.ping"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "websocket.WebSocketApp.run_forever"
+effects = ["blocking_net"]
+cases = [
+    { param = "dispatcher", passed = true, emits = "unless-configured-otherwise" },
+]
+opaque_to_layer3 = true
+
+# --- DNS: dnspython ---
+# A resolver sends its query to a name server unless a cache handed to it has the answer.
+
+[[distributions]]
+name = "dnspython"
+packages = ["dns.resolver", "dns.asyncresolver"]
+verified = ">=2.1,<3"
+
+[[entries]]
+symbol = "dns.resolver.resolve"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "dns.resolver.resolve_address"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "dns.resolver.query"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "dns.resolver.Resolver.resolve"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "dns.resolver.Resolver.resolve_address"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "dns.resolver.Resolver.query"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "dns.asyncresolver.resolve"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "dns.asyncresolver.resolve_address"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "dns.asyncresolver.Resolver.resolve"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "dns.asyncresolver.Resolver.resolve_address"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+# --- Feeds: feedparser ---
+# `parse()` fetches a URL; a string of another form is a file name or the feed itself.
+
+[[distributions]]
+name = "feedparser"
+packages = ["feedparser"]
+verified = ">=6.0,<7"
+
+[[entries]]
+symbol = "feedparser.parse"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { arg = 0, param = "url_file_stream_or_string", prefix = ["http://", "https://"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+# --- Child processes: gitpython ---
+# Each of these runs `git` and waits for it. `repo.git.<command>()` does too, through a method made
+# at run time, which has no name to list. `iter_commits()` starts `git` and reads it once iterated.
+
+[[distributions]]
+name = "gitpython"
+packages = ["git"]
+verified = ">=3.1.30,<4"
+
+[[entries]]
+symbol = "git.Repo.clone_from"
+effects = ["blocking_subprocess"]
+return_type = "git.Repo"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Repo.clone"
+effects = ["blocking_subprocess"]
+return_type = "git.Repo"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Repo.init"
+effects = ["blocking_subprocess"]
+return_type = "git.Repo"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Repo.is_dirty"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Repo.blame"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Repo.archive"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Repo.merge_base"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Repo.ignored"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Repo.remote"
+effects = []
+return_type = "git.Remote"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Repo.create_remote"
+effects = ["blocking_subprocess"]
+return_type = "git.Remote"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Remote.fetch"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Remote.pull"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Remote.push"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "git.Remote.update"
+effects = ["blocking_subprocess"]
+opaque_to_layer3 = true
+
+# --- Web APIs: pygithub ---
+# An object read by its name is completed by a request unless the client or the call is lazy. The
+# listings return a `PaginatedList`, which sends a request per page while it is iterated.
+
+[[distributions]]
+name = "pygithub"
+packages = ["github"]
+verified = ">=2.3,<3"
+
+[[entries]]
+symbol = "github.Github"
+effects = ["unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Github.get_repo"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { arg = 1, param = "lazy", equals = true, effects = [] },
+]
+return_type = "github.Repository.Repository"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Github.get_organization"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Github.search_repositories"
+effects = []
+return_type = "github.PaginatedList.PaginatedList"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Github.search_issues"
+effects = []
+return_type = "github.PaginatedList.PaginatedList"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Github.search_code"
+effects = []
+return_type = "github.PaginatedList.PaginatedList"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Repository.Repository.get_issue"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+return_type = "github.Issue.Issue"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Repository.Repository.get_pull"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+return_type = "github.PullRequest.PullRequest"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Repository.Repository.create_issue"
+effects = ["blocking_net"]
+return_type = "github.Issue.Issue"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Repository.Repository.create_pull"
+effects = ["blocking_net"]
+return_type = "github.PullRequest.PullRequest"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Repository.Repository.get_contents"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Repository.Repository.create_file"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Repository.Repository.update_file"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Repository.Repository.delete_file"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Repository.Repository.get_branch"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Repository.Repository.get_readme"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Repository.Repository.create_git_ref"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Repository.Repository.create_git_release"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Repository.Repository.get_issues"
+effects = []
+return_type = "github.PaginatedList.PaginatedList"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Repository.Repository.get_pulls"
+effects = []
+return_type = "github.PaginatedList.PaginatedList"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Repository.Repository.get_commits"
+effects = []
+return_type = "github.PaginatedList.PaginatedList"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Repository.Repository.get_branches"
+effects = []
+return_type = "github.PaginatedList.PaginatedList"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Repository.Repository.get_releases"
+effects = []
+return_type = "github.PaginatedList.PaginatedList"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Issue.Issue.create_comment"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Issue.Issue.edit"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Issue.Issue.add_to_labels"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.Issue.Issue.get_comments"
+effects = []
+return_type = "github.PaginatedList.PaginatedList"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.PullRequest.PullRequest.create_issue_comment"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.PullRequest.PullRequest.create_review"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.PullRequest.PullRequest.merge"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.PullRequest.PullRequest.edit"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.PullRequest.PullRequest.get_files"
+effects = []
+return_type = "github.PaginatedList.PaginatedList"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.PullRequest.PullRequest.get_commits"
+effects = []
+return_type = "github.PaginatedList.PaginatedList"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "github.PaginatedList.PaginatedList.__iter__"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+# --- Web APIs: slack-sdk ---
+# The clients keep no connection between two calls. Checked in the releases of slack-sdk `>=3.19,<4`
+# admits.
+
+[[entries]]
+symbol = "slack_sdk.WebClient.chat_postMessage"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.WebClient.chat_postEphemeral"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.WebClient.chat_update"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.WebClient.chat_delete"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.WebClient.conversations_list"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.WebClient.conversations_history"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.WebClient.conversations_replies"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.WebClient.conversations_info"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.WebClient.conversations_members"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.WebClient.conversations_open"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.WebClient.conversations_join"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.WebClient.users_info"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.WebClient.users_list"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.WebClient.users_lookupByEmail"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.WebClient.files_upload_v2"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.WebClient.files_info"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.WebClient.reactions_add"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.WebClient.reactions_remove"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.WebClient.views_open"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.WebClient.views_publish"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.WebClient.views_update"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.WebClient.auth_test"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.WebClient.api_call"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.WebClient.chat_postMessage"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.WebClient.chat_postEphemeral"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.WebClient.chat_update"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.WebClient.chat_delete"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.WebClient.conversations_list"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.WebClient.conversations_history"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.WebClient.conversations_replies"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.WebClient.conversations_info"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.WebClient.conversations_members"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.WebClient.conversations_open"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.WebClient.conversations_join"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.WebClient.users_info"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.WebClient.users_list"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.WebClient.users_lookupByEmail"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.WebClient.files_upload_v2"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.WebClient.files_info"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.WebClient.reactions_add"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.WebClient.reactions_remove"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.WebClient.views_open"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.WebClient.views_publish"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.WebClient.views_update"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.WebClient.auth_test"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.WebClient.api_call"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.async_client.AsyncWebClient.chat_postMessage"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.async_client.AsyncWebClient.chat_postEphemeral"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.async_client.AsyncWebClient.chat_update"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.async_client.AsyncWebClient.chat_delete"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.async_client.AsyncWebClient.conversations_list"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.async_client.AsyncWebClient.conversations_history"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.async_client.AsyncWebClient.conversations_replies"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.async_client.AsyncWebClient.conversations_info"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.async_client.AsyncWebClient.conversations_members"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.async_client.AsyncWebClient.conversations_open"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.async_client.AsyncWebClient.conversations_join"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.async_client.AsyncWebClient.users_info"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.async_client.AsyncWebClient.users_list"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.async_client.AsyncWebClient.users_lookupByEmail"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.async_client.AsyncWebClient.files_upload_v2"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.async_client.AsyncWebClient.files_info"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.async_client.AsyncWebClient.reactions_add"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.async_client.AsyncWebClient.reactions_remove"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.async_client.AsyncWebClient.views_open"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.async_client.AsyncWebClient.views_publish"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.async_client.AsyncWebClient.views_update"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.async_client.AsyncWebClient.auth_test"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.web.async_client.AsyncWebClient.api_call"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.webhook.WebhookClient.send"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.webhook.WebhookClient.send_dict"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.WebhookClient.send"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.WebhookClient.send_dict"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.webhook.async_client.AsyncWebhookClient.send"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "slack_sdk.webhook.async_client.AsyncWebhookClient.send_dict"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+# --- Web APIs: gspread ---
+# Opening a spreadsheet reads its metadata; each read or write of a range is a request.
+
+[[distributions]]
+name = "gspread"
+packages = ["gspread"]
+verified = ">=6.0,<7"
+
+[[entries]]
+symbol = "gspread.authorize"
+effects = ["unpooled_client_alloc"]
+return_type = "gspread.Client"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.service_account"
+effects = ["unpooled_client_alloc"]
+return_type = "gspread.Client"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.service_account_from_dict"
+effects = ["unpooled_client_alloc"]
+return_type = "gspread.Client"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.oauth"
+effects = ["unpooled_client_alloc"]
+return_type = "gspread.Client"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Client.open"
+effects = ["blocking_net"]
+return_type = "gspread.Spreadsheet"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Client.open_by_key"
+effects = ["blocking_net"]
+return_type = "gspread.Spreadsheet"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Client.open_by_url"
+effects = ["blocking_net"]
+return_type = "gspread.Spreadsheet"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Client.create"
+effects = ["blocking_net"]
+return_type = "gspread.Spreadsheet"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Spreadsheet.worksheet"
+effects = ["blocking_net"]
+return_type = "gspread.Worksheet"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Spreadsheet.get_worksheet"
+effects = ["blocking_net"]
+return_type = "gspread.Worksheet"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Spreadsheet.add_worksheet"
+effects = ["blocking_net"]
+return_type = "gspread.Worksheet"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Spreadsheet.worksheets"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Spreadsheet.values_get"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Spreadsheet.values_update"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Spreadsheet.values_append"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Spreadsheet.batch_update"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Spreadsheet.share"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Worksheet.get"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Worksheet.get_all_values"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Worksheet.get_all_records"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Worksheet.get_values"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Worksheet.row_values"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Worksheet.col_values"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Worksheet.cell"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Worksheet.acell"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Worksheet.find"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Worksheet.update"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Worksheet.update_cell"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Worksheet.update_acell"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Worksheet.batch_get"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Worksheet.batch_update"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Worksheet.append_row"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Worksheet.append_rows"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Worksheet.insert_row"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Worksheet.delete_rows"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Worksheet.clear"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gspread.Worksheet.format"
 effects = ["blocking_net"]
 opaque_to_layer3 = true
 
