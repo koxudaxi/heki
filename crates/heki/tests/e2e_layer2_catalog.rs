@@ -615,7 +615,7 @@ fn sqlalchemy_sync_apis_block_and_async_ones_only_count_queries() {
                 83,
                 "EFF106",
                 "tp_transactions_held_across_io",
-                "sqlalchemy.orm.sessionmaker(engine).begin->requests.post"
+                "sqlalchemy.orm.sessionmaker.begin->requests.post"
             ),
             d(
                 85,

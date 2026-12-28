@@ -216,7 +216,9 @@ fn held_managers(
         let held = lock.or_else(|| {
             let def = shape.inst(shape.copy_root(mgr))?;
             match resolve_inst(tcx, types, &def.kind) {
-                Callee::External(symbol) if flagged(&symbol) => Some((symbol, true)),
+                Callee::External(symbol) if flagged(&symbol) => {
+                    Some((tcx.kb.library_name(&symbol).into_owned(), true))
+                }
                 _ => None,
             }
         });
