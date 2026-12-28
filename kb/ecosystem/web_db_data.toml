@@ -2498,9 +2498,11 @@ opaque_to_layer3 = true
 
 # --- DB: SQLAlchemy (sync) ---
 # `create_engine` connects lazily, on the first `connect()` / `begin()`.
-# The sessions of a `sessionmaker()` are the class `Session(any class)`, whose calls wait unless
-# configured otherwise: its arguments, or `configure()` later, may give it another class
-# (`class_`) or another class of queries (`query_cls`).
+# The sessions of a `sessionmaker()` given `class_`, or arguments heki cannot read, are not typed:
+# it may make them `AsyncSession` (SQLAlchemy 1.4 style), whose coroutines would then look blocking
+# when not awaited directly. Nor are those of a maker known by its annotation alone. The sessions of
+# any other maker are the class `Session(any class)`, whose calls wait unless configured otherwise:
+# the engine may be one in memory, and `query_cls` another class of queries.
 
 [[entries]]
 symbol = "sqlalchemy.create_engine"
@@ -2618,7 +2620,8 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "sqlalchemy.orm.sessionmaker"
 effects = []
-return_type = "sqlalchemy.orm.sessionmaker"
+return_type = "sqlalchemy.orm.sessionmaker(any class)"
+cases = [{ arg = 1, param = "class_", passed = true, return_type = "sqlalchemy.orm.sessionmaker" }]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -3186,13 +3189,24 @@ item_type = "~0"
 opaque_to_layer3 = true
 
 # --- DB: SQLAlchemy sessions made by a `sessionmaker` or held by a `scoped_session` ---
-# The rows of `Session` for the sessions of `sessionmaker()` (above) and for a `scoped_session`, which
-# calls the session of the thread, and the rows of `Query` for their queries. `query()` has the
-# category `db`: a query runs when it is iterated or indexed.
+# The rows of `Session` for the sessions of `sessionmaker()` (above) and for a `scoped_session` over
+# such a maker, which calls the session of the thread, and the rows of `Query` for their queries.
+# `query()` has the category `db`: a query runs when it is iterated or indexed. `configure()`
+# changes the arguments of the sessions, `query_cls` among them, never their class.
 
 [[entries]]
-symbol = "sqlalchemy.orm.sessionmaker.__call__"
+symbol = "sqlalchemy.orm.sessionmaker(any class).__call__"
+api = "sqlalchemy.orm.sessionmaker.__call__"
 effects = []
+return_type = "sqlalchemy.orm.Session(any class)"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.sessionmaker(any class).begin"
+api = "sqlalchemy.orm.sessionmaker.begin"
+effects = ["db"]
+emits = "unless-configured-otherwise"
+sync_lock_or_tx = true
 return_type = "sqlalchemy.orm.Session(any class)"
 opaque_to_layer3 = true
 
@@ -3572,16 +3586,19 @@ opaque_to_layer3 = true
 symbol = "sqlalchemy.orm.scoped_session"
 effects = []
 return_type = "sqlalchemy.orm.scoped_session"
+cases = [{ arg = 0, param = "session_factory", instance_of = ["sqlalchemy.orm.sessionmaker(any class)"], return_type = "sqlalchemy.orm.scoped_session(any class)" }]
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "sqlalchemy.orm.scoped_session.__call__"
+symbol = "sqlalchemy.orm.scoped_session(any class).__call__"
+api = "sqlalchemy.orm.scoped_session.__call__"
 effects = []
 return_type = "sqlalchemy.orm.Session(any class)"
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "sqlalchemy.orm.scoped_session.execute"
+symbol = "sqlalchemy.orm.scoped_session(any class).execute"
+api = "sqlalchemy.orm.scoped_session.execute"
 effects = ["blocking_db", "db_query"]
 emits = "unless-configured-otherwise"
 items = "rows"
@@ -3590,7 +3607,8 @@ return_type = "sqlalchemy.engine.Result[$statement~0]"
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query"
+symbol = "sqlalchemy.orm.scoped_session(any class).query"
+api = "sqlalchemy.orm.scoped_session.query"
 effects = ["db"]
 emits = "unless-configured-otherwise"
 return_type = "sqlalchemy.orm.scoped_session.query()[$0()]"
@@ -3598,7 +3616,8 @@ cases = [{ arg = 1, passed = true, return_type = "sqlalchemy.orm.scoped_session.
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "sqlalchemy.orm.scoped_session.scalars"
+symbol = "sqlalchemy.orm.scoped_session(any class).scalars"
+api = "sqlalchemy.orm.scoped_session.scalars"
 effects = ["blocking_db", "db_query"]
 emits = "unless-configured-otherwise"
 items = "rows"
@@ -3607,7 +3626,8 @@ return_type = "sqlalchemy.engine.ScalarResult[*$statement~0]"
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "sqlalchemy.orm.scoped_session.scalar"
+symbol = "sqlalchemy.orm.scoped_session(any class).scalar"
+api = "sqlalchemy.orm.scoped_session.scalar"
 effects = ["blocking_db", "db_query"]
 emits = "unless-configured-otherwise"
 params = ["statement", "params"]
@@ -3615,7 +3635,8 @@ return_type = "*$statement~0"
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "sqlalchemy.orm.scoped_session.get"
+symbol = "sqlalchemy.orm.scoped_session(any class).get"
+api = "sqlalchemy.orm.scoped_session.get"
 effects = ["blocking_db", "db_query"]
 emits = "on-identity-map-miss"
 params = ["entity", "ident"]
@@ -3623,7 +3644,8 @@ return_type = "$entity()"
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "sqlalchemy.orm.scoped_session.get_one"
+symbol = "sqlalchemy.orm.scoped_session(any class).get_one"
+api = "sqlalchemy.orm.scoped_session.get_one"
 effects = ["blocking_db", "db_query"]
 emits = "on-identity-map-miss"
 params = ["entity", "ident"]
@@ -3631,44 +3653,51 @@ return_type = "$entity()"
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "sqlalchemy.orm.scoped_session.refresh"
+symbol = "sqlalchemy.orm.scoped_session(any class).refresh"
+api = "sqlalchemy.orm.scoped_session.refresh"
 effects = ["blocking_db", "db_query"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "sqlalchemy.orm.scoped_session.flush"
+symbol = "sqlalchemy.orm.scoped_session(any class).flush"
+api = "sqlalchemy.orm.scoped_session.flush"
 effects = ["blocking_db", "db_query"]
 emits = "if-pending"
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "sqlalchemy.orm.scoped_session.commit"
+symbol = "sqlalchemy.orm.scoped_session(any class).commit"
+api = "sqlalchemy.orm.scoped_session.commit"
 effects = ["blocking_db", "db_query"]
 emits = "if-pending"
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "sqlalchemy.orm.scoped_session.begin"
+symbol = "sqlalchemy.orm.scoped_session(any class).begin"
+api = "sqlalchemy.orm.scoped_session.begin"
 effects = ["db"]
 emits = "unless-configured-otherwise"
 exit_suppresses = false
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "sqlalchemy.orm.scoped_session.begin_nested"
+symbol = "sqlalchemy.orm.scoped_session(any class).begin_nested"
+api = "sqlalchemy.orm.scoped_session.begin_nested"
 effects = ["blocking_db"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "sqlalchemy.orm.scoped_session.rollback"
+symbol = "sqlalchemy.orm.scoped_session(any class).rollback"
+api = "sqlalchemy.orm.scoped_session.rollback"
 effects = ["db"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "sqlalchemy.orm.scoped_session.close"
+symbol = "sqlalchemy.orm.scoped_session(any class).close"
+api = "sqlalchemy.orm.scoped_session.close"
 effects = ["db"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
@@ -11911,7 +11940,6 @@ opaque_to_layer3 = true
 symbol = "sqlalchemy.orm.sessionmaker.begin"
 effects = ["db"]
 sync_lock_or_tx = true
-return_type = "sqlalchemy.orm.Session(any class)"
 opaque_to_layer3 = true
 
 [[entries]]

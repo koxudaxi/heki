@@ -356,7 +356,6 @@ fn database_and_search_clients_wait_for_their_statements() {
 }
 
 const SESSIONS: &str = r#"from sqlalchemy import create_engine
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import scoped_session, sessionmaker
 
 from caching import CachedQuery
@@ -365,7 +364,6 @@ engine = create_engine("postgresql://")
 Bound = sessionmaker(bind=engine)
 Later = sessionmaker(expire_on_commit=False)
 Threads = scoped_session(sessionmaker())
-Classed = sessionmaker(create_async_engine("postgresql+asyncpg://"), class_=AsyncSession)
 Later.configure(query_cls=CachedQuery)
 
 
@@ -381,9 +379,7 @@ async def tp_sessions(statement, model):
     Threads().query(model).all()  # EFF101 [heuristic]
 
 
-async def tn_sessions(statement, model):
-    async with Classed() as session:
-        await session.execute(statement)
+async def tn_query_not_run(model):
     Bound().query(model).filter()
 
 
@@ -393,12 +389,127 @@ def tp_statement_per_item(statements):
         session.execute(statement)  # EFF103 [heuristic]
 "#;
 
-/// A `sessionmaker` may be given another class for its sessions or for their queries, when it is
-/// made and later: their calls may wait.
+/// The engine of a `sessionmaker` may be one in memory, and `query_cls` may give its sessions another
+/// class of queries, when it is made and later: their calls may wait.
 #[test]
 fn the_sessions_of_a_session_maker_may_wait() {
     let [said, found] = reports("client_libraries_sessions", SESSIONS);
     assert_eq!(found, said);
+}
+
+const ASYNC_SESSIONS: &str = r#"import asyncio
+
+from sqlalchemy.ext.asyncio import (
+    AsyncSession, async_scoped_session, async_sessionmaker, create_async_engine,
+)
+from sqlalchemy.orm import scoped_session, sessionmaker
+
+from settings import ARGUMENTS, OPTIONS
+
+engine = create_async_engine("postgresql+asyncpg://")
+Keyword = sessionmaker(engine, class_=AsyncSession)
+Positional = sessionmaker(engine, AsyncSession)
+Annotated: sessionmaker[AsyncSession] = sessionmaker(bind=engine, class_=AsyncSession)
+Unread = sessionmaker(engine, **OPTIONS)
+UnreadArguments = sessionmaker(*ARGUMENTS)
+Async = async_sessionmaker(engine)
+Held = scoped_session(sessionmaker(engine, class_=AsyncSession))
+HeldByName = scoped_session(Keyword, scopefunc=asyncio.current_task)
+HeldAsync = scoped_session(Async)
+HeldUnread = scoped_session(Unread)
+AsyncHeld = async_scoped_session(Async, scopefunc=asyncio.current_task)
+
+
+def make_maker():
+    return sessionmaker(engine, class_=AsyncSession)
+
+
+async def tn_a_parameter(maker: sessionmaker, other: sessionmaker[AsyncSession], statement):
+    await asyncio.wait_for(maker().execute(statement), 5)
+    await asyncio.wait_for(other().execute(statement), 5)
+
+
+async def tn_returned(statement):
+    async with make_maker()() as session:
+        await asyncio.wait_for(session.execute(statement), 5)
+"#;
+
+/// How a program waits for the coroutine a call of an `AsyncSession` gives, on the sessions of `MAKER`.
+const WAITED: &str = "
+
+async def tn_MAKER(statement, model):
+    async with MAKER() as session:
+        await session.execute(statement)
+        await asyncio.wait_for(session.execute(statement), 5)
+        await asyncio.gather(session.scalars(statement), session.get(model, 1))
+        task = asyncio.create_task(session.execute(statement))
+        kept = session.commit()
+        await kept
+        await task
+    session = MAKER()
+    await asyncio.wait_for(session.execute(statement), 5)
+    kept = session.flush()
+    await kept
+";
+
+const WAITED_IN_THE_REGISTRY: &str = "    await asyncio.wait_for(MAKER.execute(statement), 5)
+    await asyncio.gather(MAKER.scalars(statement), MAKER.get(model, 1))
+    task = asyncio.create_task(MAKER.commit())
+    kept = MAKER.flush()
+    await kept
+    await task
+";
+
+/// A maker given the class of its sessions, or arguments that may hold one, may make sessions whose
+/// calls are coroutines: none is reported, however the program waits for it.
+#[test]
+fn the_sessions_of_an_async_class_do_not_wait() {
+    let mut source = ASYNC_SESSIONS.to_owned();
+    for maker in [
+        "Keyword",
+        "Positional",
+        "Annotated",
+        "Unread",
+        "UnreadArguments",
+        "Async",
+    ] {
+        source += &WAITED.replace("MAKER", maker);
+    }
+    for registry in ["Held", "HeldByName", "HeldAsync", "HeldUnread", "AsyncHeld"] {
+        source += &(WAITED.to_owned() + WAITED_IN_THE_REGISTRY).replace("MAKER", registry);
+    }
+    let [said, found] = reports("client_libraries_async_sessions", &source);
+    assert_eq!(found, said);
+}
+
+const BEGUN: &str = r#"import requests
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+Bound = sessionmaker(create_engine("postgresql://"))
+
+
+def post():
+    with Bound.begin():
+        requests.post("https://example.com")
+"#;
+
+/// The transaction of a maker has the name the library gives it, by which a project says that it
+/// holds nothing.
+#[test]
+fn a_project_names_the_transaction_of_a_session_maker_as_the_library_does() {
+    let p = Project::new("client_libraries_begun");
+    p.write("app.py", BEGUN);
+    let run = || p.check(&["--output-format", "concise", "--select", "EFF106"]);
+    let (code, stdout, stderr) = run();
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("`sqlalchemy.orm.sessionmaker.begin`"));
+    p.write(
+        "pyproject.toml",
+        "[[tool.heki.ecosystem]]\nsymbol = \"sqlalchemy.orm.sessionmaker.begin\"\nsync-lock-or-tx = false\n",
+    );
+    let (code, stdout, stderr) = run();
+    assert_eq!(code, 0, "{stdout}{stderr}");
 }
 
 const LATER: &str = r#"import httpx2

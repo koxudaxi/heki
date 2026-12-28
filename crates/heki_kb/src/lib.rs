@@ -6509,10 +6509,6 @@ pub(crate) mod tests {
                 },
             ),
             (
-                s(&["sqlalchemy.orm.sessionmaker"]),
-                returning("sqlalchemy.orm.sessionmaker", entry(&[])),
-            ),
-            (
                 // Lazy: they only build a `Query`, which runs when executed or iterated.
                 [
                     s(&["sqlalchemy.orm.Session.query"]),
@@ -7307,13 +7303,12 @@ pub(crate) mod tests {
     fn locks_and_transactions() -> Vec<(Vec<String>, EcosystemEntry)> {
         vec![
             (
-                // The two `begin` left out here type their result; that of an engine connects too.
+                // `sqlalchemy.engine.Engine.begin` (`sync_databases`) also connects and types its result.
                 [LOCK_CLASSES, TRANSACTION_STARTERS]
                     .concat()
                     .iter()
                     .filter(|n| {
                         **n != "sqlalchemy.engine.Engine.begin"
-                            && **n != "sqlalchemy.orm.sessionmaker.begin"
                             && !SAVEPOINTS.contains(*n)
                             && !NON_REENTRANT_LOCKS.contains(*n)
                     })
@@ -7618,7 +7613,7 @@ pub(crate) mod tests {
             .entries
             .values()
             .filter(|e| e.sync_lock_or_tx)
-            .map(|e| e.symbol.as_str())
+            .map(|e| e.api.as_ref().unwrap_or(&e.symbol).as_str())
             .collect();
         let expected: BTreeSet<&str> = [LOCK_CLASSES, TRANSACTION_STARTERS]
             .concat()
@@ -9377,7 +9372,8 @@ pub(crate) mod tests {
 
     /// Calls that do no I/O, or whose effect depends on what the catalog cannot see, are left
     /// out: client-side cursors already hold their rows, boto3 signs URLs locally,
-    /// `to_csv()` without a path returns a string, and `read_html` parses text or fetches.
+    /// `to_csv()` without a path returns a string, `read_html` parses text as
+    /// often as it fetches, and `sessionmaker()` builds `AsyncSession`s with `class_=AsyncSession`.
     #[test]
     fn layer2_leaves_local_and_undecidable_calls_unregistered() {
         let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
@@ -9394,6 +9390,7 @@ pub(crate) mod tests {
             // A session only holds configuration; its `client()` / `resource()` allocate.
             "boto3.Session",
             "pandas.read_html",
+            "sqlalchemy.orm.sessionmaker.__call__",
         ] {
             assert_eq!(kb.lookup(symbol), None, "{symbol}");
         }

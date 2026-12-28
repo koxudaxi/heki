@@ -216,7 +216,11 @@ fn held_managers(
         let held = lock.or_else(|| {
             let def = shape.inst(shape.copy_root(mgr))?;
             match resolve_inst(tcx, types, &def.kind) {
-                Callee::External(symbol) if flagged(&symbol) => Some((symbol, true)),
+                Callee::External(symbol) if flagged(&symbol) => {
+                    // A project sets the flag of a method under the name the library gives it.
+                    let name = tcx.kb.library_name(&symbol).into_owned();
+                    flagged(&name).then_some((name, true))
+                }
                 _ => None,
             }
         });

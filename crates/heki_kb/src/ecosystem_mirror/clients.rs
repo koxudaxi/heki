@@ -1245,27 +1245,44 @@ const QUERY_CLASS: &str = "sqlalchemy.orm.Query";
 /// What `query()` of a session of any class gives.
 const QUERY_OF_ANY_SESSION: &str = "sqlalchemy.orm.scoped_session.query()";
 
-/// The makers of sessions, which may be of any class, and the registry that holds one.
+const SESSION_MAKER: &str = "sqlalchemy.orm.sessionmaker";
+const SCOPED_SESSION: &str = "sqlalchemy.orm.scoped_session";
+
+/// The makers of sessions, typed unless they are given the class, and the registry that holds one.
 fn session_makers() -> Vec<(Vec<String>, EcosystemEntry)> {
-    let held = "sqlalchemy.orm.scoped_session";
+    let of_any = |library: &str| format!("{library}(any class)");
+    let maker = of_any(SESSION_MAKER);
     let made = || returning(SESSION_OF_ANY_CLASS, entry(NONE));
     let begun = EcosystemEntry {
+        emits: Emits::UnlessConfiguredOtherwise,
         sync_lock_or_tx: true,
         ..made()
     };
+    let held = gives(
+        &of_any(SCOPED_SESSION),
+        at(0, "session_factory", instance(&[&maker])),
+    );
+    let given_class = gives(SESSION_MAKER, at(1, "class_", passed()));
     vec![
-        (s(&["sqlalchemy.orm.sessionmaker.__call__"]), made()),
-        (s(&["sqlalchemy.orm.sessionmaker.begin"]), begun),
-        (s(&[held]), returning(held, entry(NONE))),
-        (vec![format!("{held}.__call__")], made()),
+        (
+            s(&[SESSION_MAKER]),
+            with_cases(vec![given_class], returning(&maker, entry(NONE))),
+        ),
+        (
+            s(&[SCOPED_SESSION]),
+            with_cases(vec![held], returning(SCOPED_SESSION, entry(NONE))),
+        ),
+        method_of(SESSION_MAKER, &maker, "__call__", made()),
+        method_of(SESSION_MAKER, &maker, "begin", begun),
+        method_of(SCOPED_SESSION, &of_any(SCOPED_SESSION), "__call__", made()),
     ]
 }
 
-/// The classes with the rows of `sqlalchemy.orm.Session` for a session of any class, and whether
-/// the class is one of the catalog.
-const SESSIONS: [(&str, bool); 2] = [
-    (SESSION_OF_ANY_CLASS, true),
-    ("sqlalchemy.orm.scoped_session", false),
+/// The classes with the rows of `sqlalchemy.orm.Session` for a session of any class, and the
+/// library's class each stands for.
+const SESSIONS: [(&str, &str); 2] = [
+    (SESSION_OF_ANY_CLASS, "sqlalchemy.orm.Session"),
+    ("sqlalchemy.orm.scoped_session(any class)", SCOPED_SESSION),
 ];
 
 /// The methods whose effect is a category alone, which is not listed here.
@@ -1273,7 +1290,7 @@ const CATEGORY_ALONE: [&str; 4] = ["begin", "rollback", "close", "query"];
 
 /// `row` of `Session` or `Query` as the method `symbol` of one that may be of any class: what a
 /// call does is not certain, and its queries are of any session.
-fn of_any_class(symbol: String, row: &EcosystemEntry, api: bool) -> EcosystemEntry {
+fn of_any_class(symbol: String, row: &EcosystemEntry, api: String) -> EcosystemEntry {
     let name = row.symbol.rsplit('.').next().unwrap();
     let acts = !row.effects.is_empty() || CATEGORY_ALONE.contains(&name);
     let queries = |class: &String| class.replacen(QUERY_CLASS, QUERY_OF_ANY_SESSION, 1);
@@ -1283,7 +1300,7 @@ fn of_any_class(symbol: String, row: &EcosystemEntry, api: bool) -> EcosystemEnt
     };
     EcosystemEntry {
         symbol,
-        api: api.then(|| row.symbol.clone()),
+        api: Some(api),
         emits: match acts && row.emits == Emits::Always {
             true => Emits::UnlessConfiguredOtherwise,
             false => row.emits,
@@ -1367,10 +1384,16 @@ pub(crate) fn repeated(rows: &BTreeMap<String, EcosystemEntry>) -> Vec<Ecosystem
         }
     });
     let sessions = SESSIONS.iter().flat_map(|&(class, api)| {
-        under("sqlalchemy.orm.Session.")
-            .map(move |(method, row)| of_any_class(format!("{class}.{method}"), row, api))
+        under("sqlalchemy.orm.Session.").map(move |(method, row)| {
+            of_any_class(format!("{class}.{method}"), row, format!("{api}.{method}"))
+        })
     });
-    let queries = under("sqlalchemy.orm.Query.")
-        .map(|(method, row)| of_any_class(format!("{QUERY_OF_ANY_SESSION}.{method}"), row, true));
+    let queries = under("sqlalchemy.orm.Query.").map(|(method, row)| {
+        of_any_class(
+            format!("{QUERY_OF_ANY_SESSION}.{method}"),
+            row,
+            row.symbol.clone(),
+        )
+    });
     httpx2.chain(sessions).chain(queries).collect()
 }

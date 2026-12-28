@@ -492,8 +492,8 @@ async def tn_async_session(model, stmt):
     await AsyncSession(async_engine).refresh(model)
 
 
-async def fp_sessionmaker_with_async_class(stmt):
-    # The sessions of every `sessionmaker()` may wait: that `class_` makes these async is not read.
+async def tn_sessionmaker_with_async_class(stmt):
+    # `sessionmaker()` sessions stay untyped: `class_=AsyncSession` makes them async.
     async with LegacyAsyncSession() as session:
         await asyncio.wait_for(session.execute(stmt), 5)
 
@@ -574,12 +574,6 @@ fn sqlalchemy_sync_apis_block_and_async_ones_only_count_queries() {
                 "sqlalchemy.orm.Session.refresh"
             ),
             // Awaited async queries still count in loops, and so do new engines.
-            d(
-                67,
-                "EFF101 [heuristic]",
-                "fp_sessionmaker_with_async_class",
-                "sqlalchemy.orm.Session.execute"
-            ),
             d(
                 73,
                 "EFF103 [heuristic]",
