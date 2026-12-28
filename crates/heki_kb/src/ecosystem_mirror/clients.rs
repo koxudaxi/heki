@@ -11,6 +11,8 @@ const DB_QUERY: &[ExecEffectKind] = &[BlockingDb, DbQuery];
 const DB_CLIENT: &[ExecEffectKind] = &[BlockingDb, UnpooledClientAlloc];
 const QUERY: &[ExecEffectKind] = &[DbQuery];
 const CLIENT: &[ExecEffectKind] = &[UnpooledClientAlloc];
+const FILE: &[ExecEffectKind] = &[BlockingFs];
+const FILE_CLIENT: &[ExecEffectKind] = &[BlockingFs, UnpooledClientAlloc];
 const CHILD: &[ExecEffectKind] = &[BlockingSubprocess];
 const THREADS: &[ExecEffectKind] = &[BlockingSync];
 
@@ -23,6 +25,7 @@ pub(crate) const HTTP_CLIENTS: &[&str] = &[
     "httpx2.Client",
     "httpx2.Client(local transport)",
     "httpx2.AsyncClient",
+    "httpx2.AsyncClient(local transport)",
 ];
 
 fn is(value: ArgLiteral) -> ArgCase {
@@ -50,6 +53,14 @@ fn text(literals: &[&str]) -> ArgCase {
 fn instance(classes: &[&str]) -> ArgCase {
     ArgCase {
         instance_of: s(classes),
+        ..ArgCase::default()
+    }
+}
+
+/// A known string that is not empty.
+fn string() -> ArgCase {
+    ArgCase {
+        nonempty: true,
         ..ArgCase::default()
     }
 }
@@ -118,11 +129,9 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
                 "openai.lib.streaming.chat.ChatCompletionStreamManager: __enter__",
                 "openai.lib.streaming.responses.ResponseStreamManager: __enter__",
                 "openai.resources.responses.Responses: parse retrieve cancel",
-                "openai.resources.Images: generate edit create_variation",
-                "openai.resources.audio.Transcriptions: create",
-                "openai.resources.audio.Translations: create",
+                "openai.resources.Images: generate",
                 "openai.resources.audio.Speech openai.resources.Moderations: create",
-                "openai.resources.Files: create retrieve delete content list",
+                "openai.resources.Files: retrieve delete content list",
                 "openai.resources.Models: retrieve list",
                 "openai.resources.Batches: create retrieve cancel list",
             ],
@@ -132,12 +141,10 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             &[
                 "openai.resources.chat.AsyncCompletions: parse stream",
                 "openai.resources.responses.AsyncResponses: parse retrieve cancel stream",
-                "openai.resources.AsyncImages: generate edit create_variation",
-                "openai.resources.audio.AsyncTranscriptions: create",
-                "openai.resources.audio.AsyncTranslations: create",
+                "openai.resources.AsyncImages: generate",
                 "openai.resources.audio.AsyncSpeech: create",
                 "openai.resources.AsyncModerations: create",
-                "openai.resources.AsyncFiles: create retrieve delete content",
+                "openai.resources.AsyncFiles: retrieve delete content",
                 "openai.resources.AsyncModels: retrieve",
                 "openai.resources.AsyncBatches: create retrieve cancel",
             ],
@@ -155,6 +162,65 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
                 conditional(NONE),
             ),
             &["openai.resources.responses.Responses: stream"],
+        ),
+        (
+            with_cases(
+                vec![does(
+                    NET,
+                    by(
+                        "image",
+                        instance(&["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"]),
+                    ),
+                )],
+                conditional(NET),
+            ),
+            &["openai.resources.Images: edit create_variation"],
+        ),
+        (
+            async_safe(with_cases(
+                vec![does(
+                    NONE,
+                    by(
+                        "image",
+                        instance(&["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"]),
+                    ),
+                )],
+                conditional(NONE),
+            )),
+            &["openai.resources.AsyncImages: edit create_variation"],
+        ),
+        (
+            with_cases(
+                vec![does(
+                    NET,
+                    by(
+                        "file",
+                        instance(&["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"]),
+                    ),
+                )],
+                conditional(NET),
+            ),
+            &[
+                "openai.resources.audio.Transcriptions: create",
+                "openai.resources.audio.Translations openai.resources.Files: create",
+            ],
+        ),
+        (
+            async_safe(with_cases(
+                vec![does(
+                    NONE,
+                    by(
+                        "file",
+                        instance(&["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"]),
+                    ),
+                )],
+                conditional(NONE),
+            )),
+            &[
+                "openai.resources.audio.AsyncTranscriptions: create",
+                "openai.resources.audio.AsyncTranslations: create",
+                "openai.resources.AsyncFiles: create",
+            ],
         ),
         // LLM APIs: anthropic
         (
@@ -199,7 +265,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
                 "google.genai.models.Models: get list",
                 "google.genai.models.Models.generate_content_stream(): __iter__",
                 "google.genai.chats.Chat.send_message_stream(): __iter__",
-                "google.genai.files.Files: upload get list delete download",
+                "google.genai.files.Files: get list delete download",
                 "google.genai.caches.Caches: create get list update delete",
                 "google.genai.batches.Batches: create get list cancel delete",
                 "google.genai.operations.Operations: get",
@@ -211,7 +277,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             &[
                 "google.genai.models.AsyncModels: count_tokens generate_images edit_image",
                 "google.genai.models.AsyncModels: generate_videos get list generate_content_stream",
-                "google.genai.files.AsyncFiles: upload get list delete download",
+                "google.genai.files.AsyncFiles: get list delete download",
                 "google.genai.caches.AsyncCaches: create get list update delete",
                 "google.genai.batches.AsyncBatches: create get list cancel delete",
                 "google.genai.operations.AsyncOperations: get",
@@ -224,6 +290,26 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
                 conditional(NONE),
             ),
             &["google.genai.models.Models: generate_content_stream"],
+        ),
+        (
+            with_cases(
+                vec![does(
+                    NET,
+                    by("file", instance(&["io.BytesIO", "io.StringIO"])),
+                )],
+                conditional(NET),
+            ),
+            &["google.genai.files.Files: upload"],
+        ),
+        (
+            async_safe(with_cases(
+                vec![does(
+                    NONE,
+                    by("file", instance(&["io.BytesIO", "io.StringIO"])),
+                )],
+                conditional(NONE),
+            )),
+            &["google.genai.files.AsyncFiles: upload"],
         ),
         (
             returning("google.genai.chats.Chat", entry(NONE)),
@@ -246,7 +332,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             &[
                 "google.generativeai.GenerativeModel: generate_content count_tokens",
                 "google.generativeai.ChatSession: send_message",
-                "google.generativeai: embed_content upload_file get_file delete_file get_model",
+                "google.generativeai: embed_content get_file delete_file get_model",
             ],
         ),
         (
@@ -259,6 +345,16 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
         (
             returning("google.generativeai.ChatSession", entry(NONE)),
             &["google.generativeai.GenerativeModel: start_chat"],
+        ),
+        (
+            with_cases(
+                vec![does(
+                    NET,
+                    at(0, "path", instance(&["io.BytesIO", "io.StringIO"])),
+                )],
+                conditional(NET),
+            ),
+            &["google.generativeai: upload_file"],
         ),
         // LLM APIs: langchain-openai
         (
@@ -370,7 +466,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             ),
             &[
                 "huggingface_hub.HfApi: create_commit",
-                "huggingface_hub: upload_file upload_folder create_commit",
+                "huggingface_hub: upload_folder create_commit",
             ],
         ),
         (
@@ -383,25 +479,154 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
                 "huggingface_hub: model_info dataset_info space_info repo_info list_repo_files",
                 "huggingface_hub: create_repo delete_repo delete_file file_exists repo_exists",
                 "huggingface_hub: create_branch create_tag list_repo_refs list_repo_commits whoami",
-                "huggingface_hub.InferenceClient: automatic_speech_recognition text_to_speech",
-                "huggingface_hub.InferenceClient: text_to_image image_to_image image_to_text",
-                "huggingface_hub.InferenceClient: image_classification object_detection",
-                "huggingface_hub.InferenceClient: text_classification token_classification",
-                "huggingface_hub.InferenceClient: zero_shot_classification sentence_similarity",
-                "huggingface_hub.InferenceClient: summarization translation question_answering",
-                "huggingface_hub.InferenceClient: fill_mask",
+                "huggingface_hub.InferenceClient: text_to_speech text_to_image text_classification",
+                "huggingface_hub.InferenceClient: token_classification zero_shot_classification",
+                "huggingface_hub.InferenceClient: sentence_similarity summarization translation",
+                "huggingface_hub.InferenceClient: question_answering fill_mask",
             ],
+        ),
+        (
+            with_cases(
+                vec![
+                    does(NONE, by("run_as_future", is(ArgLiteral::Bool(true)))),
+                    does(
+                        NET,
+                        by(
+                            "path_or_fileobj",
+                            instance(&["io.BytesIO", "io.StringIO", "builtins.bytes"]),
+                        ),
+                    ),
+                ],
+                conditional(NET),
+            ),
+            &["huggingface_hub: upload_file"],
+        ),
+        (
+            with_cases(
+                vec![
+                    does(
+                        NET,
+                        at(
+                            0,
+                            "audio",
+                            ArgCase {
+                                prefix: s(&["http://", "https://"]),
+                                ..ArgCase::default()
+                            },
+                        ),
+                    ),
+                    does(NET, at(0, "audio", string())),
+                    does(
+                        NET,
+                        at(
+                            0,
+                            "audio",
+                            instance(&["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"]),
+                        ),
+                    ),
+                ],
+                conditional(NET),
+            ),
+            &["huggingface_hub.InferenceClient: automatic_speech_recognition"],
+        ),
+        (
+            with_cases(
+                vec![
+                    does(
+                        NET,
+                        at(
+                            0,
+                            "image",
+                            ArgCase {
+                                prefix: s(&["http://", "https://"]),
+                                ..ArgCase::default()
+                            },
+                        ),
+                    ),
+                    does(NET, at(0, "image", string())),
+                    does(
+                        NET,
+                        at(
+                            0,
+                            "image",
+                            instance(&["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"]),
+                        ),
+                    ),
+                ],
+                conditional(NET),
+            ),
+            &[
+                "huggingface_hub.InferenceClient: image_to_image image_to_text image_classification",
+                "huggingface_hub.InferenceClient: object_detection",
+            ],
+        ),
+        (
+            async_safe(with_cases(
+                vec![
+                    does(
+                        NONE,
+                        at(
+                            0,
+                            "audio",
+                            ArgCase {
+                                prefix: s(&["http://", "https://"]),
+                                ..ArgCase::default()
+                            },
+                        ),
+                    ),
+                    does(NONE, at(0, "audio", string())),
+                    does(
+                        NONE,
+                        at(
+                            0,
+                            "audio",
+                            instance(&["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"]),
+                        ),
+                    ),
+                ],
+                conditional(NONE),
+            )),
+            &["huggingface_hub.AsyncInferenceClient: automatic_speech_recognition"],
         ),
         (
             async_safe(conditional(NONE)),
             &[
-                "huggingface_hub.AsyncInferenceClient: automatic_speech_recognition text_to_speech",
-                "huggingface_hub.AsyncInferenceClient: text_to_image image_to_image image_to_text",
-                "huggingface_hub.AsyncInferenceClient: image_classification object_detection",
+                "huggingface_hub.AsyncInferenceClient: text_to_speech text_to_image",
                 "huggingface_hub.AsyncInferenceClient: text_classification token_classification",
                 "huggingface_hub.AsyncInferenceClient: zero_shot_classification sentence_similarity",
                 "huggingface_hub.AsyncInferenceClient: summarization translation question_answering",
                 "huggingface_hub.AsyncInferenceClient: fill_mask",
+            ],
+        ),
+        (
+            async_safe(with_cases(
+                vec![
+                    does(
+                        NONE,
+                        at(
+                            0,
+                            "image",
+                            ArgCase {
+                                prefix: s(&["http://", "https://"]),
+                                ..ArgCase::default()
+                            },
+                        ),
+                    ),
+                    does(NONE, at(0, "image", string())),
+                    does(
+                        NONE,
+                        at(
+                            0,
+                            "image",
+                            instance(&["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"]),
+                        ),
+                    ),
+                ],
+                conditional(NONE),
+            )),
+            &[
+                "huggingface_hub.AsyncInferenceClient: image_to_image image_to_text",
+                "huggingface_hub.AsyncInferenceClient: image_classification object_detection",
             ],
         ),
         // Model hub: transformers
@@ -461,7 +686,34 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
                 "diffusers.ControlNetModel: from_pretrained",
             ],
         ),
-        (conditional(NET), &["diffusers.utils: load_image"]),
+        (
+            with_cases(
+                vec![
+                    does(
+                        NET,
+                        at(
+                            0,
+                            "image",
+                            ArgCase {
+                                prefix: s(&["http://", "https://"]),
+                                ..ArgCase::default()
+                            },
+                        ),
+                    ),
+                    does(FILE, at(0, "image", string())),
+                    does(
+                        FILE,
+                        at(
+                            0,
+                            "image",
+                            instance(&["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"]),
+                        ),
+                    ),
+                ],
+                conditional(NET),
+            ),
+            &["diffusers.utils: load_image"],
+        ),
         // Model hub: faster-whisper
         (
             with_cases(local_files_only(), conditional(NET)),
@@ -808,7 +1060,42 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             &["dns.asyncresolver dns.asyncresolver.Resolver: resolve resolve_address"],
         ),
         // Feeds: feedparser
-        (conditional(NET), &["feedparser: parse"]),
+        (
+            with_cases(
+                vec![
+                    does(
+                        NET,
+                        at(
+                            0,
+                            "url_file_stream_or_string",
+                            ArgCase {
+                                prefix: s(&["http://", "https://", "ftp://", "feed:"]),
+                                ..ArgCase::default()
+                            },
+                        ),
+                    ),
+                    does(FILE, at(0, "url_file_stream_or_string", string())),
+                    does(
+                        FILE,
+                        at(
+                            0,
+                            "url_file_stream_or_string",
+                            instance(&["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"]),
+                        ),
+                    ),
+                    does(
+                        NONE,
+                        at(
+                            0,
+                            "url_file_stream_or_string",
+                            instance(&["io.BytesIO", "io.StringIO"]),
+                        ),
+                    ),
+                ],
+                conditional(NET),
+            ),
+            &["feedparser: parse"],
+        ),
         // Child processes: gitpython
         (
             returning("git.Repo", conditional(CHILD)),
@@ -883,10 +1170,30 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
                 "slack_sdk.WebClient: conversations_list conversations_history conversations_replies",
                 "slack_sdk.WebClient: conversations_info conversations_members conversations_open",
                 "slack_sdk.WebClient: conversations_join users_info users_list users_lookupByEmail",
-                "slack_sdk.WebClient: files_upload_v2 files_info reactions_add reactions_remove",
-                "slack_sdk.WebClient: views_open views_publish views_update auth_test api_call",
+                "slack_sdk.WebClient: files_info reactions_add reactions_remove views_open",
+                "slack_sdk.WebClient: views_publish views_update auth_test",
                 "slack_sdk.WebhookClient: send send_dict",
             ],
+        ),
+        (
+            with_cases(
+                vec![
+                    does(NET, by("content", passed())),
+                    does(
+                        NET,
+                        by(
+                            "file",
+                            instance(&["io.BytesIO", "io.StringIO", "builtins.bytes"]),
+                        ),
+                    ),
+                ],
+                conditional(NET),
+            ),
+            &["slack_sdk.WebClient: files_upload_v2"],
+        ),
+        (
+            with_cases(vec![does(NET, by("files", passed()))], conditional(NET)),
+            &["slack_sdk.WebClient: api_call"],
         ),
         (
             async_safe(conditional(NONE)),
@@ -897,13 +1204,35 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
                 "slack_sdk.web.async_client.AsyncWebClient: conversations_replies conversations_info",
                 "slack_sdk.web.async_client.AsyncWebClient: conversations_members conversations_open",
                 "slack_sdk.web.async_client.AsyncWebClient: conversations_join users_info users_list",
-                "slack_sdk.web.async_client.AsyncWebClient: users_lookupByEmail files_upload_v2",
-                "slack_sdk.web.async_client.AsyncWebClient: files_info reactions_add",
-                "slack_sdk.web.async_client.AsyncWebClient: reactions_remove views_open",
-                "slack_sdk.web.async_client.AsyncWebClient: views_publish views_update auth_test",
-                "slack_sdk.web.async_client.AsyncWebClient: api_call",
+                "slack_sdk.web.async_client.AsyncWebClient: users_lookupByEmail files_info",
+                "slack_sdk.web.async_client.AsyncWebClient: reactions_add reactions_remove",
+                "slack_sdk.web.async_client.AsyncWebClient: views_open views_publish views_update",
+                "slack_sdk.web.async_client.AsyncWebClient: auth_test",
                 "slack_sdk.webhook.async_client.AsyncWebhookClient: send send_dict",
             ],
+        ),
+        (
+            async_safe(with_cases(
+                vec![
+                    does(NONE, by("content", passed())),
+                    does(
+                        NONE,
+                        by(
+                            "file",
+                            instance(&["io.BytesIO", "io.StringIO", "builtins.bytes"]),
+                        ),
+                    ),
+                ],
+                conditional(NONE),
+            )),
+            &["slack_sdk.web.async_client.AsyncWebClient: files_upload_v2"],
+        ),
+        (
+            async_safe(with_cases(
+                vec![does(NONE, by("files", passed()))],
+                conditional(NONE),
+            )),
+            &["slack_sdk.web.async_client.AsyncWebClient: api_call"],
         ),
         (
             also_named(
@@ -918,7 +1247,11 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
         // Web APIs: gspread
         (
             returning("gspread.Client", conditional(CLIENT)),
-            &["gspread: authorize service_account service_account_from_dict oauth"],
+            &["gspread: authorize service_account_from_dict"],
+        ),
+        (
+            returning("gspread.Client", conditional(FILE_CLIENT)),
+            &["gspread: service_account oauth"],
         ),
         (
             returning("gspread.Spreadsheet", conditional(NET)),
@@ -941,9 +1274,15 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
         ),
         // DB: snowflake-connector, databricks-sql, mysql-connector
         (
-            returning(
-                "snowflake.connector.SnowflakeConnection",
-                conditional(DB_CLIENT),
+            with_cases(
+                vec![
+                    does(DB_CLIENT, by("connections_file_path", passed())),
+                    does(DB_CLIENT, by("private_key_file", passed())),
+                ],
+                returning(
+                    "snowflake.connector.SnowflakeConnection",
+                    conditional(DB_CLIENT),
+                ),
             ),
             &["snowflake.connector: connect"],
         ),
@@ -976,11 +1315,11 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
         (
             with_cases(
                 vec![
+                    does(DB, by("option_files", passed())),
+                    does(DB, by("read_default_file", passed())),
                     does(DB, by("pool_name", passed())),
                     does(DB, by("pool_size", passed())),
                     does(DB, by("pool_reset_session", passed())),
-                    does(DB, by("option_files", passed())),
-                    does(DB, by("read_default_file", passed())),
                 ],
                 returning(
                     "mysql.connector.connection.MySQLConnection",
@@ -1008,11 +1347,11 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
         (
             async_safe(with_cases(
                 vec![
+                    does(NONE, by("option_files", passed())),
+                    does(NONE, by("read_default_file", passed())),
                     does(NONE, by("pool_name", passed())),
                     does(NONE, by("pool_size", passed())),
                     does(NONE, by("pool_reset_session", passed())),
-                    does(NONE, by("option_files", passed())),
-                    does(NONE, by("read_default_file", passed())),
                 ],
                 conditional(CLIENT),
             )),
@@ -1169,13 +1508,18 @@ pub(crate) fn client_libraries() -> Vec<(Vec<String>, EcosystemEntry)> {
         .map(|(facts, lines)| (lines.iter().copied().flat_map(symbols).collect(), facts))
         .chain(chroma("HttpClient", "server", NET, NET_QUERY))
         .chain(chroma("PersistentClient", "file", DB, DB_QUERY))
-        .chain(session_makers())
         .chain([
             method_of(
                 "httpx2.Client",
                 "httpx2.Client(local transport)",
                 "close",
                 entry(NONE),
+            ),
+            method_of(
+                "httpx2.AsyncClient",
+                "httpx2.AsyncClient(local transport)",
+                "aclose",
+                async_safe(entry(NONE)),
             ),
             method_of(
                 PAGES,
@@ -1240,85 +1584,13 @@ fn chroma(
 
 /// The listings of Google Cloud, those of BigQuery a class of their own.
 const PAGES: &str = "google.api_core.page_iterator.HTTPIterator";
-const SESSION_OF_ANY_CLASS: &str = "sqlalchemy.orm.Session(any class)";
-const QUERY_CLASS: &str = "sqlalchemy.orm.Query";
-/// What `query()` of a session of any class gives.
-const QUERY_OF_ANY_SESSION: &str = "sqlalchemy.orm.scoped_session.query()";
-
-const SESSION_MAKER: &str = "sqlalchemy.orm.sessionmaker";
-const SCOPED_SESSION: &str = "sqlalchemy.orm.scoped_session";
-
-/// The makers of sessions, typed unless they are given the class, and the registry that holds one.
-fn session_makers() -> Vec<(Vec<String>, EcosystemEntry)> {
-    let of_any = |library: &str| format!("{library}(any class)");
-    let maker = of_any(SESSION_MAKER);
-    let made = || returning(SESSION_OF_ANY_CLASS, entry(NONE));
-    let begun = EcosystemEntry {
-        emits: Emits::UnlessConfiguredOtherwise,
-        sync_lock_or_tx: true,
-        ..made()
-    };
-    let held = gives(
-        &of_any(SCOPED_SESSION),
-        at(0, "session_factory", instance(&[&maker])),
-    );
-    let given_class = gives(SESSION_MAKER, at(1, "class_", passed()));
-    vec![
-        (
-            s(&[SESSION_MAKER]),
-            with_cases(vec![given_class], returning(&maker, entry(NONE))),
-        ),
-        (
-            s(&[SCOPED_SESSION]),
-            with_cases(vec![held], returning(SCOPED_SESSION, entry(NONE))),
-        ),
-        method_of(SESSION_MAKER, &maker, "__call__", made()),
-        method_of(SESSION_MAKER, &maker, "begin", begun),
-        method_of(SCOPED_SESSION, &of_any(SCOPED_SESSION), "__call__", made()),
-    ]
-}
-
-/// The classes with the rows of `sqlalchemy.orm.Session` for a session of any class, and the
-/// library's class each stands for.
-const SESSIONS: [(&str, &str); 2] = [
-    (SESSION_OF_ANY_CLASS, "sqlalchemy.orm.Session"),
-    ("sqlalchemy.orm.scoped_session(any class)", SCOPED_SESSION),
-];
-
-/// The methods whose effect is a category alone, which is not listed here.
-const CATEGORY_ALONE: [&str; 4] = ["begin", "rollback", "close", "query"];
-
-/// `row` of `Session` or `Query` as the method `symbol` of one that may be of any class: what a
-/// call does is not certain, and its queries are of any session.
-fn of_any_class(symbol: String, row: &EcosystemEntry, api: String) -> EcosystemEntry {
-    let name = row.symbol.rsplit('.').next().unwrap();
-    let acts = !row.effects.is_empty() || CATEGORY_ALONE.contains(&name);
-    let queries = |class: &String| class.replacen(QUERY_CLASS, QUERY_OF_ANY_SESSION, 1);
-    let case = |case: &ArgCase| ArgCase {
-        return_type: case.return_type.as_ref().map(queries),
-        ..case.clone()
-    };
-    EcosystemEntry {
-        symbol,
-        api: Some(api),
-        emits: match acts && row.emits == Emits::Always {
-            true => Emits::UnlessConfiguredOtherwise,
-            false => row.emits,
-        },
-        sync_lock_or_tx: false,
-        return_type: row.return_type.as_ref().map(queries),
-        cases: row.cases.iter().map(case).collect(),
-        ..row.clone()
-    }
-}
-
 fn of_httpx2(name: &str) -> String {
     name.replacen("httpx.", "httpx2.", 1)
 }
 
-/// What makes an `httpx2.Client` one over a local transport, which makes no pool: the transport,
+/// What makes a client of `httpx2` one over a local transport, which makes no pool: the transport,
 /// unless `mounts` or a `proxy` beside it may send elsewhere.
-fn httpx2_transports() -> Vec<ArgCase> {
+fn httpx2_transports(client: &str) -> Vec<ArgCase> {
     let transport = || {
         let local = [
             "httpx2.WSGITransport",
@@ -1331,8 +1603,11 @@ fn httpx2_transports() -> Vec<ArgCase> {
         also: Some(Box::new(transport())),
         ..by("proxy", passed())
     };
-    let any = |case| gives("httpx2.Client", case);
-    let local = gives("httpx2.Client(local transport)", does(NONE, transport()));
+    let any = |case| gives(&format!("httpx2.{client}"), case);
+    let local = gives(
+        &format!("httpx2.{client}(local transport)"),
+        does(NONE, transport()),
+    );
     vec![any(by("mounts", passed())), any(proxied), local]
 }
 
@@ -1351,13 +1626,12 @@ fn made_and_entered(row: EcosystemEntry) -> [EcosystemEntry; 2] {
     [made, entered]
 }
 
-/// The rows that repeat those of another class: `httpx2` is `httpx` under a name of its own, and
-/// `SESSIONS` have the methods of a `Session`.
+/// The rows that repeat those of another library: `httpx2` is `httpx` under a name of its own.
 pub(crate) fn repeated(rows: &BTreeMap<String, EcosystemEntry>) -> Vec<EcosystemEntry> {
-    let under = |prefix: &'static str| {
-        (rows.iter()).filter_map(move |(symbol, row)| Some((symbol.strip_prefix(prefix)?, row)))
-    };
-    let httpx2 = under("httpx.").flat_map(|(name, row)| {
+    let of_httpx = rows
+        .iter()
+        .filter_map(|(symbol, row)| Some((symbol.strip_prefix("httpx.")?, row)));
+    let repeated = of_httpx.flat_map(|(name, row)| {
         let row = EcosystemEntry {
             symbol: of_httpx2(&row.symbol),
             api: row.api.as_deref().map(of_httpx2),
@@ -1367,7 +1641,7 @@ pub(crate) fn repeated(rows: &BTreeMap<String, EcosystemEntry>) -> Vec<Ecosystem
                 false => Emits::UnlessConfiguredOtherwise,
             },
             cases: match name {
-                "Client" => httpx2_transports(),
+                "Client" | "AsyncClient" => httpx2_transports(name),
                 _ => Vec::new(),
             },
             delegates_to: Vec::new(),
@@ -1383,17 +1657,5 @@ pub(crate) fn repeated(rows: &BTreeMap<String, EcosystemEntry>) -> Vec<Ecosystem
             _ => vec![row],
         }
     });
-    let sessions = SESSIONS.iter().flat_map(|&(class, api)| {
-        under("sqlalchemy.orm.Session.").map(move |(method, row)| {
-            of_any_class(format!("{class}.{method}"), row, format!("{api}.{method}"))
-        })
-    });
-    let queries = under("sqlalchemy.orm.Query.").map(|(method, row)| {
-        of_any_class(
-            format!("{QUERY_OF_ANY_SESSION}.{method}"),
-            row,
-            row.symbol.clone(),
-        )
-    });
-    httpx2.chain(sessions).chain(queries).collect()
+    repeated.collect()
 }

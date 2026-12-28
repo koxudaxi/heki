@@ -8,6 +8,22 @@ that need an action from you under "Breaking changes", with the steps. After rai
 version, run `heki baseline upgrade` once
 ([After upgrading heki](docs/adoption.md#after-upgrading-heki)).
 
+## [0.43.1] - Unreleased
+
+### Added
+
+- The catalog of library calls knows 26 more libraries: `httpx2`, `dnspython`, `websocket-client`, `gitpython`, `transformers`, `sentence-transformers`, `peft`, `diffusers`, `faster-whisper`, `datasets`, `nltk`, `snowflake-connector-python`, `databricks-sql-connector`, `mysql-connector-python`, `clickhouse-connect`, `elasticsearch`, `opensearch-py`, `chromadb`, `slack-sdk`, `pygithub`, `gspread`, `langfuse`, `langchain-openai`, `ollama`, `fastmcp`, and `feedparser`. `EFF101` reports their blocking calls in an `async def`, `EFF102` a client made on every iteration, and `EFF103` a statement sent on every iteration. All these reports are heuristic, so a default run does not show them: a client may be given a transport of its own, answer from a cache, or be disabled, which the call does not show. `EFF201` reports the calls where an effect boundary forbids `net`, `db`, `fs`, or `subprocess`, as it reports any effect it is not certain of.
+- More calls of libraries the catalog had already, with heuristic reports too: the other resources of `openai`, `anthropic` and `google-genai`, `google-cloud-storage`, `-bigquery`, `-firestore`, `-secret-manager` and `-pubsub`, `huggingface-hub`, 90 operations of `boto3` clients with their paginators and waiters, `botocore` sessions, `grpc` channels, `mcp` sessions, `websockets.sync`, and `google-generativeai`.
+
+### Changed
+
+- `mcp.client.session.ClientSession` and `mcp.ClientSession` are one class for every rule.
+- With `library-types` on, heki no longer reads type declarations of the newly listed libraries from the environment, as for every library of its catalog.
+
+### Fixed
+
+- `EFF116` no longer says for certain that a body does not run when the call is made under a decorator that may compile the source of the function, or of a definition around it. Such a library may give `yield` a meaning of its own and inline the call. The report is heuristic now. It stays exact under the decorators of the standard library (but not `@functools.partial(jit)`, which is handed another callable), pytest's marks, those heki's catalog describes as decorators (FastAPI, Typer, attrs), and project decorators that return the function or a function calling it.
+
 ## [0.43.0] - 2026-12-28
 
 ### Breaking changes

@@ -2498,11 +2498,8 @@ opaque_to_layer3 = true
 
 # --- DB: SQLAlchemy (sync) ---
 # `create_engine` connects lazily, on the first `connect()` / `begin()`.
-# The sessions of a `sessionmaker()` given `class_`, or arguments heki cannot read, are not typed:
-# it may make them `AsyncSession` (SQLAlchemy 1.4 style), whose coroutines would then look blocking
-# when not awaited directly. Nor are those of a maker known by its annotation alone. The sessions of
-# any other maker are the class `Session(any class)`, whose calls wait unless configured otherwise:
-# the engine may be one in memory, and `query_cls` another class of queries.
+# `sessionmaker()` sessions are not typed: its `class_` argument may make them `AsyncSession`
+# (SQLAlchemy 1.4 style), whose coroutines would then look blocking when not awaited directly.
 
 [[entries]]
 symbol = "sqlalchemy.create_engine"
@@ -2620,8 +2617,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "sqlalchemy.orm.sessionmaker"
 effects = []
-return_type = "sqlalchemy.orm.sessionmaker(any class)"
-cases = [{ arg = 1, param = "class_", passed = true, return_type = "sqlalchemy.orm.sessionmaker" }]
+return_type = "sqlalchemy.orm.sessionmaker"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -2867,7 +2863,7 @@ versions = "SQLAlchemy 2.0.59, 2.1.10; Flask-SQLAlchemy 3.1.1"
 
 [relations.loads]
 rows = ["query"]
-classes = ["sqlalchemy.orm.Query", "sqlalchemy.orm.scoped_session.query()", "flask_sqlalchemy.BaseQuery", "flask_sqlalchemy.query.Query"]
+classes = ["sqlalchemy.orm.Query", "flask_sqlalchemy.BaseQuery", "flask_sqlalchemy.query.Query"]
 runs = ["execute", "scalar", "scalars", "stream", "stream_scalars", "exec"]
 options = "options"
 loaders = ["selectinload", "joinedload", "subqueryload", "immediateload", "contains_eager"]
@@ -3186,520 +3182,6 @@ opaque_to_layer3 = true
 symbol = "sqlalchemy.orm.Query"
 effects = []
 item_type = "~0"
-opaque_to_layer3 = true
-
-# --- DB: SQLAlchemy sessions made by a `sessionmaker` or held by a `scoped_session` ---
-# The rows of `Session` for the sessions of `sessionmaker()` (above) and for a `scoped_session` over
-# such a maker, which calls the session of the thread, and the rows of `Query` for their queries.
-# `query()` has the category `db`: a query runs when it is iterated or indexed. `configure()`
-# changes the arguments of the sessions, `query_cls` among them, never their class.
-
-[[entries]]
-symbol = "sqlalchemy.orm.sessionmaker(any class).__call__"
-api = "sqlalchemy.orm.sessionmaker.__call__"
-effects = []
-return_type = "sqlalchemy.orm.Session(any class)"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.sessionmaker(any class).begin"
-api = "sqlalchemy.orm.sessionmaker.begin"
-effects = ["db"]
-emits = "unless-configured-otherwise"
-sync_lock_or_tx = true
-return_type = "sqlalchemy.orm.Session(any class)"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.Session(any class).execute"
-api = "sqlalchemy.orm.Session.execute"
-effects = ["blocking_db", "db_query"]
-emits = "unless-configured-otherwise"
-items = "rows"
-params = ["statement", "params"]
-return_type = "sqlalchemy.engine.Result[$statement~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.Session(any class).query"
-api = "sqlalchemy.orm.Session.query"
-effects = ["db"]
-emits = "unless-configured-otherwise"
-return_type = "sqlalchemy.orm.scoped_session.query()[$0()]"
-cases = [{ arg = 1, passed = true, return_type = "sqlalchemy.orm.scoped_session.query()" }]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.Session(any class).scalars"
-api = "sqlalchemy.orm.Session.scalars"
-effects = ["blocking_db", "db_query"]
-emits = "unless-configured-otherwise"
-items = "rows"
-params = ["statement", "params"]
-return_type = "sqlalchemy.engine.ScalarResult[*$statement~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.Session(any class).scalar"
-api = "sqlalchemy.orm.Session.scalar"
-effects = ["blocking_db", "db_query"]
-emits = "unless-configured-otherwise"
-params = ["statement", "params"]
-return_type = "*$statement~0"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.Session(any class).get"
-api = "sqlalchemy.orm.Session.get"
-effects = ["blocking_db", "db_query"]
-emits = "on-identity-map-miss"
-params = ["entity", "ident"]
-return_type = "$entity()"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.Session(any class).get_one"
-api = "sqlalchemy.orm.Session.get_one"
-effects = ["blocking_db", "db_query"]
-emits = "on-identity-map-miss"
-params = ["entity", "ident"]
-return_type = "$entity()"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.Session(any class).refresh"
-api = "sqlalchemy.orm.Session.refresh"
-effects = ["blocking_db", "db_query"]
-emits = "unless-configured-otherwise"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.Session(any class).flush"
-api = "sqlalchemy.orm.Session.flush"
-effects = ["blocking_db", "db_query"]
-emits = "if-pending"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.Session(any class).commit"
-api = "sqlalchemy.orm.Session.commit"
-effects = ["blocking_db", "db_query"]
-emits = "if-pending"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.Session(any class).begin"
-api = "sqlalchemy.orm.Session.begin"
-effects = ["db"]
-emits = "unless-configured-otherwise"
-exit_suppresses = false
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.Session(any class).begin_nested"
-api = "sqlalchemy.orm.Session.begin_nested"
-effects = ["blocking_db"]
-emits = "unless-configured-otherwise"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.Session(any class).rollback"
-api = "sqlalchemy.orm.Session.rollback"
-effects = ["db"]
-emits = "unless-configured-otherwise"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.Session(any class).close"
-api = "sqlalchemy.orm.Session.close"
-effects = ["db"]
-emits = "unless-configured-otherwise"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().filter"
-api = "sqlalchemy.orm.Query.filter"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().filter_by"
-api = "sqlalchemy.orm.Query.filter_by"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().where"
-api = "sqlalchemy.orm.Query.where"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().join"
-api = "sqlalchemy.orm.Query.join"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().outerjoin"
-api = "sqlalchemy.orm.Query.outerjoin"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().order_by"
-api = "sqlalchemy.orm.Query.order_by"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().group_by"
-api = "sqlalchemy.orm.Query.group_by"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().having"
-api = "sqlalchemy.orm.Query.having"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().limit"
-api = "sqlalchemy.orm.Query.limit"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().offset"
-api = "sqlalchemy.orm.Query.offset"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().slice"
-api = "sqlalchemy.orm.Query.slice"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().distinct"
-api = "sqlalchemy.orm.Query.distinct"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().options"
-api = "sqlalchemy.orm.Query.options"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().with_entities"
-api = "sqlalchemy.orm.Query.with_entities"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().add_columns"
-api = "sqlalchemy.orm.Query.add_columns"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().select_from"
-api = "sqlalchemy.orm.Query.select_from"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().execution_options"
-api = "sqlalchemy.orm.Query.execution_options"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().populate_existing"
-api = "sqlalchemy.orm.Query.populate_existing"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().with_for_update"
-api = "sqlalchemy.orm.Query.with_for_update"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().params"
-api = "sqlalchemy.orm.Query.params"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().yield_per"
-api = "sqlalchemy.orm.Query.yield_per"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().union"
-api = "sqlalchemy.orm.Query.union"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().union_all"
-api = "sqlalchemy.orm.Query.union_all"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().correlate"
-api = "sqlalchemy.orm.Query.correlate"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().enable_eagerloads"
-api = "sqlalchemy.orm.Query.enable_eagerloads"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().from_statement"
-api = "sqlalchemy.orm.Query.from_statement"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().with_parent"
-api = "sqlalchemy.orm.Query.with_parent"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session.query()[~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().all"
-api = "sqlalchemy.orm.Query.all"
-effects = ["blocking_db", "db_query"]
-emits = "unless-configured-otherwise"
-items = "rows"
-return_type = "builtins.list[~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().first"
-api = "sqlalchemy.orm.Query.first"
-effects = ["blocking_db", "db_query"]
-emits = "unless-configured-otherwise"
-return_type = "~0"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().one"
-api = "sqlalchemy.orm.Query.one"
-effects = ["blocking_db", "db_query"]
-emits = "unless-configured-otherwise"
-return_type = "~0"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().one_or_none"
-api = "sqlalchemy.orm.Query.one_or_none"
-effects = ["blocking_db", "db_query"]
-emits = "unless-configured-otherwise"
-return_type = "~0"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().scalar"
-api = "sqlalchemy.orm.Query.scalar"
-effects = ["blocking_db", "db_query"]
-emits = "unless-configured-otherwise"
-return_type = "~0"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().count"
-api = "sqlalchemy.orm.Query.count"
-effects = ["blocking_db", "db_query"]
-emits = "unless-configured-otherwise"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().get"
-api = "sqlalchemy.orm.Query.get"
-effects = ["blocking_db", "db_query"]
-emits = "on-identity-map-miss"
-return_type = "~0"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().update"
-api = "sqlalchemy.orm.Query.update"
-effects = ["blocking_db", "db_query"]
-emits = "unless-configured-otherwise"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().delete"
-api = "sqlalchemy.orm.Query.delete"
-effects = ["blocking_db", "db_query"]
-emits = "unless-configured-otherwise"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session.query().__iter__"
-api = "sqlalchemy.orm.Query.__iter__"
-effects = ["blocking_db", "db_query"]
-emits = "unless-configured-otherwise"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session"
-effects = []
-return_type = "sqlalchemy.orm.scoped_session"
-cases = [{ arg = 0, param = "session_factory", instance_of = ["sqlalchemy.orm.sessionmaker(any class)"], return_type = "sqlalchemy.orm.scoped_session(any class)" }]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session(any class).__call__"
-api = "sqlalchemy.orm.scoped_session.__call__"
-effects = []
-return_type = "sqlalchemy.orm.Session(any class)"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session(any class).execute"
-api = "sqlalchemy.orm.scoped_session.execute"
-effects = ["blocking_db", "db_query"]
-emits = "unless-configured-otherwise"
-items = "rows"
-params = ["statement", "params"]
-return_type = "sqlalchemy.engine.Result[$statement~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session(any class).query"
-api = "sqlalchemy.orm.scoped_session.query"
-effects = ["db"]
-emits = "unless-configured-otherwise"
-return_type = "sqlalchemy.orm.scoped_session.query()[$0()]"
-cases = [{ arg = 1, passed = true, return_type = "sqlalchemy.orm.scoped_session.query()" }]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session(any class).scalars"
-api = "sqlalchemy.orm.scoped_session.scalars"
-effects = ["blocking_db", "db_query"]
-emits = "unless-configured-otherwise"
-items = "rows"
-params = ["statement", "params"]
-return_type = "sqlalchemy.engine.ScalarResult[*$statement~0]"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session(any class).scalar"
-api = "sqlalchemy.orm.scoped_session.scalar"
-effects = ["blocking_db", "db_query"]
-emits = "unless-configured-otherwise"
-params = ["statement", "params"]
-return_type = "*$statement~0"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session(any class).get"
-api = "sqlalchemy.orm.scoped_session.get"
-effects = ["blocking_db", "db_query"]
-emits = "on-identity-map-miss"
-params = ["entity", "ident"]
-return_type = "$entity()"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session(any class).get_one"
-api = "sqlalchemy.orm.scoped_session.get_one"
-effects = ["blocking_db", "db_query"]
-emits = "on-identity-map-miss"
-params = ["entity", "ident"]
-return_type = "$entity()"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session(any class).refresh"
-api = "sqlalchemy.orm.scoped_session.refresh"
-effects = ["blocking_db", "db_query"]
-emits = "unless-configured-otherwise"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session(any class).flush"
-api = "sqlalchemy.orm.scoped_session.flush"
-effects = ["blocking_db", "db_query"]
-emits = "if-pending"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session(any class).commit"
-api = "sqlalchemy.orm.scoped_session.commit"
-effects = ["blocking_db", "db_query"]
-emits = "if-pending"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session(any class).begin"
-api = "sqlalchemy.orm.scoped_session.begin"
-effects = ["db"]
-emits = "unless-configured-otherwise"
-exit_suppresses = false
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session(any class).begin_nested"
-api = "sqlalchemy.orm.scoped_session.begin_nested"
-effects = ["blocking_db"]
-emits = "unless-configured-otherwise"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session(any class).rollback"
-api = "sqlalchemy.orm.scoped_session.rollback"
-effects = ["db"]
-emits = "unless-configured-otherwise"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sqlalchemy.orm.scoped_session(any class).close"
-api = "sqlalchemy.orm.scoped_session.close"
-effects = ["db"]
-emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 # --- DB: SQLAlchemy (asyncio) ---
@@ -10542,7 +10024,7 @@ effects = ["unpooled_client_alloc"]
 cases = [
     { param = "http_client", instance_of = [
         "httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient",
-        "httpx2.Client", "httpx2.Client(local transport)", "httpx2.AsyncClient",
+        "httpx2.Client", "httpx2.Client(local transport)", "httpx2.AsyncClient", "httpx2.AsyncClient(local transport)",
     ], effects = [] },
 ]
 opaque_to_layer3 = true
@@ -10553,7 +10035,7 @@ effects = ["unpooled_client_alloc"]
 cases = [
     { param = "http_client", instance_of = [
         "httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient",
-        "httpx2.Client", "httpx2.Client(local transport)", "httpx2.AsyncClient",
+        "httpx2.Client", "httpx2.Client(local transport)", "httpx2.AsyncClient", "httpx2.AsyncClient(local transport)",
     ], effects = [] },
 ]
 opaque_to_layer3 = true
@@ -10564,7 +10046,7 @@ effects = ["unpooled_client_alloc"]
 cases = [
     { param = "http_client", instance_of = [
         "httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient",
-        "httpx2.Client", "httpx2.Client(local transport)", "httpx2.AsyncClient",
+        "httpx2.Client", "httpx2.Client(local transport)", "httpx2.AsyncClient", "httpx2.AsyncClient(local transport)",
     ], effects = [] },
 ]
 async_safe = true
@@ -10576,7 +10058,7 @@ effects = ["unpooled_client_alloc"]
 cases = [
     { param = "http_client", instance_of = [
         "httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient",
-        "httpx2.Client", "httpx2.Client(local transport)", "httpx2.AsyncClient",
+        "httpx2.Client", "httpx2.Client(local transport)", "httpx2.AsyncClient", "httpx2.AsyncClient(local transport)",
     ], effects = [] },
 ]
 async_safe = true
@@ -10588,7 +10070,7 @@ effects = ["unpooled_client_alloc"]
 cases = [
     { param = "http_client", instance_of = [
         "httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient",
-        "httpx2.Client", "httpx2.Client(local transport)", "httpx2.AsyncClient",
+        "httpx2.Client", "httpx2.Client(local transport)", "httpx2.AsyncClient", "httpx2.AsyncClient(local transport)",
     ], effects = [] },
 ]
 opaque_to_layer3 = true
@@ -10599,7 +10081,7 @@ effects = ["unpooled_client_alloc"]
 cases = [
     { param = "http_client", instance_of = [
         "httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient",
-        "httpx2.Client", "httpx2.Client(local transport)", "httpx2.AsyncClient",
+        "httpx2.Client", "httpx2.Client(local transport)", "httpx2.AsyncClient", "httpx2.AsyncClient(local transport)",
     ], effects = [] },
 ]
 async_safe = true
@@ -14555,9 +14037,21 @@ effects = []
 opaque_to_layer3 = true
 
 [[entries]]
+symbol = "httpx2.AsyncClient(local transport).aclose"
+api = "httpx2.AsyncClient.aclose"
+effects = []
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
 symbol = "httpx2.AsyncClient"
 effects = ["unpooled_client_alloc"]
 emits = "unless-configured-otherwise"
+cases = [
+    { param = "mounts", passed = true, return_type = "httpx2.AsyncClient" },
+    { param = "proxy", passed = true, also = { param = "transport", instance_of = ["httpx2.WSGITransport", "httpx2.ASGITransport", "httpx2.MockTransport"] }, return_type = "httpx2.AsyncClient" },
+    { param = "transport", instance_of = ["httpx2.WSGITransport", "httpx2.ASGITransport", "httpx2.MockTransport"], effects = [], return_type = "httpx2.AsyncClient(local transport)" },
+]
 async_safe = true
 exit_suppresses = false
 opaque_to_layer3 = true
@@ -14861,12 +14355,18 @@ opaque_to_layer3 = true
 symbol = "openai.resources.Images.edit"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
+cases = [
+    { param = "image", instance_of = ["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], effects = ["blocking_net", "fs"] },
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.resources.Images.create_variation"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
+cases = [
+    { param = "image", instance_of = ["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], effects = ["blocking_net", "fs"] },
+]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -14880,6 +14380,9 @@ opaque_to_layer3 = true
 symbol = "openai.resources.AsyncImages.edit"
 effects = ["net"]
 emits = "unless-configured-otherwise"
+cases = [
+    { param = "image", instance_of = ["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], effects = ["net", "fs"] },
+]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -14887,6 +14390,9 @@ opaque_to_layer3 = true
 symbol = "openai.resources.AsyncImages.create_variation"
 effects = ["net"]
 emits = "unless-configured-otherwise"
+cases = [
+    { param = "image", instance_of = ["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], effects = ["net", "fs"] },
+]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -14894,12 +14400,18 @@ opaque_to_layer3 = true
 symbol = "openai.resources.audio.Transcriptions.create"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
+cases = [
+    { param = "file", instance_of = ["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], effects = ["blocking_net", "fs"] },
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.resources.audio.AsyncTranscriptions.create"
 effects = ["net"]
 emits = "unless-configured-otherwise"
+cases = [
+    { param = "file", instance_of = ["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], effects = ["net", "fs"] },
+]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -14907,12 +14419,18 @@ opaque_to_layer3 = true
 symbol = "openai.resources.audio.Translations.create"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
+cases = [
+    { param = "file", instance_of = ["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], effects = ["blocking_net", "fs"] },
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.resources.audio.AsyncTranslations.create"
 effects = ["net"]
 emits = "unless-configured-otherwise"
+cases = [
+    { param = "file", instance_of = ["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], effects = ["net", "fs"] },
+]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -14933,6 +14451,9 @@ opaque_to_layer3 = true
 symbol = "openai.resources.Files.create"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
+cases = [
+    { param = "file", instance_of = ["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], effects = ["blocking_net", "fs"] },
+]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -14957,6 +14478,9 @@ opaque_to_layer3 = true
 symbol = "openai.resources.AsyncFiles.create"
 effects = ["net"]
 emits = "unless-configured-otherwise"
+cases = [
+    { param = "file", instance_of = ["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], effects = ["net", "fs"] },
+]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -15396,8 +14920,11 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.genai.files.Files.upload"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
+cases = [
+    { param = "file", instance_of = ["io.BytesIO", "io.StringIO"], effects = ["blocking_net"] },
+]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -15426,8 +14953,11 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.genai.files.AsyncFiles.upload"
-effects = ["net"]
+effects = ["net", "fs"]
 emits = "unless-configured-otherwise"
+cases = [
+    { param = "file", instance_of = ["io.BytesIO", "io.StringIO"], effects = ["net"] },
+]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -15705,8 +15235,11 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.generativeai.upload_file"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
+cases = [
+    { arg = 0, param = "path", instance_of = ["io.BytesIO", "io.StringIO"], effects = ["blocking_net"] },
+]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -16254,10 +15787,10 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.HfApi.create_commit"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
-    { param = "run_as_future", equals = true, effects = ["net"] },
+    { param = "run_as_future", equals = true, effects = ["net", "fs"] },
 ]
 opaque_to_layer3 = true
 
@@ -16341,28 +15874,29 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.upload_file"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
-    { param = "run_as_future", equals = true, effects = ["net"] },
+    { param = "run_as_future", equals = true, effects = ["net", "fs"] },
+    { param = "path_or_fileobj", instance_of = ["io.BytesIO", "io.StringIO", "builtins.bytes"], effects = ["blocking_net"] },
 ]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.upload_folder"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
-    { param = "run_as_future", equals = true, effects = ["net"] },
+    { param = "run_as_future", equals = true, effects = ["net", "fs"] },
 ]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.create_commit"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
-    { param = "run_as_future", equals = true, effects = ["net"] },
+    { param = "run_as_future", equals = true, effects = ["net", "fs"] },
 ]
 opaque_to_layer3 = true
 
@@ -16460,6 +15994,11 @@ opaque_to_layer3 = true
 symbol = "huggingface_hub.InferenceClient.automatic_speech_recognition"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
+cases = [
+    { arg = 0, param = "audio", prefix = ["http://", "https://"], effects = ["blocking_net"] },
+    { arg = 0, param = "audio", nonempty = true, effects = ["blocking_net", "fs"] },
+    { arg = 0, param = "audio", instance_of = ["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], effects = ["blocking_net", "fs"] },
+]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -16478,24 +16017,44 @@ opaque_to_layer3 = true
 symbol = "huggingface_hub.InferenceClient.image_to_image"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
+cases = [
+    { arg = 0, param = "image", prefix = ["http://", "https://"], effects = ["blocking_net"] },
+    { arg = 0, param = "image", nonempty = true, effects = ["blocking_net", "fs"] },
+    { arg = 0, param = "image", instance_of = ["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], effects = ["blocking_net", "fs"] },
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.InferenceClient.image_to_text"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
+cases = [
+    { arg = 0, param = "image", prefix = ["http://", "https://"], effects = ["blocking_net"] },
+    { arg = 0, param = "image", nonempty = true, effects = ["blocking_net", "fs"] },
+    { arg = 0, param = "image", instance_of = ["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], effects = ["blocking_net", "fs"] },
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.InferenceClient.image_classification"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
+cases = [
+    { arg = 0, param = "image", prefix = ["http://", "https://"], effects = ["blocking_net"] },
+    { arg = 0, param = "image", nonempty = true, effects = ["blocking_net", "fs"] },
+    { arg = 0, param = "image", instance_of = ["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], effects = ["blocking_net", "fs"] },
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.InferenceClient.object_detection"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
+cases = [
+    { arg = 0, param = "image", prefix = ["http://", "https://"], effects = ["blocking_net"] },
+    { arg = 0, param = "image", nonempty = true, effects = ["blocking_net", "fs"] },
+    { arg = 0, param = "image", instance_of = ["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], effects = ["blocking_net", "fs"] },
+]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -16550,6 +16109,11 @@ opaque_to_layer3 = true
 symbol = "huggingface_hub.AsyncInferenceClient.automatic_speech_recognition"
 effects = ["net"]
 emits = "unless-configured-otherwise"
+cases = [
+    { arg = 0, param = "audio", prefix = ["http://", "https://"], effects = ["net"] },
+    { arg = 0, param = "audio", nonempty = true, effects = ["net", "fs"] },
+    { arg = 0, param = "audio", instance_of = ["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], effects = ["net", "fs"] },
+]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -16571,6 +16135,11 @@ opaque_to_layer3 = true
 symbol = "huggingface_hub.AsyncInferenceClient.image_to_image"
 effects = ["net"]
 emits = "unless-configured-otherwise"
+cases = [
+    { arg = 0, param = "image", prefix = ["http://", "https://"], effects = ["net"] },
+    { arg = 0, param = "image", nonempty = true, effects = ["net", "fs"] },
+    { arg = 0, param = "image", instance_of = ["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], effects = ["net", "fs"] },
+]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -16578,6 +16147,11 @@ opaque_to_layer3 = true
 symbol = "huggingface_hub.AsyncInferenceClient.image_to_text"
 effects = ["net"]
 emits = "unless-configured-otherwise"
+cases = [
+    { arg = 0, param = "image", prefix = ["http://", "https://"], effects = ["net"] },
+    { arg = 0, param = "image", nonempty = true, effects = ["net", "fs"] },
+    { arg = 0, param = "image", instance_of = ["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], effects = ["net", "fs"] },
+]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -16585,6 +16159,11 @@ opaque_to_layer3 = true
 symbol = "huggingface_hub.AsyncInferenceClient.image_classification"
 effects = ["net"]
 emits = "unless-configured-otherwise"
+cases = [
+    { arg = 0, param = "image", prefix = ["http://", "https://"], effects = ["net"] },
+    { arg = 0, param = "image", nonempty = true, effects = ["net", "fs"] },
+    { arg = 0, param = "image", instance_of = ["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], effects = ["net", "fs"] },
+]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -16592,6 +16171,11 @@ opaque_to_layer3 = true
 symbol = "huggingface_hub.AsyncInferenceClient.object_detection"
 effects = ["net"]
 emits = "unless-configured-otherwise"
+cases = [
+    { arg = 0, param = "image", prefix = ["http://", "https://"], effects = ["net"] },
+    { arg = 0, param = "image", nonempty = true, effects = ["net", "fs"] },
+    { arg = 0, param = "image", instance_of = ["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], effects = ["net", "fs"] },
+]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -16659,7 +16243,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.AutoTokenizer.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16668,7 +16252,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.AutoConfig.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16677,7 +16261,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.AutoProcessor.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16686,7 +16270,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.AutoImageProcessor.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16695,7 +16279,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.AutoFeatureExtractor.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16704,7 +16288,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.AutoModel.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16713,7 +16297,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.AutoModelForCausalLM.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16722,7 +16306,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.AutoModelForSeq2SeqLM.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16731,7 +16315,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.AutoModelForSequenceClassification.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16740,7 +16324,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.AutoModelForTokenClassification.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16749,7 +16333,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.AutoModelForQuestionAnswering.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16758,7 +16342,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.AutoModelForMaskedLM.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16767,7 +16351,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.AutoModelForImageTextToText.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16776,7 +16360,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.AutoModelForSpeechSeq2Seq.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16785,7 +16369,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.AutoModelForDepthEstimation.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16794,7 +16378,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.AutoModelForImageClassification.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16803,7 +16387,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.AutoModelForObjectDetection.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16812,7 +16396,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.AutoModelForMaskGeneration.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16821,7 +16405,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.PreTrainedModel.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16830,7 +16414,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.PreTrainedTokenizerFast.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16839,7 +16423,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.PretrainedConfig.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16848,7 +16432,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.GenerationConfig.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16857,7 +16441,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.BertTokenizer.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16866,7 +16450,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.BertModel.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16875,7 +16459,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.CLIPModel.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16884,7 +16468,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.CLIPProcessor.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16893,7 +16477,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.WhisperProcessor.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16902,7 +16486,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.WhisperForConditionalGeneration.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16911,7 +16495,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.T5Tokenizer.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16920,7 +16504,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.T5ForConditionalGeneration.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16929,7 +16513,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "transformers.pipeline"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
@@ -16940,7 +16524,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sentence_transformers.SentenceTransformer"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16949,7 +16533,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sentence_transformers.CrossEncoder"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -16960,31 +16544,31 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "peft.PeftModel.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "peft.PeftConfig.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "peft.LoraConfig.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "peft.AutoPeftModel.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "peft.AutoPeftModelForCausalLM.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
@@ -16992,7 +16576,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "diffusers.DiffusionPipeline.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -17001,7 +16585,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "diffusers.StableDiffusionPipeline.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -17010,7 +16594,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "diffusers.StableDiffusionXLPipeline.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -17019,7 +16603,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "diffusers.FluxPipeline.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -17028,7 +16612,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "diffusers.AutoPipelineForText2Image.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -17037,7 +16621,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "diffusers.AutoPipelineForImage2Image.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -17046,7 +16630,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "diffusers.AutoPipelineForInpainting.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -17055,7 +16639,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "diffusers.AutoencoderKL.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -17064,7 +16648,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "diffusers.ControlNetModel.from_pretrained"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -17075,13 +16659,18 @@ opaque_to_layer3 = true
 symbol = "diffusers.utils.load_image"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
+cases = [
+    { arg = 0, param = "image", prefix = ["http://", "https://"], effects = ["blocking_net"] },
+    { arg = 0, param = "image", nonempty = true, effects = ["blocking_fs"] },
+    { arg = 0, param = "image", instance_of = ["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], effects = ["blocking_fs"] },
+]
 opaque_to_layer3 = true
 
 # --- Model hub: faster-whisper ---
 
 [[entries]]
 symbol = "faster_whisper.WhisperModel"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -17090,7 +16679,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "faster_whisper.download_model"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
@@ -17104,25 +16693,25 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "datasets.load_dataset"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "datasets.load_dataset_builder"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "datasets.get_dataset_config_names"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "datasets.get_dataset_split_names"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
@@ -17135,7 +16724,7 @@ verified = ">=3.9.1,<4"
 
 [[entries]]
 symbol = "nltk.download"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
@@ -17281,7 +16870,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.storage.Blob.upload_from_filename"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
@@ -17317,7 +16906,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.storage.Blob.download_to_filename"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
@@ -17445,7 +17034,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.cloud.bigquery.Client.load_table_from_dataframe"
-effects = ["blocking_net", "db"]
+effects = ["blocking_net", "db", "fs"]
 emits = "unless-configured-otherwise"
 return_type = "google.cloud.bigquery.LoadJob"
 opaque_to_layer3 = true
@@ -18999,6 +18588,12 @@ verified = ">=6.0.13,<7"
 symbol = "feedparser.parse"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
+cases = [
+    { arg = 0, param = "url_file_stream_or_string", prefix = ["http://", "https://", "ftp://", "feed:"], effects = ["blocking_net"] },
+    { arg = 0, param = "url_file_stream_or_string", nonempty = true, effects = ["blocking_fs"] },
+    { arg = 0, param = "url_file_stream_or_string", instance_of = ["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], effects = ["blocking_fs"] },
+    { arg = 0, param = "url_file_stream_or_string", instance_of = ["io.BytesIO", "io.StringIO"], effects = [] },
+]
 opaque_to_layer3 = true
 
 # --- Child processes: gitpython ---
@@ -19015,28 +18610,28 @@ verified = ">=3.1.30,<4"
 
 [[entries]]
 symbol = "git.Repo.clone_from"
-effects = ["blocking_subprocess"]
+effects = ["blocking_subprocess", "fs"]
 emits = "unless-configured-otherwise"
 return_type = "git.Repo"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "git.Repo.clone"
-effects = ["blocking_subprocess"]
+effects = ["blocking_subprocess", "fs"]
 emits = "unless-configured-otherwise"
 return_type = "git.Repo"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "git.Repo.init"
-effects = ["blocking_subprocess"]
+effects = ["blocking_subprocess", "fs"]
 emits = "unless-configured-otherwise"
 return_type = "git.Repo"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "git.Repo.is_dirty"
-effects = ["blocking_subprocess"]
+effects = ["blocking_subprocess", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
@@ -19080,13 +18675,13 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "git.Remote.fetch"
-effects = ["blocking_subprocess"]
+effects = ["blocking_subprocess", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "git.Remote.pull"
-effects = ["blocking_subprocess"]
+effects = ["blocking_subprocess", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
@@ -19431,8 +19026,12 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "slack_sdk.WebClient.files_upload_v2"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
+cases = [
+    { param = "content", passed = true, effects = ["blocking_net"] },
+    { param = "file", instance_of = ["io.BytesIO", "io.StringIO", "builtins.bytes"], effects = ["blocking_net"] },
+]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -19481,6 +19080,9 @@ opaque_to_layer3 = true
 symbol = "slack_sdk.WebClient.api_call"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
+cases = [
+    { param = "files", passed = true, effects = ["blocking_net", "fs"] },
+]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -19583,8 +19185,12 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "slack_sdk.web.async_client.AsyncWebClient.files_upload_v2"
-effects = ["net"]
+effects = ["net", "fs"]
 emits = "unless-configured-otherwise"
+cases = [
+    { param = "content", passed = true, effects = ["net"] },
+    { param = "file", instance_of = ["io.BytesIO", "io.StringIO", "builtins.bytes"], effects = ["net"] },
+]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -19641,6 +19247,9 @@ opaque_to_layer3 = true
 symbol = "slack_sdk.web.async_client.AsyncWebClient.api_call"
 effects = ["net"]
 emits = "unless-configured-otherwise"
+cases = [
+    { param = "files", passed = true, effects = ["net", "fs"] },
+]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -19693,7 +19302,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "gspread.service_account"
-effects = ["unpooled_client_alloc"]
+effects = ["blocking_fs", "unpooled_client_alloc"]
 emits = "unless-configured-otherwise"
 return_type = "gspread.Client"
 opaque_to_layer3 = true
@@ -19707,7 +19316,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "gspread.oauth"
-effects = ["unpooled_client_alloc"]
+effects = ["blocking_fs", "unpooled_client_alloc"]
 emits = "unless-configured-otherwise"
 return_type = "gspread.Client"
 opaque_to_layer3 = true
@@ -19930,6 +19539,10 @@ opaque_to_layer3 = true
 symbol = "snowflake.connector.connect"
 effects = ["blocking_db", "unpooled_client_alloc"]
 emits = "unless-configured-otherwise"
+cases = [
+    { param = "connections_file_path", passed = true, effects = ["blocking_db", "unpooled_client_alloc", "fs"] },
+    { param = "private_key_file", passed = true, effects = ["blocking_db", "unpooled_client_alloc", "fs"] },
+]
 return_type = "snowflake.connector.SnowflakeConnection"
 opaque_to_layer3 = true
 
@@ -20007,11 +19620,11 @@ symbol = "mysql.connector.connect"
 effects = ["blocking_db", "unpooled_client_alloc"]
 emits = "unless-configured-otherwise"
 cases = [
+    { param = "option_files", passed = true, effects = ["blocking_db", "fs"] },
+    { param = "read_default_file", passed = true, effects = ["blocking_db", "fs"] },
     { param = "pool_name", passed = true, effects = ["blocking_db"] },
     { param = "pool_size", passed = true, effects = ["blocking_db"] },
     { param = "pool_reset_session", passed = true, effects = ["blocking_db"] },
-    { param = "option_files", passed = true, effects = ["blocking_db"] },
-    { param = "read_default_file", passed = true, effects = ["blocking_db"] },
 ]
 return_type = "mysql.connector.connection.MySQLConnection"
 opaque_to_layer3 = true
@@ -20060,11 +19673,11 @@ symbol = "mysql.connector.aio.connect"
 effects = ["db", "unpooled_client_alloc"]
 emits = "unless-configured-otherwise"
 cases = [
+    { param = "option_files", passed = true, effects = ["db", "fs"] },
+    { param = "read_default_file", passed = true, effects = ["db", "fs"] },
     { param = "pool_name", passed = true, effects = ["db"] },
     { param = "pool_size", passed = true, effects = ["db"] },
     { param = "pool_reset_session", passed = true, effects = ["db"] },
-    { param = "option_files", passed = true, effects = ["db"] },
-    { param = "read_default_file", passed = true, effects = ["db"] },
 ]
 async_safe = true
 opaque_to_layer3 = true

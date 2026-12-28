@@ -6509,6 +6509,11 @@ pub(crate) mod tests {
                 },
             ),
             (
+                // Its sessions stay untyped: `class_=AsyncSession` would make them async.
+                s(&["sqlalchemy.orm.sessionmaker"]),
+                returning("sqlalchemy.orm.sessionmaker", entry(&[])),
+            ),
+            (
                 // Lazy: they only build a `Query`, which runs when executed or iterated.
                 [
                     s(&["sqlalchemy.orm.Session.query"]),
@@ -7613,7 +7618,7 @@ pub(crate) mod tests {
             .entries
             .values()
             .filter(|e| e.sync_lock_or_tx)
-            .map(|e| e.api.as_ref().unwrap_or(&e.symbol).as_str())
+            .map(|e| e.symbol.as_str())
             .collect();
         let expected: BTreeSet<&str> = [LOCK_CLASSES, TRANSACTION_STARTERS]
             .concat()
@@ -8897,17 +8902,14 @@ pub(crate) mod tests {
             }
         }
         for expected in ecosystem_mirror::repeated(&required) {
-            let found = kb.lookup(&expected.symbol);
-            let found = found.map(ecosystem_mirror::uncategorized);
+            let found = kb
+                .lookup(&expected.symbol)
+                .map(ecosystem_mirror::uncategorized);
             assert_eq!(found.as_ref(), Some(&expected));
             required.insert(expected.symbol.clone(), expected);
         }
         // Every entry is pinned: the catalog is the only source of library effects.
-        let unpinned: Vec<&String> = kb
-            .entries
-            .keys()
-            .filter(|k| !required.contains_key(*k))
-            .collect();
+        let unpinned = Vec::from_iter(kb.entries.keys().filter(|k| !required.contains_key(*k)));
         assert!(unpinned.is_empty(), "{unpinned:?}");
         assert_eq!(kb.digest.len(), 64);
     }

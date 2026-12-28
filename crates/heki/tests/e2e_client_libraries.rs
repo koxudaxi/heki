@@ -355,163 +355,6 @@ fn database_and_search_clients_wait_for_their_statements() {
     assert_eq!(found, said);
 }
 
-const SESSIONS: &str = r#"from sqlalchemy import create_engine
-from sqlalchemy.orm import scoped_session, sessionmaker
-
-from caching import CachedQuery
-
-engine = create_engine("postgresql://")
-Bound = sessionmaker(bind=engine)
-Later = sessionmaker(expire_on_commit=False)
-Threads = scoped_session(sessionmaker())
-Later.configure(query_cls=CachedQuery)
-
-
-async def tp_sessions(statement, model):
-    with Bound() as session:
-        session.execute(statement)  # EFF101 [heuristic]
-    with Bound.begin() as session:
-        session.scalars(statement)  # EFF101 [heuristic]
-    with Later() as session:
-        session.query(model).all()  # EFF101 [heuristic]
-        session.begin_nested()  # EFF101 [heuristic]
-    Threads.execute(statement)  # EFF101 [heuristic]
-    Threads().query(model).all()  # EFF101 [heuristic]
-
-
-async def tn_query_not_run(model):
-    Bound().query(model).filter()
-
-
-def tp_statement_per_item(statements):
-    session = Bound()
-    for statement in statements:
-        session.execute(statement)  # EFF103 [heuristic]
-"#;
-
-/// The engine of a `sessionmaker` may be one in memory, and `query_cls` may give its sessions another
-/// class of queries, when it is made and later: their calls may wait.
-#[test]
-fn the_sessions_of_a_session_maker_may_wait() {
-    let [said, found] = reports("client_libraries_sessions", SESSIONS);
-    assert_eq!(found, said);
-}
-
-const ASYNC_SESSIONS: &str = r#"import asyncio
-
-from sqlalchemy.ext.asyncio import (
-    AsyncSession, async_scoped_session, async_sessionmaker, create_async_engine,
-)
-from sqlalchemy.orm import scoped_session, sessionmaker
-
-from settings import ARGUMENTS, OPTIONS
-
-engine = create_async_engine("postgresql+asyncpg://")
-Keyword = sessionmaker(engine, class_=AsyncSession)
-Positional = sessionmaker(engine, AsyncSession)
-Annotated: sessionmaker[AsyncSession] = sessionmaker(bind=engine, class_=AsyncSession)
-Unread = sessionmaker(engine, **OPTIONS)
-UnreadArguments = sessionmaker(*ARGUMENTS)
-Async = async_sessionmaker(engine)
-Held = scoped_session(sessionmaker(engine, class_=AsyncSession))
-HeldByName = scoped_session(Keyword, scopefunc=asyncio.current_task)
-HeldAsync = scoped_session(Async)
-HeldUnread = scoped_session(Unread)
-AsyncHeld = async_scoped_session(Async, scopefunc=asyncio.current_task)
-
-
-def make_maker():
-    return sessionmaker(engine, class_=AsyncSession)
-
-
-async def tn_a_parameter(maker: sessionmaker, other: sessionmaker[AsyncSession], statement):
-    await asyncio.wait_for(maker().execute(statement), 5)
-    await asyncio.wait_for(other().execute(statement), 5)
-
-
-async def tn_returned(statement):
-    async with make_maker()() as session:
-        await asyncio.wait_for(session.execute(statement), 5)
-"#;
-
-/// How a program waits for the coroutine a call of an `AsyncSession` gives, on the sessions of `MAKER`.
-const WAITED: &str = "
-
-async def tn_MAKER(statement, model):
-    async with MAKER() as session:
-        await session.execute(statement)
-        await asyncio.wait_for(session.execute(statement), 5)
-        await asyncio.gather(session.scalars(statement), session.get(model, 1))
-        task = asyncio.create_task(session.execute(statement))
-        kept = session.commit()
-        await kept
-        await task
-    session = MAKER()
-    await asyncio.wait_for(session.execute(statement), 5)
-    kept = session.flush()
-    await kept
-";
-
-const WAITED_IN_THE_REGISTRY: &str = "    await asyncio.wait_for(MAKER.execute(statement), 5)
-    await asyncio.gather(MAKER.scalars(statement), MAKER.get(model, 1))
-    task = asyncio.create_task(MAKER.commit())
-    kept = MAKER.flush()
-    await kept
-    await task
-";
-
-/// A maker given the class of its sessions, or arguments that may hold one, may make sessions whose
-/// calls are coroutines: none is reported, however the program waits for it.
-#[test]
-fn the_sessions_of_an_async_class_do_not_wait() {
-    let mut source = ASYNC_SESSIONS.to_owned();
-    for maker in [
-        "Keyword",
-        "Positional",
-        "Annotated",
-        "Unread",
-        "UnreadArguments",
-        "Async",
-    ] {
-        source += &WAITED.replace("MAKER", maker);
-    }
-    for registry in ["Held", "HeldByName", "HeldAsync", "HeldUnread", "AsyncHeld"] {
-        source += &(WAITED.to_owned() + WAITED_IN_THE_REGISTRY).replace("MAKER", registry);
-    }
-    let [said, found] = reports("client_libraries_async_sessions", &source);
-    assert_eq!(found, said);
-}
-
-const BEGUN: &str = r#"import requests
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-
-Bound = sessionmaker(create_engine("postgresql://"))
-
-
-def post():
-    with Bound.begin():
-        requests.post("https://example.com")
-"#;
-
-/// The transaction of a maker has the name the library gives it, by which a project says that it
-/// holds nothing.
-#[test]
-fn a_project_names_the_transaction_of_a_session_maker_as_the_library_does() {
-    let p = Project::new("client_libraries_begun");
-    p.write("app.py", BEGUN);
-    let run = || p.check(&["--output-format", "concise", "--select", "EFF106"]);
-    let (code, stdout, stderr) = run();
-    assert_eq!(code, 1, "{stdout}{stderr}");
-    assert!(stdout.contains("`sqlalchemy.orm.sessionmaker.begin`"));
-    p.write(
-        "pyproject.toml",
-        "[[tool.heki.ecosystem]]\nsymbol = \"sqlalchemy.orm.sessionmaker.begin\"\nsync-lock-or-tx = false\n",
-    );
-    let (code, stdout, stderr) = run();
-    assert_eq!(code, 0, "{stdout}{stderr}");
-}
-
 const LATER: &str = r#"import httpx2
 import ollama
 import openai
@@ -620,6 +463,8 @@ async def tp_maybe_the_library(answer, url):
     httpx2.Client(transport=answer).get(url)  # EFF101 [heuristic]
     httpx2.Client(transport=local, proxy=url).get(url)  # EFF101 [heuristic]
     httpx2.Client(transport=local, mounts={"https://": answer}).get(url)  # EFF101 [heuristic]
+    for host in url:
+        httpx2.AsyncClient(base_url=host, transport=local, proxy=url)  # EFF102 [heuristic]
 
 
 async def tn_calls_of_the_program(answer, url):
@@ -630,6 +475,7 @@ async def tn_calls_of_the_program(answer, url):
 def tn_no_pool_per_item(hosts, answer):
     for host in hosts:
         httpx2.Client(base_url=host, transport=httpx2.MockTransport(answer))
+        httpx2.AsyncClient(base_url=host, transport=httpx2.ASGITransport(app=answer))
         mysql.connector.connect(host=host, pool_reset_session=False)
 "#;
 
@@ -707,12 +553,9 @@ from httpx2 import Client, MockTransport, stream
 from huggingface_hub import upload_file
 from ollama import chat
 from openai import OpenAI
-from sqlalchemy.orm import scoped_session, sessionmaker
 from websockets.sync.client import connect
 from websockets.sync.server import serve
 
-Later = sessionmaker()
-Threads = scoped_session(Later)
 local = Client(transport=MockTransport(print))
 
 
@@ -786,14 +629,6 @@ def in_process():
     return get_client(interface="chdb")
 
 
-def first_row(model):
-    return Later().query(model)[0]
-
-
-def first_row_of_the_thread(model):
-    return Threads.query(model).filter()[0]
-
-
 def answered_by_the_program(url):
     return local.get(url)
 
@@ -814,4 +649,244 @@ fn a_call_whose_result_does_the_work_is_not_pure() {
         found,
         Vec::from_iter(all.filter(|name| *name != "only_named"))
     );
+}
+
+/// Checks that the functions of `source` that `EFF201` reports where `forbidden` is forbidden are
+/// all but those whose name starts with `no_`.
+fn assert_reaching(name: &str, forbidden: &str, source: &str) {
+    let functions = source.lines().filter_map(|line| {
+        let (function, _) = line.strip_prefix("def ")?.split_once('(')?;
+        Some(function).filter(|f| !f.starts_with("no_"))
+    });
+    let said = Vec::from_iter(functions);
+    assert_eq!(reaching(name, forbidden, source), said);
+}
+
+const SENDS: &str = r#"import io
+from pathlib import Path
+
+import feedparser
+from diffusers.utils import load_image
+from httpx2 import ASGITransport, AsyncClient
+
+SITE = "https://example.com"
+
+
+def feed():
+    return feedparser.parse("https://example.com/feed")
+
+
+def feed_of_a_constant():
+    return feedparser.parse(SITE)
+
+
+def feed_below_a_constant():
+    return feedparser.parse(SITE + "/feed")
+
+
+def feed_of_the_caller(url):
+    return feedparser.parse(url)
+
+
+def no_feed_in_memory(data):
+    return feedparser.parse(io.BytesIO(data))
+
+
+def no_feed_of_a_file():
+    return feedparser.parse("feed.xml")
+
+
+def no_feed_of_a_path(name):
+    return feedparser.parse(Path(name))
+
+
+def image():
+    return load_image("https://example.com/a.png")
+
+
+def image_below_a_constant():
+    return load_image(f"{SITE}/a.png")
+
+
+def no_image_of_a_file():
+    return load_image("a.png")
+
+
+def client():
+    return AsyncClient().get("https://example.com")
+
+
+def no_client_of_an_application(app):
+    return AsyncClient(transport=ASGITransport(app=app)).get("/")
+"#;
+
+/// The argument tells a request from a file and from a buffer in memory.
+#[test]
+fn the_argument_tells_a_request_from_a_file() {
+    assert_reaching("client_libraries_sends", "net", SENDS);
+}
+
+const OPENS_FILES: &str = r#"import io
+from pathlib import Path
+
+import feedparser
+import git
+import gspread
+import mysql.connector
+from diffusers.utils import load_image
+from google import genai
+from google.cloud import bigquery, storage
+from huggingface_hub import InferenceClient, upload_file
+from openai import AsyncOpenAI, OpenAI
+from slack_sdk import WebClient
+from transformers import AutoModel
+
+blob = storage.Client().bucket("b").blob("x")
+
+
+def upload():
+    blob.upload_from_filename("a.csv")
+
+
+def download(name):
+    blob.download_to_filename(name)
+
+
+def no_text(text):
+    blob.upload_from_string(text)
+
+
+def sheets():
+    return gspread.service_account(filename="key.json")
+
+
+def sheets_of_a_user():
+    return gspread.oauth()
+
+
+def no_sheets_of_a_mapping(info):
+    return gspread.service_account_from_dict(info)
+
+
+def feed():
+    return feedparser.parse("feed.xml")
+
+
+def feed_of_a_path(name):
+    return feedparser.parse(Path(name))
+
+
+def no_feed(data):
+    return feedparser.parse("https://example.com/feed"), feedparser.parse(io.BytesIO(data))
+
+
+def image():
+    return load_image("a.png")
+
+
+def no_image():
+    return load_image("https://example.com/a.png")
+
+
+def model(name):
+    return AutoModel.from_pretrained(name)
+
+
+def model_on_the_disk(name):
+    return AutoModel.from_pretrained(name, local_files_only=True)
+
+
+def shared(name):
+    upload_file(path_or_fileobj=name, path_in_repo="m", repo_id="r")
+
+
+def no_shared_bytes(data):
+    upload_file(path_or_fileobj=io.BytesIO(data), path_in_repo="m", repo_id="r")
+
+
+def prompt_file(name):
+    return genai.Client().files.upload(file=name)
+
+
+def no_prompt_file(data):
+    return genai.Client().files.upload(file=io.BytesIO(data))
+
+
+def speech(name):
+    return OpenAI().audio.transcriptions.create(model="m", file=Path(name))
+
+
+def speech_later(name):
+    return AsyncOpenAI().audio.transcriptions.create(model="m", file=Path(name))
+
+
+def no_speech(data):
+    return OpenAI().audio.transcriptions.create(model="m", file=data)
+
+
+def heard():
+    return InferenceClient().automatic_speech_recognition("a.flac")
+
+
+def no_heard():
+    return InferenceClient().automatic_speech_recognition("https://example.com/a.flac")
+
+
+def posted(name):
+    WebClient().files_upload_v2(channel="c", file=name)
+
+
+def no_posted(text):
+    WebClient().files_upload_v2(channel="c", content=text)
+
+
+def cloned(url, folder):
+    git.Repo.clone_from(url, folder)
+
+
+def no_pushed(remote: git.Remote):
+    remote.push()
+
+
+def configured():
+    return mysql.connector.connect(option_files="my.cnf")
+
+
+def no_configured():
+    return mysql.connector.connect(host="db")
+
+
+def table(frame):
+    return bigquery.Client().load_table_from_dataframe(frame, "d.t")
+"#;
+
+/// A call that opens the file it is given, or writes what it fetched to one, does file I/O beside
+/// its requests.
+#[test]
+fn a_call_that_opens_a_file_reaches_the_file_system() {
+    assert_reaching("client_libraries_files", "fs", OPENS_FILES);
+}
+
+const SIGNS_IN: &str = r#"import gspread
+
+
+async def tp_reads_the_key():
+    gspread.service_account(filename="key.json")
+    gspread.oauth()
+
+
+async def tn_holds_the_key(info):
+    gspread.service_account_from_dict(info)
+"#;
+
+/// Signing in with a key of the disk reads it on the calling thread.
+#[test]
+fn a_key_file_is_read_on_the_event_loop() {
+    let p = Project::new("client_libraries_key");
+    p.write("app.py", SIGNS_IN);
+    let (code, stdout, stderr) = p.check(&["--output-format", "concise", "--select", "EFF105"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let lines = Vec::from_iter(stdout.lines().filter(|line| line.contains("EFF105")));
+    assert_eq!(lines.len(), 2, "{stdout}");
+    assert!(lines[0].starts_with("app.py:5:") && lines[1].starts_with("app.py:6:"));
 }
