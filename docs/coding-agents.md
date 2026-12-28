@@ -148,19 +148,6 @@ the whole page, with the exclusions, options and limits. `heki rule --all --outp
 every rule's metadata and documentation, the premises of its exact claim, and its published
 precision: its certification and its latest measurement ([Rule Precision](precision.md)).
 
-## What agents did with heki: measurements
-
-An evaluation of heki 0.28.0 gave coding agents the same project rules as prose and as contracts,
-in 540 runs on 15 small tasks. No run of either group left a broken rule in production code. 14 of
-the 270 runs with prose left one in a test they wrote, and none of the 270 runs with contracts did.
-The pass rates showed no measurable difference. The runs with contracts used 3.7 % more tokens.
-Each run was one short request, so the evaluation says nothing about long sessions or large
-projects. The [full report](https://github.com/koxudaxi/heki/blob/v0.43.0/docs/agent-evaluation.md)
-stays in the history of the repository.
-
-In CI, heki is a deterministic check. It applies the same standard to every change, whatever the
-model or person making it.
-
 ## Architecture rules with agents
 
 Do not describe the architecture in the project's `AGENTS.md` or `CLAUDE.md`. Declare it as
