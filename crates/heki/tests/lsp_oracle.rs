@@ -1755,6 +1755,11 @@ const GEN_BASE_PLAIN: &str = "class Source:\n    def rows(self):\n        return
 const GEN_SUB: &str = "from pkg.gen_base import Source\n\n\nclass Cached(Source):\n    def rows(self):\n        yield 2\n";
 const GEN_SUB_PLAIN: &str = "from pkg.gen_base import Source\n\n\nclass Cached(Source):\n    def rows(self):\n        return [2]\n";
 const GEN_USE: &str = "import threading\n\nfrom pkg.gen_base import Source\nfrom pkg.gen_jobs import rows\n\n\ndef start(n, source: Source):\n    rows(n)\n    threading.Thread(target=rows, args=(n,)).start()\n    source.rows()\n    rows_of = source.rows\n    rows_of()\n    if not rows(n):\n        return 0\n    return 1\n";
+// A decorator of another module, which gives the function calling the generator function or
+// compiles it.
+const GEN_DECO: &str = "import kernels\n\n\ndef kernel(fn):\n    return fn\n";
+const GEN_DECO_COMPILES: &str = "import kernels\n\n\ndef kernel(fn):\n    return kernels.jit(fn)\n";
+const GEN_KERNEL: &str = "from pkg.gen_deco import kernel\n\n\n@kernel\ndef run(x):\n    def stage():\n        x[0] = 1\n        yield\n\n    stage()\n";
 
 // State a thread writes holding a lock (`EFF117`): the thread's writer, the helper taking the
 // lock, and the start of the thread are in the base class's module; a subclass in another module
@@ -18619,6 +18624,32 @@ fn steps_eff116() -> Vec<Step> {
             ],
         )
         .present(&[("pkg/gen_use.py", "EFF116")]),
+        Step::new(
+            "a call under a decorator of another module that gives the function",
+            vec![
+                Action::Create("pkg/gen_deco.py", GEN_DECO.to_owned()),
+                Action::Create("pkg/gen_kernel.py", GEN_KERNEL.to_owned()),
+            ],
+        )
+        .present(&[("pkg/gen_kernel.py", "EFF116")]),
+        Step::new(
+            "the decorator compiles the function",
+            vec![save("pkg/gen_deco.py", GEN_DECO_COMPILES)],
+        )
+        .present(&[("pkg/gen_kernel.py", "EFF116 [heuristic]")]),
+        Step::new(
+            "the decorator gives the function again",
+            vec![save("pkg/gen_deco.py", GEN_DECO)],
+        )
+        .present(&[("pkg/gen_kernel.py", "EFF116")])
+        .absent(&[("pkg/gen_kernel.py", "EFF116 [heuristic]")]),
+        Step::new(
+            "the two modules are deleted",
+            vec![
+                Action::Delete("pkg/gen_kernel.py"),
+                Action::Delete("pkg/gen_deco.py"),
+            ],
+        ),
     ]
 }
 

@@ -3,7 +3,8 @@
 //! name in its options ([`TypeCtx::applied`]). A decorator of the table says itself what it keeps
 //! ([`Decorator`]); of a project function, completion records the wrapper it gives ([`Wrapper`]).
 
-use super::decorated::{returned, uses_cell_only};
+use super::decorated::{is_own_accessor, returned, uses_cell_only};
+use super::fixtures::is_mark_object;
 use super::forwarded::Cells;
 use super::{
     Asker, Chase, DecoratorUse, ModuleDecls, ProjectDecls, Symbol, TypeCtx, is_overload,
@@ -58,6 +59,8 @@ pub(crate) struct Applied {
     on_loop: bool,
     /// It is a method of an application the scope makes, which registers the function it is handed.
     registers: bool,
+    /// It leaves the body to Python ([`TypeCtx::leaves_body_to_python`]).
+    keeps_body: bool,
 }
 
 enum Known {
@@ -97,6 +100,20 @@ impl<'a> TypeCtx<'a> {
             may_leave_loop: on_a_loop
                 && other.is_some_and(|d| !d.as_ref().is_some_and(|d| d.registers)),
         }
+    }
+
+    /// Whether Python runs the body of `f` as it is written: no decorator of `f`, or of a function
+    /// or class around it, may compile the source instead. A library that does gives the syntax its
+    /// own meaning, in the functions defined inside too: `yield` may end a step of a loop, and a
+    /// call of such a function may be inlined. Known not to are the decorators of the table, of the
+    /// standard library and of the catalog, a mark of pytest, a method that registers the function,
+    /// the accessor of a property, and a project decorator that gives the function it is handed or
+    /// one that calls it.
+    pub fn leaves_body_to_python(&self, f: &IrFunction) -> bool {
+        std::iter::successors(Some(f), |g| Some(self.ir.function(g.enclosing?))).all(|g| {
+            let keeps = |d: &Option<Applied>| d.as_ref().is_some_and(|d| d.keeps_body);
+            g.decorators.iter().all(|d| is_own_accessor(g, d)) || self.applied(g).iter().all(keeps)
+        })
     }
 
     /// The methods of what calling `class` makes that register what they decorate: those of
@@ -398,6 +415,21 @@ impl Names<'_, '_> {
             }
             _ => wrapper.is_some_and(|w| [w.on_loop, w.gives_on_loop][usize::from(call.is_some())]),
         };
+        let keeps_body = match &known {
+            _ if registers || on_loop => true,
+            Some(Known::Library(..)) => true,
+            Some(Known::Project(w)) if w.runs_plain || w.runs_coroutine => true,
+            _ if !certain => false,
+            _ => match self.cx.called_symbol(symbol) {
+                Symbol::External => {
+                    heki_env::is_stdlib_module(symbol)
+                        || is_mark_object(symbol)
+                        || self.cx.kb.names_symbol(symbol)
+                        || self.cx.kb.decorator_reads_annotations(symbol).is_some()
+                }
+                _ => project.hands_call_on(&object, call.is_some()),
+            },
+        };
         let validates = call.filter(|_| object.starts_with("pydantic"));
         let (_, args, options, _) = validates.and_then(call_operands).unwrap_or_default();
         let passed = (args.iter().map(|v| (None, *v))).chain(options.iter().cloned());
@@ -409,6 +441,7 @@ impl Names<'_, '_> {
             known,
             on_loop,
             registers,
+            keeps_body,
         })
     }
 

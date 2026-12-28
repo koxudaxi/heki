@@ -286,24 +286,34 @@ impl ProjectDecls {
             // An offloading decorator of the catalog runs the definition on a worker with the
             // call's arguments (`sync_to_async`).
             let offloads = decl.offloaded_by.as_deref() == Some(object.as_str());
-            let d = match self.symbol(&object) {
-                Symbol::Function(_, d) => d,
-                // `@traced()`: the instance a call of the class makes.
-                Symbol::Class(_) => return u.called && self.is_context_decorator(&object),
-                _ => {
-                    let method = self.method_of_held(&object).unwrap_or_default();
-                    return offloads || decorators::keeps_arguments(&method, u.called);
-                }
-            };
-            let hands_on = match d.hands_call_on {
-                Some(HandsCallOn::Decorator) => !u.called && d.called_as_defined,
-                Some(HandsCallOn::Factory) => u.called && d.called_as_defined,
-                // `contextmanager` replaces the generator function with one whose call is known.
-                Some(HandsCallOn::ContextManager) => u.called,
-                None => false,
-            };
-            hands_on && !d.definitions_differ
+            if matches!(
+                self.symbol(&object),
+                Symbol::Function(..) | Symbol::Class(_)
+            ) {
+                return self.hands_call_on(&object, u.called);
+            }
+            let method = self.method_of_held(&object).unwrap_or_default();
+            offloads || decorators::keeps_arguments(&method, u.called)
         })
+    }
+
+    /// Whether the project's `decorator`, applied itself or, `called`, with its options, gives the
+    /// function it decorates or one that calls it with the call's arguments ([`HandsCallOn`]).
+    pub(super) fn hands_call_on(&self, decorator: &str, called: bool) -> bool {
+        let d = match self.symbol(decorator) {
+            Symbol::Function(_, d) => d,
+            // `@traced()`: the instance a call of the class makes.
+            Symbol::Class(_) => return called && self.is_context_decorator(decorator),
+            _ => return false,
+        };
+        let hands_on = match d.hands_call_on {
+            Some(HandsCallOn::Decorator) => !called && d.called_as_defined,
+            Some(HandsCallOn::Factory) => called && d.called_as_defined,
+            // `contextmanager` replaces the generator function with one whose call is known.
+            Some(HandsCallOn::ContextManager) => called,
+            None => false,
+        };
+        hands_on && !d.definitions_differ
     }
 
     /// Whether an instance of the project class `class` decorates as a

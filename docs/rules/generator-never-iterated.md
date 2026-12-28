@@ -59,8 +59,14 @@ there. A heuristic report states the same with some premise below open.
 Its premises:
 
 - **Generator function**: every function the call runs is a generator function that no
-  decorator replaces, and the name of each is bound to one definition. Open when the name is
-  bound to more than one definition (`def` under `if` and `else`).
+  decorator replaces, the name of each is bound to one definition, and Python runs the code
+  making the call as it is written. Open when the name is bound to more than one definition
+  (`def` under `if` and `else`), and when the function making the call, or a function or class
+  around it, is under a decorator that heki does not know to leave the body to Python. A library
+  that compiles the source of what it decorates may give `yield` a meaning of its own and inline
+  the call, so the body runs. Known are the decorators of the standard library, pytest's marks,
+  those the ecosystem catalog names (FastAPI, Typer, attrs), and a project decorator that returns
+  the function or a function calling it.
 - **Every implementation**: the call's targets are every implementation it can run (R1, R2, R5).
   Open for a receiver typed by a protocol, a base class heki knows nothing of that may define the
   method, more than 64 classes to dispatch over, a member of a union that does not resolve, or a
@@ -131,6 +137,8 @@ def check(text: str) -> None:
 No automatic fix.
 
 ## Known limitations
+- A function compiled by a call instead of a decorator (`fast = kernels.jit(step)`) counts as
+  Python: a report in `step` is exact, and wrong where the library runs the body.
 - A generator bound to a name that nothing reads (`rows = gen()`) is not reported.
 - A truth test through a short-circuit expression whose value is used (`gen() or default`) is
   not reported: the expression's value is the generator.

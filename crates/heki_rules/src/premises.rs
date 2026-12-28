@@ -1031,11 +1031,12 @@ pub const SAME_LOCK: Premise = Premise {
 
 pub const GENERATOR_FUNCTION: Premise = Premise {
     name: "Generator function",
-    states: "every function the call runs is a generator function (a `def` or an `async def` with `yield` in its body) whose every decorator keeps the call, and the name of each is bound to one definition",
+    states: "every function the call runs is a generator function (a `def` or an `async def` with `yield` in its body) whose every decorator keeps the call, the name of each is bound to one definition, and no decorator of the function making the call, or of a function or class around it, may compile the source to something else than Python",
     decided_in: &[
         "heki_effect::FunctionDecl::is_generator",
         "heki_effect::EffectSummary::decorator_may_replace",
         "heki_effect::MustExec::bound_twice",
+        "heki_effect::resolver::TypeCtx::leaves_body_to_python",
     ],
 };
 
