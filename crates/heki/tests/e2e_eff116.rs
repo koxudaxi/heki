@@ -584,10 +584,10 @@ def load(source: Rows, table: Table) -> None:
 
 /// The counterexamples `tests/difftest/never_iterated_counterexamples.py` runs on CPython, one
 /// or more per premise, each running the body on the input the script runs: those of Generator
-/// function (a name bound to two definitions) and Every implementation through a protocol are
-/// heuristic; a subclass's plain method, a subclass's generator function a decorator may replace,
-/// and a generator that is iterated or kept are not reported. The base shapes, which never run
-/// the body, are exact.
+/// function (a name bound to two definitions, a decorator compiling the caller) and Every
+/// implementation through a protocol are heuristic; a subclass's plain method, a subclass's
+/// generator function a decorator may replace, and a generator that is iterated or kept are not
+/// reported. The base shapes, which never run the body, are exact.
 #[test]
 fn counterexamples_of_each_premise_are_not_exact() {
     let p = Project::new("eff116_counterexamples");
@@ -613,6 +613,7 @@ fn counterexamples_of_each_premise_are_not_exact() {
             ("refresh_tested", "exact"),
             ("refresh_bound_twice", "heuristic"),
             ("refresh_protocol", "heuristic"),
+            ("refresh_compiled", "heuristic"),
         ],
         "{diags:#?}"
     );
@@ -822,4 +823,353 @@ else:
         })
         .collect();
     assert_eq!(found, [(18, "EFF116"), (19, "MUT114")], "{diags:#?}");
+}
+
+/// Each function calls a generator function nothing iterates, under a decorator that leaves its
+/// body to Python (`# exact`) or that heki does not know to (`# heuristic`).
+const COMPILED: &str = r#"import dataclasses
+import functools
+import sys
+import threading
+import typing
+import unittest
+from unittest import mock
+
+import celery
+import click
+import fastapi
+import flask
+import kernels
+import pytest
+import typer
+from asgiref.sync import sync_to_async
+from werkzeug.utils import cached_property
+
+from pkg.decorators import (
+    Registry,
+    compiled,
+    connected,
+    factory,
+    named,
+    registered,
+    traced,
+)
+
+try:
+    from kernels import jit
+except ImportError:
+
+    def jit(fn):
+        return fn
+
+
+api = fastapi.FastAPI()
+cli = typer.Typer()
+queue = celery.Celery("jobs")
+site = flask.Flask(__name__)
+registry = Registry()
+forwarding = functools.partial(kernels.jit, fast=True)
+
+
+def rows():
+    yield 1
+
+
+def build(n):
+    @kernels.kernel(name="k")
+    def kernel(x):
+        def stage(layer):
+            for it, _c in range(kernels.Int32(0), n, 1, init=[kernels.Int32(0)]):
+                x[it] = layer
+                _ = yield [kernels.Int32(0)]
+
+        stage(0)  # heuristic
+        if stage(1):  # heuristic
+            rows()  # heuristic
+        threading.Thread(target=stage, args=(2,)).start()  # heuristic
+
+    return kernel
+
+
+class Held:
+    @kernels.kernel
+    def run(self):
+        rows()  # heuristic
+
+    def beside(self):
+        rows()  # exact
+        threading.Thread(target=rows).start()  # exact
+
+
+@kernels.compiled
+class Compiled:
+    def run(self):
+        rows()  # heuristic
+
+
+@functools.partial(compiled)
+def forwarded():
+    rows()  # heuristic
+
+
+@functools.partial(kernels.jit, fast=True)
+def forwarded_with_options():
+    rows()  # heuristic
+
+
+@forwarding
+def forwarded_by_name():
+    rows()  # heuristic
+
+
+@functools.lru_cache(kernels.jit)
+def cached_forwarding():
+    rows()  # heuristic
+
+
+@kernels.jit
+def of_a_row_about_its_result():
+    rows()  # heuristic
+
+
+if api:
+
+    @kernels.jit
+    def either():
+        rows()  # heuristic
+
+else:
+
+    def either():
+        rows()  # exact
+        threading.Thread(target=rows).start()  # heuristic
+
+
+@jit
+def bound_twice():
+    rows()  # heuristic
+
+
+@(jit if api else registered)
+def chosen():
+    rows()  # heuristic
+
+
+@compiled
+def project_compiled():
+    rows()  # heuristic
+
+
+@registry.add
+def project_registry():
+    rows()  # heuristic
+
+
+@site.route("/")
+def view():
+    rows()  # heuristic
+
+
+@click.command()
+def command():
+    rows()  # heuristic
+
+
+@queue.task
+def task():
+    rows()  # heuristic
+
+
+@api.get("/")
+def endpoint():
+    rows()  # exact
+
+
+@cli.command()
+def typed_command():
+    rows()  # exact
+
+
+@sync_to_async
+def offloaded():
+    rows()  # exact
+
+
+@functools.lru_cache(maxsize=None)
+def cached():
+    rows()  # exact
+
+
+@functools.lru_cache
+def cached_bare():
+    rows()  # exact
+
+
+@functools.singledispatch
+def dispatched(value):
+    rows()  # exact
+
+
+@unittest.skipIf(sys.version_info < (3, 12), "old")
+def test_skipped():
+    rows()  # exact
+
+
+@mock.patch.object(Registry, "add")
+def test_patched(add):
+    rows()  # exact
+
+
+@pytest.mark.parametrize("x", [1])
+def test_marked(x):
+    rows()  # exact
+
+
+@registered
+def project_registered():
+    rows()  # exact
+
+
+@traced
+def project_traced():
+    rows()  # exact
+
+
+@connected
+def project_connected(connection):
+    rows()  # exact
+
+
+@named("n")
+def project_named():
+    rows()  # exact
+
+
+@factory("n")
+def project_factory():
+    rows()  # exact
+
+
+@dataclasses.dataclass
+class Data:
+    x: int = 0
+
+    @property
+    def size(self):
+        rows()  # exact
+        return self.x
+
+    @typing.final
+    @size.setter
+    def size(self, value):
+        rows()  # exact
+        self.x = value
+
+    @kernels.jit
+    @size.deleter
+    def size(self):
+        rows()  # heuristic
+
+    @cached_property
+    def kept(self):
+        rows()  # exact
+        return self.x
+
+    @kernels.cached_property
+    def kept_by_name(self):
+        rows()  # heuristic
+        return self.x
+"#;
+
+/// The project decorators of [`COMPILED`]: one compiles what it is handed, one is a method of an
+/// object, and the others give the function or one that calls it.
+const DECORATORS: &str = r#"import functools
+
+import kernels
+
+names = []
+
+
+class Registry:
+    def add(self, fn):
+        return fn
+
+
+def compiled(fn):
+    return kernels.jit(fn)
+
+
+def registered(fn):
+    names.append(fn.__name__)
+    return fn
+
+
+def traced(fn):
+    @functools.wraps(fn)
+    def wrapper():
+        names.append("call")
+        return fn()
+
+    return wrapper
+
+
+def connected(fn):
+    names.append(fn)
+
+    def wrapper():
+        return fn("connection")
+
+    return wrapper
+
+
+def named(name):
+    def decorate(fn):
+        names.append(name)
+        return fn
+
+    return decorate
+
+
+def factory(name):
+    def decorate(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            names.append(name)
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+    return decorate
+"#;
+
+/// A library may compile the source of the function it decorates: `yield` ends a step of a loop
+/// there, and a call of a function defined inside is inlined, so its body runs. A report under a
+/// decorator, of the function or of a definition around it, that heki does not know to leave the
+/// body to Python is heuristic. heki knows the decorators of the standard library that are handed
+/// no other callable, of its table, and those its catalog describes as decorators (FastAPI, Typer),
+/// not those of Flask, Click and Celery, nor a method of an object of the project. An entry of the
+/// configuration about what `kernels.jit` returns says nothing of the body.
+#[test]
+fn a_call_in_a_function_a_library_may_compile_is_heuristic() {
+    let p = Project::new("eff116_compiled");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.ecosystem]]\nsymbol = \"kernels.jit\"\nreturn-type = \"kernels.Compiled\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/decorators.py", DECORATORS)
+    .write("pkg/compiled.py", COMPILED);
+    let diags = diagnostics(&p, &["--select", "EFF116"]);
+    let tiers: Vec<(u64, &str)> = (eff116(&diags).iter())
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let marked: Vec<(u64, &str)> = (COMPILED.lines().zip(1u64..))
+        .filter_map(|(line, n)| Some((n, line.rsplit_once("  # ")?.1)))
+        .collect();
+    assert_eq!(tiers, marked, "{diags:#?}");
 }

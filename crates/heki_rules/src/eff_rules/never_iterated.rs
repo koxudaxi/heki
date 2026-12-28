@@ -17,9 +17,10 @@
 //! the facts `EFF115` reads (`OptInTables::unawaited_handoffs`).
 //!
 //! A report is exact when its premises (`crate::premises::of_rule`) are established: every
-//! function the call runs is a generator function that no decorator replaces, bound once, and
-//! they are every implementation it can run ([`Generators::exact`]). Never iterated holds for
-//! every report.
+//! function the call runs is a generator function that no decorator replaces, bound once, they
+//! are every implementation it can run ([`Generators::exact`]), and Python runs the code of the
+//! call as it is written ([`TypeCtx::leaves_body_to_python`]). Never iterated holds for every
+//! report.
 
 use crate::mut_rules::CallInst;
 use crate::{CheckContext, ModuleUnit};
@@ -27,6 +28,8 @@ use heki_diagnostics::Diagnostic;
 use heki_effect::{CallSite, Callee, FuncKey, TypeCtx, UnawaitedHandoff, Val, func_qualname};
 use heki_ir::walk::{FnShape, Use};
 use heki_ir::{Inst, InstKind, Terminator, UnaryOpKind, VarId};
+use rustc_hash::FxHashMap;
+use std::cell::LazyCell;
 
 const CODE: &str = "EFF116";
 
@@ -34,8 +37,9 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
     if !cx.enabled(CODE, unit) {
         return;
     }
-    calls(cx, unit, out);
-    handoffs(cx, unit, out);
+    let tcx = unit.type_ctx(cx);
+    calls(cx, unit, &tcx, out);
+    handoffs(cx, unit, &tcx, out);
 }
 
 /// What reads the generator a call creates.
@@ -57,8 +61,12 @@ struct UnusedCall<'f> {
 
 /// The calls of the generator functions in the functions of `unit` whose generator nothing
 /// iterates.
-fn calls(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mut Vec<Diagnostic>) {
-    let tcx = unit.type_ctx(cx);
+fn calls(
+    cx: &CheckContext<'_>,
+    unit: &crate::UnitRun<'_, '_>,
+    tcx: &TypeCtx<'_>,
+    out: &mut Vec<Diagnostic>,
+) {
     let sites = cx.sites_by_span(unit);
     for f in &unit.input.ir.functions {
         let shape = FnShape::new(f);
@@ -76,11 +84,11 @@ fn calls(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mut Vec<Dia
             if !call
                 .bool_calls
                 .iter()
-                .all(|v| is_builtin_bool(&tcx, read(*v)))
+                .all(|v| is_builtin_bool(tcx, read(*v)))
             {
                 continue;
             }
-            let Callee::Project(keys, _) = call.parts.held_callee(&tcx, &shape, &types) else {
+            let Callee::Project(keys, _) = call.parts.held_callee(tcx, &shape, &types) else {
                 continue;
             };
             let complete = tcx.inst_targets_complete(&call.inst.kind, (&shape, &types), read);
@@ -110,7 +118,7 @@ fn calls(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mut Vec<Dia
                 (call.inst.span, &qualname, name.to_owned()),
                 message,
                 help,
-                generator.exact,
+                generator.exact && tcx.leaves_body_to_python(f),
                 out,
             );
         }
@@ -222,15 +230,29 @@ fn is_builtin_bool(tcx: &TypeCtx<'_>, callee: Option<&Val>) -> bool {
 
 /// The functions handed to a library call that drops what they return or tests it for truth,
 /// where one of them is a generator function.
-fn handoffs(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
+fn handoffs(
+    cx: &CheckContext<'_>,
+    unit: &ModuleUnit<'_>,
+    tcx: &TypeCtx<'_>,
+    out: &mut Vec<Diagnostic>,
+) {
     debug_assert!(
         cx.index.opt_in_facts().unawaited_handoffs,
         "`opt_in_facts` decides for EFF116"
     );
+    // A handoff names its function, not which of two definitions of the name it is.
+    let by_name = LazyCell::new(|| {
+        let mut all = FxHashMap::default();
+        for f in &unit.input.ir.functions {
+            *all.entry(func_qualname(f)).or_insert(true) &= tcx.leaves_body_to_python(f);
+        }
+        all
+    });
+    let to_python = |f: &FuncKey| by_name.get(&*f.qualname) == Some(&true);
     let file = cx.index.own_file(&unit.input);
     for (func, handoffs) in file.into_iter().flat_map(|f| f.unawaited_handoffs()) {
         for handoff in handoffs.iter().filter(|h| !h.hands_back) {
-            handoff_report(cx, unit, func, handoff, out);
+            handoff_report(cx, unit, &to_python, (func, handoff), out);
         }
     }
 }
@@ -238,8 +260,8 @@ fn handoffs(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnost
 fn handoff_report(
     cx: &CheckContext<'_>,
     unit: &ModuleUnit<'_>,
-    func: &FuncKey,
-    handoff: &UnawaitedHandoff,
+    to_python: &dyn Fn(&FuncKey) -> bool,
+    (func, handoff): (&FuncKey, &UnawaitedHandoff),
     out: &mut Vec<Diagnostic>,
 ) {
     let Some(generator) = Generators::of(cx, &handoff.callees, handoff.complete) else {
@@ -274,7 +296,7 @@ fn handoff_report(
         (handoff.span, &func.qualname, format!("{api}->{name}")),
         message,
         help,
-        generator.exact,
+        generator.exact && to_python(func),
         out,
     );
 }

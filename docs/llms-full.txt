@@ -2544,7 +2544,7 @@ the edit reaches the files whose latest check read something it changes:
 | The edit changes | Also re-analyzed |
 | ---------------- | ---------------- |
 | a function's effects, the locks it takes (`EFF109`), the objects it uses one operation at a time (`EFF110`), what it returns in a set's order or writes of its parameters (`EFF112`), whether it reaches a call cycle or reports the error being handled and returns an exit status (`EFF114`), or what the object it returns may be (a new one, its argument, or state it keeps, and for `MUT119`, a new container on every return) | the callers whose effects change with it, the functions of a call cycle through it, and every file whose latest check read it |
-| a declaration that names resolve through: a re-exported class, a new method or base class, a property getter, a subclass, an offloading decorator, a function becoming an `async def` or a plain `def` (`EFF115`), a generator function or a plain one (`EFF116`), whether a decorator runs the function it decorates (`EFF101`), a pydantic model's validators, or whether a function gives batches (`EFF103`) | every file that resolved names through it |
+| a declaration that names resolve through: a re-exported class, a new method or base class, a property getter, a subclass, an offloading decorator, a function becoming an `async def` or a plain `def` (`EFF115`), a generator function or a plain one (`EFF116`), whether a decorator runs the function it decorates (`EFF101`) or may compile it (`EFF116`), a pydantic model's validators, or whether a function gives batches (`EFF103`) | every file that resolved names through it |
 | a function's own code, while its effects stay the same: what it calls or hands on, writes or reads | every file whose latest check read the code of that function: a report whose call chain passes through it, a class of its family, a generator handed to it, an effect boundary with a scope above it |
 | which functions call a function or hand it on | every file whose latest check asked for its callers: whether a private method runs only while its object is made, or a write is always announced, depends on all of them |
 | the states written holding a thread lock, the threads that run each function and the function making every one of those threads, the thread entries with at most one live thread, what each guarded attribute holds (an object its constructor makes, or a class body's), those every call of which holds a lock, or those only construction and the after-fork handlers run, the thread starts of each function (a `start()` of an attribute or a global counts where a function making a thread keeps it there), and the calls on `self` starting a thread in those functions and in the functions making one (`EFF117`, when selected) | every file when the states, their locked writers, the threads that run those writers, or what a guarded attribute holds change. Otherwise the files of the functions that joined or left those sets or whose threads, thread starts or calls starting a thread changed, of the functions an entry runs whose single thread came or went, and of the functions where those threads are made |
@@ -4069,7 +4069,7 @@ Each report records the premises it leaves open. The report above leaves none: a
 
 ### A generator that is never iterated
 
-Calling a generator function only creates the generator. Its body runs when something iterates it. `EFF116` reports a call whose generator is dropped: a statement, a value only tested for truth, a function handed to a thread, an `atexit` handler, or a `filter` predicate. Tier: exact, default, a warning. Its heuristic reports, where a call may run another implementation, appear with `--heuristic` ([`EFF116`](https://heki.koxudaxi.dev/rules/generator-never-iterated/)).
+Calling a generator function only creates the generator. Its body runs when something iterates it. `EFF116` reports a call whose generator is dropped: a statement, a value only tested for truth, a function handed to a thread, an `atexit` handler, or a `filter` predicate. Tier: exact, default, a warning. Its heuristic reports, where a call may run another implementation or a decorator may compile the calling code, appear with `--heuristic` ([`EFF116`](https://heki.koxudaxi.dev/rules/generator-never-iterated/)).
 
 ```python
 def parse_extra(text: str):
@@ -15606,7 +15606,7 @@ tests left out of it, is not known.
 ### Exact reports known to be wrong
 
 An exact report should never be wrong about the code. In these shapes one still can be, in 0.43.0.
-Each is rare and has an issue with an example. An
+Each is rare, and has an issue with an example or shows one here. An
 [ignore comment](https://heki.koxudaxi.dev/configuration/#inline-suppressions) or a baseline entry takes such a report away.
 
 | Rule | The code the report can be wrong about |
@@ -15620,7 +15620,9 @@ Each is rare and has an issue with an example. An
 | `EFF101`, `MUT114` | A class body that binds the name of a decorator's module again ([#2773](https://github.com/koxudaxi/heki/issues/2773), [#2731](https://github.com/koxudaxi/heki/issues/2731)) |
 | `EFF109` | A lock attribute `__init__` stores on some paths only, when the class body binds it to an object that is no lock ([#1828](https://github.com/koxudaxi/heki/issues/1828)) |
 | `EFF109` | A lock that another module's thread, a bound `release`, or a list of locks gives back ([#2546](https://github.com/koxudaxi/heki/issues/2546)), and a lock variable bound again after an inner function captured it ([#2583](https://github.com/koxudaxi/heki/issues/2583)) |
+| `EFF116` | A function a library compiles from its source, when a call hands it over: `fast = kernels.jit(step)`, or the same call inside a decorator of the project whose wrapper also calls the function itself. The library may inline the statement `stage()` in `step` and run the body of the generator function `stage` |
 | `MUT101`, `MUT111` | Both rules are opt-in, and `MUT111` is experimental. A write in the handler of the cached property's own failed read ([#1960](https://github.com/koxudaxi/heki/issues/1960)), and a getter or a loop that leaves the cache empty ([#1873](https://github.com/koxudaxi/heki/issues/1873)) |
+| `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130` | All five are opt-in. Their rewrites are proven safe for Python, not for a function whose decorator compiles its source. Under `@numba.njit` or `@torch.jit.script`, `queue.pop(0)` becomes `queue.popleft()` on a `deque`, which neither library compiles. Under `@torch.jit.script`, `x in seen` becomes a test of a `set`, which TorchScript cannot build from a list |
 
 ### Contract violations known to be missed
 

@@ -1036,7 +1036,7 @@ fn is_mark(text: &str, decls: &ModuleDecls) -> bool {
 }
 
 /// One of pytest's marks, by its fqn.
-fn is_mark_object(fqn: &str) -> bool {
+pub(super) fn is_mark_object(fqn: &str) -> bool {
     fqn.starts_with("pytest.mark.") || fqn.starts_with("_pytest.mark.")
 }
 

@@ -3,7 +3,8 @@
 //! name in its options ([`TypeCtx::applied`]). A decorator of the table says itself what it keeps
 //! ([`Decorator`]); of a project function, completion records the wrapper it gives ([`Wrapper`]).
 
-use super::decorated::{returned, uses_cell_only};
+use super::decorated::{is_own_accessor, returned, uses_cell_only};
+use super::fixtures::is_mark_object;
 use super::forwarded::Cells;
 use super::{
     Asker, Chase, DecoratorUse, ModuleDecls, ProjectDecls, Symbol, TypeCtx, is_overload,
@@ -19,6 +20,7 @@ use heki_ir::{
     BlockId, FnIndex, FunctionId, FunctionKind, GlobalStores, InstKind, IrFunction, ModuleIr,
     ParamInfo, PathReader, Paths, Progress, Terminator, VarId,
 };
+use heki_kb::EcosystemEntry;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -58,6 +60,8 @@ pub(crate) struct Applied {
     on_loop: bool,
     /// It is a method of an application the scope makes, which registers the function it is handed.
     registers: bool,
+    /// It leaves the body to Python ([`TypeCtx::leaves_body_to_python`]).
+    keeps_body: bool,
 }
 
 enum Known {
@@ -67,9 +71,15 @@ enum Known {
     Project(Wrapper),
 }
 
-/// The decorators of the functions of a module, `None` for one whose name is not one the module
-/// binds or the scope imports (a parameter, a name a class body binds, a value it computes).
-pub(super) type AppliedByFunction = FxHashMap<FunctionId, Box<[Option<Applied>]>>;
+/// What the decorators of the functions of a module do.
+#[derive(Default)]
+pub(super) struct AppliedByFunction {
+    /// Those of a function, `None` for one whose name is not one the module binds or the scope
+    /// imports (a parameter, a name a class body binds, a value it computes).
+    decorators: FxHashMap<FunctionId, Box<[Option<Applied>]>>,
+    /// Of each function of the module in turn, [`TypeCtx::leaves_body_to_python`].
+    to_python: Vec<bool>,
+}
 
 impl<'a> TypeCtx<'a> {
     /// What the decorators of `f`, a function of the module, leave of a call of it. A call that
@@ -99,6 +109,21 @@ impl<'a> TypeCtx<'a> {
         }
     }
 
+    /// Whether Python runs the body of `f` as it is written: no decorator of `f`, or of a function
+    /// or class around it, may compile the source instead. A library that does gives the syntax its
+    /// own meaning, in the functions defined inside too: `yield` may end a step of a loop, and a
+    /// call of such a function may be inlined. Known not to are the decorators of the table, of the
+    /// standard library and those the catalog says it of ([`Names::keeps_body`]), a method that
+    /// registers the function, the accessor of a property, and a project decorator that gives the
+    /// function it is handed or one that calls it.
+    pub fn leaves_body_to_python(&self, f: &IrFunction) -> bool {
+        self.applied_by_function().to_python[f.id.0 as usize]
+    }
+
+    fn applied_by_function(&self) -> &AppliedByFunction {
+        self.applied.get_or_init(|| self.apply_all())
+    }
+
     /// The methods of what calling `class` makes that register what they decorate: those of
     /// [`decorators::registering_methods`], which may call one another, each the library's own.
     fn registering(&self, class: &str) -> Option<&'static str> {
@@ -125,7 +150,7 @@ impl<'a> TypeCtx<'a> {
         if f.decorators.is_empty() {
             return &[];
         }
-        &self.applied.get_or_init(|| self.apply_all())[&f.id]
+        &self.applied_by_function().decorators[&f.id]
     }
 
     /// Records what completion finds of the decorators of the module.
@@ -157,8 +182,14 @@ impl<'a> TypeCtx<'a> {
         let bound_again = names_bound_again(&module, &stores);
         let objects = RefCell::default();
         let mut scopes = FxHashMap::default();
-        let decorated = (self.ir.functions.iter()).filter(|f| !f.decorators.is_empty());
-        let read = |f: &'a IrFunction| {
+        let mut found = AppliedByFunction::default();
+        for f in &self.ir.functions {
+            // A scope comes after the one around it.
+            let around = f.enclosing.map(|outer| found.to_python[outer.0 as usize]);
+            found.to_python.push(around.unwrap_or(true));
+            if f.decorators.is_empty() {
+                continue;
+            }
             let holder = f.enclosing.unwrap_or(self.ir.module_fn);
             let (scope, budget, options) = &*scopes.entry(holder).or_insert_with(|| {
                 let f = self.ir.function(holder);
@@ -174,13 +205,18 @@ impl<'a> TypeCtx<'a> {
                 bound_again: &bound_again,
                 objects: &objects,
             };
-            let apply = |at| match decorator_value(self.ir, f, at) {
-                Some(value) => names.decorators(value),
-                None => vec![None],
-            };
-            (f.id, (0..f.decorators.len()).flat_map(apply).collect())
-        };
-        decorated.map(read).collect()
+            let mut all = Vec::with_capacity(f.decorators.len());
+            for (at, written) in f.decorators.iter().enumerate() {
+                let value = decorator_value(self.ir, f, at);
+                let given = value.map_or_else(|| vec![None], |v| names.decorators(v));
+                let keeps = |d: &Option<Applied>| d.as_ref().is_some_and(|d| d.keeps_body);
+                found.to_python[f.id.0 as usize] &=
+                    is_own_accessor(f, written) || given.iter().all(keeps);
+                all.extend(given);
+            }
+            found.decorators.insert(f.id, all.into());
+        }
+        found
     }
 
     /// [`super::SparseDecls::wrappers`] of the module: of the functions no decorator and no other
@@ -317,9 +353,12 @@ struct Names<'c, 'a> {
     options: &'c RefCell<FxHashMap<(VarId, bool), bool>>,
     stores: &'c GlobalStores<'a>,
     bound_again: &'c FxHashSet<&'a str>,
-    /// Of each object, [`ProjectDecls::call_rebound`] and [`TypeCtx::registering`].
-    objects: &'c RefCell<FxHashMap<String, (bool, Option<&'static str>)>>,
+    objects: &'c RefCell<FxHashMap<String, OfObject>>,
 }
+
+/// [`ProjectDecls::call_rebound`] of an object, [`TypeCtx::registering`] and, applied itself and
+/// called with its options, [`ProjectDecls::hands_call_on`], once asked.
+type OfObject = (bool, Option<&'static str>, [Option<bool>; 2]);
 
 impl Names<'_, '_> {
     /// What makes the value `v`, none under a name of the module that may hold another object when
@@ -366,7 +405,7 @@ impl Names<'_, '_> {
             let maker = self.made(instance).filter(|k| call_operands(k).is_some());
             let (class, member) = maker.and_then(callee)?;
             let (class, certain) = self.named_object(class, member)?;
-            let (_, registering) = self.objects.borrow()[&class];
+            let (_, registering, _) = self.objects.borrow()[&class];
             let listed = |names: &str| names.split_whitespace().any(|m| Some(m) == method);
             let mut forms = registering?.split('|').map(listed);
             let (applied, called) = (forms.next()?, forms.next()?);
@@ -398,6 +437,20 @@ impl Names<'_, '_> {
             }
             _ => wrapper.is_some_and(|w| [w.on_loop, w.gives_on_loop][usize::from(call.is_some())]),
         };
+        let keeps_body = match &known {
+            _ if registers || on_loop => true,
+            Some(Known::Project(w)) if w.runs_plain || w.runs_coroutine => true,
+            _ if !certain => false,
+            _ => match self.cx.called_symbol(symbol) {
+                Symbol::External => self.keeps_body(symbol, &|| takes_callable(true)),
+                _ => {
+                    let called = call.is_some();
+                    let mut objects = self.objects.borrow_mut();
+                    let kept = &mut objects.get_mut(&object)?.2[usize::from(called)];
+                    *kept.get_or_insert_with(|| project.hands_call_on(&object, called))
+                }
+            },
+        };
         let validates = call.filter(|_| object.starts_with("pydantic"));
         let (_, args, options, _) = validates.and_then(call_operands).unwrap_or_default();
         let passed = (args.iter().map(|v| (None, *v))).chain(options.iter().cloned());
@@ -409,7 +462,24 @@ impl Names<'_, '_> {
             known,
             on_loop,
             registers,
+            keeps_body,
         })
+    }
+
+    /// Whether the library decorator `symbol` leaves the body to Python: a mark of pytest, one the
+    /// catalog says reads the annotations, runs the function on a worker or is a getter, or one of
+    /// the standard library. One of the last three that `takes_callable` may call that instead
+    /// (`functools.partial(jit)`), but for `unittest`: it tests a condition or patches a class
+    /// (`skipIf(OLD)`). Any other entry of the catalog says nothing of the body.
+    fn keeps_body(&self, symbol: &str, takes_callable: &dyn Fn() -> bool) -> bool {
+        let kb = self.cx.kb;
+        let offloads = |entry: &EcosystemEntry| entry.offloads_blocking_arg == Some(0);
+        is_mark_object(symbol)
+            || kb.decorator_reads_annotations(symbol).is_some()
+            || (heki_env::is_stdlib_module(symbol)
+                || kb.entries.get(symbol).is_some_and(offloads)
+                || kb.cached_property(symbol).is_some())
+                && (symbol.starts_with("unittest.") || !takes_callable())
     }
 
     /// Whether `call` may pass the library a callable, which that takes for the function it
@@ -461,9 +531,10 @@ impl Names<'_, '_> {
         let held = f.var_name(v).filter(|_| f.is_module_body);
         let once = ([held, Some(name)].iter().flatten()).all(|n| !self.bound_again.contains(*n));
         let (project, asker) = (self.cx.project, self.cx.asker());
-        let find = |o: &String| (project.call_rebound(o, asker), self.cx.registering(o));
+        let rebound = |o: &String| project.call_rebound(o, asker);
+        let find = |o: &String| (rebound(o), self.cx.registering(o), [None; 2]);
         let mut objects = self.objects.borrow_mut();
-        let (rebound, _) = *objects.entry(read.clone()).or_insert_with_key(find);
+        let (rebound, ..) = *objects.entry(read.clone()).or_insert_with_key(find);
         let certain = (!self.stores.binds(name) && read.strip_prefix("builtins.") == Some(name))
             || once && !rebound && project.is_only(&spelled, !name.is_empty(), &read, asker);
         Some((read, certain))

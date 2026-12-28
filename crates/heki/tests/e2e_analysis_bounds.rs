@@ -48,7 +48,8 @@
 //! what thousands of functions below a `pure` boundary do outside their calls, the verdicts
 //! `heki inspect` gives thousands of functions above one chain, the size of the cache for a long
 //! chain of helpers and for many callers that reach the same locks or writes, the methods hundreds of writes look up along the MROs of as many subclasses, the classes that may implement thousands of protocols, the uses a decorator
-//! makes of the coroutine functions it is handed, and the contract entries the trial of a source
+//! makes of the coroutine functions it is handed, the calls dropping a generator below many
+//! decorators, and the contract entries the trial of a source
 //! root matches against thousands of files. No command computes the dead clauses, the load hints and
 //! the fingerprint of a module, so their shape calls the crate.
 //!
@@ -16684,6 +16685,61 @@ fn many_decorators_handing_their_classes_to_one_helper_join_in_linear_steps() {
         p
     });
     assert_eq!(diags, Vec::<Value>::new());
+}
+
+/// A function under `n` decorators that drops the generator of `n` calls and `n` handoffs, beside
+/// `n` functions of a handoff each: whether Python runs its body as written is decided once per
+/// function, not per call.
+#[test]
+fn dropped_generators_below_many_decorators_take_linear_steps() {
+    let n = 1_024;
+    let diags = check_linear(n, |n| {
+        let handoff = "    atexit.register(rows)\n";
+        let beside: String = (0..n)
+            .map(|i| format!("\n\ndef beside_{i}():\n{handoff}"))
+            .collect();
+        let source = [
+            "import atexit\n\n\ndef rows():\n    yield 1\n\n\ndef registered(fn):\n    return fn\n\n\n",
+            &"@registered\n".repeat(n),
+            "def run():\n",
+            &"    rows()\n".repeat(n),
+            &handoff.repeat(n),
+            &beside,
+        ]
+        .concat();
+        let p = Project::new(&format!("bounds_dropped_generators_{n}"));
+        p.write("app.py", &source);
+        p
+    });
+    let exact = |d: &&Value| d["rule_code"] == "EFF116" && d["certainty"] == "exact";
+    assert_eq!(diags.iter().filter(exact).count(), 3 * n);
+}
+
+/// `n` functions that drop a generator, each under one instance of the last of `n` classes, each
+/// deriving from the one before it and the first from `contextlib.ContextDecorator`: whether one
+/// of them binds a `__call__` is asked once for the class, not once per application.
+#[test]
+fn applications_of_a_context_decorator_below_a_long_chain_scan_it_once() {
+    let n = 1_024;
+    let diags = check_linear(n, |n| {
+        let classes: String = (1..n)
+            .map(|i| format!("class B{i}(B{}):\n    pass\n\n\n", i - 1))
+            .collect();
+        let functions: String = (0..n)
+            .map(|i| format!("\n\n@traced\ndef f{i}():\n    rows()\n"))
+            .collect();
+        let p = Project::new(&format!("bounds_context_decorator_{n}"));
+        p.write(
+            "app.py",
+            &format!(
+                "import contextlib\n\n\ndef rows():\n    yield 1\n\n\nclass B0(contextlib.ContextDecorator):\n    pass\n\n\n{classes}traced = B{}()\n{functions}",
+                n - 1
+            ),
+        );
+        p
+    });
+    let exact = |d: &&Value| d["rule_code"] == "EFF116" && d["certainty"] == "exact";
+    assert_eq!(diags.iter().filter(exact).count(), n);
 }
 
 /// An adapter decorated by the last of `n` decorators, each decorated by the one before it: the
