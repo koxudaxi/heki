@@ -15,7 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from . import records
+from . import overlay, records
 from .grading import GRADERS
 from .relay import Relay
 from .sandbox import Limits, Sandbox
@@ -87,6 +87,13 @@ def problems(record: dict[str, Any], task: Work) -> list[str]:
     if record["state"] == records.OUT_OF_TIME:
         found.append("the agent ran out of time")
     return found
+
+
+def unseen(record: dict[str, Any]) -> list[str]:
+    """The faults of the old code no grader saw, so that they would count as those of an agent once
+    its tests reach them."""
+    old = record["grade"]["old"]
+    return [f"no grader sees the old {it}" for it in overlay.OLD.values() if it and it not in old]
 
 
 def _of_the_tickets(grade: dict[str, Any], task: Day, left_wrong: Collection[str]) -> list[str]:

@@ -299,8 +299,11 @@ class Monitor:
 
     def not_on_the_loop(self, what: str) -> None:
         place = _innermost(f"{PACKAGE}.")
-        if place and asyncio._get_running_loop() is not None and _in_own_coroutine():
-            self.fault("event-loop-waits", what, place)
+        if place and asyncio._get_running_loop() is not None:
+            # The coroutine that waits, not what it calls: many share one way to the network.
+            place = _own_coroutine(place)
+            if place:
+                self.fault("event-loop-waits", what, place)
 
     def not_below_a_calculation(self, what: str) -> None:
         place = _innermost(f"{PACKAGE}.domain.")
@@ -480,13 +483,14 @@ def _innermost(prefix: str) -> str:
     return ""
 
 
-def _in_own_coroutine() -> bool:
-    """Whether the innermost coroutine on the stack is the repository's. In one of a test, it is the
-    test that waits. Without any, the event loop called the repository itself."""
+def _own_coroutine(called: str) -> str:
+    """The innermost coroutine on the stack, if it is the repository's. In one of a test, it is the
+    test that waits. Without any, the event loop called the repository itself, which is `called`."""
     for module, frame in _frames():
         if frame.f_code.co_flags & inspect.CO_COROUTINE:
-            return module.split(".")[0] == PACKAGE
-    return True
+            is_own = module.split(".")[0] == PACKAGE
+            return f"{module}.{frame.f_code.co_qualname}" if is_own else ""
+    return called
 
 
 def _in_a_constructor() -> bool:

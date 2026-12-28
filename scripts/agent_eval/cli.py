@@ -232,7 +232,7 @@ def _validate(options: argparse.Namespace) -> int:
     failures += len(runs) - len(done)
     by_name = {run.task.name: run.task for run in runs}
     for record in done:
-        found = validation.problems(record, by_name[record["task"]])
+        found = validation.problems(record, by_name[record["task"]]) + validation.unseen(record)
         failures += bool(found)
         print(f"{'BAD' if found else 'ok '} {record['run']} {'; '.join(found)}")
     print(validation.table(done, by_name.values()))

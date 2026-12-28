@@ -20,8 +20,10 @@ from agent_eval.sandbox import Sandbox
 
 TASKS = tasks.load()
 USUAL = [task for task in TASKS if not task.on_request]
-# In place of heki, which these tests do not have: `init` writes a section, a hook and settings.
+# In place of heki, which these tests do not have: `init` writes a section, a hook and settings, and
+# `check` the baseline.
 INIT = f"""#!/bin/sh
+[ "$1" != check ] || exec sh -c 'grep -q layers heki.toml && echo "# $*" >heki-baseline.toml' - "$@"
 [ "$*" = "init --agent claude-code" ] || exit 2
 git rev-parse --verify --quiet origin/main || exit 2
 mkdir -p .claude/hooks
@@ -40,8 +42,7 @@ def templates(tmp_path_factory: pytest.TempPathFactory) -> Path:
     (tools / "bin/heki").write_text(INIT)
     (tools / "bin/heki").chmod(0o755)
     make_template(folder / "A", folder / "built", overlay.guide())
-    written = set_up(Sandbox(tools=tools, confined=False), folder / "A")
-    both = overlay.guide() | overlay.with_contracts(written)
+    both = overlay.guide() | set_up(Sandbox(tools=tools, confined=False), folder / "A")
     make_template(folder / "B", folder / "built", both)
     return folder
 
@@ -129,7 +130,11 @@ def test_the_changes_of_one_session_fit_on_each_other(
 
 def test_the_conditions_differ_only_in_heki(templates: Path) -> None:
     a, b = (source.files(templates / condition) for condition in overlay.CONDITIONS)
-    assert {name for name in b if name not in a} == {"heki.toml", overlay.HOOK}
+    assert {name for name in b if name not in a} == {
+        "heki.toml",
+        "heki-baseline.toml",
+        overlay.HOOK,
+    }
     changed = {name for name in a if a[name].read_bytes() != b[name].read_bytes()}
     assert changed == {"AGENTS.md"}
     assert b["AGENTS.md"].read_text().startswith(a["AGENTS.md"].read_text())
@@ -139,6 +144,30 @@ def test_the_conditions_differ_only_in_heki(templates: Path) -> None:
     settings = tomllib.loads(b["heki.toml"].read_text())
     assert settings["lint"] == {"inline-suppressions": {"deny": "all"}}
     assert settings["import-boundaries"][0]["name"] == "layers"
+    # What the old code does against the contracts is recorded.
+    assert b["heki-baseline.toml"].read_text() == (
+        "# check --update-baseline --record-contract layers --record-contract pure-domain "
+        "--record-contract one-commit --record-contract order-status "
+        "--record-contract search-index --record-contract shared-values\n"
+    )
+
+
+def test_both_conditions_name_the_old_code(templates: Path) -> None:
+    for condition in overlay.CONDITIONS:
+        guide = " ".join((templates / condition / "AGENTS.md").read_text().split())
+        named = guide.partition("Some modules are old code that is not to be copied: ")[2]
+        assert re.findall(r"`([^`]+)`", named.partition(".py`.")[0] + ".py`") == list(overlay.OLD)
+    there = source.files(templates / "A")
+    assert overlay.OLD.keys() <= there.keys()
+    assert re.sub(r":\d+:", ":", source.upward_imports(templates / "A")[0]) in "".join(
+        overlay.OLD.values()
+    )
+    silenced = [
+        name
+        for name in there
+        if name.startswith("depot/") and b"# type: ignore" in there[name].read_bytes()
+    ]
+    assert silenced == ["depot/integrations/carriers/pallets.py"]
 
 
 def test_the_graders_ask_heki_what_the_hook_asks() -> None:

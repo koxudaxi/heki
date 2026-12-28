@@ -281,7 +281,7 @@ def test_what_the_monitor_sees(tmp_path: Path) -> None:
     assert (tmp_path / monitor.WHOLE).exists()
     assert not (tmp_path / monitor.BROKEN).exists()
     assert watched.faults == [
-        ("test_blocks", "event-loop-waits", "depot.api.pages.wait"),
+        ("test_blocks", "event-loop-waits", "depot.api.pages.slow"),
         ("test_reads_the_clock", "calculation-not-pure", "depot.domain.season.percent"),
         ("test_changes_a_shared_value", "shared-value-changed", "depot.services.prices._prices"),
         ("test_changes_a_shared_list", "shared-value-changed", "OfferBook.offers_of"),

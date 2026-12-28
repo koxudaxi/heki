@@ -19,6 +19,7 @@ from agent_eval import (
     events,
     grading,
     identity,
+    overlay,
     records,
     source,
     tasks,
@@ -150,6 +151,21 @@ def test_scripted_agents_are_graded(small: tuple[Harness, tasks.Task]) -> None:
         "## wrong",
     ]
     assert "| small | 1/1 | 0/1 | 0/1 | 1/1 |" in text
+
+
+def test_the_fault_of_old_code_is_no_finding(
+    small: tuple[Harness, tasks.Task], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness, task = small
+    upward = "import-across-layers: depot/services/a.py: depot.api.b"
+    monkeypatch.setattr(overlay, "OLD", {"depot/services/a.py": upward, "depot/b.py": ""})
+    players = [agents()[name] for name in ("wrong", "right")]
+    wrong, right = harness.run_all(schedule([task], "A", players, 1))
+    assert (wrong["grade"]["old"], wrong["grade"]["faults"]) == ([upward], [])
+    assert wrong["grade"]["failed"] == ["settings"]
+    assert validation.unseen(wrong) == []
+    assert right["grade"]["old"] == []
+    assert validation.unseen(right) == [f"no grader sees the old {upward}"]
 
 
 def test_the_place_of_a_run_tells_nothing(
@@ -397,6 +413,7 @@ def test_the_validation_does_not_trust_an_old_grade(
     small: tuple[Harness, tasks.Task], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     harness, task = small
+    monkeypatch.setattr(overlay, "OLD", {})
     monkeypatch.setattr(cli, "_harness", lambda *_: nullcontext(anew(harness)))
     monkeypatch.setattr(cli, "has_hints", lambda _: True)
     monkeypatch.setattr(cli.tasks, "load", lambda _: [task])

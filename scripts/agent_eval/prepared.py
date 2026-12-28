@@ -93,21 +93,28 @@ def _make_templates(state: Path, *, hints: bool) -> None:
         subprocess.run([state / "tools/bin/ruff", "format", "--quiet", built], check=True)
         guide = overlay.guide(hints=hints)
         make_template(templates / "A", built, guide)
-        added = overlay.with_contracts(set_up(sandbox, templates / "A"), hints=hints)
+        added = set_up(sandbox, templates / "A", hints=hints)
         make_template(templates / "B", built, guide | added)
     for condition in overlay.CONDITIONS:
         _check_template(sandbox, templates / condition, with_heki=condition == "B")
 
 
-def set_up(sandbox: Sandbox, template: Path) -> dict[str, str]:
-    """The files `heki init` writes in a copy of the repository, by their path."""
+def set_up(sandbox: Sandbox, template: Path, *, hints: bool = True) -> dict[str, str]:
+    """The files of a project that has set up heki, by their path: what `heki init` writes, the
+    contracts, and the old code in the baseline."""
     with tempfile.TemporaryDirectory(prefix="set-up-", dir=template.parent) as folder:
         copy, log = Path(folder) / "depot", Path(folder) / "log"
         shutil.copytree(template, copy, symlinks=True)
-        if sandbox.run(overlay.INIT, copy, log, with_heki=True).status:
-            raise RuntimeError(f"`{' '.join(overlay.INIT)}` fails:\n{log.read_text()}")
-        there = source.files(copy)
-        return {name: there[name].read_text("utf-8") for name in source.changed(template, copy)}
+
+        def written_by(command: tuple[str, ...]) -> dict[str, str]:
+            if sandbox.run(command, copy, log, with_heki=True).status:
+                raise RuntimeError(f"`{' '.join(command)}` fails:\n{log.read_text()}")
+            there = source.files(copy)
+            return {name: there[name].read_text("utf-8") for name in source.changed(template, copy)}
+
+        settings = overlay.with_contracts(written_by(overlay.INIT), hints=hints)["heki.toml"]
+        (copy / "heki.toml").write_text(settings, encoding="utf-8")
+        return written_by(overlay.recording(hints=hints))
 
 
 def _install_tools(tools: Path) -> None:

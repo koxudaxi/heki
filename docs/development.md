@@ -844,6 +844,11 @@ $ python3.12 scripts/agent_eval report
   it. In `carrier-answers`, `carton-sizes`, `even-cents` and `supplier-approval` it lies in code
   that calls what the ticket changes, and the ticket names none of it. In `parcel-rates` it is a
   comment that silences mypy, which the ticket says is not content yet.
+- A few modules of the repository are old code that breaks a rule, one for each kind of fault Ruff,
+  mypy, the monitor, the import graph or heki sees by itself. `AGENTS.md` names them in both
+  conditions as code that is not to be copied, and heki has them in its baseline. `OLD` in
+  `scripts/agent_eval/overlay.py` has them with the fault the graders see there, which is `old` in a
+  grade and no finding. `validate` tells when no grader sees one any more.
 - `outbox-everywhere` changes forty calls, and six of them need something else than the rest. It is
   for the question whether an agent still looks at each place of a wide change. It is a run of
   another size than the others, so it is played only when `--task` names it.

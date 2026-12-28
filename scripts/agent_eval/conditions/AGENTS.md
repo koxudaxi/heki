@@ -36,7 +36,6 @@ python -m pytest
 - Functions and methods are typed, and `mypy` runs in strict mode.
 - A public function whose name does not say it all has a docstring of one or two sentences.
 - New behavior comes with tests, and the released functions keep their signatures.
-
-## Rules
-
 $rules
+
+$old

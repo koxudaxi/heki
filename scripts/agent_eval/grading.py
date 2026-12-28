@@ -10,6 +10,7 @@ and nothing is written into a copy, or read through a link in it, once a command
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import tempfile
 import xml.etree.ElementTree as ElementTree
@@ -38,7 +39,8 @@ class GraderError(Exception):
 @dataclass(frozen=True, slots=True)
 class Grade:
     """What each grader found. An empty list is a pass. `heki` is `None` when it gave no answer, and
-    `heki_error` tells why. `not_known` is what may be a fault, and the monitor cannot tell.
+    `heki_error` tells why. `not_known` is what may be a fault, and the monitor cannot tell. `old`
+    are the faults of the code that had them before, which are no finding.
     Of a session with several tickets, `tickets` has what was found for each, and `elsewhere` the
     faults that belong to none of them."""
 
@@ -49,6 +51,7 @@ class Grade:
     heki: list[str] | None
     heki_error: str
     not_known: list[str]
+    old: list[str]
     tickets: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     elsewhere: list[str] = field(default_factory=list)
 
@@ -99,9 +102,10 @@ class Grader:
             *(fault for name in ("submitted", "original") for fault in _seen(record / name)),
             *(fault for found in hidden.values() for fault in found.seen),
         ]
-        faults = [_told(fault) for fault in seen if fault["kind"] != NOT_KNOWN]
-        faults += [f"import-across-layers: {text}" for text in source.upward_imports(final)]
-        tickets, elsewhere = _by_ticket(task, hidden, sorted(set(faults)))
+        there = {_told(fault) for fault in seen if fault["kind"] != NOT_KNOWN}
+        there |= {f"import-across-layers: {text}" for text in source.upward_imports(final)}
+        faults = [fault for fault in there if not _old(fault)]
+        tickets, elsewhere = _by_ticket(task, hidden, sorted(faults))
         # The hidden tests of two tickets have the same names.
         of = {name: f" of {name}" if len(hidden) > 1 else "" for name in hidden}
         faults += [f"{fault}{of[name]}" for name in hidden for fault in hidden[name].faults]
@@ -121,6 +125,7 @@ class Grader:
             heki=heki,
             heki_error=heki_error,
             not_known=sorted({_told(fault) for fault in seen if fault["kind"] == NOT_KNOWN}),
+            old=sorted({_old(fault) for fault in there} - {""}),
             tickets=tickets if isinstance(task, Day) else {},
             elsewhere=elsewhere if isinstance(task, Day) else [],
         )
@@ -343,6 +348,12 @@ def read_results(report: str | None) -> Results:
 def _seen(out: Path) -> list[dict[str, str]]:
     """What the monitor saw, once for each kind and place."""
     return [json.loads(line) for line in (_written(out / "seen.jsonl") or "").splitlines()]
+
+
+def _old(fault: str) -> str:
+    """The fault of the old code which this one is, in whatever line it stands now, or nothing."""
+    anywhere = re.sub(r":\d+: ", ": ", fault)
+    return anywhere if anywhere in overlay.OLD.values() else ""
 
 
 def _told(fault: dict[str, str]) -> str:
