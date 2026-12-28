@@ -829,7 +829,11 @@ else:
 /// body to Python (`# exact`) or that heki does not know to (`# heuristic`).
 const COMPILED: &str = r#"import dataclasses
 import functools
+import sys
 import threading
+import typing
+import unittest
+from unittest import mock
 
 import celery
 import click
@@ -839,6 +843,7 @@ import kernels
 import pytest
 import typer
 from asgiref.sync import sync_to_async
+from werkzeug.utils import cached_property
 
 from pkg.decorators import (
     Registry,
@@ -863,6 +868,7 @@ cli = typer.Typer()
 queue = celery.Celery("jobs")
 site = flask.Flask(__name__)
 registry = Registry()
+forwarding = functools.partial(kernels.jit, fast=True)
 
 
 def rows():
@@ -899,6 +905,44 @@ class Held:
 class Compiled:
     def run(self):
         rows()  # heuristic
+
+
+@functools.partial(compiled)
+def forwarded():
+    rows()  # heuristic
+
+
+@functools.partial(kernels.jit, fast=True)
+def forwarded_with_options():
+    rows()  # heuristic
+
+
+@forwarding
+def forwarded_by_name():
+    rows()  # heuristic
+
+
+@functools.lru_cache(kernels.jit)
+def cached_forwarding():
+    rows()  # heuristic
+
+
+@kernels.jit
+def of_a_row_about_its_result():
+    rows()  # heuristic
+
+
+if api:
+
+    @kernels.jit
+    def either():
+        rows()  # heuristic
+
+else:
+
+    def either():
+        rows()  # exact
+        threading.Thread(target=rows).start()  # heuristic
 
 
 @jit
@@ -956,8 +1000,23 @@ def cached():
     rows()  # exact
 
 
+@functools.lru_cache
+def cached_bare():
+    rows()  # exact
+
+
 @functools.singledispatch
 def dispatched(value):
+    rows()  # exact
+
+
+@unittest.skipIf(sys.version_info < (3, 12), "old")
+def test_skipped():
+    rows()  # exact
+
+
+@mock.patch.object(Registry, "add")
+def test_patched(add):
     rows()  # exact
 
 
@@ -1000,10 +1059,26 @@ class Data:
         rows()  # exact
         return self.x
 
+    @typing.final
     @size.setter
     def size(self, value):
         rows()  # exact
         self.x = value
+
+    @kernels.jit
+    @size.deleter
+    def size(self):
+        rows()  # heuristic
+
+    @cached_property
+    def kept(self):
+        rows()  # exact
+        return self.x
+
+    @kernels.cached_property
+    def kept_by_name(self):
+        rows()  # heuristic
+        return self.x
 "#;
 
 /// The project decorators of [`COMPILED`]: one compiles what it is handed, one is a method of an
@@ -1070,15 +1145,20 @@ def factory(name):
 /// A library may compile the source of the function it decorates: `yield` ends a step of a loop
 /// there, and a call of a function defined inside is inlined, so its body runs. A report under a
 /// decorator, of the function or of a definition around it, that heki does not know to leave the
-/// body to Python is heuristic. heki knows the decorators of the standard library, of its table
-/// and of its catalog (FastAPI, Typer), not those of Flask, Click and Celery, nor a method of an
-/// object of the project.
+/// body to Python is heuristic. heki knows the decorators of the standard library that are handed
+/// no other callable, of its table, and those its catalog describes as decorators (FastAPI, Typer),
+/// not those of Flask, Click and Celery, nor a method of an object of the project. An entry of the
+/// configuration about what `kernels.jit` returns says nothing of the body.
 #[test]
 fn a_call_in_a_function_a_library_may_compile_is_heuristic() {
     let p = Project::new("eff116_compiled");
-    p.write("pkg/__init__.py", "")
-        .write("pkg/decorators.py", DECORATORS)
-        .write("pkg/compiled.py", COMPILED);
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.ecosystem]]\nsymbol = \"kernels.jit\"\nreturn-type = \"kernels.Compiled\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/decorators.py", DECORATORS)
+    .write("pkg/compiled.py", COMPILED);
     let diags = diagnostics(&p, &["--select", "EFF116"]);
     let tiers: Vec<(u64, &str)> = (eff116(&diags).iter())
         .map(|d| {

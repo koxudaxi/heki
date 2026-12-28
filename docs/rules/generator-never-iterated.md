@@ -65,8 +65,10 @@ Its premises:
   around it, is under a decorator that heki does not know to leave the body to Python. A library
   that compiles the source of what it decorates may give `yield` a meaning of its own and inline
   the call, so the body runs. Known are the decorators of the standard library, pytest's marks,
-  those the ecosystem catalog names (FastAPI, Typer, attrs), and a project decorator that returns
-  the function or a function calling it.
+  those the ecosystem catalog describes as decorators (FastAPI, Typer, attrs, `sync_to_async`,
+  Werkzeug's `cached_property`), and a project decorator that returns the function or a function
+  calling it. One of the standard library that is handed a callable is not
+  (`@functools.partial(jit)`): it may call that on the function.
 - **Every implementation**: the call's targets are every implementation it can run (R1, R2, R5).
   Open for a receiver typed by a protocol, a base class heki knows nothing of that may define the
   method, more than 64 classes to dispatch over, a member of a union that does not resolve, or a

@@ -28,6 +28,8 @@ use heki_diagnostics::Diagnostic;
 use heki_effect::{CallSite, Callee, FuncKey, TypeCtx, UnawaitedHandoff, Val, func_qualname};
 use heki_ir::walk::{FnShape, Use};
 use heki_ir::{Inst, InstKind, Terminator, UnaryOpKind, VarId};
+use rustc_hash::FxHashMap;
+use std::cell::LazyCell;
 
 const CODE: &str = "EFF116";
 
@@ -238,10 +240,19 @@ fn handoffs(
         cx.index.opt_in_facts().unawaited_handoffs,
         "`opt_in_facts` decides for EFF116"
     );
+    // A handoff names its function, not which of two definitions of the name it is.
+    let by_name = LazyCell::new(|| {
+        let mut all = FxHashMap::default();
+        for f in &unit.input.ir.functions {
+            *all.entry(func_qualname(f)).or_insert(true) &= tcx.leaves_body_to_python(f);
+        }
+        all
+    });
+    let to_python = |f: &FuncKey| by_name.get(&*f.qualname) == Some(&true);
     let file = cx.index.own_file(&unit.input);
     for (func, handoffs) in file.into_iter().flat_map(|f| f.unawaited_handoffs()) {
         for handoff in handoffs.iter().filter(|h| !h.hands_back) {
-            handoff_report(cx, unit, tcx, (func, handoff), out);
+            handoff_report(cx, unit, &to_python, (func, handoff), out);
         }
     }
 }
@@ -249,7 +260,7 @@ fn handoffs(
 fn handoff_report(
     cx: &CheckContext<'_>,
     unit: &ModuleUnit<'_>,
-    tcx: &TypeCtx<'_>,
+    to_python: &dyn Fn(&FuncKey) -> bool,
     (func, handoff): (&FuncKey, &UnawaitedHandoff),
     out: &mut Vec<Diagnostic>,
 ) {
@@ -279,15 +290,13 @@ fn handoff_report(
             "pass a plain function that iterates the generator, or make the function a plain `def`",
         )
     };
-    let mut handing =
-        (unit.input.ir.functions.iter()).filter(|f| func_qualname(f) == func.qualname);
     emit(
         cx,
         unit,
         (handoff.span, &func.qualname, format!("{api}->{name}")),
         message,
         help,
-        generator.exact && handing.all(|f| tcx.leaves_body_to_python(f)),
+        generator.exact && to_python(func),
         out,
     );
 }
