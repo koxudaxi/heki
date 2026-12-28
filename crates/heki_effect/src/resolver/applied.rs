@@ -353,9 +353,12 @@ struct Names<'c, 'a> {
     options: &'c RefCell<FxHashMap<(VarId, bool), bool>>,
     stores: &'c GlobalStores<'a>,
     bound_again: &'c FxHashSet<&'a str>,
-    /// Of each object, [`ProjectDecls::call_rebound`] and [`TypeCtx::registering`].
-    objects: &'c RefCell<FxHashMap<String, (bool, Option<&'static str>)>>,
+    objects: &'c RefCell<FxHashMap<String, OfObject>>,
 }
+
+/// [`ProjectDecls::call_rebound`] of an object, [`TypeCtx::registering`] and, applied itself and
+/// called with its options, [`ProjectDecls::hands_call_on`], once asked.
+type OfObject = (bool, Option<&'static str>, [Option<bool>; 2]);
 
 impl Names<'_, '_> {
     /// What makes the value `v`, none under a name of the module that may hold another object when
@@ -402,7 +405,7 @@ impl Names<'_, '_> {
             let maker = self.made(instance).filter(|k| call_operands(k).is_some());
             let (class, member) = maker.and_then(callee)?;
             let (class, certain) = self.named_object(class, member)?;
-            let (_, registering) = self.objects.borrow()[&class];
+            let (_, registering, _) = self.objects.borrow()[&class];
             let listed = |names: &str| names.split_whitespace().any(|m| Some(m) == method);
             let mut forms = registering?.split('|').map(listed);
             let (applied, called) = (forms.next()?, forms.next()?);
@@ -440,7 +443,12 @@ impl Names<'_, '_> {
             _ if !certain => false,
             _ => match self.cx.called_symbol(symbol) {
                 Symbol::External => self.keeps_body(symbol, &|| takes_callable(true)),
-                _ => project.hands_call_on(&object, call.is_some()),
+                _ => {
+                    let called = call.is_some();
+                    let mut objects = self.objects.borrow_mut();
+                    let kept = &mut objects.get_mut(&object)?.2[usize::from(called)];
+                    *kept.get_or_insert_with(|| project.hands_call_on(&object, called))
+                }
             },
         };
         let validates = call.filter(|_| object.starts_with("pydantic"));
@@ -523,9 +531,10 @@ impl Names<'_, '_> {
         let held = f.var_name(v).filter(|_| f.is_module_body);
         let once = ([held, Some(name)].iter().flatten()).all(|n| !self.bound_again.contains(*n));
         let (project, asker) = (self.cx.project, self.cx.asker());
-        let find = |o: &String| (project.call_rebound(o, asker), self.cx.registering(o));
+        let rebound = |o: &String| project.call_rebound(o, asker);
+        let find = |o: &String| (rebound(o), self.cx.registering(o), [None; 2]);
         let mut objects = self.objects.borrow_mut();
-        let (rebound, _) = *objects.entry(read.clone()).or_insert_with_key(find);
+        let (rebound, ..) = *objects.entry(read.clone()).or_insert_with_key(find);
         let certain = (!self.stores.binds(name) && read.strip_prefix("builtins.") == Some(name))
             || once && !rebound && project.is_only(&spelled, !name.is_empty(), &read, asker);
         Some((read, certain))

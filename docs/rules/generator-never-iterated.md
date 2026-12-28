@@ -139,8 +139,9 @@ def check(text: str) -> None:
 No automatic fix.
 
 ## Known limitations
-- A function compiled by a call instead of a decorator (`fast = kernels.jit(step)`) counts as
-  Python: a report in `step` is exact, and wrong where the library runs the body.
+- A function compiled by a call (`fast = kernels.jit(step)`), also one inside a decorator of the
+  project whose wrapper calls the function itself as well, counts as Python: a report in `step` is
+  exact, and wrong where the library runs the body.
 - A generator bound to a name that nothing reads (`rows = gen()`) is not reported.
 - A truth test through a short-circuit expression whose value is used (`gen() or default`) is
   not reported: the expression's value is the generator.

@@ -16715,6 +16715,33 @@ fn dropped_generators_below_many_decorators_take_linear_steps() {
     assert_eq!(diags.iter().filter(exact).count(), 3 * n);
 }
 
+/// `n` functions that drop a generator, each under one instance of the last of `n` classes, each
+/// deriving from the one before it and the first from `contextlib.ContextDecorator`: whether one
+/// of them binds a `__call__` is asked once for the class, not once per application.
+#[test]
+fn applications_of_a_context_decorator_below_a_long_chain_scan_it_once() {
+    let n = 1_024;
+    let diags = check_linear(n, |n| {
+        let classes: String = (1..n)
+            .map(|i| format!("class B{i}(B{}):\n    pass\n\n\n", i - 1))
+            .collect();
+        let functions: String = (0..n)
+            .map(|i| format!("\n\n@traced\ndef f{i}():\n    rows()\n"))
+            .collect();
+        let p = Project::new(&format!("bounds_context_decorator_{n}"));
+        p.write(
+            "app.py",
+            &format!(
+                "import contextlib\n\n\ndef rows():\n    yield 1\n\n\nclass B0(contextlib.ContextDecorator):\n    pass\n\n\n{classes}traced = B{}()\n{functions}",
+                n - 1
+            ),
+        );
+        p
+    });
+    let exact = |d: &&Value| d["rule_code"] == "EFF116" && d["certainty"] == "exact";
+    assert_eq!(diags.iter().filter(exact).count(), n);
+}
+
 /// An adapter decorated by the last of `n` decorators, each decorated by the one before it: the
 /// decorators run nested, and past the nesting the interpretation follows the registration
 /// gives no context.
