@@ -869,6 +869,10 @@ claim.
   distinct result slots or appends read after `join()`; 2 of them hold a lock on one write and
   not on another, 1 plausibly harmful, and no fixed bug was found.
 - Opposite lock orders: 106 ordered pairs of named locks in 31 packages, no pair in opposite order.
+- Entering a lock with `with lock:` on the event loop (`EFF101`): 1,139 heuristic reports, none of 40 judged
+  harmful, since the blocks guard a few steps in memory. Where another holder of the same lock waits while it
+  holds it, at most 17 places are left that heki does not report already, and none of 15 judged is clearly harmful.
+  An explicit `acquire()` is reported ([`EFF101`](rules/async-blocking-call.md#what-it-does)).
 - An `except` clause that nothing in its `try` body raises, through its calls: 2,730 clauses in 157 packages
   for project exceptions and 3,597 in 153 for library ones; of 60 judged, one was harmful, and that one is a
   one-statement shape. Which exceptions a function can raise is planned as a `heki inspect` fact instead.

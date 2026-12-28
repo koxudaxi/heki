@@ -383,3 +383,37 @@ async def either_iterated(flag):
         ]
     );
 }
+
+/// `with lock:` guards a few steps in memory as a rule, so only the explicit `acquire()` counts,
+/// until the project declares the `with` form.
+#[test]
+fn entering_a_lock_counts_only_where_the_project_declares_it() {
+    let p = Project::new("eff101_with_lock");
+    let source = r#"import threading
+
+lock = threading.Lock()
+hits = {}
+
+
+async def counts(key):
+    with lock:
+        hits[key] = hits.get(key, 0) + 1
+
+
+async def acquires(key):
+    lock.acquire()
+    try:
+        hits[key] = hits.get(key, 0) + 1
+    finally:
+        lock.release()
+"#;
+    p.write("m.py", source);
+    let acquired = (13, "acquires".to_owned());
+    assert_eq!(eff101(&p), std::slice::from_ref(&acquired));
+
+    p.write(
+        "heki.toml",
+        "[[ecosystem]]\nsymbol = \"threading.Lock.__enter__\"\neffects = [\"blocking_sync\"]\n",
+    );
+    assert_eq!(eff101(&p), [(8, "counts".to_owned()), acquired]);
+}
