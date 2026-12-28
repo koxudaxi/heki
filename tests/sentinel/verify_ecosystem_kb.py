@@ -112,6 +112,8 @@ CONSTRUCTORS: dict[str, dict[str, str]] = {
     "anthropic.AsyncAnthropic": {"api_key": "sentinel"},
     "google.genai.Client": {"api_key": "sentinel"},
     "elasticsearch.Elasticsearch": {"hosts": "https://sentinel.invalid:9200"},
+    "google.cloud.storage.Bucket": {"client": "sentinel"},
+    "google.cloud.storage.Blob": {"name": "sentinel", "bucket": "sentinel"},
     "postgrest.SyncPostgrestClient": {"base_url": "https://sentinel.invalid"},
 }
 
@@ -170,7 +172,7 @@ TWINS = {
 }
 
 CHILD = r"""
-import importlib, inspect, json, re, socket, sys
+import ast, importlib, inspect, json, socket, sys
 
 rows = json.load(sys.stdin)
 failures = []
@@ -276,17 +278,38 @@ for symbol, class_path in rows["held_classes"].items():
         failures.append(f"{symbol}: {held!r}, not {class_path}")
 
 
+def returns_an_iterator(annotation):
+    # Whether the returned type, or a member of its union, is `Iterator`. The names an annotation
+    # written as a string uses may not exist at run time, so its text is read.
+    text = annotation if isinstance(annotation, str) else inspect.formatannotation(annotation)
+    try:
+        node = ast.parse(text, mode="eval").body
+    except SyntaxError:
+        return False
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        return any(returns_an_iterator(ast.unparse(side)) for side in (node.left, node.right))
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str) and returns_an_iterator(node.value)
+    outer = node.value if isinstance(node, ast.Subscript) else node
+    name = getattr(outer, "attr", getattr(outer, "id", None))
+    if name in ("Union", "Optional") and outer is not node:
+        members = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
+        return any(returns_an_iterator(ast.unparse(member)) for member in members)
+    return name == "Iterator"
+
+
 def runs_the_call(function, member):
     # Whether the method `member` of what `function` returns runs the work of the call: the body of
     # a generator function, or of one `contextlib.contextmanager` wraps. A function that returns
-    # an iterator for some arguments says so (`ollama.Client.chat(stream=True)`); an `AsyncIterator`
-    # has no `__iter__`.
+    # an iterator for some arguments says so (`ollama.Client.chat(stream=True)`). A coroutine
+    # function returns an awaitable, whatever its annotation names.
     body = inspect.unwrap(function)
     if member == "__enter__":
         return body is not function and inspect.isgeneratorfunction(body)
-    returned = str(inspect.signature(function).return_annotation)
-    iterates = re.search(r"(?<!\w)Iterator\[", returned) is not None
-    return member == "__iter__" and (inspect.isgeneratorfunction(function) or iterates)
+    if member != "__iter__" or any(map(inspect.iscoroutinefunction, (function, body))):
+        return False
+    returned = inspect.signature(function).return_annotation
+    return inspect.isgeneratorfunction(function) or returns_an_iterator(returned)
 
 
 for symbol, entry in rows["entries"].items():
@@ -721,9 +744,19 @@ def under(symbol: str, packages: list[str]) -> bool:
 
 
 def releases(name: str) -> dict[str, datetime]:
-    """Final, not yanked releases of `name` on PyPI, with the time from which `PYTHON` can install
-    them: some projects upload the files of a release over several days."""
-    tags = (f"-cp{PYTHON.replace('.', '')}-", "-abi3-", "-none-any.whl")
+    """Final, not yanked releases of `name` on PyPI, with the time from which they can be installed
+    here: some projects upload the files of a release over several days."""
+    from packaging.tags import sys_tags
+    from packaging.utils import InvalidWheelFilename, parse_wheel_filename
+
+    supported = frozenset(sys_tags())
+
+    def installs_here(filename: str) -> bool:
+        try:
+            return not supported.isdisjoint(parse_wheel_filename(filename)[3])
+        except InvalidWheelFilename:
+            return False
+
     request = urllib.request.Request(
         f"https://pypi.org/pypi/{name}/json", headers={"User-Agent": "heki-sentinel"}
     )
@@ -732,7 +765,7 @@ def releases(name: str) -> dict[str, datetime]:
     out = {}
     for version, files in data["releases"].items():
         if files and not any(f.get("yanked") for f in files):
-            wheels = [f for f in files if any(tag in f["filename"] for tag in tags)]
+            wheels = [f for f in files if installs_here(f["filename"])]
             out[version] = min(datetime.fromisoformat(f["upload_time"]) for f in wheels or files)
     return out
 
