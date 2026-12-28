@@ -305,7 +305,9 @@ def runs_the_call(function, member):
     # function returns an awaitable, whatever its annotation names.
     body = inspect.unwrap(function)
     if member == "__enter__":
-        return body is not function and inspect.isgeneratorfunction(body)
+        # Another wrapper (`functools.lru_cache`) returns the generator, which cannot be entered.
+        wrapper = getattr(function, "__globals__", {}).get("__name__")
+        return wrapper == "contextlib" and inspect.isgeneratorfunction(body)
     if member != "__iter__" or any(map(inspect.iscoroutinefunction, (function, body))):
         return False
     returned = inspect.signature(function).return_annotation
