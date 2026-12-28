@@ -1,7 +1,7 @@
 //! What the module's code tells of how the instances of its classes are made
 //! ([`ModuleDecls::construction`]).
 
-use super::{AttrName, AttrOp, attr_op, insts, key_name, self_of};
+use super::{AttrName, AttrOp, NAMELESS_BASES, attr_op, insts, key_name, self_of};
 use crate::ModuleInput;
 use crate::resolver::init_containers::Paths;
 use crate::resolver::{
@@ -220,7 +220,53 @@ pub(super) fn record(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &mut Modu
     decls.construction = (facts != ConstructionFacts::default()).then(|| Box::new(facts));
 }
 
+/// Whether the body of the class `d` defines a hook that decides what a restore by pickle or `copy`
+/// holds.
+fn restores_state(d: &ClassDecl) -> bool {
+    RESTORE_HOOKS.iter().any(|h| d.members.contains(*h))
+}
+
 impl ProjectDecls {
+    /// What the module of the class `class` tells of construction, and the class's qualname.
+    fn construction_of(&self, class: &str) -> Option<(&ConstructionFacts, String)> {
+        let (module, qualname) = self.split_module(class)?;
+        Some((module.construction.as_deref()?, qualname.to_owned()))
+    }
+
+    /// Whether code may make an instance of exactly the class `class` that runs no `__init__` and
+    /// lacks `attr`: by a `copyreg` registration, or through `__new__` in the class's module without
+    /// storing it.
+    fn made_without(&self, class: &str, attr: &str) -> bool {
+        let without = |s: &ConstructionSite| !s.stores.iter().any(|a| &**a == attr);
+        self.copy_registered(class)
+            || (self.construction_of(class))
+                .is_some_and(|(f, _)| f.sites.iter().any(|s| &*s.class == class && without(s)))
+    }
+
+    /// Whether the construction of every instance of the project class `class` binds its own
+    /// `attr`, a subclass's too, and no code deletes it, `family` being their
+    /// [`Self::instance_family`]: that of `class` does ([`Self::binds_once_built`]), and each other
+    /// class of the family leaves construction to the next one along the MRO, whichever that is.
+    /// One pass over the family answers for all the subclasses.
+    pub(super) fn all_bind_once_built(&self, class: &str, family: &[String], attr: &str) -> bool {
+        let mro = self.mro(class);
+        let own: FxHashSet<&String> = mro.iter().collect();
+        let runs_no_code = |base: &String| {
+            let base = self.canonical(base);
+            self.is_project_class(&base) || NAMELESS_BASES.contains(&base.as_str())
+        };
+        let leaves_it = |d: &ClassDecl| {
+            matches!(d.init_step.as_deref(), None | Some(InitStep::NamesInit))
+                && !restores_state(d)
+                && d.bases.iter().all(runs_no_code)
+        };
+        self.binds_once_built(class, attr)
+            && !self.attr_deleted_untyped(attr)
+            && !family.iter().any(|c| self.attr_deleted(c, attr))
+            && (family.iter().filter(|c| !own.contains(c)))
+                .all(|c| self.class(c).is_some_and(leaves_it) && !self.made_without(c, attr))
+    }
+
     /// Whether the construction of an instance of exactly the project class `instance` binds its
     /// own `attr`. Along the MRO, the first `__init__` that does not leave construction to the next
     /// class (`ClassDecl::init_step`) is of a project class and stores it on every path to a
@@ -232,33 +278,19 @@ impl ProjectDecls {
     /// the class's module makes an instance through `__new__` without storing it
     /// ([`ConstructionSite`]).
     pub(super) fn binds_once_built(&self, instance: &str, attr: &str) -> bool {
-        // What the module of the class `c` tells of construction, and the class's qualname.
-        let facts_of = |c: &str| {
-            let (module, qualname) = self.split_module(c)?;
-            Some((module.construction.as_deref()?, qualname.to_owned()))
-        };
         // Whether the method `method` of the class `c` stores it on every path.
         let always = |c: &str, method: &str| {
-            facts_of(c)
+            (self.construction_of(c))
                 .and_then(|(facts, class)| facts.init_always.get(&format!("{class}.{method}")))
                 .is_some_and(|stored| stored.contains(attr))
-        };
-        // Whether the class's module makes an instance through `__new__` without storing it.
-        let made_without = || {
-            facts_of(instance).is_some_and(|(facts, _)| {
-                (facts.sites.iter())
-                    .any(|s| &*s.class == instance && !s.stores.iter().any(|a| &**a == attr))
-            })
         };
         let mro = self.mro(instance);
         let classes: Vec<(&String, Option<&ClassDecl>)> = (mro.iter())
             .filter(|c| *c != "builtins.object")
             .map(|c| (c, self.class(c)))
             .collect();
-        let restores = |d: &ClassDecl| RESTORE_HOOKS.iter().any(|h| d.members.contains(*h));
-        if classes.iter().any(|(_, d)| d.is_some_and(restores))
-            || self.copy_registered(instance)
-            || made_without()
+        if classes.iter().any(|(_, d)| d.is_some_and(restores_state))
+            || self.made_without(instance, attr)
         {
             return false;
         }

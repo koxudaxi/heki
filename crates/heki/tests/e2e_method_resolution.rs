@@ -13152,7 +13152,7 @@ fn a_call_on_one_of_several_classes_an_instance_may_hold_no_value_of_its_own_is_
 
 /// Such a read with another step between it and the call: a choice between two values, a loop, a
 /// closure, an `await`, a `with`, a partial object. `CLIENT` marks the calls through `client`,
-/// `ITEMS` those through an item of `clients` or `by_name`.
+/// `ITEMS` those through an item of `clients`, `VALUES` those through a value of `by_name`.
 const OWN_VALUE_STEPS: &str = r#"
 
 class Owner:
@@ -13195,7 +13195,7 @@ class Owner:
             client.send()  # ITEMS
 
     async def by_key(self, key):
-        self.by_name[key].send()  # ITEMS
+        self.by_name[key].send()  # VALUES
 "#;
 
 const STEP_CLIENTS: &str = r#"import time
@@ -13232,50 +13232,57 @@ QUIET = Quiet()
 /// body binds it to a value of another class: an object, a display for an object, a display with
 /// such an item, a value heki does not name. They stay exact where `__init__` always stores it,
 /// and where the class body gives an object of the same class (or of a subclass, whose method the
-/// call may run anyway), a constant, or a container without items.
+/// call may run anyway), `None`, or a container without items. The items of a container with some
+/// stay exact only where one class makes them all, which the keys of `by_name` are not of.
 #[test]
 fn a_class_value_of_another_class_opens_the_calls_a_read_reaches_through_other_values() {
     let (exact, open) = ("EFF101", "EFF101 [heuristic]");
     let (always, one_path) = (true, false);
     let quiet = ["Quiet()", "[Quiet()]", "{\"a\": Quiet()}"];
     let files: Vec<(String, String)> = [
-        ("other", quiet, one_path, (open, open)),
-        ("always", quiet, always, (exact, exact)),
+        ("other", quiet, one_path, (open, open, open)),
+        ("always", quiet, always, (exact, exact, exact)),
         (
             "same",
-            ["Loud()", "[Loud(), Loud()]", "{\"a\": Louder()}"],
+            ["Louder()", "[Loud(), Loud()]", "{\"a\": Loud()}"],
             one_path,
-            (exact, exact),
+            (exact, exact, open),
         ),
-        ("nothing", ["None", "[]", "{}"], one_path, (exact, exact)),
         (
-            "no_items",
+            "nothing",
+            ["None", "[]", "{}"],
+            one_path,
+            (exact, exact, exact),
+        ),
+        (
+            "constants",
             ["None", "()", "{\"a\": None}"],
             one_path,
-            (exact, exact),
+            (exact, exact, open),
         ),
         (
             "display",
             ["{}", "[Loud(), Quiet()]", "{**{\"a\": Quiet()}}"],
             one_path,
-            (open, open),
+            (open, open, open),
         ),
         (
             "unnamed",
             ["QUIET", "(QUIET,)", "{\"a\": [Loud()]}"],
             one_path,
-            (open, open),
+            (open, open, open),
         ),
     ]
     .into_iter()
     .map(
-        |(name, [client, clients, by_name], always, (on_client, on_items))| {
+        |(name, [client, clients, by_name], always, (on_client, on_items, on_values))| {
             let text = format!("{STEP_CLIENTS}{OWN_VALUE_STEPS}")
                 .replace("BODY_CLIENTS", clients)
                 .replace("BODY_CLIENT", client)
                 .replace("BODY_BY_NAME", by_name)
                 .replace("# CLIENT", &format!("# {on_client}"))
-                .replace("# ITEMS", &format!("# {on_items}"));
+                .replace("# ITEMS", &format!("# {on_items}"))
+                .replace("# VALUES", &format!("# {on_values}"));
             let text = match always {
                 true => (text.replace("        if live:\n", ""))
                     .replace("            self.", "        self."),
@@ -13289,10 +13296,12 @@ fn a_class_value_of_another_class_opens_the_calls_a_read_reaches_through_other_v
     check_marks("own_value_steps", &files, &["EFF101"]);
 }
 
-/// Which class body an instance finds the value in, and which instances hold none of their own:
-/// the first body along the MRO binding the name decides, for the class and for each subclass; a
-/// subclass whose `__init__` skips the storing one, a `del`, and `__new__` called alone leave an
-/// instance without it. A project class with the name of a field specifier makes a value.
+/// Which class bodies count, and which instances hold no value of their own: any body of the
+/// class, a base, or a subclass, as for the direct call, also one a later body hides; a subclass
+/// whose `__init__` skips the storing one or that puts another class before it, a `del`, and
+/// `__new__` called alone leave an instance without it, and so, as far as heki reads the code,
+/// does an `__init__` storing the attribute on each branch. A project class with the name of a
+/// field specifier makes a value.
 const OWN_VALUE_CLASSES: &str = r#"
 
 class QuietBase:
@@ -13318,7 +13327,7 @@ class Shadows(QuietBase):
 
     async def run(self, retry):
         client = Loud() if retry else self.client
-        client.send()  # EFF101
+        client.send()  # EFF101 [heuristic]
 
 
 class Overridden:
@@ -13367,6 +13376,41 @@ class Called:
 class Calls(Called):
     def __init__(self):
         super().__init__()
+
+
+class Mixed:
+    client = Quiet()
+
+    def __init__(self):
+        self.client = Loud()
+
+    async def run(self, retry):
+        client = Loud() if retry else self.client
+        client.send()  # EFF101 [heuristic]
+
+
+class Mixes(Thread, Mixed):
+    pass
+
+
+class Branches:
+    client = Quiet()
+    clients = [Quiet()]
+
+    def __init__(self, live):
+        if live:
+            self.client = Loud()
+            self.clients = [Loud(), Loud()]
+        else:
+            self.client = Loud()
+            self.clients = [Loud()]
+
+    async def direct(self):
+        self.client.send()  # EFF101 [heuristic]
+
+    async def looped(self):
+        for client in self.clients:
+            client.send()  # EFF101 [heuristic]
 
 
 class Deletes:
@@ -13440,7 +13484,7 @@ class Taker:
 
 #[test]
 fn the_class_body_an_instance_without_its_own_value_finds_the_name_in_decides() {
-    let classes = format!("{STEP_CLIENTS}{OWN_VALUE_CLASSES}");
+    let classes = format!("from threading import Thread\n{STEP_CLIENTS}{OWN_VALUE_CLASSES}");
     let holder = format!("{STEP_CLIENTS}{OWN_VALUE_HOLDER}");
     check_marks(
         "own_value_classes",
@@ -13448,6 +13492,164 @@ fn the_class_body_an_instance_without_its_own_value_finds_the_name_in_decides() 
             ("pkg/own_value_classes.py", &classes),
             ("pkg/own_value_holder.py", &holder),
             ("pkg/own_value_taker.py", OWN_VALUE_TAKER),
+        ],
+        &["EFF101"],
+    );
+}
+
+/// The keys and the values of a dictionary, and the items of a tuple, stay exact together, where
+/// one class makes all of the class body's and all of those stored, else none does: neither a key
+/// of another class beside values of the same one, nor the same classes at other positions.
+#[test]
+fn the_items_of_a_class_body_container_stay_exact_where_one_class_makes_them_all() {
+    let owner = |(name, body, stored, over, mark): (&str, &str, &str, &str, &str)| {
+        format!(
+            "
+
+class {name}:
+    clients = {body}
+
+    def __init__(self, live):
+        if live:
+            self.clients = {stored}
+
+    async def run(self):
+        for client in {over}:
+            client.send()  # {mark}
+"
+        )
+    };
+    let (exact, open) = ("EFF101", "EFF101 [heuristic]");
+    let (keys, values) = ("self.clients", "self.clients.values()");
+    let first = "[self.clients[0]]";
+    let owners = [
+        ("Keys", "{Loud(): Loud()}", "{Loud(): Loud()}", keys, exact),
+        (
+            "Values",
+            "{Loud(): Loud()}",
+            "{Loud(): Loud()}",
+            values,
+            exact,
+        ),
+        (
+            "OtherKey",
+            "{Quiet(): Loud()}",
+            "{Loud(): Loud()}",
+            keys,
+            open,
+        ),
+        (
+            "OtherValue",
+            "{Loud(): Quiet()}",
+            "{Loud(): Loud()}",
+            keys,
+            open,
+        ),
+        (
+            "Slots",
+            "(Loud(), Loud())",
+            "(Loud(), Loud())",
+            first,
+            exact,
+        ),
+        (
+            "Swapped",
+            "(Quiet(), Loud())",
+            "(Loud(), Quiet())",
+            first,
+            open,
+        ),
+        (
+            "OtherSlot",
+            "(Loud(), Quiet())",
+            "(Loud(), Loud())",
+            first,
+            open,
+        ),
+    ];
+    let source = STEP_CLIENTS.to_owned() + &owners.map(owner).concat();
+    check_marks(
+        "class_body_items",
+        &[("pkg/class_body_items.py", &source)],
+        &["EFF101"],
+    );
+}
+
+/// A class value only a subclass in a test module binds leaves the claims about production code
+/// exact, through every way the attribute is read, and counts for the code of that module.
+#[test]
+fn a_class_value_of_a_test_double_counts_for_test_code_only() {
+    let base = format!(
+        "{STEP_CLIENTS}{}",
+        r#"
+
+class Base:
+    def __init__(self, live):
+        if live:
+            self.client = Loud()
+            self.clients = [Loud()]
+            self.only = Loud()
+
+    async def chosen(self, retry):
+        client = Loud() if retry else self.client
+        client.send()  # EFF101
+
+    async def looped(self):
+        for client in self.clients:
+            client.send()  # EFF101
+
+
+class Keeper:
+    def __init__(self, live):
+        if live:
+            self.held = Loud()
+
+    def kept(self):
+        return self.held
+
+    async def called(self):
+        self.kept().send()  # EFF101
+"#
+    );
+    let taker = "from pkg.base import Base
+
+
+class Taker:
+    def __init__(self, base: Base):
+        self.only = base.only
+
+    async def run(self):
+        self.only.send()  # EFF101
+";
+    let test = "from pkg.base import Base, Keeper, Loud, Quiet
+
+
+class Double(Base):
+    client = Quiet()
+    clients = [Quiet()]
+    only = {}
+
+
+class KeeperDouble(Keeper):
+    held = Quiet()
+
+
+async def test_chosen(base: Base, retry):
+    client = Loud() if retry else base.client
+    client.send()  # EFF101 [heuristic]
+
+
+async def test_looped(base: Base):
+    for client in base.clients:
+        client.send()  # EFF101 [heuristic]
+";
+    check_marks_in(
+        "class_value_of_a_double",
+        TEST_IMPLEMENTERS_CONFIG,
+        &[
+            ("pkg/base.py", &base),
+            ("pkg/taker.py", taker),
+            ("tests/test_base.py", test),
         ],
         &["EFF101"],
     );

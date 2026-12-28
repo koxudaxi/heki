@@ -1679,6 +1679,26 @@ fn a_chain_of_stores_across_methods_keeps_one_dependency_per_method() {
     assert_eq!(blocking(check_linear(2000, shape)), 1);
 }
 
+/// A class whose `__init__` stores an attribute its body binds to `value`, if to any, with a chain
+/// of `250 * k` subclasses, and `125 * k` functions with a value that is the attribute of an
+/// instance of it, or what `other` gives.
+fn deep_subclass_chain(k: usize, value: Option<&str>, other: &str) -> String {
+    let mut out = "import httpx\n\n\nclass Offline:\n    pass\n\n\nclass C0:\n".to_owned();
+    if let Some(value) = value {
+        out += &format!("    client = {value}\n\n");
+    }
+    out += "    def __init__(self) -> None:\n        self.client = httpx.Client()\n";
+    for i in 1..250 * k {
+        out += &format!("\n\nclass C{i}(C{}):\n    pass\n", i - 1);
+    }
+    for i in 0..125 * k {
+        out +=
+            &format!("\n\nasync def use{i}(node: C0) -> None:\n    client = {other}node.client\n");
+        out += "    client.get(\"https://example.com\")\n";
+    }
+    out
+}
+
 /// A class whose `__init__` stores an attribute, with a chain of two thousand subclasses, and a
 /// thousand functions reading the attribute on an instance of it: the classes whose code may
 /// store into the instance (the subclasses and the bases of each) are walked once, each class
@@ -1686,33 +1706,27 @@ fn a_chain_of_stores_across_methods_keeps_one_dependency_per_method() {
 #[test]
 fn the_classes_storing_into_a_deep_subclass_chain_are_walked_once() {
     let shape = |k: usize| {
-        let (depth, functions) = (250 * k, 125 * k);
-        let mut lines = vec![
-            "import httpx".to_owned(),
-            String::new(),
-            String::new(),
-            "class C0:".to_owned(),
-            "    def __init__(self) -> None:".to_owned(),
-            "        self.client = httpx.Client()".to_owned(),
-        ];
-        for i in 1..depth {
-            lines.push(String::new());
-            lines.push(String::new());
-            lines.push(format!("class C{i}(C{}):", i - 1));
-            lines.push("    pass".to_owned());
-        }
-        for i in 0..functions {
-            lines.push(String::new());
-            lines.push(String::new());
-            lines.push(format!("async def use{i}(node: C0) -> None:"));
-            lines.push("    node.client.get(\"https://example.com\")".to_owned());
-        }
-        let p = Project::new(&format!("bounds_store_family_{k}"));
-        p.write("m.py", &(lines.join("\n") + "\n"));
-        p
+        let source = deep_subclass_chain(k, None, "");
+        module_project(&format!("bounds_store_family_{k}"), "", &source)
     };
     let blocking = |found: Vec<Value>| found.iter().filter(|d| d["rule_code"] == "EFF101").count();
     assert_eq!(blocking(check_linear(SCALE, shape)), 1);
+}
+
+/// The class at the root binds the name to an object of another class too: whether the
+/// construction of each of the subclasses stores the attribute takes one walk of them all, and
+/// the claim about the call stays exact.
+#[test]
+fn a_deep_subclass_chain_below_a_class_value_is_walked_once() {
+    let shape = |k: usize| {
+        let choice = "httpx.Client() if node is None else ";
+        let source = deep_subclass_chain(k, Some("Offline()"), choice);
+        module_project(&format!("bounds_class_value_{k}"), "", &source)
+    };
+    let found = check_linear(SCALE, shape);
+    let blocking = found.iter().filter(|d| d["rule_code"] == "EFF101");
+    let certainty: Vec<&Value> = blocking.map(|d| &d["certainty"]).collect();
+    assert_eq!(certainty, ["exact"]);
 }
 
 /// A dataclass above a chain of `bases` classes that are none: joining its constructor fields

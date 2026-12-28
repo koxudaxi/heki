@@ -7,13 +7,13 @@
 use super::{Classifier, Stored, join_added, keeps_in_place};
 use crate::resolver::binding::own_param;
 use crate::resolver::{
-    Asker, AttrStore, KeptAnswers, KeyKind, MemberRead, ProjectDecls, StoreTarget,
+    Asker, AttrStore, ClassDecl, KeptAnswers, MemberRead, ProjectDecls, StoreTarget,
 };
-use crate::types::{Added, Args, Container, Elem, Obj, Opening, Ty};
+use crate::types::{Added, Args, Container, Obj, Opening, Ty};
 use heki_ir::walk::{Budget, Closure, Greatest, Join};
 use heki_ir::{InstKind, VarId};
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// A read of the attribute `attr` on an instance of the project class `class`, as the module
@@ -39,16 +39,6 @@ type Given = (Stored, Greatest<Opening>);
 pub(in crate::resolver) struct AttrJoins {
     types: KeptAnswers<(String, String), Option<Ty>>,
     given: KeptAnswers<AttributeRead, Given>,
-}
-
-/// The items of `container` that a subscript or a loop over its values gives, `None` where it is
-/// no container.
-fn items_of(container: &Obj) -> Option<&[Elem]> {
-    match &container.args {
-        Args::Items(item) | Args::Map(_, item) => Some(std::slice::from_ref(item)),
-        Args::Tuple(items) => Some(items),
-        _ => Container::of_class(&container.class).map(|_| &[][..]),
-    }
 }
 
 impl AttrStore {
@@ -101,70 +91,62 @@ impl ProjectDecls {
             }
             let (stored, Greatest(open)) = out;
             let stored = stored.type_of()?.opened_as(open);
-            Some(self.past_class_values(&class, attr, stored))
+            Some(self.past_class_values(&class, &family, attr, stored))
         })
     }
 
     /// `stored`, what the stores into the instances bind to `attr`, as a read on an instance of the
-    /// canonical project class `class` finds it: one candidate ([`Opening::ClassValue`]) where an
-    /// instance of the class or of a subclass may hold no value of its own and finds one of
-    /// another class in a class body (`client = Offline()`, `if live: self.client = Client()` in
-    /// `__init__`). Only the completed declarations tell what a construction binds.
-    fn past_class_values(&self, class: &str, attr: &str, stored: Ty) -> Ty {
-        if !(self.split_module(class)).is_some_and(|(module, _)| module.completed) {
+    /// canonical project class `class` finds it, `family` being its [`Self::instance_family`]: one
+    /// candidate ([`Opening::ClassValue`]) where an instance of the class or of a subclass may hold
+    /// no value of its own, and a class body of the family gives the name one of another class
+    /// (`client = Offline()`, `if live: self.client = Client()` in `__init__`). Only the completed
+    /// declarations tell what a construction binds.
+    fn past_class_values(&self, class: &str, family: &[String], attr: &str, stored: Ty) -> Ty {
+        let binds = |c: &String| self.class(c).filter(|d| d.body_binds(attr));
+        let completed = (self.split_module(class)).is_some_and(|(module, _)| module.completed);
+        if !completed || !family.iter().any(|c| binds(c).is_some()) {
             return stored;
         }
-        let subclasses = self.subclasses_of(class, Asker::Tests);
-        (std::iter::once(class.to_owned()).chain(subclasses)).fold(stored, |stored, instance| {
-            self.past_class_value(&instance, attr, stored)
-        })
+        let production = self.instance_family_for(class, Asker::Production);
+        let held = [(true, production.as_slice()), (false, family)];
+        let marked = held.into_iter().find_map(|(in_production, family)| {
+            let why = Opening::ClassValue { in_production };
+            let beside = |t, decl| self.beside_class_value(decl, attr, t, why);
+            let read = (family.iter().filter_map(binds)).fold(stored.clone(), beside);
+            (read != stored && !self.all_bind_once_built(class, family, attr)).then_some(read)
+        });
+        marked.unwrap_or(stored)
     }
 
-    /// [`Self::past_class_values`] of an instance of exactly the project class `instance`. The
-    /// first class along the MRO whose body binds the name decides. A constant there is no value a
-    /// call runs through, nor is the field specifier of a library, and an instance of a class of
-    /// `stored` runs what the call reaches anyway. Of two containers only the items differ
-    /// (`clients = [Offline()]`).
-    fn past_class_value(&self, instance: &str, attr: &str, stored: Ty) -> Ty {
-        let mro = self.mro(instance);
-        let Some(decl) = mro.iter().find_map(|c| {
-            self.read(|k| k.note(KeyKind::ClassFact, c));
-            self.class(c).filter(|d| d.body_binds(attr))
-        }) else {
-            return stored;
-        };
+    /// `stored` read where an instance may find the value the body of `decl` binds `attr` to
+    /// instead, marked `why` unless a call through that one runs what it runs through `stored`. A
+    /// constant there is no value a call runs through, nor is the field specifier of a library, and
+    /// an instance of a class of `stored` runs what the call reaches anyway. Of two containers only
+    /// the items differ (`clients = [Offline()]`): not where one class makes them all, the keys of a
+    /// dictionary and each item of a tuple too.
+    fn beside_class_value(&self, decl: &ClassDecl, attr: &str, stored: Ty, why: Opening) -> Ty {
         let named = decl.named_attrs.get(attr);
         let made = named.and_then(|n| n.body_call.as_deref());
-        let items = || (named.into_iter().flat_map(|n| &n.body_items)).map(|item| &**item);
-        let is_display =
-            items().next().is_some() || made.is_some_and(|c| Container::of_class(c).is_some());
-        let of_project = |c: &str| self.is_project_class(&self.canonical(c));
-        let is_value = is_display || decl.code_attrs.contains(attr) || made.is_some_and(of_project);
-        let one_of = |held: &Ty, class: &str| {
-            !class.is_empty() && (held.members().iter()).any(|o| self.derives_from(class, &o.class))
-        };
-        let stored_items: Vec<&[Elem]> = stored.members().iter().filter_map(items_of).collect();
-        let held = |item: &str| {
-            let of_item = |held: &Elem| matches!(held, Elem::Of(t) if one_of(t, item));
-            stored_items.iter().copied().flatten().any(of_item)
-        };
-        let of_containers = is_display && !stored_items.is_empty();
-        let covered = match of_containers {
-            true => items().all(held),
-            false => made.is_some_and(|class| one_of(&stored, class)),
-        };
-        let keeps_own = || {
-            self.binds_once_built(instance, attr)
-                && !self.attr_deleted_untyped(attr)
-                && !mro.iter().any(|c| self.attr_deleted(c, attr))
-        };
-        if !is_value || covered || keeps_own() {
-            return stored;
+        let item = named.and_then(|n| n.body_item.as_deref());
+        let one_of =
+            |held: &Ty, class| (held.members().iter()).any(|o| self.derives_from(class, &o.class));
+        let marked = |t: &Ty| t.clone().opened_as(Some(why));
+        let is_container = |class: &str| Container::of_class(class).is_some();
+        let holds_items = |o: &Obj| matches!(o.args, Args::Tuple(_)) || is_container(&o.class);
+        let is_display = item.is_some() || made.is_some_and(is_container);
+        if is_display && stored.members().iter().any(holds_items) {
+            let alike = Cell::new(true);
+            let opened = stored.map_items(None, |_, held, _| {
+                alike.set(alike.get() && item.is_none_or(|class| one_of(held, class)));
+                marked(held)
+            });
+            return if alike.get() { stored } else { opened };
         }
-        let marked = |t: &Ty| t.clone().opened_as(Some(Opening::ClassValue));
-        match of_containers {
-            true => stored.map_items(None, |_, item, _| marked(item)),
-            false => marked(&stored),
+        let of_project = |class: &str| self.is_project_class(&self.canonical(class));
+        let is_value = is_display || decl.code_attrs.contains(attr) || made.is_some_and(of_project);
+        match is_value && !made.is_some_and(|class| one_of(&stored, class)) {
+            true => marked(&stored),
+            false => stored,
         }
     }
 
@@ -229,7 +211,8 @@ impl ProjectDecls {
                     // The attribute read and this one hold one container: the code of either
                     // class may put into it what the stores of the other do not tell.
                     Stored::Of(t) => {
-                        self.past_class_values(class, attr, t.read_from_place(None, |_| true))
+                        let t = t.read_from_place(None, |_| true);
+                        self.past_class_values(class, &family, attr, t)
                     }
                     stored => return stored,
                 }

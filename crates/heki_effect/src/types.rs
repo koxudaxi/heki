@@ -46,7 +46,9 @@ pub enum Opening {
     /// binds the name to a value of another class (`resolver::ProjectDecls::past_class_values`).
     /// It opens no value: only the targets of a call through it or through what is read from it
     /// ask for it ([`Ty::candidate`]), and any other question reads what the stores bind.
-    ClassValue,
+    /// Without `in_production`, only an instance of a class a test module defines may find the
+    /// value, which only the code of test modules holds.
+    ClassValue { in_production: bool },
     /// Only a name this project's own statements may bind to another object stands before the
     /// class: an annotation names the class through it, or a lookup passes a base a class statement
     /// read through it (`resolver::ProjectDecls::passes_rebound_base`); or the value was read out of
@@ -891,7 +893,8 @@ impl Ty {
 
     /// Why the value is open ([`Self::is_open`]).
     pub(crate) fn opening(&self) -> Option<Opening> {
-        self.candidate().filter(|why| *why != Opening::ClassValue)
+        self.candidate()
+            .filter(|why| !matches!(why, Opening::ClassValue { .. }))
     }
 
     /// Why a call through the value may run another object than its type tells: the reason it is

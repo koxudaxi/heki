@@ -1708,12 +1708,11 @@ pub struct NamedAttr {
     /// (`objects = StreamManager()`): `body` is then `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_call: Option<String>,
-    /// What the items are of the display the class body binds the attribute last to, on every
-    /// path (`clients = [Client()]`, the values of a dictionary), but for the constants among
-    /// them: each by the name `body_call` would give it, or empty for any other value
-    /// ([`ProjectDecls::past_class_values`]).
-    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
-    pub body_items: SmallSet<Box<str>>,
+    /// The class body binds the attribute last, on every path, to a display with items
+    /// (`clients = [Client()]`): the name whose call makes each of them, the keys of a dictionary
+    /// too, or empty where no one name does ([`ProjectDecls::past_class_values`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_item: Option<Box<str>>,
     /// The getter object that call makes, when `body_call` is `operator.attrgetter` or
     /// `operator.itemgetter` called with constants (`KEY = attrgetter("name")`). Neither is a
     /// descriptor: the class and its instances read the object itself.
