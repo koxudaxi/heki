@@ -12,13 +12,11 @@ version, run `heki baseline upgrade` once
 
 ### Added
 
-- The catalog of library calls knows 26 more libraries: `httpx2`, `dnspython`, `websocket-client`, `gitpython`, `transformers`, `sentence-transformers`, `peft`, `diffusers`, `faster-whisper`, `datasets`, `nltk`, `snowflake-connector-python`, `databricks-sql-connector`, `mysql-connector-python`, `clickhouse-connect`, `elasticsearch`, `opensearch-py`, `chromadb`, `slack-sdk`, `pygithub`, `gspread`, `langfuse`, `langchain-openai`, `ollama`, `fastmcp`, and `feedparser`. `EFF101` reports their blocking calls in an `async def`, `EFF102` a client made on every iteration, and `EFF103` a statement sent on every iteration. All these reports are heuristic, so a default run does not show them: a client may be given a transport of its own, answer from a cache, or be disabled, which the call does not show. `EFF201` reports the calls where an effect boundary forbids `net`, `db`, `fs`, or `subprocess`, as it reports any effect it is not certain of.
-- More calls of libraries the catalog had already, with heuristic reports too: the other resources of `openai`, `anthropic` and `google-genai`, `google-cloud-storage`, `-bigquery`, `-firestore`, `-secret-manager` and `-pubsub`, `huggingface-hub`, 90 operations of `boto3` clients with their paginators and waiters, `botocore` sessions, `grpc` channels, `mcp` sessions, `websockets.sync`, and `google-generativeai`.
+- The catalog of library calls knows nine more libraries: `httpx2`, `gitpython`, `transformers`, `sentence-transformers`, `faster-whisper`, `datasets`, `elasticsearch`, `clickhouse-connect`, and `chromadb`, and the functions of `huggingface-hub` that ask the hub, such as `whoami()` and `model_info()`. `EFF101` reports their blocking calls in an `async def`, `EFF102` a client of `httpx2` or `elasticsearch` made on every iteration, and `EFF103` a statement sent on every iteration. All these reports are heuristic, so a default run does not show them: a client may be given a transport of its own, and a call may find its answer on the disk or in a cache, which the call does not show. `EFF201` reports the calls where an effect boundary forbids `net`, `db`, `fs`, or `subprocess`, as it reports any effect it is not certain of.
 
 ### Changed
 
-- `mcp.client.session.ClientSession` and `mcp.ClientSession` are one class for every rule.
-- With `library-types` on, heki no longer reads type declarations of the newly listed libraries from the environment, as for every library of its catalog.
+- With `library-types` on, heki no longer reads type declarations of the nine newly listed libraries from the environment, as for every library of its catalog.
 
 ### Fixed
 

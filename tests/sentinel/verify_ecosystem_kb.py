@@ -14,9 +14,7 @@ interpreter there:
   2. Every `[[entries]]` row resolves, and each of its `aliases` is the row's own object. A
      method listed `async_safe` is a coroutine or async generator function, unless it is a
      builder (3); one with a blocking effect is neither. A row for iterating the result of a
-     call (`watchfiles.watch().__iter__`) names a generator function or one annotated to return
-     an iterator, and a row for entering it (`httpx2.stream().__enter__`) a generator function
-     made a context manager.
+     call (`watchfiles.watch().__iter__`) names a generator function.
   3. A method with `return_type = "Self"` returns an instance of the receiver's class, also on
      an instance of a subclass. A receiver the constructors cannot build comes from a chain of
      calls on a constructed root (`CHAINS`), and a subclass instance is that receiver re-classed.
@@ -59,6 +57,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import subprocess
 import sys
@@ -86,11 +85,6 @@ BLOCKING = {
 SYNC_ASYNC_SAFE = {
     "anyio.create_task_group",
     "anyio.abc.TaskGroup.start_soon",
-    # `async with` over the result sends the request.
-    "openai.resources.chat.AsyncCompletions.stream",
-    "openai.resources.responses.AsyncResponses.stream",
-    "anthropic.resources.AsyncMessages.stream",
-    "anthropic.resources.beta.AsyncMessages.stream",
 }
 
 # How the sentinel builds an instance of a client class without I/O: keyword arguments of its
@@ -112,8 +106,6 @@ CONSTRUCTORS: dict[str, dict[str, str]] = {
     "anthropic.AsyncAnthropic": {"api_key": "sentinel"},
     "google.genai.Client": {"api_key": "sentinel"},
     "elasticsearch.Elasticsearch": {"hosts": "https://sentinel.invalid:9200"},
-    "google.cloud.storage.Bucket": {"client": "sentinel"},
-    "google.cloud.storage.Blob": {"name": "sentinel", "bucket": "sentinel"},
     "postgrest.SyncPostgrestClient": {"base_url": "https://sentinel.invalid"},
 }
 
@@ -172,7 +164,7 @@ TWINS = {
 }
 
 CHILD = r"""
-import ast, importlib, inspect, json, socket, sys
+import importlib, inspect, json, socket, sys
 
 rows = json.load(sys.stdin)
 failures = []
@@ -277,60 +269,23 @@ for symbol, class_path in rows["held_classes"].items():
     if held is not cls:
         failures.append(f"{symbol}: {held!r}, not {class_path}")
 
-
-def returns_an_iterator(annotation):
-    # Whether the returned type, or a member of its union, is `Iterator`. The names an annotation
-    # written as a string uses may not exist at run time, so its text is read.
-    text = annotation if isinstance(annotation, str) else inspect.formatannotation(annotation)
-    try:
-        node = ast.parse(text, mode="eval").body
-    except SyntaxError:
-        return False
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
-        return any(returns_an_iterator(ast.unparse(side)) for side in (node.left, node.right))
-    if isinstance(node, ast.Constant):
-        return isinstance(node.value, str) and returns_an_iterator(node.value)
-    outer = node.value if isinstance(node, ast.Subscript) else node
-    name = getattr(outer, "attr", getattr(outer, "id", None))
-    if name in ("Union", "Optional") and outer is not node:
-        members = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
-        return any(returns_an_iterator(ast.unparse(member)) for member in members)
-    return name == "Iterator"
-
-
-def runs_the_call(function, member):
-    # Whether the method `member` of what `function` returns runs the work of the call: the body of
-    # a generator function, or of one `contextlib.contextmanager` wraps. A function that returns
-    # an iterator for some arguments says so (`ollama.Client.chat(stream=True)`). A coroutine
-    # function returns an awaitable, whatever its annotation names.
-    body = inspect.unwrap(function)
-    if member == "__enter__":
-        # Another wrapper (`functools.lru_cache`) returns the generator, which cannot be entered.
-        wrapper = getattr(function, "__globals__", {}).get("__name__")
-        return wrapper == "contextlib" and inspect.isgeneratorfunction(body)
-    if member != "__iter__" or any(map(inspect.iscoroutinefunction, (function, body))):
-        return False
-    returned = inspect.signature(function).return_annotation
-    return inspect.isgeneratorfunction(function) or returns_an_iterator(returned)
-
-
 for symbol, entry in rows["entries"].items():
-    # A row for a value of a class made with arguments names the method of the class in `api`.
-    path = entry.get("api", symbol)
-    call, made, member = path.partition("().")
+    # `watchfiles.watch().__iter__`: iterating what a generator function returns runs its body.
+    call, made, member = symbol.partition("().")
     if made:
         try:
-            runs = runs_the_call(resolve(call), member)
+            iterates = member == "__iter__" and inspect.isgeneratorfunction(resolve(call))
         except Exception as e:
             failures.append(f"{symbol}: does not resolve: {e!r}")
             continue
-        if not runs:
-            failures.append(f"{symbol}: {member} does not run what the call returns")
+        if not iterates:
+            failures.append(f"{symbol}: not the __iter__ of what a generator function returns")
         if entry.get("async_safe") or entry.get("aliases"):
             failures.append(f"{symbol}: async_safe and aliases are not checked for such a row")
         continue
     try:
-        obj = resolve(path)
+        # A row for a value of a class made with arguments names the method of the class in `api`.
+        obj = resolve(entry.get("api", symbol))
     except Exception as e:
         if symbol in rows["twins"]:
             try:
@@ -745,20 +700,32 @@ def under(symbol: str, packages: list[str]) -> bool:
     return any(symbol == p or symbol.startswith(p + ".") for p in packages)
 
 
+@functools.cache
+def installed_tags() -> frozenset:
+    """The tags of the wheels the interpreter of the environments (`PYTHON`) installs on this
+    machine. Another interpreter may run this script, so `packaging.tags.sys_tags` is not asked."""
+    from packaging.tags import compatible_tags, cpython_tags
+
+    version = tuple(map(int, PYTHON.split(".")))
+    interpreter = "cp" + PYTHON.replace(".", "")
+    return frozenset(
+        [*cpython_tags(version, [interpreter]), *compatible_tags(version, interpreter)]
+    )
+
+
+def is_installed(filename: str) -> bool:
+    """Whether `filename` is a wheel the environments install."""
+    from packaging.utils import InvalidWheelFilename, parse_wheel_filename
+
+    try:
+        return not installed_tags().isdisjoint(parse_wheel_filename(filename)[3])
+    except InvalidWheelFilename:
+        return False
+
+
 def releases(name: str) -> dict[str, datetime]:
     """Final, not yanked releases of `name` on PyPI, with the time from which they can be installed
     here: some projects upload the files of a release over several days."""
-    from packaging.tags import sys_tags
-    from packaging.utils import InvalidWheelFilename, parse_wheel_filename
-
-    supported = frozenset(sys_tags())
-
-    def installs_here(filename: str) -> bool:
-        try:
-            return not supported.isdisjoint(parse_wheel_filename(filename)[3])
-        except InvalidWheelFilename:
-            return False
-
     request = urllib.request.Request(
         f"https://pypi.org/pypi/{name}/json", headers={"User-Agent": "heki-sentinel"}
     )
@@ -767,7 +734,7 @@ def releases(name: str) -> dict[str, datetime]:
     out = {}
     for version, files in data["releases"].items():
         if files and not any(f.get("yanked") for f in files):
-            wheels = [f for f in files if installs_here(f["filename"])]
+            wheels = [f for f in files if is_installed(f["filename"])]
             out[version] = min(datetime.fromisoformat(f["upload_time"]) for f in wheels or files)
     return out
 
@@ -775,19 +742,14 @@ def releases(name: str) -> dict[str, datetime]:
 def checked_versions(name: str, verified: str) -> dict[str, datetime]:
     """The oldest and newest releases `verified` admits, and the first and last of each major."""
     from packaging.specifiers import SpecifierSet
-    from packaging.version import InvalidVersion, Version
+    from packaging.version import Version
 
     spec = SpecifierSet(verified)
-    admitted = []
-    for text, uploaded in releases(name).items():
-        try:
-            version = Version(text)
-        except InvalidVersion:
-            # PyPI keeps old names such as `2.0.1rc2-git`, which no installer selects.
-            continue
-        if not version.is_prerelease and version in spec:
-            admitted.append((version, uploaded))
-    admitted.sort(key=lambda vt: vt[0])
+    admitted = sorted(
+        ((Version(v), t) for v, t in releases(name).items() if not Version(v).is_prerelease),
+        key=lambda vt: vt[0],
+    )
+    admitted = [(v, t) for v, t in admitted if v in spec]
     by_major: dict[int, list] = {}
     for v, t in admitted:
         by_major.setdefault(v.major, []).append((v, t))

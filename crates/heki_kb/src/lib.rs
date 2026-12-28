@@ -4064,7 +4064,12 @@ pub(crate) mod tests {
     fn shared_http_client() -> ArgCase {
         ArgCase {
             param: Some("http_client".into()),
-            instance_of: s(ecosystem_mirror::HTTP_CLIENTS),
+            instance_of: s(&[
+                "httpx.Client",
+                HTTPX_LOCAL_TRANSPORT,
+                HTTPX_OTHER_TRANSPORT,
+                "httpx.AsyncClient",
+            ]),
             effects: Some(vec![]),
             ..ArgCase::default()
         }
@@ -4346,6 +4351,7 @@ pub(crate) mod tests {
                 "mcp.client.sse.sse_client",
                 "mcp.client.streamable_http.streamablehttp_client",
                 "mcp.client.streamable_http.streamable_http_client",
+                "mcp.ClientSession",
                 "mcp.client.session.ClientSession",
                 "trio_websocket.open_websocket",
                 "trio_websocket.open_websocket_url",
@@ -8728,7 +8734,7 @@ pub(crate) mod tests {
     #[test]
     fn layer2_load_builtin_contains_exactly_the_required_entries() {
         let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
-        let mut required = BTreeMap::new();
+        let mut required = BTreeSet::new();
         for (symbols, expected) in layer2_required() {
             for symbol in symbols {
                 let emits = CONDITIONAL_EMITTERS
@@ -8897,19 +8903,13 @@ pub(crate) mod tests {
                 };
                 let expected = results::mirror::typed(expected);
                 let found = kb.lookup(&symbol).map(ecosystem_mirror::uncategorized);
-                assert_eq!(found.as_ref(), Some(&expected), "{symbol}");
-                required.insert(symbol, expected);
+                assert_eq!(found, Some(expected), "{symbol}");
+                required.insert(symbol);
             }
         }
-        for expected in ecosystem_mirror::repeated(&required) {
-            let found = kb
-                .lookup(&expected.symbol)
-                .map(ecosystem_mirror::uncategorized);
-            assert_eq!(found.as_ref(), Some(&expected));
-            required.insert(expected.symbol.clone(), expected);
-        }
+        required.extend(ecosystem_mirror::repeated_by_httpx2(&kb));
         // Every entry is pinned: the catalog is the only source of library effects.
-        let unpinned = Vec::from_iter(kb.entries.keys().filter(|k| !required.contains_key(*k)));
+        let unpinned = Vec::from_iter(kb.entries.keys().filter(|k| !required.contains(*k)));
         assert!(unpinned.is_empty(), "{unpinned:?}");
         assert_eq!(kb.digest.len(), 64);
     }
@@ -9075,8 +9075,7 @@ pub(crate) mod tests {
                     e.effects
                 );
             }
-            let ns = ASYNC_NAMESPACES.iter().find(|ns| symbol.starts_with(**ns));
-            if let Some(ns) = ns.filter(|_| !symbol.starts_with("websockets.sync.")) {
+            if let Some(ns) = ASYNC_NAMESPACES.iter().find(|ns| symbol.starts_with(**ns)) {
                 assert!(e.async_safe, "{symbol}");
                 seen.insert(*ns);
             }
@@ -9386,6 +9385,7 @@ pub(crate) mod tests {
             "psycopg2.extensions.cursor.fetchall",
             "pymysql.cursors.Cursor.fetchall",
             "boto3.client.generate_presigned_url",
+            "boto3.client.get_paginator",
             "httpx.Client.build_request",
             "httpx.AsyncClient.build_request",
             "pandas.DataFrame.to_csv",

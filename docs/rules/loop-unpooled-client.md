@@ -10,13 +10,12 @@ A loop over data whose every iteration makes an unpooled HTTP/DB/RPC client or a
 Checks loops that allocate a network or database client on every iteration: module-level
 request helpers that open a new connection per call (`requests.get`, `httpx.get`), client
 constructors, sync and async (`requests.Session()`, `httpx.AsyncClient()`,
-`aiohttp.ClientSession()`, `boto3.client(...)`, `openai.OpenAI()`), connection factories (`sqlite3.connect`,
+`aiohttp.ClientSession()`, `boto3.client(...)`), connection factories (`sqlite3.connect`,
 `redis.Redis`, `create_async_engine`, ...), and connection pools (`psycopg_pool.ConnectionPool`),
 directly or through project functions,
 including the getter of a property read in the loop (`self.client.get(url)` where the `client`
 getter builds a new client). A client of a library whose calls `EFF101` reports only as heuristic
-(`ollama.Client()`, `google.cloud.storage.Client()`, `Elasticsearch(...)`, `mysql.connector.connect(...)`)
-gives a heuristic report here too.
+(`httpx2.Client()`, `Elasticsearch(...)`) gives a heuristic report here too.
 
 A function a builtin calls once per item runs in a loop too: the function handed to `map`,
 `filter`, `itertools.starmap`, `itertools.filterfalse`, and `functools.reduce`, and the `key` of

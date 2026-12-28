@@ -16,7 +16,7 @@ Three rules are exact and run by default, and two more are exact by default and 
 
 `EFF102` and `EFF103` also have heuristic reports, where a premise of the claim is open (a loop that can make a client or run a query on every iteration). They appear with `--heuristic`.
 
-The ecosystem catalog lists the calls of common client libraries, such as `httpx2`, `google.cloud`, `elasticsearch`, `slack_sdk`, and `transformers`. The three rules report most of them as heuristic only, since a client may be given a transport of its own, answer from a cache, or be disabled, which the call does not show. [`EFF101`](rules/async-blocking-call.md) names the libraries. Tier: heuristic, with `--heuristic`.
+The calls of some client libraries, such as `httpx2`, `elasticsearch`, `git`, and `transformers`, give heuristic reports only, since a client may be given a transport of its own, and a call may find its answer on the disk or in a cache, which the call does not show. [`EFF101`](rules/async-blocking-call.md) names the libraries. Tier: heuristic, with `--heuristic`.
 
 `EFF103`, and the opt-in [`EFF126`](rules/relation-query-per-row.md) with it, leave out database migrations, which run once per database: the loops of functions named `upgrade` or `downgrade` and of files under `migrations/` or `alembic/`. Tier: unchanged, `EFF126` has heuristic reports only.
 

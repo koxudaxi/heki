@@ -262,9 +262,6 @@ it reads the object again:
   `map(f, xs)`, `Path.glob`, `asyncio.to_thread(work)` or `threading.Thread(target=work)`.
 - `rows()` as a statement of its own, or `t = threading.Thread(target=work)` with no use of `t`,
   does nothing.
-- a call of a client library the ecosystem catalog lists that hands out a lazy result
-  (`client.list_blobs("b")`, `httpx2.stream("GET", url)`) counts where it is called, whether or
-  not the result is read.
 - in another process, what a function reads and its I/O count. Its changes are those of a copy.
 - a function handed to a call of the standard library that runs it counts where that call is
   written: one the call runs at once (`re.sub(pattern, work, text)`, `json.dumps(x, default=work)`,
@@ -481,9 +478,9 @@ These are not tagged:
   `getstate`, and `setstate`, which make a sequence repeatable.
 - the functions deterministic in their arguments: `uuid.uuid3`, `uuid.uuid5`, `uuid.uuid8`,
   and `secrets.compare_digest`.
-- the forms that read the clock or draw a value only when an argument is left out:
-  `time.localtime()`, `time.gmtime()`, `time.ctime()`, `time.asctime()`, `time.strftime(fmt)`,
-  `random.Random()` without a seed, and Firestore's `collection.document()` without an id.
+- the forms that read the clock only when an argument is left out: `time.localtime()`,
+  `time.gmtime()`, `time.ctime()`, `time.asctime()`, `time.strftime(fmt)`, and `random.Random()`
+  without a seed.
 - what is the same on every call of one run and describes where the program runs:
   `time.timezone`, `time.tzname`, `uuid.getnode`, `os.getpid`, and `threading.get_ident`.
 - `time.sleep`, which gives no value (`sleep` forbids it).
