@@ -349,12 +349,12 @@ thread has done its part, which is state at run time: their reports are heuristi
 other report the rule finds: a path heki cannot decide, a call it cannot resolve to all its
 implementations, a database call that waits only in some state of its session or connection.
 
-Entering a `threading` lock with `with lock:` is not reported, while an explicit `acquire()` is. Such a
-block usually guards a few steps in memory, and waiting for it takes about as long as those steps. What
-makes it slow is a wait inside a block that holds the lock. heki reports that wait where the event loop
-reaches it, and the opt-in [`EFF106`](lock-or-tx-held-across-io.md) reports an `await` or a network call
-made while a lock is held. To count the `with` form as well, declare it. Effect boundaries that forbid
-`blocking-sync` then count it too:
+Entering a `threading` lock with `with lock:` is not reported, while an explicit `acquire()` gets a
+heuristic report. Such a block usually guards a few steps in memory, and waiting for it takes about as long
+as those steps. What makes it slow is a wait inside a block that holds the lock. heki reports that wait
+where the event loop reaches it, and the opt-in [`EFF106`](lock-or-tx-held-across-io.md) reports an `await`
+or a network call made while a lock is held. To count the `with` form as well, declare it. Effect boundaries
+that forbid `blocking-sync` then count it too:
 
 ```toml
 [[tool.heki.ecosystem]]

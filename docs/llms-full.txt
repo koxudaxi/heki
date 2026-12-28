@@ -15665,7 +15665,7 @@ claim.
 - Entering a lock with `with lock:` on the event loop (`EFF101`): 1,139 heuristic reports, none of 40 judged
   harmful, since the blocks guard a few steps in memory. Where another holder of the same lock waits while it
   holds it, at most 17 places are left that heki does not report already, and none of 15 judged is clearly harmful.
-  An explicit `acquire()` is reported ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/#what-it-does)).
+  An explicit `acquire()` gets a heuristic report ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/#what-it-does)).
 - An `except` clause that nothing in its `try` body raises, through its calls: 2,730 clauses in 157 packages
   for project exceptions and 3,597 in 153 for library ones; of 60 judged, one was harmful, and that one is a
   one-statement shape. Which exceptions a function can raise is planned as a `heki inspect` fact instead.
