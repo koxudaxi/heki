@@ -17275,7 +17275,7 @@ opaque_to_layer3 = true
 [[distributions]]
 name = "nltk"
 packages = ["nltk"]
-verified = ">=3.8,<4"
+verified = ">=3.9.1,<4"
 
 [[entries]]
 symbol = "nltk.download"
@@ -17292,7 +17292,7 @@ opaque_to_layer3 = true
 [[distributions]]
 name = "google-cloud-storage"
 packages = ["google.cloud.storage", "google.api_core.page_iterator"]
-verified = ">=2.10,<4"
+verified = ">=2.19,<4"
 
 [[entries]]
 symbol = "google.cloud.storage.Client"
@@ -17517,7 +17517,7 @@ opaque_to_layer3 = true
 [[distributions]]
 name = "google-cloud-bigquery"
 packages = ["google.cloud.bigquery"]
-verified = ">=3.20,<4"
+verified = ">=3.26,<4"
 
 [[entries]]
 symbol = "google.cloud.bigquery.Client"
@@ -18102,7 +18102,7 @@ opaque_to_layer3 = true
 [[distributions]]
 name = "google-cloud-secret-manager"
 packages = ["google.cloud.secretmanager"]
-verified = ">=2.16,<3"
+verified = ">=2.17,<3"
 
 [[entries]]
 symbol = "google.cloud.secretmanager.SecretManagerServiceClient"
@@ -18236,7 +18236,7 @@ opaque_to_layer3 = true
 [[distributions]]
 name = "google-cloud-pubsub"
 packages = ["google.cloud.pubsub_v1"]
-verified = ">=2.18,<3"
+verified = ">=2.19,<3"
 
 [[entries]]
 symbol = "google.cloud.pubsub_v1.PublisherClient"
@@ -18371,7 +18371,7 @@ opaque_to_layer3 = true
 [[distributions]]
 name = "grpcio"
 packages = ["grpc"]
-verified = ">=1.50,<2"
+verified = ">=1.59,<2"
 
 [[entries]]
 symbol = "grpc.insecure_channel"
@@ -19174,7 +19174,7 @@ opaque_to_layer3 = true
 [[distributions]]
 name = "feedparser"
 packages = ["feedparser"]
-verified = ">=6.0,<7"
+verified = ">=6.0.13,<7"
 
 [[entries]]
 symbol = "feedparser.parse"

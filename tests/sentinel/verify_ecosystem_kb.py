@@ -719,7 +719,9 @@ def under(symbol: str, packages: list[str]) -> bool:
 
 
 def releases(name: str) -> dict[str, datetime]:
-    """Final, not yanked releases of `name` on PyPI, with their first upload time."""
+    """Final, not yanked releases of `name` on PyPI, with the time from which `PYTHON` can install
+    them: some projects upload the files of a release over several days."""
+    tags = (f"-cp{PYTHON.replace('.', '')}-", "-abi3-", "-none-any.whl")
     request = urllib.request.Request(
         f"https://pypi.org/pypi/{name}/json", headers={"User-Agent": "heki-sentinel"}
     )
@@ -728,21 +730,27 @@ def releases(name: str) -> dict[str, datetime]:
     out = {}
     for version, files in data["releases"].items():
         if files and not any(f.get("yanked") for f in files):
-            out[version] = min(datetime.fromisoformat(f["upload_time"]) for f in files)
+            wheels = [f for f in files if any(tag in f["filename"] for tag in tags)]
+            out[version] = min(datetime.fromisoformat(f["upload_time"]) for f in wheels or files)
     return out
 
 
 def checked_versions(name: str, verified: str) -> dict[str, datetime]:
     """The oldest and newest releases `verified` admits, and the first and last of each major."""
     from packaging.specifiers import SpecifierSet
-    from packaging.version import Version
+    from packaging.version import InvalidVersion, Version
 
     spec = SpecifierSet(verified)
-    admitted = sorted(
-        ((Version(v), t) for v, t in releases(name).items() if not Version(v).is_prerelease),
-        key=lambda vt: vt[0],
-    )
-    admitted = [(v, t) for v, t in admitted if v in spec]
+    admitted = []
+    for text, uploaded in releases(name).items():
+        try:
+            version = Version(text)
+        except InvalidVersion:
+            # PyPI keeps old names such as `2.0.1rc2-git`, which no installer selects.
+            continue
+        if not version.is_prerelease and version in spec:
+            admitted.append((version, uploaded))
+    admitted.sort(key=lambda vt: vt[0])
     by_major: dict[int, list] = {}
     for v, t in admitted:
         by_major.setdefault(v.major, []).append((v, t))
