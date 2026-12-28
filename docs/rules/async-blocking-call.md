@@ -209,7 +209,8 @@ Each step of the chain is established, not assumed:
   project's stores into the instances bind only where nothing else can reach the read (a store a
   subclass makes in its own `__init__` alone does not reach an object the function constructs by
   calling the class by name and hands to no other code): a call or a
-  function a class body of the instance's family binds the name to (`client = Quiet()`), a binding
+  function a class body of the instance's family binds the name to (`client = Quiet()`), or a display
+  there where the stores bind an object of another class or items of one (`client = {}`), a binding
   on the class object after its body, or what `__getattr__` gives, is read on an instance holding no
   value of its own (one whose `__init__` stores it on some paths only, one after a `del`, one
   `__new__` made alone), and a store of the name through a receiver heki cannot type
@@ -235,7 +236,9 @@ Each step of the chain is established, not assumed:
   a value reaches the call another way first (returned from a function, unpacked from a tuple,
   stored under another attribute, joined with another value where branches meet, iterated over,
   captured by a closure, awaited, entered by `with`, or bound by `functools.partial`), a call on it
-  takes the class the stores bind.
+  takes the class the stores bind, unless an instance may hold no value of its own and a class body
+  binds the name to an object of another class, or to a display holding one (`clients = [Quiet()]`,
+  `if live: self.clients = [Client()]`): that class is one candidate only there too.
   A class the module defines in more than one `class` statement it runs (both
   branches of an `if`, an `ImportError` fallback, also with the same bases) is the class the
   statement that ran made, and heki reads the body of the last statement only: a method call,
