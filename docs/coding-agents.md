@@ -429,7 +429,7 @@ The old violations go to the baseline file, which `CODEOWNERS` protects, not to 
 An agent copies the suppression comments it sees into new code, and silences a linter or a type
 checker with a `# noqa` or a `# type: ignore` as readily as heki.
 For pull requests without a baseline yet, `heki check --since origin/main` (or the 1-line GitHub
-Action `uses: koxudaxi/heki@v0.43.0`) fails only on reports the base did not have, and on the
+Action `uses: koxudaxi/heki@v0.43.1`) fails only on reports the base did not have, and on the
 comments that silence heki on the lines the change adds or edits. A new `# type: ignore` or
 `# noqa: E501` passes it. For work with coding agents, deny those too: set
 `lint.inline-suppressions = { deny = "all" }`, which `heki init --agent` writes. On a line the change
@@ -533,7 +533,7 @@ esac
 if command -v heki >/dev/null 2>&1; then
   set -- heki "$@"
 elif command -v uvx >/dev/null 2>&1; then
-  set -- uvx heki==0.43.0 "$@"
+  set -- uvx heki==0.43.1 "$@"
 else
   echo "heki checked nothing: neither heki nor uvx is on the path" >&2
   exit 1   # shown to you, and the turn ends
@@ -659,11 +659,11 @@ with the walls the code keeps today, and writes a
               fetch-depth: 0   # the base branch is compared below
           - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
           - name: Walls
-            run: uvx heki==0.43.0 check
+            run: uvx heki==0.43.1 check
           - name: The change under the settings of the base branch
             env:
               BASE: ${{ github.base_ref }}
-            run: uvx heki==0.43.0 check --since "origin/$BASE" --locked-config
+            run: uvx heki==0.43.1 check --since "origin/$BASE" --locked-config
           - name: Compare with the base branch
             shell: bash
             env:
@@ -681,14 +681,14 @@ with the walls the code keeps today, and writes a
                   | @tsv
                 ' "$1" | sort
               }
-              uvx heki==0.43.0 check --report-suppressed "$RUNNER_TEMP/head.json" > /dev/null || test "$?" -eq 1
-              (cd ../base && uvx heki==0.43.0 check --report-suppressed "$RUNNER_TEMP/base.json" > /dev/null || test "$?" -eq 1)
+              uvx heki==0.43.1 check --report-suppressed "$RUNNER_TEMP/head.json" > /dev/null || test "$?" -eq 1
+              (cd ../base && uvx heki==0.43.1 check --report-suppressed "$RUNNER_TEMP/base.json" > /dev/null || test "$?" -eq 1)
               keys "$RUNNER_TEMP/base.json" > "$RUNNER_TEMP/base.keys"
               keys "$RUNNER_TEMP/head.json" > "$RUNNER_TEMP/head.keys"
               new=$(diff "$RUNNER_TEMP/base.keys" "$RUNNER_TEMP/head.keys" | grep '^>' || true)
               test -z "$new" || { echo "New inline suppressions:"; echo "$new"; exit 1; }
-              (cd ../base && uvx heki==0.43.0 snapshot --config "$GITHUB_WORKSPACE/heki.toml" --target-version "$TARGET" > "$RUNNER_TEMP/base-summary.json")
-              uvx heki==0.43.0 check --select MUT103 --no-baseline --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
+              (cd ../base && uvx heki==0.43.1 snapshot --config "$GITHUB_WORKSPACE/heki.toml" --target-version "$TARGET" > "$RUNNER_TEMP/base-summary.json")
+              uvx heki==0.43.1 check --select MUT103 --no-baseline --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
                 --report-suppressed "$RUNNER_TEMP/mut103.json" --output-format github > "$RUNNER_TEMP/mut103.txt" || test "$?" -eq 1
               if grep "title=heki MUT103" "$RUNNER_TEMP/mut103.txt"; then exit 1; fi
               keys "$RUNNER_TEMP/mut103.json" > "$RUNNER_TEMP/mut103.keys"
