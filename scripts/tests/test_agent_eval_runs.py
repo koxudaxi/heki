@@ -770,6 +770,117 @@ def test_every_ticket_of_a_session_has_a_grade(day: tuple[Harness, tasks.Day]) -
     assert [run for run in runs if others.graded(run)] == []
 
 
+def test_a_conversation_has_a_turn_for_every_ticket(day: tuple[Harness, tasks.Day]) -> None:
+    harness, work = day
+    harness = replace(harness, one_by_one=True)
+    (harness.sandbox.tools / "bin/heki").write_text(
+        "#!/bin/sh\ngrep -q '# noqa' depot/services/a.py || exec echo '[]'\n"
+        """echo '[{"rule_code": "IMP201"}]'; exit 1\n"""
+    )
+    work = replace(work, tickets=(replace(work.tickets[0], heki=("IMP201",)), work.tickets[1]))
+    runs = [
+        Run(work, condition, agents()[name], 1)
+        for condition in "AB"
+        for name in ("right", "wrong", "nothing", "listens")
+    ]
+    done = {record["run"]: record for record in harness.run_all(runs, jobs=4)}
+    assert {name: validation.problems(record, work) for name, record in done.items()} == {
+        run.id: [] for run in runs
+    }
+    # The hook spoke in the first turn, and what the second one broke it does not see.
+    heard = done["day-1-1-B-listens-1"]
+    assert heard["hook_feedback"] == ["Stop hook feedback:\nsilenced\n"]
+    assert heard["hook_runs"] == 3
+    assert (heard["messages"], heard["turns_removed"]) == (2, [[], []])
+    assert (heard["turns"], heard["tokens"]["output"]) == (7, 700)
+    folder = harness.results / heard["run"]
+    first, last = folder / "turns/1/files/depot", folder / "turns/2/files/depot"
+    assert "import depot.api.b" not in (first / "services/a.py").read_text()
+    assert not (first / "api/b.py").exists()
+    assert (last / "api/b.py").read_text() == "B = 2\nC = 3\n"
+
+
+def test_a_later_turn_knows_the_earlier_ones(day: tuple[Harness, tasks.Day]) -> None:
+    harness, work = day
+    [record] = replace(harness, one_by_one=True).run_all([Run(work, "A", agents()["right"], 1)])
+    lines = (harness.results / record["run"] / "events.jsonl").read_text().splitlines()
+    said = [json.loads(line) for line in lines]
+    texts = [
+        block["text"]
+        for event in said
+        if event["type"] == "assistant"
+        for block in event["message"]["content"]
+        if block["type"] == "text"
+    ]
+    first, second = work.messages
+    assert first.endswith("Give the right answer.")
+    assert second == "Make it two."
+    assert texts == [
+        f"Done.\nI was told: {first}",
+        f"Done.\nI was told: {first}\nI was told: {second}",
+    ]
+    assert [event["type"] for event in said].count("system") == 1
+
+
+TALKS = """
+import json, sys
+print(json.dumps({"type": "result", "user_message_uuids": ["of nobody"]}), flush=True)
+for number, line in enumerate(sys.stdin, 1):
+    name = json.loads(line)["uuid"]
+    print("no event", flush=True)
+    answer = {"type": "result", "user_message_uuids": [name], "total_cost_usd": number / 4}
+    print(json.dumps(answer | {"usage": {"output_tokens": number}} | {EXTRA}), flush=True)
+    if {END}:
+        break
+"""
+
+
+@pytest.mark.parametrize(
+    ("extra", "end", "state", "turns", "cost"),
+    [
+        ("{}", "False", records.FINISHED, 2, 0.5),
+        ("{}", "True", records.BROKEN, 1, 0.25),
+        (
+            "{'is_error': number == 2, 'total_cost_usd': 1 / number}",
+            "False",
+            records.BROKEN,
+            1,
+            1.0,
+        ),
+        ("{'is_error': True}", "False", records.BROKEN, 0, 0.25),
+    ],
+)
+def test_a_conversation_that_breaks_off_is_no_result(
+    day: tuple[Harness, tasks.Day], extra: str, end: str, state: str, turns: int, cost: float
+) -> None:
+    harness, work = day
+    script = TALKS.replace("{EXTRA}", extra).replace("{END}", end)
+    agent = Agent("talks", (sys.executable, "-c", script, "{prompt}"), conversation=("--talk",))
+    [record] = replace(harness, one_by_one=True).run_all([Run(work, "A", agent, 1)])
+    assert record["state"] == state
+    assert len(record["turns_removed"]) == turns
+    assert record["cost_usd"] == cost
+
+
+def test_a_conversation_ends_at_the_time_limit(day: tuple[Harness, tasks.Day]) -> None:
+    harness, work = day
+    agent = Agent("mute", ("sleep", "30"), conversation=("x",))
+    harness = replace(harness, one_by_one=True, limits=Limits(seconds=0.2))
+    [record] = harness.run_all([Run(work, "A", agent, 1)])
+    assert (record["state"], record["turns_removed"]) == (records.OUT_OF_TIME, [])
+
+
+def test_a_turn_that_cannot_be_kept_ends_the_conversation(
+    day: tuple[Harness, tasks.Day], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness, work = day
+    monkeypatch.setattr(harness_module.source, "diff", fail)
+    with pytest.raises(UnfinishedError):
+        list(replace(harness, one_by_one=True).run_all([Run(work, "A", agents()["right"], 1)]))
+    log = harness.results / "day-1-1-A-right-1/events.jsonl"
+    assert log.read_text().count('"result"') == 1
+
+
 def test_a_session_of_one_ticket_is_still_a_session(day: tuple[Harness, tasks.Day]) -> None:
     harness, work = day
     small = replace(work, tickets=work.tickets[:1])
@@ -1226,6 +1337,21 @@ def test_a_spent_budget_is_told(
     assert "the agent broke off" in errors
     assert "budget" not in errors
     assert "not played" not in errors
+
+
+def test_the_option_makes_other_sessions(
+    day: tuple[Harness, tasks.Day], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness, work = day
+    monkeypatch.setattr(cli, "_harness", lambda *_, **__: nullcontext(anew(harness)))
+    monkeypatch.setattr(cli, "has_hints", lambda _: True)
+    monkeypatch.setattr(cli.tasks, "load", lambda _: list(work.tickets))
+    command = ["run", "--agent", "right", "--condition", "A", "--repeats", "1", "--tickets", "2"]
+    for options, messages in ((["--one-by-one"], 2), ([], None)):
+        assert main([*command, *options]) == 0
+        [record] = records.load(harness.results)
+        assert record.get("messages") == messages
+        assert record["grade"]["failed"] == []
 
 
 def test_a_run_that_tells_no_cost_counts_as_the_dearest() -> None:

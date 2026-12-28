@@ -13,10 +13,10 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from agent_eval import comparison, events, identity, relay, source, tasks
+from agent_eval import cli, comparison, events, identity, relay, source, tasks
 from agent_eval.cli import main
 from agent_eval.comparison import Pair, compare
-from agent_eval.harness import agents, schedule
+from agent_eval.harness import Agent, agents, schedule
 from helpers import ROOT, tree
 
 # ------------------------------------------------------------------------- the events
@@ -63,6 +63,20 @@ def test_the_result_has_the_last_word() -> None:
     summary = events.summarize([*RUN, json.dumps(result)])
     assert (summary.turns, summary.finished, summary.cost_usd) == (2, True, 0.5)
     assert summary.tokens == {"input": 3, "cache_write": 0, "cache_read": 0, "output": 40}
+
+
+def test_the_results_of_a_conversation_are_added_up() -> None:
+    results = [
+        {"type": "result", "is_error": number == 3, "total_cost_usd": cost, "usage": usage}
+        for number, (cost, usage) in enumerate(
+            [(0.5, {"output_tokens": 40}), (0.75, {"output_tokens": 2}), (0.0, {})], 1
+        )
+    ]
+    summary = events.summarize([*RUN, *map(json.dumps, results[:2])])
+    assert (summary.finished, summary.cost_usd, summary.tokens["output"]) == (True, 0.75, 42)
+    # A crash tells no costs, but what the turns before it cost was paid.
+    summary = events.summarize([*RUN, *map(json.dumps, results)])
+    assert (summary.finished, summary.cost_usd, summary.tokens["output"]) == (False, 0.75, 42)
 
 
 # ------------------------------------------------------------------------- the source checks
@@ -326,6 +340,9 @@ def test_a_session_gets_every_ticket_in_one_list() -> None:
     assert day.prompt.startswith("These are the 2 tickets for today.")
     first, second = (ticket.prompt for ticket in day.tickets)
     assert day.prompt.endswith(f"## 1\n\n{first}\n## 2\n\n{second}")
+    assert day.messages[0].startswith("There are 2 tickets for today. You get them one after")
+    assert day.messages[0].endswith(f"\n\n{first}")
+    assert day.messages[1:] == (second,)
 
 
 def test_mantel_haenszel() -> None:
@@ -386,6 +403,14 @@ def test_no_model_is_reached_without_a_word(
     monkeypatch.setenv("ANTHROPIC_API_KEY", "none")
     with pytest.raises(SystemExit, match="needs --model"):
         main([*command, "--allow-model-calls"])
+
+
+def test_only_an_agent_that_reads_messages_gets_one_after_the_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cli, "agents", lambda: {"deaf": Agent("deaf", ("true",))})
+    with pytest.raises(SystemExit, match="`deaf` has no `conversation`"):
+        main(["run", "--agent", "deaf", "--tickets", "2", "--one-by-one"])
 
 
 def test_each_model_has_results_of_its_own() -> None:

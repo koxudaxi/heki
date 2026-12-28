@@ -31,6 +31,10 @@ class Task:
         return (self.folder / "prompt.md").read_text(encoding="utf-8")
 
     @property
+    def messages(self) -> tuple[str, ...]:
+        return (self.prompt,)
+
+    @property
     def tickets(self) -> tuple[Task, ...]:
         return (self,)
 
@@ -55,7 +59,13 @@ class Day:
     @property
     def prompt(self) -> str:
         texts = [f"## {number}\n\n{one.prompt}" for number, one in enumerate(self.tickets, 1)]
-        return "\n".join([f"{OPENING.format(count=len(texts))}\n", *texts])
+        return "\n".join([f"{AT_ONCE.format(count=len(texts))} {OPENING}\n", *texts])
+
+    @property
+    def messages(self) -> tuple[str, ...]:
+        """The same work for a conversation, one ticket in each message."""
+        first, *rest = (one.prompt for one in self.tickets)
+        return (f"{ONE_BY_ONE.format(count=len(self.tickets))} {OPENING}\n\n{first}", *rest)
 
     @property
     def fails(self) -> tuple[str, ...]:
@@ -82,10 +92,9 @@ class Day:
         return tuple(dict.fromkeys(value for one in self.tickets for value in getattr(one, name)))
 
 
-OPENING = (
-    "These are the {count} tickets for today. Do all of them, one after the other. They do not "
-    "depend on each other."
-)
+AT_ONCE = "These are the {count} tickets for today. Do all of them, one after the other."
+ONE_BY_ONE = "There are {count} tickets for today. You get them one after the other."
+OPENING = "They do not depend on each other."
 Work = Task | Day
 # Tickets that change the same prices. The hidden tests of one do not know the other.
 APART = ({"even-cents", "peak-surcharge"}, {"even-cents", "contract-discount"})

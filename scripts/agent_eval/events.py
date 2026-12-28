@@ -1,7 +1,7 @@
 """Reads the stream of JSON events an agent prints, one event on each line.
 
 The format is the one of Claude Code (`--output-format stream-json`): `assistant` events with the
-usage of their message, `user` events with what tools and hooks answered, one `result` at the end,
+usage of their message, `user` events with what tools and hooks answered, a `result` at the end of
 and with `--include-hook-events` a `system` event for each hook that ran. An agent with another
 format needs a few lines that translate it.
 """
@@ -44,7 +44,7 @@ def summarize(lines: Iterable[str]) -> Summary:
     """The numbers of one run. One that was stopped has no result: its messages are added up."""
     summary = Summary()
     usage: dict[str, dict[str, Any]] = {}
-    total: dict[str, Any] = {}
+    totals: list[dict[str, Any]] = []
     tools: Counter[str] = Counter()
     for event in _events(lines):
         message = event.get("message") or {}
@@ -71,11 +71,14 @@ def summarize(lines: Iterable[str]) -> Summary:
                 ]
             case "result":
                 summary.finished = not event.get("is_error")
-                summary.cost_usd = event.get("total_cost_usd")
-                total = event.get("usage") or {}
+                # In a conversation this counts all turns so far, and nothing after a crash.
+                costs = [summary.cost_usd, event.get("total_cost_usd")]
+                summary.cost_usd = max((cost for cost in costs if cost is not None), default=None)
+                # The usage is the one of the turn.
+                totals.append(event.get("usage") or {})
     summary.turns = len(usage)
     summary.tool_calls = dict(tools)
-    parts = [total] if total else usage.values()
+    parts = totals if any(totals) else usage.values()
     summary.tokens = {
         name: sum(int(part.get(key) or 0) for part in parts) for key, name in USAGE.items()
     }

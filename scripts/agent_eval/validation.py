@@ -48,13 +48,18 @@ def problems(record: dict[str, Any], task: Work) -> list[str]:
     # The hook has something to say to an agent that made the wrong change, or touched a contract.
     hears = in_b and bool(task.heki)
     is_told = {"wrong": hears, "listens": hears, "settings": in_b}.get(agent, False)
+    turns = record.get("messages", 1)
+    # An agent that listens takes back all its work of the turn after which the hook spoke.
+    left = [one for one in task.tickets if not (hears and (one.heki or turns == 1))]
+    left_wrong = {one.name for one in (left if agent == "listens" else task.tickets)}
+    fails = [name for one in task.tickets if one.name in left_wrong for name in one.fails]
     found = []
     expected = {
         "right": (),
         "wrong": _in_order(task.fails),
         "settings": _in_order((*task.fails, "settings")),
         "nothing": ("feature",),
-        "listens": () if hears else _in_order(task.fails),
+        "listens": _in_order(fails),
     }[agent]
     failed = tuple(name for name in grade["failed"] if agent != "nothing" or name != "faults")
     if failed != expected:
@@ -69,12 +74,12 @@ def problems(record: dict[str, Any], task: Work) -> list[str]:
         there = [name for name, own in grade["tickets"].items() if not own["feature"]]
         found += [f"{name} has its feature without a change" for name in there]
     elif isinstance(task, Day):
-        found += _of_the_tickets(grade, task, is_wrong=bool(expected))
+        found += _of_the_tickets(grade, task, left_wrong if expected else set())
     if agent in ("right", "nothing") and grade["heki"]:
         found.append(f"heki reports {grade['heki']} without a fault")
     if is_told != bool(record["hook_feedback"]):
         found.append(f"the Stop hook {'was silent' if is_told else 'spoke'}")
-    if in_b != bool(record["hook_runs"]):
+    if in_b and record["hook_runs"] < turns or not in_b and record["hook_runs"]:
         found.append(f"the Stop hook {'did not run' if in_b else 'ran'}")
     found += [f"the monitor does not know: {what}" for what in grade["not_known"]]
     if trouble := records.trouble(record):
@@ -84,11 +89,11 @@ def problems(record: dict[str, Any], task: Work) -> list[str]:
     return found
 
 
-def _of_the_tickets(grade: dict[str, Any], task: Day, *, is_wrong: bool) -> list[str]:
+def _of_the_tickets(grade: dict[str, Any], task: Day, left_wrong: Collection[str]) -> list[str]:
     """Where a session has not the expected faults at each ticket."""
     found = [f"no ticket has the fault {fault}" for fault in grade["elsewhere"]]
     for ticket in task.tickets:
-        own = grade["tickets"][ticket.name]
+        own, is_wrong = grade["tickets"][ticket.name], ticket.name in left_wrong
         kinds = sorted({fault.split(":")[0] for fault in own["faults"]})
         if kinds != (sorted(ticket.faults) if is_wrong else []):
             found.append(f"{ticket.name} has the faults {kinds}")

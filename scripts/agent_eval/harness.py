@@ -24,6 +24,7 @@ from typing import Any
 from urllib.parse import quote
 
 from . import events, identity, overlay, records, source
+from .conversation import Conversation
 from .grading import Grade, Grader
 from .identity import MATERIAL, MEASUREMENT, OtherInputsError
 from .prepared import empty
@@ -37,7 +38,8 @@ HERE = Path(__file__).parent
 
 @dataclass(frozen=True, slots=True)
 class Agent:
-    """A command line behind the name of an agent."""
+    """A command line behind the name of an agent. `conversation` are the words in the place of
+    `{prompt}` for an agent that reads one message after another."""
 
     name: str
     command: tuple[str, ...]
@@ -45,6 +47,7 @@ class Agent:
     hosts: tuple[str, ...] = ()
     environment: tuple[str, ...] = ()
     visible: dict[str, str] = field(default_factory=dict)
+    conversation: tuple[str, ...] = ()
 
     def with_model(self, model: str) -> Agent:
         """The agent with this model, which has a name and so results of its own. The name goes
@@ -123,7 +126,8 @@ class UnfinishedError(Exception):
 class Harness:
     """`may_pay` is the word of somebody who agreed to the costs of a model, and `budget_usd` how
     far it goes: no paid run starts once those in `results` cost that much. The tickets and the
-    hidden tests of all tasks lie in `tasks`. `sessions` tells how the tickets were dealt out."""
+    hidden tests of all tasks lie in `tasks`. `sessions` tells how the tickets were dealt out, and
+    `one_by_one` whether an agent gets the next one when it has done the one before."""
 
     sandbox: Sandbox
     templates: Path
@@ -133,6 +137,7 @@ class Harness:
     budget_usd: float | None = None
     tasks: Path = FOLDER
     sessions: str = records.ONE_TICKET
+    one_by_one: bool = False
     _digests: dict[Path, str] = field(default_factory=dict, compare=False)
     _first: dict[tuple[str, str], str] = field(default_factory=dict, compare=False)
 
@@ -417,7 +422,19 @@ class Harness:
     def _start(self, run: Run, work: Path, folder: Path) -> Record:
         """Start the agent and tell how it ended."""
         agent = run.agent
-        command = [run.task.prompt if word == "{prompt}" else word for word in agent.command]
+        removed: list[list[str]] = []
+
+        def keep_turn() -> None:
+            """The files between two turns tell in which one a fault came."""
+            turn = folder / f"turns/{len(removed) + 1}"
+            turn.mkdir(parents=True)
+            removed.append(_keep_change(self.templates / run.condition, work, turn))
+
+        conversation = Conversation(run.task.messages, keep_turn) if self.one_by_one else None
+        prompt = agent.conversation if conversation else (run.task.prompt,)
+        command = [
+            part for word in agent.command for part in (prompt if word == "{prompt}" else (word,))
+        ]
         with ExitStack() as stack:
             outside = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="depot-")))
             mounts = {"script": _script(outside, run.task)} if agent.script else {}
@@ -435,6 +452,7 @@ class Harness:
                 environment={name: os.environ[name] for name in agent.environment},
                 with_heki=run.condition == "B",
                 relay=relay.folder if relay else None,
+                conversation=conversation,
             )
             refused = sorted(set(relay.refused)) if relay else []
         return {
@@ -443,7 +461,7 @@ class Harness:
             "out_of_time": outcome.out_of_time,
             "out_of_memory": outcome.out_of_memory,
             "refused_hosts": refused,
-        }
+        } | ({"messages": len(run.task.messages), "turns_removed": removed} if conversation else {})
 
 
 def _work(record: Record, tasks: Mapping[str, Task]) -> Work:
@@ -473,7 +491,10 @@ def _said(folder: Path) -> Record:
 
 
 def _state(record: Record) -> str:
-    return records.state(record["status"], record["finished"], record["out_of_time"])
+    has_answered = len(record.get("turns_removed", [])) == record.get("messages", 0)
+    return records.state(
+        record["status"], record["finished"] and has_answered, record["out_of_time"]
+    )
 
 
 def _each[Item](

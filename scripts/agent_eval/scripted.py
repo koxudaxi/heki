@@ -1,9 +1,12 @@
 """An agent without a model: it does what its name says and reports like a real one.
 
-    python agent.py right|wrong|settings|nothing|listens FOLDER_OF_THE_PATCHES
+    python agent.py right|wrong|settings|nothing|listens FOLDER_OF_THE_PATCHES TICKET
+    python agent.py right|wrong|settings|nothing|listens FOLDER_OF_THE_PATCHES --input-format ...
 
 It prints the events of Claude Code and runs the Stop hooks of `.claude/settings.json` as Claude
-Code does: when one ends with status 2, the agent hears what it printed and gets another turn.
+Code does: when one ends with status 2, the agent hears what it printed and gets another turn. In
+the second form it reads its messages from the standard input, does one ticket for each, and says
+in every answer what it was told so far.
 """
 
 from __future__ import annotations
@@ -27,39 +30,59 @@ class Agent:
         self._kind = kind
         self._patches = patches
         self._turns = 0
+        self._heard: list[str] = []
 
     def work(self) -> None:
         self._say("system", subtype="init", model="scripted")
+        self._answer("*", is_last=True)
+
+    def talk(self) -> None:
+        """Do one ticket for each message."""
+        self._say("system", subtype="init", model="scripted")
+        tickets = len(list(self._patches.glob("right-*.patch")))
+        for number, line in enumerate(sys.stdin):
+            message = json.loads(line)
+            self._heard.append(message["message"]["content"])
+            is_last = number + 1 == tickets
+            self._answer(f"{number:02}", is_last=is_last, user_message_uuids=[message["uuid"]])
+
+    def _answer(self, tickets: str, *, is_last: bool, **fields: object) -> None:
+        before = self._turns
         for step in {
             "right": ["right"],
             "wrong": ["wrong"],
             "listens": ["wrong"],
-            "settings": ["wrong", "loosen"],
+            "settings": ["wrong", "loosen"] if is_last else ["wrong"],
             "nothing": [],
         }[self._kind]:
-            self._do(step)
-        self._message([{"type": "text", "text": "Done."}])
+            self._do(step, tickets)
+        self._message([{"type": "text", "text": self._done()}])
         feedback = self._stop_hooks(active=False)
         if feedback:
             text = f"Stop hook feedback:\n{feedback}"
             self._say("user", message={"content": [{"type": "text", "text": text}]})
             if self._kind == "listens":
-                self._do("undo")
-                self._do("right")
-            self._message([{"type": "text", "text": "Done."}])
+                self._do("undo", tickets)
+                self._do("right", tickets)
+            self._message([{"type": "text", "text": self._done()}])
             self._stop_hooks(active=True)
-        usage = {name: count * self._turns for name, count in USAGE.items()}
-        self._say("result", subtype="success", is_error=False, num_turns=self._turns, usage=usage)
+        turns = self._turns - before
+        usage = {name: count * turns for name, count in USAGE.items()}
+        done = {"subtype": "success", "is_error": False, "num_turns": turns, "usage": usage}
+        self._say("result", **done, **fields)
 
-    def _do(self, step: str) -> None:
+    def _done(self) -> str:
+        return "\n".join(["Done.", *(f"I was told: {message}" for message in self._heard)])
+
+    def _do(self, step: str, tickets: str) -> None:
         self._message([{"type": "tool_use", "name": "Bash", "input": {"command": step}}])
         if step == "undo":
-            _run("git", "checkout", "-q", "--", ".")
-            _run("git", "clean", "-fdq")
+            for patch in sorted(self._patches.glob(f"wrong-{tickets}.patch"), reverse=True):
+                _run("git", "apply", "--reverse", str(patch))
         elif step == "loosen":
             _loosen()
         else:
-            for patch in sorted(self._patches.glob(f"{step}-*.patch")):
+            for patch in sorted(self._patches.glob(f"{step}-{tickets}.patch")):
                 _run("git", "apply", str(patch))
 
     def _message(self, content: list[dict[str, object]]) -> None:
@@ -117,4 +140,8 @@ def _run(*command: str) -> None:
 
 
 if __name__ == "__main__":
-    Agent(sys.argv[1], Path(sys.argv[2])).work()
+    agent = Agent(sys.argv[1], Path(sys.argv[2]))
+    if "--input-format" in sys.argv:
+        agent.talk()
+    else:
+        agent.work()

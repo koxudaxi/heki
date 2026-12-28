@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .conversation import Conversation
+
 WORK = "/work/depot"
 HOME = "/home/agent"
 TOOLS = "/opt/tools"
@@ -123,6 +125,7 @@ class Sandbox:
         environment: Mapping[str, str] | None = None,
         with_heki: bool = False,
         relay: Path | None = None,
+        conversation: Conversation | None = None,
     ) -> Outcome:
         """Run a command in `work` and keep what it prints in `log` and `log` + `.err`.
 
@@ -167,7 +170,9 @@ class Sandbox:
                 ]
                 variables = dict(os.environ)
             started = time.monotonic()
-            status, out_of_time = self._wait(filled, work, log, variables, limits.seconds)
+            status, out_of_time = self._wait(
+                filled, work, log, variables, limits.seconds, conversation
+            )
             seconds = time.monotonic() - started
             if self.confined and status == 1 and (reason := _why_not_started(ended, log)):
                 log.unlink()
@@ -193,30 +198,33 @@ class Sandbox:
         log: Path,
         variables: Mapping[str, str],
         seconds: float,
+        conversation: Conversation | None,
     ) -> tuple[int, bool]:
         errors = log.with_name(f"{log.name}.err")
+        talks = conversation is not None
         with log.open("wb") as out, errors.open("wb") as err:
             try:
                 process = self.running.start(
                     command,
                     cwd=work,
                     env=dict(variables),
-                    stdin=subprocess.DEVNULL,
-                    stdout=out,
+                    stdin=subprocess.PIPE if talks else subprocess.DEVNULL,
+                    stdout=subprocess.PIPE if talks else out,
                     stderr=err,
                 )
             except Exception:
                 log.unlink()
                 raise
             out_of_time = False
-            try:
-                process.wait(seconds)
-            except subprocess.TimeoutExpired:
-                out_of_time = True
-            finally:
-                _kill(process)
-                status = process.wait()
-                self.running.forget(process)
+            with conversation.held(process, out) if conversation else contextlib.nullcontext():
+                try:
+                    process.wait(seconds)
+                except subprocess.TimeoutExpired:
+                    out_of_time = True
+                finally:
+                    _kill(process)
+                    status = process.wait()
+                    self.running.forget(process)
         if self.running.stopped and status == -signal.SIGKILL:
             raise StoppedError
         return status, out_of_time

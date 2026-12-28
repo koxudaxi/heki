@@ -168,6 +168,12 @@ def _sessions(parser: argparse.ArgumentParser) -> None:
         default=1,
         help="give a session up to this many tickets as one list of work, and grade each",
     )
+    parser.add_argument(
+        "--one-by-one",
+        action="store_true",
+        help="give the tickets of a session one after the other in one conversation, the next one "
+        "when the agent has done the one before",
+    )
 
 
 def _at_least_one(text: str) -> int:
@@ -177,11 +183,15 @@ def _at_least_one(text: str) -> int:
     return number
 
 
-def _dealt(chosen: Iterable[Task], tickets: int) -> str:
-    """How the tickets are dealt out to the sessions, which has to be the same for all of them."""
-    if tickets == 1:
-        return records.ONE_TICKET
-    return f"up to {tickets} tickets of {', '.join(task.name for task in chosen)}"
+def _dealt(harness: Harness, chosen: Iterable[Task], options: argparse.Namespace) -> Harness:
+    """The harness with the way the tickets are dealt out to the sessions, which has to be the same
+    for all of them."""
+    sessions = records.ONE_TICKET
+    if options.tickets > 1:
+        sessions = f"up to {options.tickets} tickets of {', '.join(task.name for task in chosen)}"
+    if options.one_by_one:
+        sessions += ", one by one"
+    return replace(harness, sessions=sessions, one_by_one=options.one_by_one)
 
 
 def _tasks(options: argparse.Namespace) -> list[Task]:
@@ -213,7 +223,7 @@ def _validate(options: argparse.Namespace) -> int:
             failures += not holds
             print(f"{'ok ' if holds else 'BAD'} {wall}", flush=True)
         chosen = _to_play(options)
-        harness = replace(harness, sessions=_dealt(chosen, options.tickets))
+        harness = _dealt(harness, chosen, options)
         runs = schedule(chosen, overlay.CONDITIONS, players, 1, tickets=options.tickets)
         status = _take(harness, harness.run_all(runs, options.jobs), lambda _: None)
         done = [record for run in runs if (record := harness.graded(run))]
@@ -235,16 +245,14 @@ def _run(options: argparse.Namespace) -> int:
     if options.model:
         agent = agent.with_model(options.model)
     _allow(agent, options.allow_model_calls)
+    if options.one_by_one and not agent.conversation:
+        raise SystemExit(f"`{agent.name}` has no `conversation`, so it cannot be told more")
     limits = Limits(seconds=options.seconds, memory_mb=options.memory_mb)
     asked = options.condition or overlay.CONDITIONS
     conditions = [condition for condition in overlay.CONDITIONS if condition in asked]
     with _harness(options, limits, may_pay=options.allow_model_calls) as harness:
         chosen = _to_play(options)
-        harness = replace(
-            harness,
-            sessions=_dealt(chosen, options.tickets),
-            budget_usd=options.budget_usd,
-        )
+        harness = replace(_dealt(harness, chosen, options), budget_usd=options.budget_usd)
         runs = schedule(chosen, conditions, [agent], options.repeats, tickets=options.tickets)
         done = harness.run_all(runs, options.jobs, again=options.again)
         status = _take(harness, done, _show)

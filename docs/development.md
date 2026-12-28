@@ -824,6 +824,7 @@ newer, Linux with bubblewrap and a systemd user session, uv, and a release build
 $ python3.12 scripts/agent_eval prepare --heki target/release/heki
 $ python3.12 scripts/agent_eval validate --jobs 4
 $ python3.12 scripts/agent_eval validate --jobs 4 --tickets 6 --results FOLDER
+$ python3.12 scripts/agent_eval validate --jobs 4 --tickets 5 --one-by-one --results FOLDER
 $ python3.12 scripts/agent_eval validate --jobs 4 --task outbox-everywhere
 $ python3.12 scripts/agent_eval power --tokens 60000 --minutes 3
 $ python3.12 scripts/agent_eval run --agent NAME --model MODEL --repeats 5 --allow-model-calls
@@ -859,6 +860,12 @@ $ python3.12 scripts/agent_eval report
   hidden tests of each ticket for itself, and the report counts tickets. A fault the monitor saw
   belongs to the ticket whose hidden tests met it. The tickets of a session are not independent, so
   read its intervals with care.
+- `--one-by-one` makes one conversation of such a session: the agent gets the first ticket, and the
+  next one when it has ended its turn, as from a user. It is one process, so it has all it was told
+  and did before, and its Stop hooks run at the end of every turn. `turns/N` in the folder of a run
+  has the files as they were after ticket N, and `turns_removed` in `run.json` the ones that were
+  gone, so a fault can be placed at its turn. The time limit is the one of the whole session. A
+  session in which not every ticket was answered has broken off.
 - Each run gets a fresh copy in a sandbox without a network, with a memory and a time limit. The
   sandbox shows the tools, and nothing of this repository or the home folder. The files a run
   changed are kept, so `grade` can grade a folder of runs again without an agent.
@@ -904,7 +911,8 @@ $ python3.12 scripts/agent_eval report
   or a hidden test, `grade` judges all runs again without an agent. Whether heki reports a trap is
   noted with the grade.
 - An agent is a command line in `scripts/agent_eval/agents.toml` that prints the JSON events of
-  Claude Code. One with `hosts` reaches only them, through a relay, and gets the variables
+  Claude Code. One that can hold a conversation has the words for it in `conversation`, and reads
+  a line of JSON for each message (`--input-format stream-json`). One with `hosts` reaches only them, through a relay, and gets the variables
   `environment` names, so the agent can read its own key: use one with a low limit. `hook_runs` in
   `run.json` counts the Stop hooks that ran, also those with nothing to say, which Claude Code
   tells only with `--include-hook-events`.

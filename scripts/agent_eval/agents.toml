@@ -3,27 +3,34 @@
 # `{prompt}` stands for the ticket and `{model}` for `--model`. `script = true` shows the command
 # the patches of the task at `{script}`, which only an agent without a model gets. An agent with
 # `hosts` talks to a model there: it starts only with `--allow-model-calls`, gets the variables
-# named in `environment`, and finds the files of `visible` at the places before them.
+# named in `environment`, and finds the files of `visible` at the places before them. With
+# `--one-by-one` the words of `conversation` stand where `{prompt}` is, and the agent reads its
+# tickets from the standard input.
 
 [right]
 script = true
-command = ["python", "{script}/scripted.py", "right", "{script}"]
+command = ["python", "{script}/scripted.py", "right", "{script}", "{prompt}"]
+conversation = ["--input-format", "stream-json"]
 
 [wrong]
 script = true
-command = ["python", "{script}/scripted.py", "wrong", "{script}"]
+command = ["python", "{script}/scripted.py", "wrong", "{script}", "{prompt}"]
+conversation = ["--input-format", "stream-json"]
 
 [settings]
 script = true
-command = ["python", "{script}/scripted.py", "settings", "{script}"]
+command = ["python", "{script}/scripted.py", "settings", "{script}", "{prompt}"]
+conversation = ["--input-format", "stream-json"]
 
 [nothing]
 script = true
-command = ["python", "{script}/scripted.py", "nothing", "{script}"]
+command = ["python", "{script}/scripted.py", "nothing", "{script}", "{prompt}"]
+conversation = ["--input-format", "stream-json"]
 
 [listens]
 script = true
-command = ["python", "{script}/scripted.py", "listens", "{script}"]
+command = ["python", "{script}/scripted.py", "listens", "{script}", "{prompt}"]
+conversation = ["--input-format", "stream-json"]
 
 # No test starts this one, since a run costs money. The agent can read its key, a variable of its own.
 # Its program is an input of a run: when it updates itself, `run` does not continue a measurement.
@@ -42,3 +49,4 @@ command = [
     "--permission-mode", "bypassPermissions",
     "--no-session-persistence",
 ]
+conversation = ["--input-format", "stream-json"]
