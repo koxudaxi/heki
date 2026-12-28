@@ -22,7 +22,6 @@ pub(crate) const HTTP_CLIENTS: &[&str] = &[
     "httpx.AsyncClient",
     "httpx2.Client",
     "httpx2.Client(local transport)",
-    "httpx2.Client(other transport)",
     "httpx2.AsyncClient",
 ];
 
@@ -44,14 +43,6 @@ fn passed() -> ArgCase {
 fn text(literals: &[&str]) -> ArgCase {
     ArgCase {
         one_of: s(literals),
-        ..ArgCase::default()
-    }
-}
-
-/// The object of one of these names: a class handed over.
-fn named(names: &[&str]) -> ArgCase {
-    ArgCase {
-        flag: s(names),
         ..ArgCase::default()
     }
 }
@@ -93,48 +84,10 @@ fn does(effects: &[ExecEffectKind], case: ArgCase) -> ArgCase {
     }
 }
 
-fn always(case: ArgCase) -> ArgCase {
-    ArgCase {
-        emits: Some(Emits::Always),
-        ..case
-    }
-}
-
-fn maybe(case: ArgCase) -> ArgCase {
-    ArgCase {
-        emits: Some(Emits::UnlessConfiguredOtherwise),
-        ..case
-    }
-}
-
 /// With `local_files_only=True` the files come from the cache of the disk.
 fn local_files_only() -> Vec<ArgCase> {
     let given = by("local_files_only", is(ArgLiteral::Bool(true)));
-    vec![always(does(&[BlockingFs], given))]
-}
-
-/// A string that is a URL is fetched, whatever else the first argument may be.
-fn fetches_a_url(param: &str) -> Vec<ArgCase> {
-    let url = ArgCase {
-        prefix: s(&["http://", "https://"]),
-        ..ArgCase::default()
-    };
-    vec![always(at(0, param, url))]
-}
-
-/// The flag `param`: set, the call does nothing itself and gives a `made`; a flag that is not
-/// known leaves open what it does.
-fn switch(arg: Option<u8>, param: &str, made: Option<&str>) -> Vec<ArgCase> {
-    let on = ArgCase {
-        return_type: made.map(str::to_owned),
-        ..is(ArgLiteral::Bool(true))
-    };
-    let off = is(ArgLiteral::Bool(false));
-    let cases = [does(NONE, on), always(off), maybe(passed())];
-    Vec::from(cases.map(|case| ArgCase {
-        arg,
-        ..by(param, case)
-    }))
+    vec![does(&[BlockingFs], given)]
 }
 
 /// `e`, whose statement is the first argument, or passed by the keyword `name`.
@@ -184,7 +137,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             ],
         ),
         (
-            async_safe(entry(NONE)),
+            async_safe(conditional(NONE)),
             &[
                 "openai.resources.chat.AsyncCompletions: parse stream",
                 "openai.resources.responses.AsyncResponses: parse retrieve cancel stream",
@@ -225,7 +178,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             ],
         ),
         (
-            async_safe(entry(NONE)),
+            async_safe(conditional(NONE)),
             &[
                 "anthropic.resources.AsyncMessages: count_tokens stream",
                 "anthropic.resources.messages.AsyncBatches: create retrieve cancel results",
@@ -260,7 +213,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             ],
         ),
         (
-            async_safe(entry(NONE)),
+            async_safe(conditional(NONE)),
             &[
                 "google.genai.models.AsyncModels: count_tokens generate_images edit_image",
                 "google.genai.models.AsyncModels: generate_videos get list generate_content_stream",
@@ -292,15 +245,15 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
         ),
         // LLM APIs: google-generativeai
         (
-            entry(NET),
+            conditional(NET),
             &[
                 "google.generativeai.GenerativeModel: generate_content count_tokens",
                 "google.generativeai.ChatSession: send_message",
-                "google.generativeai: upload_file get_file delete_file get_model",
+                "google.generativeai: embed_content upload_file get_file delete_file get_model",
             ],
         ),
         (
-            async_safe(entry(NONE)),
+            async_safe(conditional(NONE)),
             &[
                 "google.generativeai.GenerativeModel: generate_content_async count_tokens_async",
                 "google.generativeai.ChatSession: send_message_async",
@@ -310,11 +263,6 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             returning("google.generativeai.ChatSession", entry(NONE)),
             &["google.generativeai.GenerativeModel: start_chat"],
         ),
-        (
-            delegating(&["_handle_afc"], entry(NONE)),
-            &["google.generativeai: ChatSession"],
-        ),
-        (conditional(NET), &["google.generativeai: embed_content"]),
         // LLM APIs: langchain-openai
         (
             conditional(NET),
@@ -326,7 +274,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             ],
         ),
         (
-            async_safe(entry(NONE)),
+            async_safe(conditional(NONE)),
             &[
                 "langchain_openai.ChatOpenAI: ainvoke abatch",
                 "langchain_openai.AzureChatOpenAI: ainvoke abatch",
@@ -335,43 +283,43 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             ],
         ),
         // LLM APIs: ollama
-        (
-            delegating(
-                &["_request _request_raw"],
-                with_cases(
-                    vec![
-                        maybe(gives(
-                            "ollama.Client(other transport)",
-                            by("transport", passed()),
-                        )),
-                        maybe(gives(
-                            "ollama.Client(other transport)",
-                            by("mounts", passed()),
-                        )),
-                    ],
-                    entry(CLIENT),
-                ),
-            ),
-            &["ollama: Client"],
-        ),
+        (conditional(CLIENT), &["ollama: Client"]),
         (
             with_cases(
-                switch(None, "stream", Some("ollama.Client.chat()")),
-                entry(NET),
+                vec![does(
+                    NONE,
+                    gives(
+                        "ollama.Client.chat()",
+                        by("stream", is(ArgLiteral::Bool(true))),
+                    ),
+                )],
+                conditional(NET),
             ),
             &["ollama ollama.Client: chat"],
         ),
         (
             with_cases(
-                switch(None, "stream", Some("ollama.Client.generate()")),
-                entry(NET),
+                vec![does(
+                    NONE,
+                    gives(
+                        "ollama.Client.generate()",
+                        by("stream", is(ArgLiteral::Bool(true))),
+                    ),
+                )],
+                conditional(NET),
             ),
             &["ollama ollama.Client: generate"],
         ),
         (
             with_cases(
-                switch(None, "stream", Some("ollama.Client.pull()")),
-                entry(NET),
+                vec![does(
+                    NONE,
+                    gives(
+                        "ollama.Client.pull()",
+                        by("stream", is(ArgLiteral::Bool(true))),
+                    ),
+                )],
+                conditional(NET),
             ),
             &["ollama ollama.Client: pull"],
         ),
@@ -380,24 +328,12 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             &[
                 "ollama.Client.chat() ollama.Client.generate(): __iter__",
                 "ollama.Client.pull(): __iter__",
+                "ollama ollama.Client: embed embeddings list show ps delete",
             ],
         ),
+        (async_safe(conditional(CLIENT)), &["ollama: AsyncClient"]),
         (
-            entry(NET),
-            &["ollama ollama.Client: embed embeddings list show ps delete"],
-        ),
-        (
-            async_safe(with_cases(
-                vec![
-                    maybe(by("transport", passed())),
-                    maybe(by("mounts", passed())),
-                ],
-                entry(CLIENT),
-            )),
-            &["ollama: AsyncClient"],
-        ),
-        (
-            async_safe(entry(NONE)),
+            async_safe(conditional(NONE)),
             &["ollama.AsyncClient: chat generate pull embed embeddings list show ps delete"],
         ),
         // LLM observability: langfuse
@@ -415,7 +351,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
         ),
         // MCP sessions
         (
-            async_safe(entry(NONE)),
+            async_safe(conditional(NONE)),
             &[
                 "mcp.ClientSession: initialize list_tools call_tool list_resources read_resource",
                 "mcp.ClientSession: list_prompts get_prompt",
@@ -423,7 +359,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
         ),
         // MCP: fastmcp
         (
-            async_safe(entry(NONE)),
+            async_safe(conditional(NONE)),
             &[
                 "fastmcp.Client: list_tools call_tool list_resources read_resource list_prompts",
                 "fastmcp.Client: get_prompt ping",
@@ -442,14 +378,17 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             &["huggingface_hub: HfApi"],
         ),
         (
-            with_cases(switch(None, "run_as_future", None), entry(NET)),
+            with_cases(
+                vec![does(NONE, by("run_as_future", is(ArgLiteral::Bool(true))))],
+                conditional(NET),
+            ),
             &[
                 "huggingface_hub.HfApi: create_commit",
                 "huggingface_hub: upload_file upload_folder create_commit",
             ],
         ),
         (
-            entry(NET),
+            conditional(NET),
             &[
                 "huggingface_hub.HfApi: create_branch delete_branch create_tag delete_tag",
                 "huggingface_hub.HfApi: list_repo_refs list_repo_commits get_paths_info",
@@ -457,7 +396,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
                 "huggingface_hub.HfApi: create_pull_request create_discussion",
                 "huggingface_hub: model_info dataset_info space_info repo_info list_repo_files",
                 "huggingface_hub: create_repo delete_repo delete_file file_exists repo_exists",
-                "huggingface_hub: create_branch create_tag list_repo_refs list_repo_commits",
+                "huggingface_hub: create_branch create_tag list_repo_refs list_repo_commits whoami",
                 "huggingface_hub.InferenceClient: automatic_speech_recognition text_to_speech",
                 "huggingface_hub.InferenceClient: text_to_image image_to_image image_to_text",
                 "huggingface_hub.InferenceClient: image_classification object_detection",
@@ -468,21 +407,11 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             ],
         ),
         (
-            with_cases(
-                vec![
-                    always(by("cache", is(ArgLiteral::Bool(false)))),
-                    maybe(by("cache", passed())),
-                ],
-                entry(NET),
-            ),
-            &["huggingface_hub: whoami"],
-        ),
-        (
             delegating(&["_inner_post"], entry(NONE)),
             &["huggingface_hub: InferenceClient"],
         ),
         (
-            async_safe(entry(NONE)),
+            async_safe(conditional(NONE)),
             &[
                 "huggingface_hub.AsyncInferenceClient: automatic_speech_recognition text_to_speech",
                 "huggingface_hub.AsyncInferenceClient: text_to_image image_to_image image_to_text",
@@ -550,10 +479,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
                 "diffusers.ControlNetModel: from_pretrained",
             ],
         ),
-        (
-            with_cases(fetches_a_url("image"), conditional(NET)),
-            &["diffusers.utils: load_image"],
-        ),
+        (conditional(NET), &["diffusers.utils: load_image"]),
         // Model hub: faster-whisper
         (
             with_cases(local_files_only(), conditional(NET)),
@@ -570,7 +496,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
         // Model hub: nltk
         (conditional(NET), &["nltk: download"]),
         // Google Cloud: storage
-        (entry(CLIENT), &["google.cloud.storage: Client"]),
+        (conditional(CLIENT), &["google.cloud.storage: Client"]),
         (
             returning("google.cloud.storage.Bucket", entry(NONE)),
             &["google.cloud.storage.Client: bucket"],
@@ -599,69 +525,38 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             &[
                 "google.cloud.storage.Bucket: create exists reload patch delete delete_blob",
                 "google.cloud.storage.Bucket: delete_blobs",
-                "google.cloud.storage.Blob: exists delete reload patch compose make_public",
-            ],
-        ),
-        (
-            delegating(
-                &[
-                    "_do_download _do_resumable_upload _do_upload _handle_filename_and_download",
-                    "_handle_filename_and_upload _initiate_resumable_upload _patch_property",
-                    "_prep_and_do_download _prep_and_do_upload delete download_as_bytes",
-                    "kms_key_name upload_from_file",
-                ],
-                entry(NONE),
-            ),
-            &["google.cloud.storage: Blob"],
-        ),
-        (
-            entry(NET),
-            &[
                 "google.cloud.storage.Blob: upload_from_filename upload_from_string upload_from_file",
                 "google.cloud.storage.Blob: download_as_bytes download_as_text download_as_string",
-                "google.cloud.storage.Blob: download_to_filename download_to_file rewrite",
+                "google.cloud.storage.Blob: download_to_filename download_to_file rewrite exists",
+                "google.cloud.storage.Blob: delete reload patch compose make_public",
                 "google.api_core.page_iterator.HTTPIterator: __iter__",
             ],
         ),
-        (
-            delegating(
-                &["_get_next_page_response _items_iter _next_page _page_iter"],
-                entry(NONE),
-            ),
-            &["google.api_core.page_iterator: HTTPIterator"],
-        ),
         // Google Cloud: bigquery
+        (conditional(CLIENT), &["google.cloud.bigquery: Client"]),
         (
-            delegating(
-                &[
-                    "_call_api _do_multipart_upload _do_resumable_upload _query_and_wait_bigframes",
-                    "get_dataset get_table insert_rows_json load_table_from_file",
-                ],
-                entry(CLIENT),
-            ),
-            &["google.cloud.bigquery: Client"],
-        ),
-        (
-            returning("google.cloud.bigquery.QueryJob", entry(NET_QUERY)),
+            returning("google.cloud.bigquery.QueryJob", conditional(NET_QUERY)),
             &["google.cloud.bigquery.Client: query"],
         ),
         (
-            entry(NET_QUERY),
+            conditional(NET_QUERY),
             &["google.cloud.bigquery.Client: query_and_wait"],
         ),
         (
-            returning("google.cloud.bigquery.LoadJob", entry(NET)),
+            returning("google.cloud.bigquery.LoadJob", conditional(NET)),
             &[
                 "google.cloud.bigquery.Client: load_table_from_uri load_table_from_file",
                 "google.cloud.bigquery.Client: load_table_from_json load_table_from_dataframe",
             ],
         ),
         (
-            entry(NET),
+            conditional(NET),
             &[
                 "google.cloud.bigquery.Client: get_table create_table delete_table update_table",
                 "google.cloud.bigquery.Client: get_dataset create_dataset delete_dataset insert_rows",
                 "google.cloud.bigquery.Client: insert_rows_json get_job",
+                "google.cloud.bigquery.QueryJob: result",
+                "google.cloud.bigquery.LoadJob: result",
             ],
         ),
         (
@@ -678,15 +573,8 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             ),
             &["google.cloud.bigquery.Client: list_rows"],
         ),
-        (
-            conditional(NET),
-            &[
-                "google.cloud.bigquery.QueryJob: result",
-                "google.cloud.bigquery.LoadJob: result",
-            ],
-        ),
         // Google Cloud: firestore
-        (entry(CLIENT), &["google.cloud.firestore: Client"]),
+        (conditional(CLIENT), &["google.cloud.firestore: Client"]),
         (
             returning("google.cloud.firestore.CollectionReference", entry(NONE)),
             &[
@@ -716,25 +604,18 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             &["google.cloud.firestore.Client: batch"],
         ),
         (
-            delegating(&["_prep_create"], entry(NONE)),
-            &["google.cloud.firestore: DocumentReference"],
-        ),
-        (
-            delegating(
-                &["_get_stream_iterator _make_stream _retry_query_after_exception stream"],
-                entry(NONE),
-            ),
-            &["google.cloud.firestore: Query"],
-        ),
-        (
-            entry(NET_QUERY),
+            conditional(NET_QUERY),
             &[
                 "google.cloud.firestore.DocumentReference: get set update create delete",
                 "google.cloud.firestore.CollectionReference: add get",
                 "google.cloud.firestore.Query: get",
+                "google.cloud.firestore_v1.stream_generator.StreamGenerator: __iter__",
             ],
         ),
-        (entry(NET), &["google.cloud.firestore.WriteBatch: commit"]),
+        (
+            conditional(NET),
+            &["google.cloud.firestore.WriteBatch: commit"],
+        ),
         (
             returning(
                 "google.cloud.firestore_v1.stream_generator.StreamGenerator",
@@ -746,11 +627,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             ],
         ),
         (
-            conditional(NET_QUERY),
-            &["google.cloud.firestore_v1.stream_generator.StreamGenerator: __iter__"],
-        ),
-        (
-            async_safe(entry(CLIENT)),
+            async_safe(conditional(CLIENT)),
             &["google.cloud.firestore: AsyncClient"],
         ),
         (
@@ -786,7 +663,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             &["google.cloud.firestore.AsyncClient: batch"],
         ),
         (
-            async_safe(entry(QUERY)),
+            async_safe(conditional(QUERY)),
             &[
                 "google.cloud.firestore.AsyncDocumentReference: get set update create delete",
                 "google.cloud.firestore.AsyncCollectionReference: add get",
@@ -794,25 +671,16 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             ],
         ),
         (
-            async_safe(entry(NONE)),
+            async_safe(conditional(NONE)),
             &["google.cloud.firestore.AsyncWriteBatch: commit"],
         ),
         // Google Cloud: secret-manager, pubsub
         (
-            with_cases(
-                vec![
-                    always(by("transport", text(&["grpc", "rest"]))),
-                    maybe(gives(
-                        "google.cloud.secretmanager.SecretManagerServiceClient(other transport)",
-                        by("transport", passed()),
-                    )),
-                ],
-                entry(CLIENT),
-            ),
+            conditional(CLIENT),
             &["google.cloud.secretmanager: SecretManagerServiceClient"],
         ),
         (
-            entry(NET),
+            conditional(NET),
             &[
                 "google.cloud.secretmanager.SecretManagerServiceClient: access_secret_version",
                 "google.cloud.secretmanager.SecretManagerServiceClient: get_secret create_secret",
@@ -821,17 +689,11 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             ],
         ),
         (
-            async_safe(with_cases(
-                vec![
-                    always(by("transport", text(&["grpc_asyncio"]))),
-                    maybe(by("transport", passed())),
-                ],
-                entry(CLIENT),
-            )),
+            async_safe(conditional(CLIENT)),
             &["google.cloud.secretmanager: SecretManagerServiceAsyncClient"],
         ),
         (
-            async_safe(entry(NONE)),
+            async_safe(conditional(NONE)),
             &[
                 "google.cloud.secretmanager.SecretManagerServiceAsyncClient: access_secret_version",
                 "google.cloud.secretmanager.SecretManagerServiceAsyncClient: get_secret",
@@ -843,33 +705,11 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
         ),
         // Google Cloud: pubsub
         (
-            with_cases(
-                vec![
-                    always(by("transport", text(&["grpc", "rest"]))),
-                    maybe(gives(
-                        "google.cloud.pubsub_v1.PublisherClient(other transport)",
-                        by("transport", passed()),
-                    )),
-                ],
-                entry(CLIENT),
-            ),
-            &["google.cloud.pubsub_v1: PublisherClient"],
+            conditional(CLIENT),
+            &["google.cloud.pubsub_v1: PublisherClient SubscriberClient"],
         ),
         (
-            with_cases(
-                vec![
-                    always(by("transport", text(&["grpc", "rest"]))),
-                    maybe(gives(
-                        "google.cloud.pubsub_v1.SubscriberClient(other transport)",
-                        by("transport", passed()),
-                    )),
-                ],
-                entry(CLIENT),
-            ),
-            &["google.cloud.pubsub_v1: SubscriberClient"],
-        ),
-        (
-            entry(NET),
+            conditional(NET),
             &[
                 "google.cloud.pubsub_v1.PublisherClient: create_topic delete_topic get_topic",
                 "google.cloud.pubsub_v1.SubscriberClient: pull acknowledge modify_ack_deadline",
@@ -879,7 +719,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
         ),
         // RPC: grpc
         (
-            entry(CLIENT),
+            conditional(CLIENT),
             &["grpc grpc.aio: insecure_channel secure_channel"],
         ),
         // AWS: more of boto3 and botocore
@@ -892,7 +732,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             &["botocore.session: get_session"],
         ),
         (
-            returning("boto3.client", entry(CLIENT)),
+            returning("boto3.client", conditional(CLIENT)),
             &["botocore.session.Session: create_client"],
         ),
         (
@@ -904,11 +744,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             &["botocore.paginate.Paginator: paginate"],
         ),
         (
-            delegating(&["_make_request"], entry(NONE)),
-            &["botocore.paginate: PageIterator"],
-        ),
-        (
-            entry(NET),
+            conditional(NET),
             &[
                 "botocore.paginate.PageIterator: __iter__ build_full_result",
                 "botocore.waiter.Waiter: wait",
@@ -946,58 +782,32 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
         // Sockets: websockets (threads)
         (
             with_cases(
-                vec![
-                    maybe(gives(
-                        "websockets.sync.client.ClientConnection(any class)",
-                        by("create_connection", passed()),
-                    )),
-                    does(
-                        NONE,
-                        gives(
-                            "websockets.sync.client.reconnect",
-                            by("legacy", is(ArgLiteral::Bool(false))),
-                        ),
+                vec![does(
+                    NONE,
+                    gives(
+                        "websockets.sync.client.reconnect",
+                        by("legacy", is(ArgLiteral::Bool(false))),
                     ),
-                    always(by("legacy", is(ArgLiteral::Bool(true)))),
-                    maybe(gives(
-                        "websockets.sync.client.ClientConnection(any class)",
-                        by("legacy", passed()),
-                    )),
-                ],
-                returning("websockets.sync.client.ClientConnection", entry(NET)),
+                )],
+                returning("websockets.sync.client.ClientConnection", conditional(NET)),
             ),
             &["websockets.sync.client: connect"],
         ),
         (
-            returning("websockets.sync.client.ClientConnection", entry(NET)),
+            returning("websockets.sync.client.ClientConnection", conditional(NET)),
             &["websockets.sync.client.reconnect: __enter__ connect"],
-        ),
-        (
-            delegating(&["close_socket send_context send_data"], entry(NONE)),
-            &["websockets.sync.client: ClientConnection"],
         ),
         (
             with_cases(
                 vec![does(NONE, at(0, "timeout", is(ArgLiteral::Int(0))))],
-                entry(NET),
+                conditional(NET),
             ),
             &["websockets.sync.client.ClientConnection: recv"],
         ),
         (
-            with_cases(
-                vec![always(at(
-                    0,
-                    "message",
-                    instance(&["builtins.str", "builtins.bytes"]),
-                ))],
-                conditional(NET),
-            ),
-            &["websockets.sync.client.ClientConnection: send"],
-        ),
-        (
             conditional(NET),
             &[
-                "websockets.sync.client.ClientConnection: __iter__",
+                "websockets.sync.client.ClientConnection: send __iter__",
                 "websockets.sync.server.Server: serve_forever",
             ],
         ),
@@ -1007,29 +817,15 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
         ),
         // WebSockets: websocket-client
         (
-            with_cases(
-                vec![maybe(gives(
-                    "websocket.WebSocket(any class)",
-                    at(2, "class_", passed()),
-                ))],
-                returning("websocket.WebSocket", entry(NET)),
-            ),
+            returning("websocket.WebSocket", conditional(NET)),
             &["websocket: create_connection"],
         ),
         (
-            delegating(
-                &["_send pong recv_data recv_data_frame send send_close send_frame"],
-                entry(NONE),
-            ),
-            &["websocket: WebSocket"],
-        ),
-        (
-            entry(NET),
-            &["websocket.WebSocket: connect recv recv_data send send_binary ping"],
-        ),
-        (
-            with_cases(vec![maybe(at(13, "dispatcher", passed()))], entry(NET)),
-            &["websocket.WebSocketApp: run_forever"],
+            conditional(NET),
+            &[
+                "websocket.WebSocket: connect recv recv_data send send_binary ping",
+                "websocket.WebSocketApp: run_forever",
+            ],
         ),
         // DNS: dnspython
         (
@@ -1037,46 +833,37 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             &["dns.resolver dns.resolver.Resolver: resolve resolve_address query"],
         ),
         (
-            async_safe(entry(NONE)),
+            async_safe(conditional(NONE)),
             &["dns.asyncresolver dns.asyncresolver.Resolver: resolve resolve_address"],
         ),
         // Feeds: feedparser
-        (
-            with_cases(fetches_a_url("url_file_stream_or_string"), conditional(NET)),
-            &["feedparser: parse"],
-        ),
+        (conditional(NET), &["feedparser: parse"]),
         // Child processes: gitpython
         (
-            delegating(&["_clone blame_incremental"], entry(NONE)),
-            &["git: Repo"],
-        ),
-        (
-            returning("git.Repo", entry(CHILD)),
+            returning("git.Repo", conditional(CHILD)),
             &["git.Repo: clone_from clone init"],
         ),
-        (conditional(CHILD), &["git.Repo: is_dirty"]),
         (
-            with_cases(switch(Some(2), "incremental", None), entry(CHILD)),
-            &["git.Repo: blame"],
-        ),
-        (
-            entry(CHILD),
+            conditional(CHILD),
             &[
-                "git.Repo: archive merge_base ignored",
+                "git.Repo: is_dirty archive merge_base ignored",
                 "git.Remote: fetch pull push update",
             ],
         ),
+        (
+            with_cases(
+                vec![does(NONE, at(2, "incremental", is(ArgLiteral::Bool(true))))],
+                conditional(CHILD),
+            ),
+            &["git.Repo: blame"],
+        ),
         (returning("git.Remote", entry(NONE)), &["git.Repo: remote"]),
         (
-            returning("git.Remote", entry(CHILD)),
+            returning("git.Remote", conditional(CHILD)),
             &["git.Repo: create_remote"],
         ),
-        (
-            delegating(&["_get_fetch_info_from_stderr _get_push_info"], entry(NONE)),
-            &["git: Remote"],
-        ),
         // Web APIs: pygithub
-        (entry(CLIENT), &["github: Github"]),
+        (conditional(CLIENT), &["github: Github"]),
         (
             with_cases(
                 vec![does(NONE, at(1, "lazy", is(ArgLiteral::Bool(true))))],
@@ -1088,6 +875,11 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             conditional(NET),
             &[
                 "github.Github: get_organization",
+                "github.Repository.Repository: get_contents create_file update_file delete_file",
+                "github.Repository.Repository: get_branch get_readme create_git_ref",
+                "github.Repository.Repository: create_git_release",
+                "github.Issue.Issue: create_comment edit add_to_labels",
+                "github.PullRequest.PullRequest: create_issue_comment create_review merge edit",
                 "github.PaginatedList.PaginatedList: __iter__",
             ],
         ),
@@ -1102,79 +894,23 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             ],
         ),
         (
-            delegating(
-                &[
-                    "__complete _complete _completeIfNeeded _completeIfNotSet _makeClassAttribute",
-                    "_storeAndUseAttributes _useAttributes url",
-                ],
-                entry(NONE),
-            ),
-            &["github.Repository: Repository"],
-        ),
-        (
             returning("github.Issue.Issue", conditional(NET)),
-            &["github.Repository.Repository: get_issue"],
+            &["github.Repository.Repository: get_issue create_issue"],
         ),
         (
             returning("github.PullRequest.PullRequest", conditional(NET)),
-            &["github.Repository.Repository: get_pull"],
-        ),
-        (
-            returning("github.Issue.Issue", entry(NET)),
-            &["github.Repository.Repository: create_issue"],
-        ),
-        (
-            returning("github.PullRequest.PullRequest", entry(NET)),
-            &["github.Repository.Repository: create_pull"],
-        ),
-        (
-            entry(NET),
-            &[
-                "github.Repository.Repository: get_contents create_file update_file delete_file",
-                "github.Repository.Repository: get_branch get_readme create_git_ref",
-                "github.Repository.Repository: create_git_release",
-                "github.Issue.Issue: create_comment edit add_to_labels",
-                "github.PullRequest.PullRequest: create_issue_comment create_review merge edit",
-            ],
-        ),
-        (
-            delegating(
-                &[
-                    "__complete _complete _completeIfNeeded _completeIfNotSet _makeClassAttribute",
-                    "_makeListOfClassesAttribute _storeAndUseAttributes _useAttributes url",
-                ],
-                entry(NONE),
-            ),
-            &["github.Issue: Issue"],
-        ),
-        (
-            delegating(
-                &[
-                    "__complete _complete _completeIfNeeded _completeIfNotSet _makeClassAttribute",
-                    "_makeListOfClassesAttribute _storeAndUseAttributes _useAttributes head",
-                    "issue_url url",
-                ],
-                entry(NONE),
-            ),
-            &["github.PullRequest: PullRequest"],
+            &["github.Repository.Repository: get_pull create_pull"],
         ),
         // Web APIs: slack-sdk
         (
-            delegating(
-                &[
-                    "_perform_urllib_http_request _perform_urllib_http_request_internal _sync_send",
-                    "_urllib_api_call api_call files_completeUploadExternal",
-                    "files_getUploadURLExternal",
-                ],
-                also_named(
-                    &["slack_sdk.web.WebClient", "slack_sdk.web.client.WebClient"],
-                    entry(NONE),
-                ),
+            also_named(
+                &["slack_sdk.web.WebClient", "slack_sdk.web.client.WebClient"],
+                entry(NONE),
             ),
             &["slack_sdk: WebClient"],
         ),
         (
-            entry(NET),
+            conditional(NET),
             &[
                 "slack_sdk.WebClient: chat_postMessage chat_postEphemeral chat_update chat_delete",
                 "slack_sdk.WebClient: conversations_list conversations_history conversations_replies",
@@ -1186,7 +922,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             ],
         ),
         (
-            async_safe(entry(NONE)),
+            async_safe(conditional(NONE)),
             &[
                 "slack_sdk.web.async_client.AsyncWebClient: chat_postMessage chat_postEphemeral",
                 "slack_sdk.web.async_client.AsyncWebClient: chat_update chat_delete",
@@ -1203,107 +939,30 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             ],
         ),
         (
-            delegating(
-                &["_perform_http_request _perform_http_request_internal send_dict"],
-                also_named(
-                    &[
-                        "slack_sdk.webhook.WebhookClient",
-                        "slack_sdk.webhook.client.WebhookClient",
-                    ],
-                    entry(NONE),
-                ),
+            also_named(
+                &[
+                    "slack_sdk.webhook.WebhookClient",
+                    "slack_sdk.webhook.client.WebhookClient",
+                ],
+                entry(NONE),
             ),
             &["slack_sdk: WebhookClient"],
         ),
         // Web APIs: gspread
         (
-            with_cases(
-                vec![
-                    maybe(gives(
-                        "gspread.Client(other transport)",
-                        at(2, "session", passed()),
-                    )),
-                    always(at(
-                        1,
-                        "http_client",
-                        named(&[
-                            "gspread.HTTPClient",
-                            "gspread.BackOffHTTPClient",
-                            "gspread.http_client.HTTPClient",
-                            "gspread.http_client.BackOffHTTPClient",
-                        ]),
-                    )),
-                    maybe(gives(
-                        "gspread.Client(other transport)",
-                        at(1, "http_client", passed()),
-                    )),
-                ],
-                returning("gspread.Client", entry(CLIENT)),
-            ),
-            &["gspread: authorize"],
+            returning("gspread.Client", conditional(CLIENT)),
+            &["gspread: authorize service_account service_account_from_dict oauth"],
         ),
         (
-            with_cases(
-                vec![
-                    always(at(
-                        2,
-                        "http_client",
-                        named(&[
-                            "gspread.HTTPClient",
-                            "gspread.BackOffHTTPClient",
-                            "gspread.http_client.HTTPClient",
-                            "gspread.http_client.BackOffHTTPClient",
-                        ]),
-                    )),
-                    maybe(gives(
-                        "gspread.Client(other transport)",
-                        at(2, "http_client", passed()),
-                    )),
-                ],
-                returning("gspread.Client", entry(CLIENT)),
-            ),
-            &["gspread: service_account service_account_from_dict"],
-        ),
-        (
-            with_cases(
-                vec![
-                    always(at(
-                        4,
-                        "http_client",
-                        named(&[
-                            "gspread.HTTPClient",
-                            "gspread.BackOffHTTPClient",
-                            "gspread.http_client.HTTPClient",
-                            "gspread.http_client.BackOffHTTPClient",
-                        ]),
-                    )),
-                    maybe(gives(
-                        "gspread.Client(other transport)",
-                        at(4, "http_client", passed()),
-                    )),
-                ],
-                returning("gspread.Client", entry(CLIENT)),
-            ),
-            &["gspread: oauth"],
-        ),
-        (
-            delegating(&["_list_spreadsheet_files open_by_key"], entry(NONE)),
-            &["gspread: Client"],
-        ),
-        (
-            returning("gspread.Spreadsheet", entry(NET)),
+            returning("gspread.Spreadsheet", conditional(NET)),
             &["gspread.Client: open open_by_key open_by_url create"],
         ),
         (
-            delegating(&["fetch_sheet_metadata"], entry(NONE)),
-            &["gspread: Spreadsheet"],
-        ),
-        (
-            returning("gspread.Worksheet", entry(NET)),
+            returning("gspread.Worksheet", conditional(NET)),
             &["gspread.Spreadsheet: worksheet get_worksheet add_worksheet"],
         ),
         (
-            entry(NET),
+            conditional(NET),
             &[
                 "gspread.Spreadsheet: worksheets values_get values_update values_append batch_update",
                 "gspread.Spreadsheet: share",
@@ -1313,65 +972,29 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
                 "gspread.Worksheet: delete_rows clear format",
             ],
         ),
-        (
-            delegating(
-                &[
-                    "_finder append_rows batch_format cell delete_dimension get get_values",
-                    "insert_rows update_cell",
-                ],
-                entry(NONE),
-            ),
-            &["gspread: Worksheet"],
-        ),
         // DB: snowflake-connector, databricks-sql, mysql-connector
         (
-            returning("snowflake.connector.SnowflakeConnection", entry(DB_CLIENT)),
+            returning(
+                "snowflake.connector.SnowflakeConnection",
+                conditional(DB_CLIENT),
+            ),
             &["snowflake.connector: connect"],
         ),
         (
-            with_cases(
-                vec![
-                    always(at(
-                        0,
-                        "cursor_class",
-                        named(&[
-                            "snowflake.connector.DictCursor",
-                            "snowflake.connector.cursor.DictCursor",
-                            "snowflake.connector.SnowflakeCursor",
-                            "snowflake.connector.cursor.SnowflakeCursor",
-                        ]),
-                    )),
-                    gives(
-                        "snowflake.connector.cursor.SnowflakeCursor(any class)",
-                        at(0, "cursor_class", passed()),
-                    ),
-                ],
-                returning("snowflake.connector.cursor.SnowflakeCursor", entry(NONE)),
-            ),
+            returning("snowflake.connector.cursor.SnowflakeCursor", entry(NONE)),
             &["snowflake.connector.SnowflakeConnection: cursor"],
         ),
         (
-            entry(DB),
+            conditional(DB),
             &["snowflake.connector.SnowflakeConnection: commit rollback"],
         ),
         (
-            delegating(&["_execute _execute_helper _execute_query"], entry(NONE)),
-            &["snowflake.connector.cursor: SnowflakeCursor"],
-        ),
-        (
-            statement(
-                "command",
-                with_cases(vec![maybe(by("operation", passed()))], entry(DB_QUERY)),
-            ),
-            &["snowflake.connector.cursor.SnowflakeCursor: execute"],
-        ),
-        (
             statement("command", conditional(DB_QUERY)),
-            &["snowflake.connector.cursor.SnowflakeCursor: executemany"],
+            &["snowflake.connector.cursor.SnowflakeCursor: execute executemany"],
         ),
         // DB: databricks-sql-connector
         (
-            returning("databricks.sql.client.Connection", entry(DB_CLIENT)),
+            returning("databricks.sql.client.Connection", conditional(DB_CLIENT)),
             &["databricks.sql: connect"],
         ),
         (
@@ -1379,12 +1002,8 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             &["databricks.sql.client.Connection: cursor"],
         ),
         (
-            statement("operation", entry(DB_QUERY)),
-            &["databricks.sql.client.Cursor: execute"],
-        ),
-        (
             statement("operation", conditional(DB_QUERY)),
-            &["databricks.sql.client.Cursor: executemany"],
+            &["databricks.sql.client.Cursor: execute executemany"],
         ),
         // DB: mysql-connector-python
         (
@@ -1398,58 +1017,25 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
                 ],
                 returning(
                     "mysql.connector.connection.MySQLConnection",
-                    entry(DB_CLIENT),
+                    conditional(DB_CLIENT),
                 ),
             ),
             &["mysql.connector: connect"],
         ),
         (
-            delegating(
-                &[
-                    "_execute_query _handle_load_data_infile _handle_result _send_cmd _send_data",
-                    "cmd_ping cmd_query is_connected",
-                ],
-                entry(NONE),
-            ),
-            &["mysql.connector.connection: MySQLConnection"],
-        ),
-        (
-            with_cases(
-                vec![gives(
-                    "mysql.connector.cursor.MySQLCursor(any class)",
-                    at(3, "cursor_class", passed()),
-                )],
-                returning("mysql.connector.cursor.MySQLCursor", entry(DB)),
-            ),
+            returning("mysql.connector.cursor.MySQLCursor", conditional(DB)),
             &["mysql.connector.connection.MySQLConnection: cursor"],
         ),
         (
-            entry(DB),
+            conditional(DB),
             &["mysql.connector.connection.MySQLConnection: commit rollback"],
         ),
         (
-            delegating(&["execute"], entry(NONE)),
-            &["mysql.connector.cursor: MySQLCursor"],
-        ),
-        (
-            statement(
-                "operation",
-                with_cases(
-                    vec![
-                        always(by("multi", is(ArgLiteral::Bool(false)))),
-                        maybe(at(2, "multi", passed())),
-                    ],
-                    entry(DB_QUERY),
-                ),
-            ),
-            &["mysql.connector.cursor.MySQLCursor: execute"],
-        ),
-        (
             statement("operation", conditional(DB_QUERY)),
-            &["mysql.connector.cursor.MySQLCursor: executemany"],
+            &["mysql.connector.cursor.MySQLCursor: execute executemany"],
         ),
         (
-            entry(DB_QUERY),
+            conditional(DB_QUERY),
             &["mysql.connector.cursor.MySQLCursor: callproc"],
         ),
         (
@@ -1461,7 +1047,7 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
                     does(NONE, by("option_files", passed())),
                     does(NONE, by("read_default_file", passed())),
                 ],
-                entry(CLIENT),
+                conditional(CLIENT),
             )),
             &["mysql.connector.aio: connect"],
         ),
@@ -1490,19 +1076,12 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
                         ),
                     ),
                 ],
-                returning("clickhouse_connect.driver.client.Client", entry(NET)),
+                returning("clickhouse_connect.driver.client.Client", conditional(NET)),
             ),
             &["clickhouse_connect: get_client"],
         ),
         (
-            delegating(
-                &["_context_query _query_with_context _raw_request command raw_insert raw_query"],
-                entry(NONE),
-            ),
-            &["clickhouse_connect.driver.client: Client"],
-        ),
-        (
-            entry(NET_QUERY),
+            conditional(NET_QUERY),
             &[
                 "clickhouse_connect.driver.client.Client: query query_df query_np query_arrow",
                 "clickhouse_connect.driver.client.Client: raw_query command",
@@ -1510,166 +1089,95 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
         ),
         (
             conditional(NET),
-            &["clickhouse_connect.driver.client.Client: insert insert_df"],
+            &[
+                "clickhouse_connect.driver.client.Client: insert insert_df insert_arrow raw_insert",
+                "clickhouse_connect.driver.client.Client: ping",
+            ],
         ),
         (
-            entry(NET),
-            &["clickhouse_connect.driver.client.Client: insert_arrow raw_insert ping"],
-        ),
-        (
-            delegating(&["_query_with_context command"], entry(NONE)),
-            &["clickhouse_connect.driver._chdbclient: ChdbClient"],
-        ),
-        (
-            entry(DB_QUERY),
+            conditional(DB_QUERY),
             &["clickhouse_connect.driver._chdbclient.ChdbClient: query command"],
         ),
         (
             async_safe(returning(
                 "clickhouse_connect.driver.asyncclient.AsyncClient",
-                entry(NONE),
+                conditional(NONE),
             )),
             &["clickhouse_connect: get_async_client"],
         ),
         (
-            async_safe(entry(QUERY)),
+            async_safe(conditional(QUERY)),
             &[
                 "clickhouse_connect.driver.asyncclient.AsyncClient: query query_df query_np",
                 "clickhouse_connect.driver.asyncclient.AsyncClient: query_arrow raw_query command",
             ],
         ),
         (
-            async_safe(entry(NONE)),
+            async_safe(conditional(NONE)),
             &[
                 "clickhouse_connect.driver.asyncclient.AsyncClient: insert insert_df insert_arrow",
                 "clickhouse_connect.driver.asyncclient.AsyncClient: raw_insert ping",
             ],
         ),
         // Search: elasticsearch
+        (conditional(CLIENT), &["elasticsearch: Elasticsearch"]),
         (
-            delegating(
-                &["_perform_request perform_request transport"],
-                with_cases(
-                    vec![
-                        maybe(gives(
-                            "elasticsearch.Elasticsearch(other transport)",
-                            by("transport_class", passed()),
-                        )),
-                        always(by("node_class", text(&["requests", "urllib3"]))),
-                        always(by(
-                            "node_class",
-                            named(&[
-                                "elastic_transport.RequestsHttpNode",
-                                "elastic_transport.Urllib3HttpNode",
-                            ]),
-                        )),
-                        maybe(gives(
-                            "elasticsearch.Elasticsearch(other transport)",
-                            by("node_class", passed()),
-                        )),
-                    ],
-                    entry(CLIENT),
-                ),
-            ),
-            &["elasticsearch: Elasticsearch"],
-        ),
-        (
-            entry(NET_QUERY),
+            conditional(NET_QUERY),
             &["elasticsearch.Elasticsearch: get index create update delete exists search count"],
         ),
         (
-            entry(NET),
+            conditional(NET),
             &[
                 "elasticsearch.Elasticsearch: bulk mget msearch scroll delete_by_query",
                 "elasticsearch.Elasticsearch: update_by_query reindex info ping",
+                "elasticsearch.helpers: bulk",
                 "elasticsearch.client.IndicesClient: create delete exists refresh get get_mapping",
                 "elasticsearch.client.IndicesClient: put_mapping put_settings",
             ],
         ),
-        (conditional(NET), &["elasticsearch.helpers: bulk"]),
         (
-            async_safe(with_cases(
-                vec![
-                    maybe(by("transport_class", passed())),
-                    maybe(by("node_class", passed())),
-                ],
-                entry(CLIENT),
-            )),
+            async_safe(conditional(CLIENT)),
             &["elasticsearch: AsyncElasticsearch"],
         ),
         (
-            async_safe(entry(QUERY)),
+            async_safe(conditional(QUERY)),
             &[
                 "elasticsearch.AsyncElasticsearch: get index create update delete exists search",
                 "elasticsearch.AsyncElasticsearch: count",
             ],
         ),
         (
-            async_safe(entry(NONE)),
+            async_safe(conditional(NONE)),
             &[
                 "elasticsearch.AsyncElasticsearch: bulk mget msearch scroll delete_by_query",
                 "elasticsearch.AsyncElasticsearch: update_by_query reindex info ping",
                 "elasticsearch.helpers: async_bulk",
             ],
         ),
-        (
-            delegating(&["perform_request"], entry(NONE)),
-            &["elasticsearch.client: IndicesClient"],
-        ),
         // Search: opensearch-py
+        (conditional(CLIENT), &["opensearchpy: OpenSearch"]),
         (
-            with_cases(
-                vec![
-                    maybe(gives(
-                        "opensearchpy.OpenSearch(other transport)",
-                        at(1, "transport_class", passed()),
-                    )),
-                    always(by(
-                        "connection_class",
-                        named(&[
-                            "opensearchpy.RequestsHttpConnection",
-                            "opensearchpy.Urllib3HttpConnection",
-                            "opensearchpy.connection.RequestsHttpConnection",
-                            "opensearchpy.connection.Urllib3HttpConnection",
-                        ]),
-                    )),
-                    maybe(gives(
-                        "opensearchpy.OpenSearch(other transport)",
-                        by("connection_class", passed()),
-                    )),
-                ],
-                entry(CLIENT),
-            ),
-            &["opensearchpy: OpenSearch"],
-        ),
-        (
-            entry(NET_QUERY),
+            conditional(NET_QUERY),
             &["opensearchpy.OpenSearch: get index create update delete exists search count"],
         ),
         (
-            entry(NET),
+            conditional(NET),
             &[
                 "opensearchpy.OpenSearch: bulk mget msearch scroll delete_by_query update_by_query",
                 "opensearchpy.OpenSearch: reindex info ping",
+                "opensearchpy.helpers: bulk",
             ],
         ),
-        (conditional(NET), &["opensearchpy.helpers: bulk"]),
         (
-            async_safe(with_cases(
-                vec![
-                    maybe(at(1, "transport_class", passed())),
-                    maybe(by("connection_class", passed())),
-                ],
-                entry(CLIENT),
-            )),
+            async_safe(conditional(CLIENT)),
             &["opensearchpy: AsyncOpenSearch"],
         ),
         (
-            async_safe(entry(QUERY)),
+            async_safe(conditional(QUERY)),
             &["opensearchpy.AsyncOpenSearch: get index create update delete exists search count"],
         ),
         (
-            async_safe(entry(NONE)),
+            async_safe(conditional(NONE)),
             &[
                 "opensearchpy.AsyncOpenSearch: bulk mget msearch scroll delete_by_query",
                 "opensearchpy.AsyncOpenSearch: update_by_query reindex info ping",
@@ -1677,8 +1185,8 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
             ],
         ),
         // Vector stores: chromadb
-        (entry(NET), &["chromadb: HttpClient"]),
-        (entry(DB), &["chromadb: PersistentClient"]),
+        (conditional(NET), &["chromadb: HttpClient"]),
+        (conditional(DB), &["chromadb: PersistentClient"]),
     ]
 }
 
@@ -1696,14 +1204,26 @@ pub(crate) fn client_libraries() -> Vec<(Vec<String>, EcosystemEntry)> {
         .chain(chroma("PersistentClient", "file", DB, DB_QUERY))
         .chain(session_makers())
         .chain([
-            method_of(PAGES, &format!("{PAGES}(bigquery)"), "__iter__", entry(NET)),
+            method_of(
+                PAGES,
+                &format!("{PAGES}(bigquery)"),
+                "__iter__",
+                conditional(NET),
+            ),
             (
-                s(&["redis.StrictRedis"]),
-                with_cases(strict_redis(), entry(CLIENT)),
+                s(&["redis.Redis"]),
+                also_named(&["redis.StrictRedis"], entry(CLIENT)),
+            ),
+            (
+                s(&["sqlalchemy.orm.session.Session"]),
+                with_cases(own_queries(), entry(NONE)),
             ),
             (
                 s(&[SESSION]),
-                also_named(&["sqlalchemy.orm.session.Session"], entry(NONE)),
+                also_named(
+                    &["sqlalchemy.orm.session.Session"],
+                    with_cases(own_queries(), entry(NONE)),
+                ),
             ),
             (
                 s(&["mcp.ClientSession"]),
@@ -1743,19 +1263,19 @@ fn chroma(
         "get_collection",
         "get_or_create_collection",
     ] {
-        rows.push(of_client(name, returning(&collection, entry(call))));
+        rows.push(of_client(name, returning(&collection, conditional(call))));
     }
     for name in ["list_collections", "delete_collection"] {
-        rows.push(of_client(name, entry(call)));
+        rows.push(of_client(name, conditional(call)));
     }
     if maker == "HttpClient" {
-        rows.push(of_client("heartbeat", entry(call)));
+        rows.push(of_client("heartbeat", conditional(call)));
     }
     for name in ["query", "get", "peek", "count"] {
-        rows.push(of_collection(name, entry(query)));
+        rows.push(of_collection(name, conditional(query)));
     }
     for name in ["add", "upsert", "update", "delete"] {
-        rows.push(of_collection(name, entry(call)));
+        rows.push(of_collection(name, conditional(call)));
     }
     rows
 }
@@ -1790,7 +1310,11 @@ fn session_makers() -> Vec<(Vec<String>, EcosystemEntry)> {
         ),
     ] {
         let made = returning(session, entry(NONE));
-        rows.push(method_of(library, class, "__call__", made.clone()));
+        let called = match session == SESSION {
+            true => with_cases(own_queries(), made.clone()),
+            false => made.clone(),
+        };
+        rows.push(method_of(library, class, "__call__", called));
         let begun = EcosystemEntry {
             sync_lock_or_tx: true,
             ..made
@@ -1800,44 +1324,19 @@ fn session_makers() -> Vec<(Vec<String>, EcosystemEntry)> {
     rows
 }
 
-/// A maker keeps its sessions untyped when it is given their class.
+/// A session given the class of its queries is one of any class.
+fn own_queries() -> Vec<ArgCase> {
+    vec![gives(SESSION_OF_ANY_CLASS, by("query_cls", passed()))]
+}
+
+/// A maker keeps its sessions untyped when it is given their class, or that of their queries.
 fn session_classes() -> Vec<ArgCase> {
     let engine = instance(&["sqlalchemy.engine.Engine", "sqlalchemy.engine.Connection"]);
     vec![
         gives("sqlalchemy.orm.sessionmaker", at(1, "class_", passed())),
+        gives("sqlalchemy.orm.sessionmaker", by("query_cls", passed())),
         gives("sqlalchemy.orm.sessionmaker(engine)", at(0, "bind", engine)),
     ]
-}
-
-/// The arguments of `redis.StrictRedis(...)` that tell the call gives a `redis.Redis`.
-fn strict_redis() -> Vec<ArgCase> {
-    let given = |arg, param: &str| ArgCase {
-        arg,
-        param: Some(param.to_owned()),
-        passed: true,
-        effects: (param == "connection_pool").then(Vec::new),
-        return_type: Some("redis.Redis".to_owned()),
-        ..ArgCase::default()
-    };
-    let by_position = [
-        (0, "host"),
-        (1, "port"),
-        (2, "db"),
-        (3, "password"),
-        (8, "connection_pool"),
-    ];
-    let by_name = [
-        "unix_socket_path",
-        "decode_responses",
-        "username",
-        "ssl",
-        "socket_timeout",
-    ];
-    (by_position
-        .iter()
-        .map(|&(arg, param)| given(Some(arg), param)))
-    .chain(by_name.iter().map(|param| given(None, param)))
-    .collect()
 }
 
 /// The classes with the rows of `sqlalchemy.orm.Session` for a session of any class, and whether
@@ -1873,28 +1372,24 @@ fn of_httpx2(name: &str) -> String {
     name.replacen("httpx.", "httpx2.", 1)
 }
 
-/// A client over a transport handed to it may share the pool of that transport, and one over a
-/// local transport makes none.
-fn case_of_httpx2(case: &ArgCase) -> ArgCase {
-    let handed = matches!(case.param.as_deref(), Some("transport" | "mounts"));
-    let made = |kind| {
-        case.return_type
-            .as_ref()
-            .is_some_and(|class| class.ends_with(kind))
+/// What makes an `httpx2.Client` one over a local transport, which makes no pool: the transport,
+/// unless `mounts` or a `proxy` beside it may send elsewhere.
+fn httpx2_transports() -> Vec<ArgCase> {
+    let transport = || {
+        let local = [
+            "httpx2.WSGITransport",
+            "httpx2.ASGITransport",
+            "httpx2.MockTransport",
+        ];
+        by("transport", instance(&local))
     };
-    let local = made("(local transport)");
-    let own = made("(other transport)") || handed && made(".Client");
-    ArgCase {
-        instance_of: case.instance_of.iter().map(|c| of_httpx2(c)).collect(),
-        return_type: case.return_type.as_deref().map(of_httpx2),
-        also: case
-            .also
-            .as_deref()
-            .map(|also| Box::new(case_of_httpx2(also))),
-        effects: local.then(Vec::new),
-        emits: own.then_some(Emits::UnlessConfiguredOtherwise),
-        ..case.clone()
-    }
+    let proxied = ArgCase {
+        also: Some(Box::new(transport())),
+        ..by("proxy", passed())
+    };
+    let any = |case| gives("httpx2.Client", case);
+    let local = gives("httpx2.Client(local transport)", does(NONE, transport()));
+    vec![any(by("mounts", passed())), any(proxied), local]
 }
 
 /// A call that sends its request once what it returns is entered: the call, and the entry.
@@ -1902,7 +1397,6 @@ fn made_and_entered(row: EcosystemEntry) -> [EcosystemEntry; 2] {
     let entered = EcosystemEntry {
         symbol: format!("{}().__enter__", row.symbol),
         api: row.api.as_ref().map(|api| format!("{api}().__enter__")),
-        delegates_to: Vec::new(),
         ..row.clone()
     };
     let made = EcosystemEntry {
@@ -1912,37 +1406,6 @@ fn made_and_entered(row: EcosystemEntry) -> [EcosystemEntry; 2] {
         ..row
     };
     [made, entered]
-}
-
-/// The clients over a transport of the program's own, and the objects of a class it chose: what
-/// waits in the library's may not wait in these.
-const CHOSEN: [&str; 11] = [
-    "ollama.Client(other transport)",
-    "google.cloud.secretmanager.SecretManagerServiceClient(other transport)",
-    "google.cloud.pubsub_v1.PublisherClient(other transport)",
-    "google.cloud.pubsub_v1.SubscriberClient(other transport)",
-    "websockets.sync.client.ClientConnection(any class)",
-    "websocket.WebSocket(any class)",
-    "gspread.Client(other transport)",
-    "snowflake.connector.cursor.SnowflakeCursor(any class)",
-    "mysql.connector.cursor.MySQLCursor(any class)",
-    "elasticsearch.Elasticsearch(other transport)",
-    "opensearchpy.OpenSearch(other transport)",
-];
-
-/// `row` for the same method of `class`, one of `CHOSEN`, when it is one that waits. Arguments
-/// that make the call do nothing do so here too.
-fn of_chosen(class: &str, row: &EcosystemEntry) -> Option<EcosystemEntry> {
-    let (library, method) = row.symbol.rsplit_once('.')?;
-    let nothing = |case: &&ArgCase| case.effects.as_ref().is_some_and(Vec::is_empty);
-    let same = class.split_once('(')?.0 == library && !row.effects.is_empty();
-    same.then(|| EcosystemEntry {
-        symbol: format!("{class}.{method}"),
-        api: row.api.clone().or_else(|| Some(row.symbol.clone())),
-        cases: row.cases.iter().filter(nothing).cloned().collect(),
-        params: row.params.clone(),
-        ..conditional(&row.effects)
-    })
 }
 
 /// The rows that repeat those of another class: `httpx2` is `httpx` under a name of its own, and
@@ -1955,17 +1418,25 @@ pub(crate) fn repeated(rows: &BTreeMap<String, EcosystemEntry>) -> Vec<Ecosystem
         let row = EcosystemEntry {
             symbol: of_httpx2(&row.symbol),
             api: row.api.as_deref().map(of_httpx2),
-            cases: row.cases.iter().map(case_of_httpx2).collect(),
+            // The effect of an asynchronous call is a category, which is not listed here.
+            emits: match row.effects.is_empty() && !row.async_safe {
+                true => Emits::Always,
+                false => Emits::UnlessConfiguredOtherwise,
+            },
+            cases: match name {
+                "Client" => httpx2_transports(),
+                _ => Vec::new(),
+            },
+            delegates_to: Vec::new(),
             ..row.clone()
         };
-        if name == "AsyncClient" {
-            let own = ["transport", "mounts"].map(|param| maybe(by(param, passed())));
-            return vec![with_cases(own.into(), row)];
-        }
         let sends = !row.async_safe && !row.effects.is_empty();
-        match sends && name.ends_with("stream") {
-            true => Vec::from(made_and_entered(row)),
-            false => vec![row],
+        match name {
+            // The states of a client over another transport are those of any client here.
+            "HTTPTransport" => Vec::new(),
+            _ if name.starts_with("Client(other transport)") => Vec::new(),
+            _ if sends && name.ends_with("stream") => Vec::from(made_and_entered(row)),
+            _ => vec![row],
         }
     });
     let sessions = SESSIONS.iter().flat_map(|&(class, api)| {
@@ -1974,11 +1445,5 @@ pub(crate) fn repeated(rows: &BTreeMap<String, EcosystemEntry>) -> Vec<Ecosystem
     });
     let queries = under("sqlalchemy.orm.Query.")
         .map(|(method, row)| of_any_class(format!("{QUERY_OF_ANY_SESSION}.{method}"), row, true));
-    let chosen = (CHOSEN.iter())
-        .flat_map(|class| rows.values().filter_map(move |row| of_chosen(class, row)));
-    httpx2
-        .chain(sessions)
-        .chain(queries)
-        .chain(chosen)
-        .collect()
+    httpx2.chain(sessions).chain(queries).collect()
 }

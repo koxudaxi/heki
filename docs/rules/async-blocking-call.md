@@ -10,18 +10,15 @@ A call in `async def` that always runs a network, database, subprocess, or sleep
 Checks `async def` functions that reach a blocking call on the event loop, directly or through
 synchronous helpers: network I/O (`requests`, `httpx.Client`, `urllib`, `curl_cffi.requests` and its
 `Session`, the synchronous `xinference_client.RESTfulClient`
-and its model handles, the `execute()` of a supabase-py / postgrest query), the synchronous clients
-of web services (`openai.OpenAI`, `anthropic.Anthropic`, `google.genai.Client`, `boto3` clients,
-`google.cloud.storage`, `slack_sdk`, `elasticsearch`, ...), loading a model by its name
-(`from_pretrained("org/model")`), which asks the model hub unless a cache or a local directory has it
-(heuristic), the synchronous
+and its model handles, the `execute()` of a supabase-py / postgrest query, and the synchronous clients
+`openai.OpenAI`, `anthropic.Anthropic`, `google.genai.Client`, and those of `boto3`), the synchronous
 Playwright API, which waits for its driver process (`sync_playwright()`, `Page.goto(...)`), host name lookups
 (`socket.getaddrinfo` / `gethostbyname` / `getfqdn`. The event loop has `loop.getaddrinfo()`.
 `getaddrinfo` with the `AI_NUMERICHOST` flag only parses an address, and `getaddrinfo(None, port)`
 with a number or `None` as the port builds the wildcard or loopback address without asking a
 resolver, so neither is reported. A service-name port, which can be a network lookup, still is),
 database drivers
-(`sqlite3`, `psycopg`, `pymongo`, `mysql.connector`, ..., and the fetches of a named, server-side psycopg cursor
+(`sqlite3`, `psycopg`, `pymongo`, ..., and the fetches of a named, server-side psycopg cursor
 `conn.cursor("name")` too), subprocesses waiting for completion, `time.sleep`, and
 waits on other threads (acquiring a `threading` lock, `Event.wait()`, `Thread.join()`,
 `queue.Queue.get()`, `put()` on a queue known to be bounded (see below), `Future.result()`,
@@ -44,6 +41,8 @@ blocking calls are reported. Where an argument decides what a library call does,
 one is followed: `pd.read_csv("https://...")` downloads the file.
 
 An `httpx.Client` counts as a network wait when it uses the default transport (no `transport`, or `httpx.HTTPTransport`). A client built with `httpx.WSGITransport`, `httpx.ASGITransport` or `httpx.MockTransport` hands the request to code in the process and is not reported as a network wait. With a `proxy` argument HTTPX sends the request through a proxy transport instead, so that client is reported again (as a heuristic when the proxy is not a string literal). A client built with any other transport, or with `mounts`, may or may not reach the network and is reported only at the heuristic tier. So is a client that may be an instance of a project subclass binding `__init__` or `__new__` (which may pass a transport), the request method (whose override runs HTTPX's through `super()` or through `httpx.Client.get(self, ...)`), or a method HTTPX's runs it through (`request`, `send`), and one the project builds with a `transport`, `mounts` or `proxy` argument passed to the constructor the subclass inherits: heki does not read the transport such an instance is built with. A `requests.Session` subclass overriding `request` or `send`, or one the project mounts an adapter on that heki does not establish as a `requests.adapters.HTTPAdapter`, is reported only at the heuristic tier too. A subclass that adds other members keeps the client's reports.
+
+The calls of many more client libraries give heuristic reports only, which a default run does not show: `httpx2`, `ollama`, `langfuse`, `google.cloud`, `slack_sdk`, `github`, `gspread`, `git`, `elasticsearch`, `opensearchpy`, `mysql.connector`, `snowflake.connector`, `clickhouse_connect`, `chromadb`, `websockets.sync`, ..., loading a model by its name (`from_pretrained("org/model")`), operations of `boto3` clients such as `run_task`, and the requests of `openai`, `anthropic` and `google.genai` other than creating a completion, a response, a message, or an embedding. Such a client may be given a transport of its own, answer from a cache, or be disabled, which the call does not show.
 
 `put()` on a `queue.Queue`, `LifoQueue`, or `PriorityQueue` waits only while the queue is full,
 which only a queue its `maxsize` bounds can be, so it is reported only on a queue known to be

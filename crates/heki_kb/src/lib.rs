@@ -6267,7 +6267,7 @@ pub(crate) mod tests {
                     "urllib3.HTTPSConnectionPool",
                     "boto3.client",
                     "boto3.resource",
-                    "redis.Redis",
+                    "redis.StrictRedis",
                     "redis.ConnectionPool",
                     "redis.BlockingConnectionPool",
                     "redis.ConnectionPool.from_url",
@@ -9107,7 +9107,7 @@ pub(crate) mod tests {
     /// spelled another way), unless the class itself is the fact ([`FUTURE_CLASSES`]) or a
     /// builtin type, whose methods the receiver typing knows. A call of a capitalized name is typed as
     /// an instance of that name (`TypeCtx::call_result`), so a `return_type` there would be
-    /// ignored: aliases such as `redis.StrictRedis` cannot be declared this way.
+    /// ignored: a second name such as `redis.StrictRedis` goes into the `aliases` of the class.
     #[test]
     fn layer2_return_types_name_catalogued_classes() {
         let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();

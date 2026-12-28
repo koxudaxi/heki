@@ -1,8 +1,9 @@
 //! The clients of network services, databases and model hubs in the ecosystem catalog, end to end:
 //! a synchronous call in `async def` and a client or a statement per iteration are reported; the
 //! asynchronous twin, a client built once, a call that only builds, and one on a thread are not.
-//! Each line of a source that is reported ends with the reports it gets. The libraries are not
-//! installed: heki resolves imports by name.
+//! Each line of a source that is reported ends with the reports it gets. The calls of these
+//! libraries give heuristic reports; those of the sessions of a `sessionmaker` and of a
+//! `redis.StrictRedis` are exact. The libraries are not installed: heki resolves imports by name.
 
 mod common;
 
@@ -56,15 +57,15 @@ model = ChatOpenAI()
 
 
 async def tp_requests(url, messages, file):
-    httpx2.get(url)  # EFF101
+    httpx2.get(url)  # EFF101 [heuristic]
     with httpx2.Client() as http:
-        http.post(url)  # EFF101
+        http.post(url)  # EFF101 [heuristic]
     client.chat.completions.parse(model="m", messages=messages)  # EFF101 [heuristic]
     client.audio.transcriptions.create(model="m", file=file)  # EFF101 [heuristic]
     anthropic_client.messages.count_tokens(model="m", messages=messages)  # EFF101 [heuristic]
     anthropic_client.beta.messages.create(model="m", messages=messages)  # EFF101 [heuristic]
     google_client.files.upload(file=file)  # EFF101 [heuristic]
-    ollama.chat(model="m", messages=messages)  # EFF101
+    ollama.chat(model="m", messages=messages)  # EFF101 [heuristic]
     traces.flush()  # EFF101 [heuristic]
     model.invoke(messages)  # EFF101 [heuristic]
 
@@ -103,9 +104,9 @@ async def tn_async_clients(url, messages, file):
 
 def tp_client_per_item(urls):
     for url in urls:
-        httpx2.get(url)  # EFF102
-        ollama.Client().show(url)  # EFF102
-        openai.OpenAI(http_client=httpx2.Client()).models.list()  # EFF102
+        httpx2.get(url)  # EFF102 [heuristic]
+        ollama.Client().show(url)  # EFF102 [heuristic]
+        openai.OpenAI(http_client=httpx2.Client()).models.list()  # EFF102 [heuristic]
 
 
 def tn_one_pool(prompts, pool: httpx2.Client):
@@ -142,8 +143,8 @@ async def tp_downloads(name, base):
     WhisperModel(name)  # EFF101 [heuristic]
     load_dataset(name)  # EFF101 [heuristic]
     nltk.download("punkt")  # EFF101 [heuristic]
-    model_info(name)  # EFF101
-    HfApi().create_branch(name, branch="b")  # EFF101
+    model_info(name)  # EFF101 [heuristic]
+    HfApi().create_branch(name, branch="b")  # EFF101 [heuristic]
 
 
 async def tn_elsewhere(name, operations):
@@ -174,19 +175,19 @@ s3 = boto3.client("s3")
 
 
 async def tp_requests(name, sql):
-    buckets.bucket("b").blob(name).upload_from_string("x")  # EFF101
+    buckets.bucket("b").blob(name).upload_from_string("x")  # EFF101 [heuristic]
     for blob in buckets.list_blobs("b"):  # EFF101 [heuristic]
         print(blob)
-    warehouse.query(sql).result()  # EFF101, EFF101 [heuristic]
-    documents.collection("c").document(name).get()  # EFF101
+    warehouse.query(sql).result()  # EFF101 [heuristic], EFF101 [heuristic]
+    documents.collection("c").document(name).get()  # EFF101 [heuristic]
     for found in documents.collection("c").where("a", "==", 1).stream():  # EFF101 [heuristic]
         print(found)
-    secretmanager.SecretManagerServiceClient().access_secret_version(name=name)  # EFF101
-    pubsub_v1.SubscriberClient().pull(subscription=name)  # EFF101
-    boto3.session.Session().client("ecs").run_task(taskDefinition=name)  # EFF101
+    secretmanager.SecretManagerServiceClient().access_secret_version(name=name)  # EFF101 [heuristic]
+    pubsub_v1.SubscriberClient().pull(subscription=name)  # EFF101 [heuristic]
+    boto3.session.Session().client("ecs").run_task(taskDefinition=name)  # EFF101 [heuristic]
     for page in s3.get_paginator("list_objects_v2").paginate(Bucket="b"):  # EFF101 [heuristic]
         print(page)
-    s3.get_waiter("object_exists").wait(Bucket="b", Key=name)  # EFF101
+    s3.get_waiter("object_exists").wait(Bucket="b", Key=name)  # EFF101 [heuristic]
 
 
 async def tn_names_only(name, data, topic):
@@ -209,12 +210,12 @@ async def tn_async_clients(name):
 
 def tp_per_item(names, sqls):
     for name in names:
-        storage.Client()  # EFF102
-        grpc.insecure_channel(name)  # EFF102
-        botocore.session.get_session().create_client("s3")  # EFF102
-        documents.collection("c").document(name).get()  # EFF103
+        storage.Client()  # EFF102 [heuristic]
+        grpc.insecure_channel(name)  # EFF102 [heuristic]
+        botocore.session.get_session().create_client("s3")  # EFF102 [heuristic]
+        documents.collection("c").document(name).get()  # EFF103 [heuristic]
     for sql in sqls:
-        warehouse.query(sql)  # EFF103
+        warehouse.query(sql)  # EFF103 [heuristic]
 
 
 def tn_batch(names):
@@ -240,13 +241,13 @@ from websockets.sync.client import connect
 
 
 async def tp_waits(url, name):
-    with connect(url) as socket:  # EFF101
-        socket.recv()  # EFF101
+    with connect(url) as socket:  # EFF101 [heuristic]
+        socket.recv()  # EFF101 [heuristic]
         for message in socket:  # EFF101 [heuristic]
             print(message)
-    websocket.create_connection(url).recv()  # EFF101, EFF101
+    websocket.create_connection(url).recv()  # EFF101 [heuristic], EFF101 [heuristic]
     dns.resolver.resolve(name)  # EFF101 [heuristic]
-    feedparser.parse("https://example.com/feed")  # EFF101
+    feedparser.parse("https://example.com/feed")  # EFF101 [heuristic]
     feedparser.parse(url)  # EFF101 [heuristic]
 
 
@@ -273,12 +274,12 @@ slack = WebClient()
 
 
 async def tp_requests(url, path, key):
-    git.Repo.clone_from(url, path).remote().fetch()  # EFF101, EFF101
-    hub.get_repo("a/b").create_issue("t")  # EFF101 [heuristic], EFF101
+    git.Repo.clone_from(url, path).remote().fetch()  # EFF101 [heuristic], EFF101 [heuristic]
+    hub.get_repo("a/b").create_issue("t")  # EFF101 [heuristic], EFF101 [heuristic]
     for issue in hub.get_repo("a/b", lazy=True).get_issues():  # EFF101 [heuristic]
         print(issue)
-    slack.chat_postMessage(channel="c", text="t")  # EFF101
-    gspread.service_account().open_by_key(key).worksheet("w").get_all_values()  # EFF101, EFF101, EFF101
+    slack.chat_postMessage(channel="c", text="t")  # EFF101 [heuristic]
+    gspread.service_account().open_by_key(key).worksheet("w").get_all_values()  # EFF101 [heuristic], EFF101 [heuristic], EFF101 [heuristic]
 
 
 async def tn_no_request(path):
@@ -308,15 +309,15 @@ cache = redis.StrictRedis(host="cache")
 
 
 async def tp_statements(query, rows):
-    snowflake.connector.connect().cursor().execute(query)  # EFF101, EFF101
-    databricks_sql.connect().cursor().execute(query)  # EFF101, EFF101
-    mysql.connector.connect().cursor().execute(query)  # EFF101, EFF101, EFF101
-    clickhouse_connect.get_client().query(query)  # EFF101, EFF101
-    search.search(index="i")  # EFF101
-    search.indices.refresh(index="i")  # EFF101
+    snowflake.connector.connect().cursor().execute(query)  # EFF101 [heuristic], EFF101 [heuristic]
+    databricks_sql.connect().cursor().execute(query)  # EFF101 [heuristic], EFF101 [heuristic]
+    mysql.connector.connect().cursor().execute(query)  # EFF101 [heuristic], EFF101 [heuristic], EFF101 [heuristic]
+    clickhouse_connect.get_client().query(query)  # EFF101 [heuristic], EFF101 [heuristic]
+    search.search(index="i")  # EFF101 [heuristic]
+    search.indices.refresh(index="i")  # EFF101 [heuristic]
     helpers.bulk(search, rows)  # EFF101 [heuristic]
-    OpenSearch().info()  # EFF101
-    vectors.get_collection("c").query(query_texts=[query])  # EFF101, EFF101
+    OpenSearch().info()  # EFF101 [heuristic]
+    vectors.get_collection("c").query(query_texts=[query])  # EFF101 [heuristic], EFF101 [heuristic]
     cache.get("key")  # EFF101
 
 
@@ -334,16 +335,17 @@ async def tn_in_memory(query):
 def tp_statement_per_item(ids):
     collection = vectors.get_collection("c")
     for i in ids:
-        search.get(index="i", id=i)  # EFF103
-        collection.get(ids=[i])  # EFF103
+        search.get(index="i", id=i)  # EFF103 [heuristic]
+        collection.get(ids=[i])  # EFF103 [heuristic]
         cache.get(i)  # EFF103
 
 
-def tp_connection_per_item(hosts):
+def tp_connection_per_item(hosts, pool):
     for host in hosts:
-        mysql.connector.connect(host=host)  # EFF102
+        mysql.connector.connect(host=host)  # EFF102 [heuristic]
         mysql.connector.connect(host=host, pool_name="p")
         clickhouse_connect.get_client(host=host)
+        redis.StrictRedis(connection_pool=pool)  # EFF102
 
 
 def tn_one_call(rows, ids):
@@ -362,11 +364,15 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import scoped_session, sessionmaker
 from sqlalchemy.orm.session import Session
 
+from caching import CachedQuery
+
 engine = create_engine("postgresql://")
 Bound = sessionmaker(bind=engine)
 Later = sessionmaker(expire_on_commit=False)
 Threads = scoped_session(sessionmaker())
 Classed = sessionmaker(create_async_engine("postgresql+asyncpg://"), class_=AsyncSession)
+Cached = sessionmaker(engine, query_cls=CachedQuery)
+Several = sessionmaker(engine, binds={}, twophase=True, autobegin=False)
 
 
 async def tp_sessions(statement, model, typed: Session):
@@ -380,9 +386,18 @@ async def tp_sessions(statement, model, typed: Session):
     Threads.execute(statement)  # EFF101 [heuristic]
     Threads().query(model).all()  # EFF101 [heuristic]
     typed.execute(statement)  # EFF101
+    Several().query(model).all()  # EFF101
 
 
-async def tn_sessions(statement, model):
+async def tp_sessions_with_their_own_queries(model, settings):
+    Bound(query_cls=CachedQuery).query(model).all()  # EFF101 [heuristic]
+    Bound(**settings).query(model).all()  # EFF101 [heuristic]
+    Session(engine, query_cls=CachedQuery).query(model).all()  # EFF101 [heuristic]
+
+
+async def tn_sessions(statement, model, settings):
+    Cached().query(model).all()
+    sessionmaker(engine, **settings)().query(model).all()
     async with Classed() as session:
         waiting = session.execute(statement)
         await waiting
@@ -398,8 +413,8 @@ def tp_statement_per_item(statements):
 "#;
 
 /// The sessions of a `sessionmaker` are synchronous for certain when it is bound to an `Engine`,
-/// which an `AsyncSession` refuses, and untyped when it is given their class. The others may be
-/// of a class of the program, and so may their queries.
+/// which an `AsyncSession` refuses, and untyped when it is given their class or that of their
+/// queries. The others may be of a class of the program, and so may their queries.
 #[test]
 fn a_session_maker_tells_the_class_of_its_sessions() {
     let [said, found] = reports("client_libraries_sessions", SESSIONS);
@@ -438,19 +453,18 @@ async def tn_only_made(url, messages):
 
 
 async def tp_sent_at_once(messages, name):
-    ollama.chat(model="m", messages=messages, stream=False)  # EFF101
-    create_commit("r", [], commit_message="m", run_as_future=False)  # EFF101
+    ollama.chat(model="m", messages=messages, stream=False)  # EFF101 [heuristic]
     warehouse.list_rows(name)  # EFF101 [heuristic]
 
 
 async def tp_waits(url, wait):
-    with connect(url) as socket:  # EFF101
-        socket.recv(timeout=None)  # EFF101
+    with connect(url) as socket:  # EFF101 [heuristic]
+        socket.recv(timeout=None)  # EFF101 [heuristic]
         socket.recv(timeout=wait)  # EFF101 [heuristic]
 
 
 async def tn_does_not_wait(url):
-    with connect(url) as socket:  # EFF101
+    with connect(url) as socket:  # EFF101 [heuristic]
         socket.recv(0)
         socket.recv(timeout=0)
 "#;
@@ -475,7 +489,7 @@ traces = Langfuse()
 
 
 async def tp_maybe_nothing(rows, session: Session, name):
-    cursor = mysql.connector.connect().cursor()  # EFF101, EFF101
+    cursor = mysql.connector.connect().cursor()  # EFF101 [heuristic], EFF101 [heuristic]
     cursor.executemany("INSERT INTO t VALUES (%s)", rows)  # EFF101 [heuristic]
     helpers.bulk(search, rows)  # EFF101 [heuristic]
     session.begin_nested()  # EFF101 [heuristic]
@@ -484,22 +498,17 @@ async def tp_maybe_nothing(rows, session: Session, name):
     whoami(cache=True)  # EFF101 [heuristic]
 
 
-async def tp_always_something(rows):
-    search.bulk(operations=rows)  # EFF101
-    whoami()  # EFF101
-
-
 def tp_statement_given_by_name(tables):
     cursor = mysql.connector.connect().cursor()
     for table in tables:
         cursor.execute(operation=f"CREATE TABLE {table} (i INT)")
-        cursor.execute(operation=f"SELECT * FROM {table}")  # EFF103
+        cursor.execute(operation=f"SELECT * FROM {table}")  # EFF103 [heuristic]
 "#;
 
 /// A call that sends nothing for an empty list, with nothing pending, or while a cache has the
-/// answer is no certain wait. A statement passed by its name is read as one passed first is.
+/// answer may wait. A statement passed by its name is read as one passed first is.
 #[test]
-fn a_call_with_nothing_to_send_is_no_certain_wait() {
+fn a_call_with_nothing_to_send_may_wait() {
     let [said, found] = reports("client_libraries_nothing", NOTHING_TO_SEND);
     assert_eq!(found, said);
 }
@@ -507,11 +516,8 @@ fn a_call_with_nothing_to_send_is_no_certain_wait() {
 const OWN_CLASSES: &str = r#"import httpx2
 import mysql.connector
 import openai
-import slack_sdk
 import slack_sdk.web.client
 import sqlalchemy.orm.session
-from elasticsearch import Elasticsearch
-from google.cloud import pubsub_v1
 from sqlalchemy.orm import Session
 
 
@@ -520,32 +526,20 @@ class Silent(slack_sdk.web.client.WebClient):
         print(message)
 
 
-class Printing(slack_sdk.WebClient):
-    def api_call(self, method, **arguments):
-        print(method)
-
-
 class Counting(sqlalchemy.orm.session.Session):
     def execute(self, statement):
         print(statement)
 
 
-async def tp_requests_of_the_library(url, statement):
-    Silent().chat_update(channel="c", ts="1")  # EFF101
+async def tp_maybe_the_library(answer, url, statement, session: Session):
     Counting().scalars(statement)  # EFF101
-    Elasticsearch(url, node_class="requests").search(index="i")  # EFF101
-    pubsub_v1.SubscriberClient(transport="grpc").pull(subscription="s")  # EFF101
-    httpx2.Client(transport=httpx2.HTTPTransport()).get(url)  # EFF101
-
-
-async def tp_maybe_the_library(answer, url, session: Session, settings):
     session.execute("SELECT 1")  # EFF101 [heuristic]
-    Printing().chat_postMessage(channel="c", text="t")  # EFF101 [heuristic]
-    local = httpx2.Client(transport=httpx2.MockTransport(answer))
-    openai.OpenAI(http_client=local).models.list()  # EFF101 [heuristic]
+    Silent().chat_update(channel="c", ts="1")  # EFF101 [heuristic]
+    local = httpx2.MockTransport(answer)
+    openai.OpenAI(http_client=httpx2.Client(transport=local)).models.list()  # EFF101 [heuristic]
     httpx2.Client(transport=answer).get(url)  # EFF101 [heuristic]
-    Elasticsearch(url, node_class=answer).search(index="i")  # EFF101 [heuristic]
-    pubsub_v1.SubscriberClient(**settings).pull(subscription="s")  # EFF101 [heuristic]
+    httpx2.Client(transport=local, proxy=url).get(url)  # EFF101 [heuristic]
+    httpx2.Client(transport=local, mounts={"https://": answer}).get(url)  # EFF101 [heuristic]
 
 
 async def tn_calls_of_the_program(answer, url, statement):
@@ -554,23 +548,16 @@ async def tn_calls_of_the_program(answer, url, statement):
     httpx2.Client(transport=httpx2.MockTransport(answer)).get(url)
 
 
-def tp_pool_per_item(hosts, transport):
-    for host in hosts:
-        httpx2.Client(base_url=host)  # EFF102
-        httpx2.Client(base_url=host, transport=transport)  # EFF102 [heuristic]
-        pubsub_v1.SubscriberClient(transport=transport)  # EFF102 [heuristic]
-
-
 def tn_no_pool_per_item(hosts, answer):
     for host in hosts:
         httpx2.Client(base_url=host, transport=httpx2.MockTransport(answer))
         mysql.connector.connect(host=host, pool_reset_session=False)
 "#;
 
-/// A class has one set of rows under all its names, for the program's subclasses too; a client
-/// over a transport or a class of the program's own is no certain wait, nor a pool of its own.
+/// A class has one set of rows under all its names, for the program's subclasses too. A client over
+/// a local transport sends nothing and makes no pool, unless `proxy` or `mounts` may send elsewhere.
 #[test]
-fn a_client_of_the_programs_own_is_no_certain_wait() {
+fn a_client_of_the_programs_own_sends_nothing() {
     let [said, found] = reports("client_libraries_own", OWN_CLASSES);
     assert_eq!(found, said);
 }
@@ -596,21 +583,41 @@ def upload(name):
     storage.Client().bucket("b").blob(name).upload_from_string("x")
 "#;
 
-/// A call that sends no single statement is a database call to an effect boundary all the same.
-#[test]
-fn a_write_of_many_rows_reaches_the_database() {
-    let p = Project::new("client_libraries_many_rows");
+/// The lines of `source` that `EFF201` reports where the effect `forbidden` is forbidden.
+fn reaching(name: &str, forbidden: &str, source: &str) -> Vec<u64> {
+    let p = Project::new(name);
     p.write(
         "pyproject.toml",
-        "[[tool.heki.effect-boundaries]]\nname = \"no-database\"\nscopes = [\"rows\"]\nforbid = [\"db\"]\n",
+        &format!(
+            "[[tool.heki.effect-boundaries]]\nname = \"none\"\nscopes = [\"rows\"]\nforbid = [\"{forbidden}\"]\n"
+        ),
     );
-    p.write("rows.py", MANY_ROWS);
+    p.write("rows.py", source);
     let (code, stdout, stderr) = p.check(&["--output-format", "json", "--select", "EFF201"]);
     assert_eq!(code, 1, "{stdout}{stderr}");
     let reports: Vec<Value> = serde_json::from_str(&stdout).unwrap();
-    let lines: Vec<u64> = reports
-        .iter()
+    (reports.iter())
         .map(|r| r["line"].as_u64().unwrap())
-        .collect();
-    assert_eq!(lines, [7, 11, 15], "{stdout}");
+        .collect()
+}
+
+/// A call that sends no single statement is a database call to an effect boundary all the same.
+#[test]
+fn a_write_of_many_rows_reaches_the_database() {
+    let lines = reaching("client_libraries_many_rows", "db", MANY_ROWS);
+    assert_eq!(lines, [7, 11, 15]);
+}
+
+const IN_THE_BACKGROUND: &str = r#"from huggingface_hub import upload_file
+
+
+def publish(path):
+    return upload_file(path_or_fileobj=path, path_in_repo="m", repo_id="r", run_as_future=True)
+"#;
+
+/// An upload on a thread of the library does not wait here, and uses the network all the same.
+#[test]
+fn an_upload_in_the_background_reaches_the_network() {
+    let lines = reaching("client_libraries_background", "net", IN_THE_BACKGROUND);
+    assert_eq!(lines, [5]);
 }
