@@ -46,8 +46,8 @@ from langchain_openai import ChatOpenAI
 from langfuse import Langfuse
 
 client = openai.OpenAI()
-claude = anthropic.Anthropic()
-gemini = genai.Client()
+anthropic_client = anthropic.Anthropic()
+google_client = genai.Client()
 traces = Langfuse()
 model = ChatOpenAI()
 
@@ -58,16 +58,16 @@ async def tp_requests(url, messages, file):
         http.post(url)  # EFF101
     client.chat.completions.parse(model="m", messages=messages)  # EFF101
     client.audio.transcriptions.create(model="m", file=file)  # EFF101
-    claude.messages.count_tokens(model="m", messages=messages)  # EFF101
-    claude.beta.messages.create(model="m", messages=messages)  # EFF101
-    gemini.files.upload(file=file)  # EFF101
+    anthropic_client.messages.count_tokens(model="m", messages=messages)  # EFF101
+    anthropic_client.beta.messages.create(model="m", messages=messages)  # EFF101
+    google_client.files.upload(file=file)  # EFF101
     ollama.chat(model="m", messages=messages)  # EFF101
     traces.flush()  # EFF101 [heuristic]
     model.invoke(messages)  # EFF101 [heuristic]
 
 
 async def tp_chunks(messages, stream):
-    chat = gemini.chats.create(model="m")
+    chat = google_client.chats.create(model="m")
     chat.send_message("hi")  # EFF101
     for chunk in chat.send_message_stream("hi"):  # EFF101 [heuristic]
         print(chunk)
@@ -76,7 +76,7 @@ async def tp_chunks(messages, stream):
 
 async def tn_builds_only(answer, messages, url):
     httpx2.Client(transport=httpx2.MockTransport(answer)).get(url)
-    chat = gemini.chats.create(model="m")
+    chat = google_client.chats.create(model="m")
     chat.send_message_stream("hi")
     ollama.chat(model="m", messages=messages, stream=True)
 
@@ -92,7 +92,7 @@ async def tn_async_clients(url, messages, file):
             print(event)
     async with anthropic.AsyncAnthropic().messages.stream(model="m", messages=messages) as text:
         print(text)
-    await gemini.aio.files.upload(file=file)
+    await google_client.aio.files.upload(file=file)
     await ollama.AsyncClient().chat(model="m", messages=messages)
     await model.ainvoke(messages)
     await asyncio.to_thread(client.images.generate, prompt="a cat")
