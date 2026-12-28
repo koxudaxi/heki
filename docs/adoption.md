@@ -963,7 +963,8 @@ To know them, heki also analyzes the project as it was at the merge base of `<re
 memory: the files Git has in that commit, with the text they had. The contracts are those the
 commit has in its configuration. The other settings, the ignore files, the Python environment and
 the files Git ignores are those of the run. It does so only when
-the project has a finding to compare. When it has only comments for other tools to compare, heki
+the project has a finding to compare, or a heuristic report to count that lies in or through a
+changed file. When it has only comments for other tools to compare, heki
 analyzes just the changed files of the base, which takes little time.
 
 The first run against a base takes about one and a half times as long as a check without `--since`,
@@ -1028,11 +1029,11 @@ Of `# noqa: BLE001  # nosec B110`, only `# nosec B110` is new when the line had 
 for other tools that takes the place of a removed one with the same text in the same function is not
 reported, whatever it silences. With `lint.inline-suppressions = "allow"` no comment is reported.
 
-On a project with no heki configuration, run without a baseline, the line
-`Not shown: N heuristic report(s)` counts the heuristic reports `<ref>` did not have. With `--since`
-it is printed on stderr in every output format. heki does not analyze the base for this line alone:
-when the project has no other finding, it counts those in and through the changed files, also ones
-`<ref>` had, and the line says that `--heuristic` lists only the new ones.
+The line `Not shown: N heuristic report(s)` counts the heuristic reports that `<ref>` did not have
+and a baseline does not allow. `--heuristic` lists them. With `--since` the line is printed on
+stderr in every output format. A run that did not analyze the base, or could not, prints no line,
+as it does not know which reports are new. Setting `lint.heuristic`, also to `false`, or giving
+`--no-heuristic` ends the line.
 
 #### A change that edits its own check
 

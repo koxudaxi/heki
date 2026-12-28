@@ -14,7 +14,7 @@ mod walls;
 use crate::check::{RunBaseline, project_wide_files};
 use crate::{CheckArgs, OutputFormat};
 use anyhow::{Result, bail};
-use base::{Base, Reports};
+use base::{Base, BaseReports, Reports};
 use contracts::{Contracts, Which, by_contract};
 use heki_ast::LineIndex;
 use heki_diagnostics::{Diagnostic, FileLines, RatchetBaseline, TextEdit};
@@ -284,6 +284,7 @@ impl SinceDiff {
             files: files.collect(),
             base: Rc::clone(&self.base),
             wall_changes: Rc::clone(&self.wall_changes),
+            of_comments: OnceCell::new(),
             left_out: Cell::default(),
             added_contracts: RefCell::default(),
         }
@@ -336,6 +337,9 @@ pub(crate) struct ResolvedSince {
     files: FxHashMap<PathBuf, LineSet>,
     base: Rc<Base>,
     wall_changes: Rc<OnceCell<WallChanges>>,
+    /// The reports of the changed files of the base, when the run compares nothing but suppression
+    /// comments ([`Self::base_reports`]); `None` inside when those files do not analyze alone.
+    of_comments: OnceCell<Option<BaseReports>>,
     /// How many reports [`Self::keep`] left out, as the base had them.
     left_out: Cell<usize>,
     /// The contracts the base did not have whose reports [`Self::keep`] kept in code that is not
@@ -378,26 +382,64 @@ impl ResolvedSince {
             .any(|path| self.contains_file(path))
     }
 
+    /// Whether one of `diags` is in or through a file of the change.
+    pub(crate) fn changes_any(&self, diags: &[Diagnostic]) -> bool {
+        diags.iter().any(|d| self.in_changed_files(d))
+    }
+
     /// Whether the run needs the analysis of the base: `diags`, or the files of `project` that do
-    /// not parse, have a report it may have had, or a baseline entry may be one of its own.
-    pub(crate) fn compares(&self, diags: &[Diagnostic], project: &ProjectSources<()>) -> bool {
+    /// not parse, have a report it may have had, a baseline entry may be one of its own, or one of
+    /// the withheld reports `counted` is of the change ([`Self::withheld`]).
+    pub(crate) fn compares(
+        &self,
+        diags: &[Diagnostic],
+        counted: &[Diagnostic],
+        project: &ProjectSources<()>,
+    ) -> bool {
         self.base.recorded.get().is_some()
+            || self.changes_any(counted)
             || (diags.iter()).any(|d| self.compares_report(d) && !self.always_new(d))
             || project.errors.iter().any(|e| e.kind.is_report())
+    }
+
+    /// What the base had, to compare `diags` with and then the withheld reports the run counts
+    /// ([`Self::withheld`]), when `counts` says there are some to compare: the analysis one of them
+    /// needs serves the other. The changed files are enough for the reports on suppression
+    /// comments. They also serve these when the analysis for the count fails, as a count changes
+    /// no report the run shows.
+    fn base_reports(
+        &self,
+        diags: &[Diagnostic],
+        counts: &dyn Fn() -> bool,
+        run: SinceRun<'_>,
+    ) -> Option<&BaseReports> {
+        if diags.iter().all(|d| d.rule_code == INLINE_SUPPRESSION) {
+            let whole = (self.base).reports_to_count(counts(), run);
+            let of_changed = || self.base.analyze(run, Some(self)).ok();
+            let old = whole.or_else(|| self.of_comments.get_or_init(of_changed).as_ref());
+            if old.is_some() {
+                return old;
+            }
+        }
+        self.base.reports(run)
     }
 
     /// Keep the reports of `diags`, the ones of `all` that a baseline leaves in their order,
     /// that the base did not have. `all` is every report of the run: what a baseline holds back
     /// takes its part of what the base had. The base is analyzed only when a report is left to
-    /// compare, and only its changed files when each is on a suppression comment.
-    pub(crate) fn keep(&self, diags: &mut Vec<Diagnostic>, all: &[Diagnostic], run: SinceRun<'_>) {
+    /// compare ([`Self::base_reports`]).
+    pub(crate) fn keep(
+        &self,
+        diags: &mut Vec<Diagnostic>,
+        all: &[Diagnostic],
+        counts: &dyn Fn() -> bool,
+        run: SinceRun<'_>,
+    ) {
         diags.retain(|d| self.compares_report(d));
         if diags.iter().all(|d| self.always_new(d)) {
             return;
         }
-        let comments = (diags.iter()).all(|d| d.rule_code == INLINE_SUPPRESSION);
-        let comments = comments.then(|| self.base.analyze(run, Some(self)).ok());
-        if let Some(old) = (comments.flatten().as_ref()).or_else(|| self.base.reports(run)) {
+        if let Some(old) = self.base_reports(diags, counts, run) {
             let there = self.leave_out(diags, all, (&old.shown, &old.contracts), run.project);
             self.left_out.set(FoldedCount::of(there.iter()).shown());
             for d in diags.iter().filter(|d| !self.on_added_line(d)) {
@@ -475,7 +517,7 @@ impl ResolvedSince {
     ) {
         let all: Vec<Diagnostic> = errors.iter().filter_map(|e| e.diagnostic()).collect();
         let (mut new, of_rules) = (all.clone(), self.left_out.take());
-        self.keep(&mut new, &all, run);
+        self.keep(&mut new, &all, &|| false, run);
         self.left_out.set(of_rules + self.left_out.get());
         errors.retain(|e| !e.kind.is_report() || new.iter().any(|d| d.path == e.path));
         self.note(format, &|_| false);
@@ -533,28 +575,20 @@ impl ResolvedSince {
 
     /// How many of `past`, the reports of `withheld` no baseline entry allows, the base did not
     /// have, counted as output prints them. The run of `all` withholds `withheld`. A base that was
-    /// not analyzed for other reports is not for these: they are then those of the changed files.
-    /// Empty when the run does not print the count (`told`).
+    /// not analyzed for other reports is analyzed when one is in or through the changed files.
+    /// Empty without that analysis: the run does not know which are new.
     pub(crate) fn withheld(
         &self,
         (mut past, withheld): (Vec<Diagnostic>, &[Diagnostic]),
         all: &[Diagnostic],
-        project: &ProjectSources<()>,
-        told: bool,
+        run: SinceRun<'_>,
     ) -> FoldedCount {
-        if !told || past.is_empty() {
+        let old = (self.base).reports_to_count(self.changes_any(&past), run);
+        let Some(old) = old.filter(|_| !past.is_empty()) else {
             return FoldedCount::default();
-        }
-        if let Some(Ok(old)) = self.base.reports.get() {
-            self.leave_out(
-                &mut past,
-                &[all, withheld].concat(),
-                (&old.all, &old.contracts),
-                project,
-            );
-        } else {
-            past.retain(|d| self.in_changed_files(d));
-        }
+        };
+        let old = (&old.all, &old.contracts);
+        self.leave_out(&mut past, &[all, withheld].concat(), old, run.project);
         FoldedCount::of(past.iter())
     }
 }

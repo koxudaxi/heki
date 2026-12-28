@@ -198,15 +198,13 @@ fn run_steps(p: &Project, steps: &[Step]) {
     let cache = p.dir.join(".heki_cache");
     let check = ["check", "--heuristic", "--fail-on", "warning"];
     let json = [&check[..], &["--output-format", "json"]].concat();
-    // Without `--heuristic`, the heuristic reports of exact rules are withheld. The project
-    // configures heki, so the run does not count them
-    // (`a_cached_run_counts_the_withheld_reports_of_each_edit` checks the count).
+    // Without `--heuristic`, the heuristic reports of exact rules are withheld, and each cached
+    // run counts them as the run with no cache does.
     let exact = ["check", "--fail-on", "warning"];
     let (first, way) = p.heki_incrementally(&cache, &check);
     assert!(way.starts_with("cold"), "{way}");
     assert!(first.1.contains("EFF101"), "{first:?}");
-    let (first, _) = p.heki_incrementally(&cache, &exact);
-    assert!(!first.2.contains("Not shown:"), "{first:?}");
+    p.heki_incrementally(&cache, &exact);
     for step in steps {
         for edit in &step.edits {
             apply(p, edit);
@@ -1712,8 +1710,8 @@ fn a_cached_run_after_an_edit_that_only_moves_code_analyzes_the_edited_file_alon
     assert!(out.contains("pkg/conn.py:10:13:"), "{out}");
 }
 
-/// On a project with no heki configuration, a run counts the heuristic reports it withholds:
-/// after each edit, the cached run prints the count a run with no cache prints.
+/// A run counts the heuristic reports it withholds: after each edit, the cached run prints the
+/// count a run with no cache prints.
 #[test]
 fn a_cached_run_counts_the_withheld_reports_of_each_edit() {
     // A wait whose length the caller passes, which may be zero: a heuristic `EFF101` report.
@@ -1736,6 +1734,46 @@ fn a_cached_run_counts_the_withheld_reports_of_each_edit() {
     assert_eq!(count(&p).as_deref(), Some("1"));
     std::fs::remove_file(p.dir.join("b.py")).unwrap();
     assert_eq!(count(&p), None);
+}
+
+/// Twelve call sites in two files reach one waiting call and are counted as one report. When lines
+/// move, first above that call and then in one of the files, the cached runs still fold them.
+#[test]
+fn a_cached_run_folds_the_withheld_reports_of_files_it_does_not_analyze_again() {
+    let helper = "import time\n\n\ndef pause(delay):\n    time.sleep(delay)\n";
+    let caller = format!(
+        "from helper import pause\n\n\nasync def run(delay):\n{}",
+        "    pause(delay)\n".repeat(6)
+    );
+    for config in ["", "target-version = \"py312\"\n"] {
+        let p = Project::new("cache_oracle_withheld_folded");
+        p.write("pyproject.toml", "[project]\nname = \"t\"\n");
+        if !config.is_empty() {
+            p.write("heki.toml", config);
+        }
+        p.write("helper.py", helper)
+            .write("one.py", &caller)
+            .write("two.py", &caller);
+        let cache = p.dir.join(".heki_cache");
+        let folded = |start: &str| {
+            let ((code, out, err), way) = p.heki_incrementally(&cache, &["check"]);
+            assert_eq!((code, out.as_str()), (0, ""), "{err}");
+            assert!(err.contains("Not shown: 1 heuristic report(s)"), "{err}");
+            assert!(way.starts_with(start), "{way}");
+        };
+        folded("cold");
+        p.write("helper.py", &format!("# a note\n{helper}"));
+        folded("warm (3 files analyzed again");
+        p.write("one.py", &format!("# a note\n{caller}"));
+        folded("warm (1 file analyzed again");
+        // A run that prints no count analyzes no caller again for it.
+        let args = ["check", "--no-heuristic"];
+        assert!(p.heki_incrementally(&cache, &args).1.starts_with("cold"));
+        p.write("helper.py", helper);
+        let ((_, _, err), way) = p.heki_incrementally(&cache, &args);
+        assert!(!err.contains("Not shown:"), "{err}");
+        assert!(way.starts_with("warm (1 file analyzed again"), "{way}");
+    }
 }
 
 /// A bare `# noqa` is a report under `"report"` while it hides one, which an edit of another file

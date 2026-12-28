@@ -117,10 +117,10 @@ and every violation of a declared contract, the heuristic ones included.
 - The heuristic reports of a rule are shown with `lint.heuristic = true` (`--heuristic`), or when
   its code or name is selected.
 - A contract rule runs when its contract is declared, whatever its certainty.
-- On a project with no heki configuration, run without a baseline, a run of `full` or `concise`
-  output that leaves heuristic reports out ends with a note saying how many. Once heki is set up,
-  what a run shows is the maintainers' choice, and the note comes only with `--select` or
-  `--extend-select`. [`heki recommend --all`](recommend.md) counts the reports withheld on any project.
+- A run of `full` or `concise` output that leaves heuristic reports out ends with a line saying how
+  many, for information, unless the configuration or the command line sets `heuristic`
+  ([Rule selection](configuration.md#rule-selection-toolhekilint)).
+  [`heki recommend --all`](recommend.md) counts the reports withheld on any project.
 - Only an exact report fails a run by default, and in test code no report of a default rule does:
   it is a `warning` there, exact or heuristic. A heuristic report is a `warning`, whatever its
   rule's default severity, and fails the run only with

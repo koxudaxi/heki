@@ -159,6 +159,14 @@ struct Loaded {
 }
 
 impl Watcher<'_> {
+    /// Whether the watch prints text, which ends with its counts.
+    fn prints_text(&self) -> bool {
+        matches!(
+            self.args.output_format,
+            OutputFormat::Full | OutputFormat::Concise
+        )
+    }
+
     fn opts(&self) -> ProjectOptions<'_> {
         ProjectOptions {
             paths: &self.args.paths,
@@ -191,6 +199,9 @@ impl Watcher<'_> {
             &RunTexts::new(&Source::read_text),
         )?;
         ws.compare_baseline_by_project();
+        if self.prints_text() {
+            ws.count_withheld();
+        }
         Ok(Loaded {
             ws,
             errors,
@@ -246,21 +257,17 @@ impl Watcher<'_> {
         for e in report.failure.iter().chain(&errors) {
             crate::failure::print(self.args.output_format, e);
         }
-        if matches!(
-            self.args.output_format,
-            OutputFormat::Full | OutputFormat::Concise
-        ) {
+        if self.prints_text() {
             eprintln!(
                 "[heki watch] {} diagnostic(s) in {} file(s); watching for changes.",
                 all.len(),
                 report.diags.len()
             );
-            let told = |ws: &&Workspace| {
-                heki_rules::shows_next_steps(&ws.env.cfg, ws.baseline_path().is_some())
-                    || crate::check::selectors(&self.args.analysis).chosen()
-            };
-            let note = (ws.filter(told))
-                .and_then(|ws| heki_rules::heuristic_hint(&withheld_shown(report, ws), true, None));
+            let counts = ws.filter(|ws| ws.selection().counts_withheld());
+            let note = counts.and_then(|ws| {
+                let withheld = withheld_shown(report, ws);
+                ws.selection().heuristic_hint(&withheld, None)
+            });
             crate::color::print_part(note);
         }
         if matches!(self.args.output_format, OutputFormat::Full) {

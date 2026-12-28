@@ -192,8 +192,8 @@ pub struct RuleSelection {
     /// The enabled rules whose heuristic reports are withheld: those of no contract that run
     /// without being named while `lint.heuristic` is off.
     exact_reports_only: BTreeSet<&'static str>,
-    /// `lint.heuristic`, the command line's over the configuration's.
-    heuristic: bool,
+    /// `lint.heuristic`, the command line's over the configuration's; `None` where neither sets it.
+    heuristic: Option<bool>,
     /// The rules `ignore` names (by code, slug, or prefix), each with the first selector that
     /// does.
     ignored: BTreeMap<&'static str, IgnoredBy>,
@@ -459,7 +459,7 @@ impl RuleSelection {
         lint: &LintConfig,
         cli: &Selectors,
     ) -> Result<Self, SelectionError> {
-        let heuristic = cli.heuristic.or(lint.heuristic).unwrap_or(false);
+        let heuristic = cli.heuristic.or(lint.heuristic);
         let mut enabled = enabled_before_ignore(rules, lint, cli)?;
         let of_contracts = rules
             .iter()
@@ -473,7 +473,7 @@ impl RuleSelection {
             .copied()
             .filter(|code| {
                 named(rules, code).is_some_and(|r| {
-                    !r.shows_heuristic_reports(named_codes.contains(code), heuristic)
+                    !r.shows_heuristic_reports(named_codes.contains(code), heuristic == Some(true))
                 })
             })
             .collect();
@@ -546,12 +546,6 @@ impl RuleSelection {
         self.is_enabled(code) && self.named.contains(code)
     }
 
-    /// Whether the heuristic reports of the rules that run unnamed are shown
-    /// (`lint.heuristic`).
-    pub fn heuristic(&self) -> bool {
-        self.heuristic
-    }
-
     /// Whether `lint.unfixable` names the rule `code`: `--fix` and `--diff` leave its fixes out.
     pub fn is_unfixable(&self, code: &str) -> bool {
         self.unfixable.contains(code)
@@ -602,7 +596,36 @@ impl RuleSelection {
 
     /// Whether `--heuristic` / `lint.heuristic = true` is active for this run.
     pub fn heuristic_enabled(&self) -> bool {
-        self.heuristic
+        self.heuristic == Some(true)
+    }
+
+    /// Whether a run says how many heuristic reports it withholds ([`Self::heuristic_hint`]): not
+    /// when the configuration or the command line sets `lint.heuristic`, as leaving them out is
+    /// then a choice.
+    pub fn counts_withheld(&self) -> bool {
+        self.heuristic.is_none()
+    }
+
+    /// The line a text output ends with when a run withholds heuristic reports of the rules that
+    /// ran: how many, as output would show them, and the option that lists them, named as a
+    /// description, not as a command: a first run would take a command for its next step, while a
+    /// report whose premises heki could not establish may be wrong about the code. No line when
+    /// nothing is `withheld` (the heuristic rules that are off alone are no report the run held
+    /// back) or the run does not count them ([`Self::counts_withheld`]). With the option, a run
+    /// over the changes `since` a git ref lists only what the ref did not have.
+    pub fn heuristic_hint(
+        &self,
+        withheld: &crate::FoldedCount,
+        since: Option<&str>,
+    ) -> Option<String> {
+        let reports: usize = withheld.by_rule().values().sum();
+        let listed = since.map_or("them".into(), |at| format!("those `{at}` did not have"));
+        (reports > 0 && self.counts_withheld()).then(|| {
+            format!(
+                "Not shown: {reports} heuristic report(s), which may be wrong about the code \
+                 (`--heuristic` lists {listed})."
+            )
+        })
     }
 
     /// Remove the heuristic reports of the rules that show only their exact ones, and count
@@ -640,37 +663,11 @@ impl RuleSelection {
     }
 }
 
-/// Whether a run ends with the lines that point past what it shows ([`heuristic_hint`],
-/// [`next_step`]): when nobody has set heki up in the project, which has no heki
-/// configuration (`cfg` is [`HekiConfig::configured`] when it has one) and is run without a
-/// `baseline`. Once the maintainers have configured heki, what a run shows is their choice, and
-/// `heki recommend` counts what it leaves out.
+/// Whether a run that shows nothing ends with what to run next ([`next_step`]): when nobody has
+/// set heki up in the project, which has no heki configuration (`cfg` is
+/// [`HekiConfig::configured`] when it has one) and is run without a `baseline`.
 pub fn shows_next_steps(cfg: &HekiConfig, baseline: bool) -> bool {
     !cfg.configured && !baseline
-}
-
-/// The line a text output ends with when a run withholds heuristic reports of the rules that ran
-/// (`lint.heuristic` is off): how many, as output would show them, and the option that lists them,
-/// named as a description, not as a command: a first run would take a command for its next step,
-/// while a report whose premises heki could not establish may be wrong about the code. Nothing
-/// withheld, no line: the heuristic
-/// rules that are off alone are no report the run held back. Only a run that [`shows_next_steps`]
-/// or whose command line chooses the rules ([`Selectors::chosen`]) has it (`told`): a user who
-/// just asked for rules is not left to read their silence as a clean result. With the option, a
-/// run over the changes `since` a git ref lists only what the ref did not have.
-pub fn heuristic_hint(
-    withheld: &crate::FoldedCount,
-    told: bool,
-    since: Option<&str>,
-) -> Option<String> {
-    let reports: usize = withheld.by_rule().values().sum();
-    let listed = since.map_or("them".into(), |at| format!("those `{at}` did not have"));
-    (reports > 0 && told).then(|| {
-        format!(
-            "Not shown: {reports} heuristic report(s), which may be wrong about the code \
-             (`--heuristic` lists {listed})."
-        )
-    })
 }
 
 /// The plain words for what the rules of `family` look for, in the line saying what a run
@@ -888,7 +885,7 @@ mod tests {
             named: BTreeSet::from(["OPT111"]),
             per_file: Vec::new(),
             exact_reports_only: BTreeSet::from(["OPT110"]),
-            heuristic: false,
+            heuristic: None,
             ignored: BTreeMap::new(),
             fail: BTreeSet::new(),
             unfixable: BTreeSet::new(),
@@ -921,8 +918,10 @@ mod tests {
 
     #[test]
     fn nothing_withheld_is_no_line() {
+        let selection = sel(&LintConfig::default(), &[], &[], &[]);
+        assert!(selection.counts_withheld());
         let withheld = crate::FoldedCount::default();
-        assert_eq!(heuristic_hint(&withheld, true, None), None);
+        assert_eq!(selection.heuristic_hint(&withheld, None), None);
     }
 
     #[test]

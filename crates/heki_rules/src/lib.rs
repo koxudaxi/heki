@@ -73,7 +73,7 @@ pub use removed::{REMOVED_RULES, Removal, RemovedRule, removed_rule};
 pub use run_texts::{FileText, RunTexts};
 pub use selection::{
     EffectiveSelectors, IgnoredBy, RuleSelection, SelectionError, Selectors, checked_line,
-    heuristic_hint, next_step, not_failing_note, shows_next_steps,
+    next_step, not_failing_note, shows_next_steps,
 };
 pub(crate) use sites::{FnSites, SitesBySpan};
 pub use snapshot::{

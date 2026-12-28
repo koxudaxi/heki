@@ -662,16 +662,20 @@ fn a_baseline_withheld_heuristic_reports_and_files_heki_cannot_parse_are_said() 
         )),
         "{diagnostics}"
     );
-    // A run with a baseline says nothing of the heuristic report it withholds, unless its command
-    // line selects rules. The JSON object below counts it, and so does the prompt of a run without
-    // the baseline.
+    // The prompt counts the heuristic report the run withholds, as the JSON object below does,
+    // unless the command line leaves such reports out.
     let note = "\nNot shown: 1 heuristic report(s), which may be wrong about the code (`--heuristic` lists them).\n";
-    assert!(!diagnostics.contains("Not shown:"), "{diagnostics}");
-    let selects = ["--baseline", "b.toml", "--extend-select", "OPT103"];
-    for args in [&[][..], &selects] {
+    let selects = [&baseline[..], &["--extend-select", "OPT103"]].concat();
+    let left_out = [&baseline[..], &["--no-heuristic"]].concat();
+    for (args, told) in [
+        (&baseline[..], true),
+        (&[], true),
+        (&selects, true),
+        (&left_out, false),
+    ] {
         let text = prompt(&p, &[args, &["--generate-prompt"]].concat());
         let diagnostics = section(&text, "Diagnostics");
-        assert!(diagnostics.contains(note), "{args:?}: {diagnostics}");
+        assert_eq!(diagnostics.contains(note), told, "{args:?}: {diagnostics}");
     }
     assert!(
         diagnostics.ends_with(

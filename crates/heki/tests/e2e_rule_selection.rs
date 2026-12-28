@@ -294,26 +294,86 @@ fn a_text_run_says_how_many_heuristic_reports_it_left_off() {
         let (_, _, stderr) = p.heki(&["check", "--output-format", format]);
         assert!(!stderr.contains("heuristic"), "{format}: {stderr}");
     }
-    // Once heki is set up in the project, what a run shows is the maintainers' choice: a run with
-    // a baseline, or of a project with a heki configuration, says nothing of what it withholds,
-    // unless its command line selects rules.
-    let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml", "--update-baseline"]);
+    // A run with a baseline counts the withheld reports the baseline does not allow.
+    let baseline = ["check", "--baseline", "b.toml"];
+    let (code, _, stderr) = p.heki(&[&baseline[..], &["--update-baseline"]].concat());
     assert_eq!(code, 0, "{stderr}");
-    let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
+    let (code, _, stderr) = p.heki(&baseline);
     assert_eq!(code, 0, "{stderr}");
+    assert!(stderr.ends_with(note), "{stderr}");
+    std::fs::remove_file(p.dir.join("b.toml")).unwrap();
+    let (code, _, stderr) =
+        p.heki(&[&baseline[..], &["--heuristic", "--update-baseline"]].concat());
+    assert_eq!(code, 0, "{stderr}");
+    p.write("more.py", POSSIBLY_BLOCKING);
+    let (code, _, stderr) = p.heki(&baseline);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stderr.ends_with(note), "{stderr}");
+    std::fs::remove_file(p.dir.join("more.py")).unwrap();
+    let (_, _, stderr) = p.heki(&baseline);
     assert!(!stderr.contains("Not shown:"), "{stderr}");
-    let p = heuristic_and_contract("heuristic_hint_configured", "");
-    for (args, told) in [
-        (&[][..], false),
-        (&["--output-format", "concise"], false),
-        (&["--select", "ALL"], true),
-        (&["--extend-select", "OPT"], true),
-        (&["--extend-select", "EFF101"], false),
-    ] {
-        let (_, _, stderr) = p.heki(&[&["check"][..], args].concat());
-        assert_eq!(stderr.contains(note), told, "{args:?}: {stderr}");
-        assert!(!stderr.contains("Next:"), "{args:?}: {stderr}");
-    }
+}
+
+/// A heki configuration keeps the line, as it does not say that it wants the reports left out:
+/// `lint.heuristic` says it, in any configuration file and on the command line.
+#[test]
+fn a_set_heuristic_option_ends_the_count_of_a_configured_project() {
+    let note = "Not shown: 1 heuristic report(s), which may be wrong about the code (`--heuristic` lists them).\n";
+    let runs = |p: &Project, runs: &[(&[&str], bool)]| {
+        for (args, told) in runs {
+            let (_, _, stderr) = p.heki(&[&["check"][..], args].concat());
+            assert_eq!(stderr.contains(note), *told, "{args:?}: {stderr}");
+            assert_eq!(stderr.contains("Not shown:"), *told, "{args:?}: {stderr}");
+            assert!(!stderr.contains("Next:"), "{args:?}: {stderr}");
+        }
+    };
+    let unset = heuristic_and_contract("heuristic_hint_configured", "");
+    runs(
+        &unset,
+        &[
+            (&[], true),
+            (&["--output-format", "concise"], true),
+            (&["--output-format", "json"], false),
+            (&["--output-format", "github"], false),
+            (&["--select", "ALL"], true),
+            (&["--extend-select", "OPT"], true),
+            (&["--extend-select", "EFF101"], false),
+            (&["--no-heuristic"], false),
+            (&["--no-heuristic", "--select", "ALL"], false),
+            (&["--heuristic"], false),
+        ],
+    );
+    let off = heuristic_and_contract("heuristic_hint_off", "heuristic = false\n");
+    runs(
+        &off,
+        &[
+            (&[], false),
+            (&["--select", "ALL"], false),
+            (&["--heuristic"], false),
+        ],
+    );
+    let on = heuristic_and_contract("heuristic_hint_on", "heuristic = true\n");
+    runs(&on, &[(&[], false), (&["--no-heuristic"], false)]);
+    // A `heki.toml`, whose contracts are in a file it includes.
+    let p = Project::new("heuristic_hint_heki_toml");
+    p.write("app.py", POSSIBLY_BLOCKING).write(
+        "walls.toml",
+        "[[effect-boundaries]]\nname = \"pure\"\nscopes = [\"app\"]\nforbid = [\"db\"]\n",
+    );
+    let include = "include = [\"walls.toml\"]\n";
+    p.write("heki.toml", include);
+    runs(&p, &[(&[], true)]);
+    p.write(
+        "heki.toml",
+        &format!("{include}\n[lint]\nheuristic = false\n"),
+    );
+    runs(&p, &[(&[], false)]);
+    // A project nobody has configured: the option of the command line counts there too.
+    std::fs::remove_file(p.dir.join("heki.toml")).unwrap();
+    let (_, _, stderr) = p.heki(&["check"]);
+    assert!(stderr.contains(note), "{stderr}");
+    let (_, _, stderr) = p.heki(&["check", "--no-heuristic"]);
+    assert!(!stderr.contains("Not shown:"), "{stderr}");
 }
 
 #[test]
@@ -615,19 +675,20 @@ fn the_first_run_line_names_all_and_a_selecting_run_does_not() {
     std::fs::remove_file(p.dir.join("app/api.py")).unwrap();
     // Not once heki is set up in the project: a `[tool.heki]` table or a `heki.toml`, also one
     // that holds only `target-version`, as `heki init` writes it on a project with no report and
-    // no contract to enable. A heuristic report withheld there is not counted either.
+    // no contract to enable. A heuristic report withheld there is still counted.
     p.write("app/wait.py", POSSIBLY_BLOCKING);
-    assert!(stderr(&[]).contains("\nNot shown: 1 heuristic report(s)"));
+    let note = "Not shown: 1 heuristic report(s), which may be wrong about the code (`--heuristic` lists them).\n";
+    assert!(stderr(&[]).contains(&format!("\n{note}Next:")));
     let only_target = "target-version = \"py312\"\n";
     p.write(
         "pyproject.toml",
         &format!("[project]\nname = \"t\"\n\n[tool.heki]\n{only_target}"),
     );
     let checked_wait = format!("Checked 3 file(s) (5 function(s)) with 12 rule(s) {families}");
-    assert_eq!(stderr(&[]), format!("{checked_wait}: no reports.\n"));
+    assert_eq!(stderr(&[]), format!("{checked_wait}: no reports.\n{note}"));
     p.write("pyproject.toml", "[project]\nname = \"t\"\n")
         .write("heki.toml", only_target);
-    assert_eq!(stderr(&[]), format!("{checked_wait}: no reports.\n"));
+    assert_eq!(stderr(&[]), format!("{checked_wait}: no reports.\n{note}"));
     std::fs::remove_file(p.dir.join("heki.toml")).unwrap();
     std::fs::remove_file(p.dir.join("app/wait.py")).unwrap();
     // Not once a contract is declared.

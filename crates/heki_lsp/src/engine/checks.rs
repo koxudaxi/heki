@@ -3,6 +3,37 @@
 use super::*;
 use heki_rules::SearchSteps;
 
+impl Checked {
+    /// What a check of the file at `path` that found `diags` and withheld `withheld` (both before
+    /// the Ratchet baseline) keeps, having read `reads`. Output shows the places of `diags` in other
+    /// files. Of the withheld reports it shows how many there are, folded by their places
+    /// ([`heki_diagnostics::FoldKey`]), when it `counts_withheld`.
+    pub(super) fn of(
+        path: &Path,
+        (diags, withheld): (Vec<Diagnostic>, Vec<Diagnostic>),
+        reads: KeySet,
+        counts_withheld: bool,
+    ) -> Self {
+        let found = || diags.iter().chain(&withheld);
+        let examples = found().any(|d| EXAMPLE_RULES.contains(&d.rule_code.as_str()));
+        let related = diags.iter().flat_map(|d| &d.related).map(|r| &r.path);
+        let counted = counts_withheld.then_some(&withheld);
+        let folded = (counted.into_iter().flatten()).filter_map(|d| d.fold_key.as_ref());
+        let folded = folded.flat_map(|key| &key.places).map(|place| &place.path);
+        let shown = (related.chain(folded).filter(|of| *of != path))
+            .cloned()
+            .collect();
+        Self {
+            diags,
+            reads,
+            examples,
+            withheld,
+            shown,
+            failure: None,
+        }
+    }
+}
+
 /// What the checks of one state share, when their caller made it for them.
 pub(super) type Given<'s, 'a> = (
     Option<&'s SharedTables<'a>>,
@@ -72,6 +103,12 @@ impl Workspace {
         files.iter().map(&mut of_file).collect()
     }
 
+    /// Say how many reports the checks from now on withhold: each file is checked again when a
+    /// place its withheld reports fold by moves. Not for output that shows no count.
+    pub fn count_withheld(&mut self) {
+        self.counts_withheld = self.selection.counts_withheld();
+    }
+
     /// What a check that found `diags` in the file `parsed` keeps of it.
     fn checked_file(
         &self,
@@ -79,28 +116,14 @@ impl Workspace {
         mut diags: Vec<Diagnostic>,
         (reads, failure): (KeySet, Option<heki_rules::RuleConfigError>),
     ) -> Checked {
-        let examples = diags
-            .iter()
-            .any(|d| EXAMPLE_RULES.contains(&d.rule_code.as_str()));
         let withheld = self.selection.take_heuristic(&mut diags);
-        let shown = diags
-            .iter()
-            .flat_map(|d| &d.related)
-            .filter(|r| r.path != parsed.path)
-            .map(|r| r.path.clone())
-            .collect();
+        let mut checked = Checked::of(&parsed.path, (diags, withheld), reads, self.counts_withheld);
+        checked.failure = failure;
         // Baseline keys name the file, so the counts of one file are the counts of its keys.
         if let Some(baseline) = self.file_baseline() {
-            baseline.keep_file_regressions(&mut diags, &|_| parsed.rel.clone());
+            baseline.keep_file_regressions(&mut checked.diags, &|_| parsed.rel.clone());
         }
-        Checked {
-            diags,
-            reads,
-            examples,
-            withheld,
-            shown,
-            failure,
-        }
+        checked
     }
 
     /// Keep what a check of `path` found and return its shown and withheld diagnostics.

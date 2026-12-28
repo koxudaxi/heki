@@ -1011,8 +1011,10 @@ fn fix_in_memory(
         let key_path = a.project.baseline_key();
         baseline.keep_shown(&mut shown, &a.found.withheld, &key_path, a.touched.as_ref())?;
         if let Some(since) = &a.since {
-            a.analysis = a.analysis.filter(|_| !since.compares(&shown, &a.project));
-            since.keep(&mut shown, &a.found.diags, a.run(args));
+            let compares = since.compares(&shown, &[], &a.project);
+            a.analysis = a.analysis.filter(|_| !compares);
+            let counts = || since.changes_any(&a.withheld_shown(args, baseline, &a.found.diags));
+            since.keep(&mut shown, &a.found.diags, &counts, a.run(args));
         }
         // The next pass replaces `a`, which the keys borrow.
         drop(key_path);
@@ -1231,7 +1233,8 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
         crate::suppressed::write(path, &analyzed.hidden, &analyzed.project, touched)?;
     }
     // The report analyzes the base then: a large project would not fit in memory twice.
-    if (analyzed.since.as_ref()).is_some_and(|s| s.compares(&diags, &analyzed.project)) {
+    let counted = analyzed.counted_withheld(args);
+    if (analyzed.since.as_ref()).is_some_and(|s| s.compares(&diags, counted, &analyzed.project)) {
         analyzed.analysis = None;
     }
     let output = heki_ir::walk::phase("output");
@@ -1892,16 +1895,15 @@ fn report(
         (since, diags.clone())
     });
     let text = matches!(fmt, OutputFormat::Full | OutputFormat::Concise);
-    let chosen = selectors(&args.analysis).chosen();
-    let unconfigured = heki_rules::shows_next_steps(&project.env.cfg, baseline_path.is_some());
-    let told = unconfigured || chosen;
-    let counted = told && (text || since.is_some());
-    let counted: &[Diagnostic] = if counted { withheld } else { &[] };
-    let withheld_shown = baseline.withheld_shown(&diags, counted, &key_path, touched);
+    let withheld_shown = analyzed.withheld_shown(args, baseline, &diags);
     let compared = baseline.keep_shown(&mut diags, withheld, &key_path, touched)?;
-    if let Some((since, all)) = &since {
-        since.keep(&mut diags, all, analyzed.run(args));
-    }
+    let withheld = if let Some((since, all)) = &since {
+        let counts = || since.changes_any(&withheld_shown);
+        since.keep(&mut diags, all, &counts, analyzed.run(args));
+        since.withheld((withheld_shown, withheld), all, analyzed.run(args))
+    } else {
+        heki_rules::FoldedCount::of(&withheld_shown)
+    };
     let held = compared.as_ref().map_or(0, |(_, held)| *held);
     if let (Some(bp), Some(baseline), Some((cmp, _))) = (baseline_path, recorded, compared)
         && since.is_none()
@@ -2111,7 +2113,7 @@ fn report(
     }
     // Every format: a JSON array has no place for it.
     not_shown_note(not_shown, fmt);
-    let withheld = if let Some((since, all)) = &since {
+    if let Some((since, all)) = &since {
         // Whether the update the note names takes what the reports add.
         since.note(fmt, &|names| {
             let mut update = args.clone();
@@ -2122,11 +2124,8 @@ fn report(
                 grown.iter().all(|grown| named.contains_key(&grown.key))
             })
         });
-        since.withheld((withheld_shown, withheld), all, project, told)
-    } else {
-        heki_rules::FoldedCount::of(&withheld_shown)
-    };
-    let heuristic = heki_rules::heuristic_hint(&withheld, told, args.since.as_deref());
+    }
+    let heuristic = (analyzed.selection).heuristic_hint(&withheld, args.since.as_deref());
     if text {
         for note in &analyzed.found.hook_notes {
             eprintln!("{note}");
@@ -2134,8 +2133,9 @@ fn report(
         let not_failing = not_failing_hint(&diags, fail_on, baseline_path.is_some())
             .map(|note| notes.dim(note).to_string());
         // A file given as a path selects what is shown, as `--touched` does.
-        let next = (analyzed.found.missed_roots.clone())
-            .or_else(|| (passed && unconfigured).then(|| heki_rules::next_step(chosen).to_owned()));
+        let next = passed && heki_rules::shows_next_steps(cfg, baseline_path.is_some());
+        let next = next.then(|| heki_rules::next_step(selectors(&args.analysis).chosen()).into());
+        let next = analyzed.found.missed_roots.clone().or(next);
         closing_lines([not_failing, heuristic, next], passed);
     } else if let Some(note) = heuristic.filter(|_| analyzed.since.is_some()) {
         log_line(fmt, &note);

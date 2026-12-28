@@ -17,7 +17,7 @@ use heki_env::{HekiConfig, Severity};
 use heki_rules::project::{CommandPaths, Facts, ProjectEnv};
 use heki_rules::{
     Activation, CORE_RULES, Certainty, EffectiveSelectors, RuleMeta, RuleSelection, Selectors,
-    fold_root_causes, heuristic_hint,
+    fold_root_causes,
 };
 use serde::ser::SerializeMap as _;
 use serde::{Serialize, Serializer};
@@ -145,7 +145,7 @@ struct Diagnostics {
     /// The heuristic reports withheld because `lint.heuristic` is off, without those the
     /// baseline allows.
     heuristic_reports_withheld: usize,
-    /// The note on them ([`heuristic_hint`]), when the run has one.
+    /// The note on them ([`RuleSelection::heuristic_hint`]), when the run has one.
     #[serde(skip)]
     heuristic_note: Option<String>,
     files_not_analyzed: Vec<String>,
@@ -190,8 +190,6 @@ pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
     show_paths(&mut diags, &std::env::current_dir().unwrap_or_default());
     let selection = &indexed.selection;
     let withheld = heki_rules::FoldedCount::of(&shown);
-    let told =
-        heki_rules::shows_next_steps(&project.env.cfg, baseline.is_some()) || selectors.chosen();
     let prompt = Prompt {
         version: PROMPT_VERSION,
         question: Some(question.trim())
@@ -214,7 +212,7 @@ pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
             &diags,
             project.files.len() + project.errors.iter().filter(|e| e.kind.is_report()).count(),
             &withheld,
-            heuristic_hint(&withheld, told, None),
+            selection.heuristic_hint(&withheld, None),
             shown_errors(&project.errors),
         ),
         guidance: guidance(&selectors),
@@ -265,7 +263,7 @@ impl Selection {
             extend_select: selectors.extend_select,
             ignore: selectors.ignore,
             per_file_ignores: lint.per_file_ignores.clone(),
-            heuristic: selection.heuristic(),
+            heuristic: selection.heuristic_enabled(),
             fail_on: fail_on(args, lint),
         }
     }
