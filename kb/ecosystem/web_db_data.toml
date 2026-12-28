@@ -37,7 +37,8 @@ opaque_packages = [
     "watchfiles", "model2vec", "aiofiles", "aiosqlite",
     "httpx2", "langchain_openai", "ollama", "langfuse", "fastmcp", "transformers",
     "sentence_transformers", "peft", "diffusers", "faster_whisper", "datasets", "nltk", "websocket",
-    "dns", "feedparser", "git", "github", "slack_sdk", "gspread",
+    "dns", "feedparser", "git", "github", "slack_sdk", "gspread", "snowflake", "databricks",
+    "mysql", "clickhouse_connect", "elasticsearch", "opensearchpy", "chromadb",
 ]
 
 # --- Offloads blocking work (argument index of the offloaded callable) ---
@@ -19390,6 +19391,936 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "gspread.Worksheet.format"
 effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+# --- DB: snowflake-connector, databricks-sql, mysql-connector ---
+# `connect()` logs in; `cursor()` of mysql-connector asks the server whether the connection lives,
+# and so does taking a connection of a pool (`pool_name`). An `execute()` waits for the statement;
+# `execute_async()` does not and has no row. Checked in the releases of snowflake-connector-python
+# `>=3.0,<6` admits.
+
+[[entries]]
+symbol = "snowflake.connector.connect"
+effects = ["blocking_db", "unpooled_client_alloc"]
+return_type = "snowflake.connector.SnowflakeConnection"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "snowflake.connector.SnowflakeConnection.cursor"
+effects = []
+return_type = "snowflake.connector.cursor.SnowflakeCursor"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "snowflake.connector.SnowflakeConnection.commit"
+effects = ["blocking_db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "snowflake.connector.SnowflakeConnection.rollback"
+effects = ["blocking_db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "snowflake.connector.cursor.SnowflakeCursor.execute"
+effects = ["blocking_db", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "snowflake.connector.cursor.SnowflakeCursor.executemany"
+effects = ["blocking_db", "db_query"]
+opaque_to_layer3 = true
+
+# --- DB: databricks-sql-connector ---
+# Checked in the releases of databricks-sql-connector `>=3.0,<5` admits.
+
+[[entries]]
+symbol = "databricks.sql.connect"
+effects = ["blocking_db", "unpooled_client_alloc"]
+return_type = "databricks.sql.client.Connection"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "databricks.sql.client.Connection.cursor"
+effects = []
+return_type = "databricks.sql.client.Cursor"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "databricks.sql.client.Cursor.execute"
+effects = ["blocking_db", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "databricks.sql.client.Cursor.executemany"
+effects = ["blocking_db", "db_query"]
+opaque_to_layer3 = true
+
+# --- DB: mysql-connector-python ---
+
+[[distributions]]
+name = "mysql-connector-python"
+packages = ["mysql.connector"]
+verified = ">=8.4,<27"
+
+[[entries]]
+symbol = "mysql.connector.connect"
+effects = ["blocking_db", "unpooled_client_alloc"]
+cases = [
+    { param = "pool_name", passed = true, effects = ["blocking_db"] },
+    { param = "pool_size", passed = true, effects = ["blocking_db"] },
+]
+return_type = "mysql.connector.connection.MySQLConnection"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mysql.connector.connection.MySQLConnection.cursor"
+effects = ["blocking_db"]
+return_type = "mysql.connector.cursor.MySQLCursor"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mysql.connector.connection.MySQLConnection.commit"
+effects = ["blocking_db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mysql.connector.connection.MySQLConnection.rollback"
+effects = ["blocking_db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mysql.connector.cursor.MySQLCursor.execute"
+effects = ["blocking_db", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mysql.connector.cursor.MySQLCursor.executemany"
+effects = ["blocking_db", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mysql.connector.cursor.MySQLCursor.callproc"
+effects = ["blocking_db", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mysql.connector.aio.connect"
+effects = ["db", "unpooled_client_alloc"]
+async_safe = true
+opaque_to_layer3 = true
+
+# --- DB: clickhouse-connect ---
+# `get_client()` asks the server for its version and settings; the clients share one pool of
+# connections. With the interface `chdb` the engine runs in the process, as DuckDB's does. An insert
+# sends many rows: no `db_query`. Checked in the releases of clickhouse-connect `>=0.8,<2` admits.
+
+[[entries]]
+symbol = "clickhouse_connect.get_client"
+effects = ["blocking_net"]
+cases = [
+    { param = "interface", one_of = ["chdb"], effects = [], return_type = "clickhouse_connect.driver._chdbclient.ChdbClient" },
+    { param = "dsn", prefix = ["chdb:"], effects = [], return_type = "clickhouse_connect.driver._chdbclient.ChdbClient" },
+]
+return_type = "clickhouse_connect.driver.client.Client"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.client.Client.query"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.client.Client.query_df"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.client.Client.query_np"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.client.Client.query_arrow"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.client.Client.raw_query"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.client.Client.command"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.client.Client.insert"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.client.Client.insert_df"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.client.Client.insert_arrow"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.client.Client.raw_insert"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.client.Client.ping"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver._chdbclient.ChdbClient.query"
+effects = ["blocking_db", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver._chdbclient.ChdbClient.command"
+effects = ["blocking_db", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.get_async_client"
+effects = ["net"]
+async_safe = true
+return_type = "clickhouse_connect.driver.asyncclient.AsyncClient"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.query"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.query_df"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.query_np"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.query_arrow"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.raw_query"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.command"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.insert"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.insert_df"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.insert_arrow"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.raw_insert"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "clickhouse_connect.driver.asyncclient.AsyncClient.ping"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+# --- Search: elasticsearch ---
+# A call for one document and a search are one statement; the bulk calls and the helpers send many.
+# The indices are managed through the `indices` attribute.
+
+[[distributions]]
+name = "elasticsearch"
+packages = ["elasticsearch"]
+verified = ">=8.0,<10"
+
+[[attributes]]
+symbol = "elasticsearch.Elasticsearch.indices"
+type = "elasticsearch.client.IndicesClient"
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch"
+effects = ["unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.get"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.index"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.create"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.update"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.delete"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.exists"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.search"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.count"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.bulk"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.mget"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.msearch"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.scroll"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.delete_by_query"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.update_by_query"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.reindex"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.info"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.Elasticsearch.ping"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.helpers.bulk"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch"
+effects = ["unpooled_client_alloc"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.get"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.index"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.create"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.update"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.delete"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.exists"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.search"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.count"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.bulk"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.mget"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.msearch"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.scroll"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.delete_by_query"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.update_by_query"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.reindex"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.info"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.AsyncElasticsearch.ping"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.helpers.async_bulk"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.client.IndicesClient.create"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.client.IndicesClient.delete"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.client.IndicesClient.exists"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.client.IndicesClient.refresh"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.client.IndicesClient.get"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.client.IndicesClient.get_mapping"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.client.IndicesClient.put_mapping"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "elasticsearch.client.IndicesClient.put_settings"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+# --- Search: opensearch-py ---
+# Checked in the releases of opensearch-py `>=2.4,<4` admits.
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch"
+effects = ["unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch.get"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch.index"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch.create"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch.update"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch.delete"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch.exists"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch.search"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch.count"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch.bulk"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch.mget"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch.msearch"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch.scroll"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch.delete_by_query"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch.update_by_query"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch.reindex"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch.info"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.OpenSearch.ping"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.helpers.bulk"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.AsyncOpenSearch"
+effects = ["unpooled_client_alloc"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.AsyncOpenSearch.get"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.AsyncOpenSearch.index"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.AsyncOpenSearch.create"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.AsyncOpenSearch.update"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.AsyncOpenSearch.delete"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.AsyncOpenSearch.exists"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.AsyncOpenSearch.search"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.AsyncOpenSearch.count"
+effects = ["net", "db_query"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.AsyncOpenSearch.bulk"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.AsyncOpenSearch.mget"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.AsyncOpenSearch.msearch"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.AsyncOpenSearch.scroll"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.AsyncOpenSearch.delete_by_query"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.AsyncOpenSearch.update_by_query"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.AsyncOpenSearch.reindex"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.AsyncOpenSearch.info"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.AsyncOpenSearch.ping"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opensearchpy.helpers.async_bulk"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+# --- Vector stores: chromadb ---
+# `HttpClient()` makes a `Client` that talks to a server and checks the tenant at once;
+# `PersistentClient()` one that works on a database file in the process. A call of a capitalized
+# name gives an instance of that name here, so each has the methods of `Client`, and its collections
+# are a class of their own. Clients of one address or file share one connection. A write takes a
+# list of records: no `db_query`. `EphemeralClient` keeps its data in memory and has no row. Checked
+# in the releases of chromadb `>=0.5,<2` admits.
+
+[[entries]]
+symbol = "chromadb.HttpClient"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.HttpClient.create_collection"
+api = "chromadb.api.client.Client.create_collection"
+effects = ["blocking_net"]
+return_type = "chromadb.Collection(server)"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.HttpClient.get_collection"
+api = "chromadb.api.client.Client.get_collection"
+effects = ["blocking_net"]
+return_type = "chromadb.Collection(server)"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.HttpClient.get_or_create_collection"
+api = "chromadb.api.client.Client.get_or_create_collection"
+effects = ["blocking_net"]
+return_type = "chromadb.Collection(server)"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.HttpClient.list_collections"
+api = "chromadb.api.client.Client.list_collections"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.HttpClient.delete_collection"
+api = "chromadb.api.client.Client.delete_collection"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.HttpClient.heartbeat"
+api = "chromadb.api.client.Client.heartbeat"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(server).query"
+api = "chromadb.Collection.query"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(server).get"
+api = "chromadb.Collection.get"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(server).peek"
+api = "chromadb.Collection.peek"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(server).count"
+api = "chromadb.Collection.count"
+effects = ["blocking_net", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(server).add"
+api = "chromadb.Collection.add"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(server).upsert"
+api = "chromadb.Collection.upsert"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(server).update"
+api = "chromadb.Collection.update"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(server).delete"
+api = "chromadb.Collection.delete"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.PersistentClient"
+effects = ["blocking_db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.PersistentClient.create_collection"
+api = "chromadb.api.client.Client.create_collection"
+effects = ["blocking_db"]
+return_type = "chromadb.Collection(file)"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.PersistentClient.get_collection"
+api = "chromadb.api.client.Client.get_collection"
+effects = ["blocking_db"]
+return_type = "chromadb.Collection(file)"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.PersistentClient.get_or_create_collection"
+api = "chromadb.api.client.Client.get_or_create_collection"
+effects = ["blocking_db"]
+return_type = "chromadb.Collection(file)"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.PersistentClient.list_collections"
+api = "chromadb.api.client.Client.list_collections"
+effects = ["blocking_db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.PersistentClient.delete_collection"
+api = "chromadb.api.client.Client.delete_collection"
+effects = ["blocking_db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(file).query"
+api = "chromadb.Collection.query"
+effects = ["blocking_db", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(file).get"
+api = "chromadb.Collection.get"
+effects = ["blocking_db", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(file).peek"
+api = "chromadb.Collection.peek"
+effects = ["blocking_db", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(file).count"
+api = "chromadb.Collection.count"
+effects = ["blocking_db", "db_query"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(file).add"
+api = "chromadb.Collection.add"
+effects = ["blocking_db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(file).upsert"
+api = "chromadb.Collection.upsert"
+effects = ["blocking_db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(file).update"
+api = "chromadb.Collection.update"
+effects = ["blocking_db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "chromadb.Collection(file).delete"
+api = "chromadb.Collection.delete"
+effects = ["blocking_db"]
 opaque_to_layer3 = true
 
 # --- Tasks and worker threads libraries start ---

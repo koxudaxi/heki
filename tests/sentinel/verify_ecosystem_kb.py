@@ -109,6 +109,7 @@ CONSTRUCTORS: dict[str, dict[str, str]] = {
     "anthropic.Anthropic": {"api_key": "sentinel"},
     "anthropic.AsyncAnthropic": {"api_key": "sentinel"},
     "google.genai.Client": {"api_key": "sentinel"},
+    "elasticsearch.Elasticsearch": {"hosts": "https://sentinel.invalid:9200"},
     "postgrest.SyncPostgrestClient": {"base_url": "https://sentinel.invalid"},
 }
 

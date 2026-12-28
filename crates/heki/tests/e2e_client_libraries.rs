@@ -290,6 +290,70 @@ fn web_api_clients_wait_for_their_requests() {
     assert_eq!(found, said);
 }
 
+const DATABASES: &str = r#"import chromadb
+import clickhouse_connect
+import mysql.connector
+import redis
+import snowflake.connector
+from databricks import sql as databricks_sql
+from elasticsearch import AsyncElasticsearch, Elasticsearch, helpers
+from opensearchpy import OpenSearch
+
+search = Elasticsearch("https://example.com")
+vectors = chromadb.PersistentClient("data")
+cache = redis.StrictRedis(host="cache")
+
+
+async def tp_statements(query, rows):
+    snowflake.connector.connect().cursor().execute(query)  # EFF101, EFF101
+    databricks_sql.connect().cursor().execute(query)  # EFF101, EFF101
+    mysql.connector.connect().cursor().execute(query)  # EFF101, EFF101, EFF101
+    clickhouse_connect.get_client().query(query)  # EFF101, EFF101
+    search.search(index="i")  # EFF101
+    search.indices.refresh(index="i")  # EFF101
+    helpers.bulk(search, rows)  # EFF101
+    OpenSearch().info()  # EFF101
+    vectors.get_collection("c").query(query_texts=[query])  # EFF101, EFF101
+    cache.get("key")  # EFF101
+
+
+async def tn_async_twins(query, rows, asearch: AsyncElasticsearch):
+    await asearch.search(index="i")
+    await helpers.async_bulk(asearch, rows)
+    client = await clickhouse_connect.get_async_client()
+    await client.query(query)
+
+
+async def tn_in_memory(query):
+    chromadb.EphemeralClient().get_or_create_collection("c").query(query_texts=[query])
+
+
+def tp_statement_per_item(ids):
+    collection = vectors.get_collection("c")
+    for i in ids:
+        search.get(index="i", id=i)  # EFF103
+        collection.get(ids=[i])  # EFF103
+        cache.get(i)  # EFF103
+
+
+def tp_connection_per_item(hosts):
+    for host in hosts:
+        mysql.connector.connect(host=host)  # EFF102
+        mysql.connector.connect(host=host, pool_name="p")
+        clickhouse_connect.get_client(host=host)
+
+
+def tn_one_call(rows, ids):
+    helpers.bulk(search, rows)
+    vectors.get_collection("c").add(ids=ids)
+"#;
+
+#[test]
+fn database_and_search_clients_wait_for_their_statements() {
+    let [said, found] = reports("client_libraries_databases", DATABASES);
+    assert_eq!(found, said);
+}
+
 const SESSIONS: &str = r#"from sqlalchemy import create_engine
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import scoped_session, sessionmaker

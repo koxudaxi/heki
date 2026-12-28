@@ -6,6 +6,9 @@ use super::*;
 const NONE: &[ExecEffectKind] = &[];
 const NET: &[ExecEffectKind] = &[BlockingNet];
 const NET_QUERY: &[ExecEffectKind] = &[BlockingNet, DbQuery];
+const DB: &[ExecEffectKind] = &[BlockingDb];
+const DB_QUERY: &[ExecEffectKind] = &[BlockingDb, DbQuery];
+const DB_CLIENT: &[ExecEffectKind] = &[BlockingDb, UnpooledClientAlloc];
 const QUERY: &[ExecEffectKind] = &[DbQuery];
 const CLIENT: &[ExecEffectKind] = &[UnpooledClientAlloc];
 const CHILD: &[ExecEffectKind] = &[BlockingSubprocess];
@@ -854,6 +857,207 @@ fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {
                 "gspread.Worksheet: delete_rows clear format",
             ],
         ),
+        // DB: snowflake-connector, databricks-sql, mysql-connector
+        (
+            returning("snowflake.connector.SnowflakeConnection", entry(DB_CLIENT)),
+            &["snowflake.connector: connect"],
+        ),
+        (
+            returning("snowflake.connector.cursor.SnowflakeCursor", entry(NONE)),
+            &["snowflake.connector.SnowflakeConnection: cursor"],
+        ),
+        (
+            entry(DB),
+            &["snowflake.connector.SnowflakeConnection: commit rollback"],
+        ),
+        (
+            entry(DB_QUERY),
+            &["snowflake.connector.cursor.SnowflakeCursor: execute executemany"],
+        ),
+        // DB: databricks-sql-connector
+        (
+            returning("databricks.sql.client.Connection", entry(DB_CLIENT)),
+            &["databricks.sql: connect"],
+        ),
+        (
+            returning("databricks.sql.client.Cursor", entry(NONE)),
+            &["databricks.sql.client.Connection: cursor"],
+        ),
+        (
+            entry(DB_QUERY),
+            &["databricks.sql.client.Cursor: execute executemany"],
+        ),
+        // DB: mysql-connector-python
+        (
+            with_cases(
+                vec![
+                    ArgCase {
+                        param: Some("pool_name".into()),
+                        passed: true,
+                        effects: Some(vec![BlockingDb]),
+                        ..ArgCase::default()
+                    },
+                    ArgCase {
+                        param: Some("pool_size".into()),
+                        passed: true,
+                        effects: Some(vec![BlockingDb]),
+                        ..ArgCase::default()
+                    },
+                ],
+                returning(
+                    "mysql.connector.connection.MySQLConnection",
+                    entry(DB_CLIENT),
+                ),
+            ),
+            &["mysql.connector: connect"],
+        ),
+        (
+            returning("mysql.connector.cursor.MySQLCursor", entry(DB)),
+            &["mysql.connector.connection.MySQLConnection: cursor"],
+        ),
+        (
+            entry(DB),
+            &["mysql.connector.connection.MySQLConnection: commit rollback"],
+        ),
+        (
+            entry(DB_QUERY),
+            &["mysql.connector.cursor.MySQLCursor: execute executemany callproc"],
+        ),
+        (async_safe(entry(CLIENT)), &["mysql.connector.aio: connect"]),
+        // DB: clickhouse-connect
+        (
+            with_cases(
+                vec![
+                    ArgCase {
+                        param: Some("interface".into()),
+                        one_of: s(&["chdb"]),
+                        effects: Some(vec![]),
+                        return_type: Some(
+                            "clickhouse_connect.driver._chdbclient.ChdbClient".into(),
+                        ),
+                        ..ArgCase::default()
+                    },
+                    ArgCase {
+                        param: Some("dsn".into()),
+                        prefix: s(&["chdb:"]),
+                        effects: Some(vec![]),
+                        return_type: Some(
+                            "clickhouse_connect.driver._chdbclient.ChdbClient".into(),
+                        ),
+                        ..ArgCase::default()
+                    },
+                ],
+                returning("clickhouse_connect.driver.client.Client", entry(NET)),
+            ),
+            &["clickhouse_connect: get_client"],
+        ),
+        (
+            entry(NET_QUERY),
+            &[
+                "clickhouse_connect.driver.client.Client: query query_df query_np query_arrow",
+                "clickhouse_connect.driver.client.Client: raw_query command",
+            ],
+        ),
+        (
+            entry(NET),
+            &[
+                "clickhouse_connect.driver.client.Client: insert insert_df insert_arrow raw_insert",
+                "clickhouse_connect.driver.client.Client: ping",
+            ],
+        ),
+        (
+            entry(DB_QUERY),
+            &["clickhouse_connect.driver._chdbclient.ChdbClient: query command"],
+        ),
+        (
+            async_safe(returning(
+                "clickhouse_connect.driver.asyncclient.AsyncClient",
+                entry(NONE),
+            )),
+            &["clickhouse_connect: get_async_client"],
+        ),
+        (
+            async_safe(entry(QUERY)),
+            &[
+                "clickhouse_connect.driver.asyncclient.AsyncClient: query query_df query_np",
+                "clickhouse_connect.driver.asyncclient.AsyncClient: query_arrow raw_query command",
+            ],
+        ),
+        (
+            async_safe(entry(NONE)),
+            &[
+                "clickhouse_connect.driver.asyncclient.AsyncClient: insert insert_df insert_arrow",
+                "clickhouse_connect.driver.asyncclient.AsyncClient: raw_insert ping",
+            ],
+        ),
+        // Search: elasticsearch
+        (entry(CLIENT), &["elasticsearch: Elasticsearch"]),
+        (
+            entry(NET_QUERY),
+            &["elasticsearch.Elasticsearch: get index create update delete exists search count"],
+        ),
+        (
+            entry(NET),
+            &[
+                "elasticsearch.Elasticsearch: bulk mget msearch scroll delete_by_query",
+                "elasticsearch.Elasticsearch: update_by_query reindex info ping",
+                "elasticsearch.helpers: bulk",
+                "elasticsearch.client.IndicesClient: create delete exists refresh get get_mapping",
+                "elasticsearch.client.IndicesClient: put_mapping put_settings",
+            ],
+        ),
+        (
+            async_safe(entry(CLIENT)),
+            &["elasticsearch: AsyncElasticsearch"],
+        ),
+        (
+            async_safe(entry(QUERY)),
+            &[
+                "elasticsearch.AsyncElasticsearch: get index create update delete exists search",
+                "elasticsearch.AsyncElasticsearch: count",
+            ],
+        ),
+        (
+            async_safe(entry(NONE)),
+            &[
+                "elasticsearch.AsyncElasticsearch: bulk mget msearch scroll delete_by_query",
+                "elasticsearch.AsyncElasticsearch: update_by_query reindex info ping",
+                "elasticsearch.helpers: async_bulk",
+            ],
+        ),
+        // Search: opensearch-py
+        (entry(CLIENT), &["opensearchpy: OpenSearch"]),
+        (
+            entry(NET_QUERY),
+            &["opensearchpy.OpenSearch: get index create update delete exists search count"],
+        ),
+        (
+            entry(NET),
+            &[
+                "opensearchpy.OpenSearch: bulk mget msearch scroll delete_by_query update_by_query",
+                "opensearchpy.OpenSearch: reindex info ping",
+                "opensearchpy.helpers: bulk",
+            ],
+        ),
+        (
+            async_safe(entry(CLIENT)),
+            &["opensearchpy: AsyncOpenSearch"],
+        ),
+        (
+            async_safe(entry(QUERY)),
+            &["opensearchpy.AsyncOpenSearch: get index create update delete exists search count"],
+        ),
+        (
+            async_safe(entry(NONE)),
+            &[
+                "opensearchpy.AsyncOpenSearch: bulk mget msearch scroll delete_by_query",
+                "opensearchpy.AsyncOpenSearch: update_by_query reindex info ping",
+                "opensearchpy.helpers: async_bulk",
+            ],
+        ),
+        // Vector stores: chromadb
+        (entry(NET), &["chromadb: HttpClient"]),
+        (entry(DB), &["chromadb: PersistentClient"]),
     ]
 }
 
@@ -867,6 +1071,8 @@ pub(crate) fn client_libraries() -> Vec<(Vec<String>, EcosystemEntry)> {
     };
     (calls().into_iter())
         .map(|(facts, lines)| (lines.iter().copied().flat_map(symbols).collect(), facts))
+        .chain(chroma("HttpClient", "server", NET, NET_QUERY))
+        .chain(chroma("PersistentClient", "file", DB, DB_QUERY))
         .chain(session_makers())
         .chain([(
             s(&["redis.StrictRedis"]),
@@ -883,6 +1089,40 @@ fn method_of(
 ) -> (Vec<String>, EcosystemEntry) {
     let api = Some(format!("{library}.{name}"));
     (vec![format!("{class}.{name}")], EcosystemEntry { api, ..e })
+}
+
+/// The calls of the client `chromadb.<maker>()` makes and of its collections, kept in a `place`.
+fn chroma(
+    maker: &str,
+    place: &str,
+    call: &[ExecEffectKind],
+    query: &[ExecEffectKind],
+) -> Vec<(Vec<String>, EcosystemEntry)> {
+    let client = format!("chromadb.{maker}");
+    let collection = format!("chromadb.Collection({place})");
+    let of_client = |name: &str, e| method_of("chromadb.api.client.Client", &client, name, e);
+    let of_collection = |name: &str, e| method_of("chromadb.Collection", &collection, name, e);
+    let mut rows = Vec::new();
+    for name in [
+        "create_collection",
+        "get_collection",
+        "get_or_create_collection",
+    ] {
+        rows.push(of_client(name, returning(&collection, entry(call))));
+    }
+    for name in ["list_collections", "delete_collection"] {
+        rows.push(of_client(name, entry(call)));
+    }
+    if maker == "HttpClient" {
+        rows.push(of_client("heartbeat", entry(call)));
+    }
+    for name in ["query", "get", "peek", "count"] {
+        rows.push(of_collection(name, entry(query)));
+    }
+    for name in ["add", "upsert", "update", "delete"] {
+        rows.push(of_collection(name, entry(call)));
+    }
+    rows
 }
 
 const SESSION: &str = "sqlalchemy.orm.Session";
