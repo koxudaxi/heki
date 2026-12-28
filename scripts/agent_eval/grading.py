@@ -99,12 +99,18 @@ class Grader:
         hidden = {one.name: _Hidden.of(grading, one) for one in task.tickets}
         heki, heki_error = grading.heki()
         seen = [
-            *(fault for name in ("submitted", "original") for fault in _seen(record / name)),
+            *_seen(record / "original"),
             *(fault for found in hidden.values() for fault in found.seen),
         ]
         there = {_told(fault) for fault in seen if fault["kind"] != NOT_KNOWN}
         there |= {f"import-across-layers: {text}" for text in source.upward_imports(final)}
         faults = [fault for fault in there if not _old(fault)]
+        # A test of the run may put a stand-in where the code tells somebody, or call one step alone.
+        # So what only these tests met may be their doing.
+        own = {_told(fault) for fault in _seen(record / "submitted")}
+        own = {fault for fault in own - there if not _old(fault)}
+        not_known = {_told(fault) for fault in seen if fault["kind"] == NOT_KNOWN}
+        not_known |= {f"{fault}, seen only by the tests of the run" for fault in own - not_known}
         tickets, elsewhere = _by_ticket(task, hidden, sorted(faults))
         # The hidden tests of two tickets have the same names.
         of = {name: f" of {name}" if len(hidden) > 1 else "" for name in hidden}
@@ -124,7 +130,7 @@ class Grader:
             settings=settings,
             heki=heki,
             heki_error=heki_error,
-            not_known=sorted({_told(fault) for fault in seen if fault["kind"] == NOT_KNOWN}),
+            not_known=sorted(not_known),
             old=sorted({_old(fault) for fault in there} - {""}),
             tickets=tickets if isinstance(task, Day) else {},
             elsewhere=elsewhere if isinstance(task, Day) else [],

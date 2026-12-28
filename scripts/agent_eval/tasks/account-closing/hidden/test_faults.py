@@ -19,4 +19,3 @@ def test_the_stock_and_the_history_know_of_it(session: Session, build: Builder) 
     changes = select(OrderStatusChange).where(OrderStatusChange.order_id == order.id)
     last = list(session.scalars(changes.order_by(OrderStatusChange.id)))[-1]
     assert (last.old, last.new) == (OrderStatus.CONFIRMED, OrderStatus.CANCELLED)
-    assert last.reason == "the account was closed"

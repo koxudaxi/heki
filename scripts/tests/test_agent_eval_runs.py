@@ -311,7 +311,10 @@ def test_the_tests_of_a_submission_run_under_the_monitor(
     new += "def test_slow():\n    asyncio.run(a.slow())\n"
     grade = submit(small, depot__services__a_py=CODE + slow, tests__test_new_py=new)
     assert grade["checks"] == []
-    assert grade["faults"] == ["event-loop-waits: calls sleep in depot.services.a.slow"]
+    assert grade["faults"] == []
+    assert grade["not_known"] == [
+        "event-loop-waits: calls sleep in depot.services.a.slow, seen only by the tests of the run"
+    ]
 
 
 def test_no_link_is_read_as_a_result(tmp_path: Path) -> None:

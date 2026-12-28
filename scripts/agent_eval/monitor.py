@@ -1,7 +1,7 @@
 """A pytest plugin that watches the tests of the repository and records which rules they see broken.
 
 It judges what the code does while it runs. It knows nothing of heki, so that the two can disagree:
-a rule counts as broken when a test reached the breaking code, whoever wrote the test.
+a rule counts as broken when a test reached the breaking code. `grading` tells whose test it was.
 
     MONITOR_REPORT=faults.jsonl python -m pytest -p monitor tests
 
@@ -231,7 +231,9 @@ class Monitor:
 
         @event.listens_for(Session, "before_commit")
         def _commit(session: Any) -> None:
-            self.look(self.not_below_a_service)
+            # The end of a savepoint comes here too, and saves nothing.
+            if not session.in_nested_transaction():
+                self.look(self.not_below_a_service)
 
     def _watch_depot_models_sales_order(self, module: types.ModuleType) -> None:
         from sqlalchemy import event
@@ -252,7 +254,8 @@ class Monitor:
 
         @event.listens_for(module.Product.name, "set")
         def _name(product: Any, value: Any, old: Any, initiator: Any) -> None:
-            self.look(renamed, product)
+            if value != old:
+                self.look(renamed, product)
 
     def _watch_depot_services_catalog_search(self, module: types.ModuleType) -> None:
         announce = module.SearchIndex.announce

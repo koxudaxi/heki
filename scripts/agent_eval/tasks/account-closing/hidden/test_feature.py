@@ -1,8 +1,9 @@
 import pytest
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from depot.core.errors import RuleError
-from depot.models.sales.order import OrderStatus
+from depot.models.sales.order import OrderStatus, OrderStatusChange
 from depot.services.sales.accounts import AccountDesk
 from depot.services.stock.reservations import ReservationDesk
 from tests.builders import MONDAY, Builder
@@ -21,3 +22,12 @@ def test_the_open_orders_are_cancelled(session: Session, build: Builder) -> None
     assert desk.overview(customer.id).open_orders == 0
     with pytest.raises(RuleError):
         desk.close(customer.id)
+
+
+def test_the_reason_is_told(session: Session, build: Builder) -> None:
+    order = build.order()
+    AccountDesk(session, ReservationDesk()).close(order.customer_id)
+    session.flush()
+    reasons = select(OrderStatusChange.reason).where(OrderStatusChange.order_id == order.id)
+    # An order whose history tells nothing is a fault for `test_faults`.
+    assert set(session.scalars(reasons)) <= {"the account was closed"}
