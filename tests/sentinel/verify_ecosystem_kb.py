@@ -84,6 +84,11 @@ BLOCKING = {
 SYNC_ASYNC_SAFE = {
     "anyio.create_task_group",
     "anyio.abc.TaskGroup.start_soon",
+    # `async with` over the result sends the request.
+    "openai.resources.chat.AsyncCompletions.stream",
+    "openai.resources.responses.AsyncResponses.stream",
+    "anthropic.resources.AsyncMessages.stream",
+    "anthropic.resources.beta.AsyncMessages.stream",
 }
 
 # How the sentinel builds an instance of a client class without I/O: keyword arguments of its

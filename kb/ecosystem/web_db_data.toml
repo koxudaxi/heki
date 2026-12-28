@@ -35,6 +35,7 @@ opaque_packages = [
     "postgrest", "curl_cffi", "playwright", "loguru", "rich", "async_timeout", "pydantic_ai", "mcp", "trio_websocket",
     "orjson", "langchain_core", "litellm", "huggingface_hub", "apscheduler", "telegram", "langgraph",
     "watchfiles", "model2vec", "aiofiles", "aiosqlite",
+    "httpx2", "langchain_openai", "ollama", "langfuse", "fastmcp",
 ]
 
 # --- Offloads blocking work (argument index of the offloaded callable) ---
@@ -10380,7 +10381,10 @@ opaque_to_layer3 = true
 symbol = "openai.OpenAI"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
+    { param = "http_client", instance_of = [
+        "httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient",
+        "httpx2.Client", "httpx2.Client(local transport)", "httpx2.Client(other transport)", "httpx2.AsyncClient",
+    ], effects = [] },
 ]
 opaque_to_layer3 = true
 
@@ -10388,7 +10392,10 @@ opaque_to_layer3 = true
 symbol = "openai.AzureOpenAI"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
+    { param = "http_client", instance_of = [
+        "httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient",
+        "httpx2.Client", "httpx2.Client(local transport)", "httpx2.Client(other transport)", "httpx2.AsyncClient",
+    ], effects = [] },
 ]
 opaque_to_layer3 = true
 
@@ -10396,7 +10403,10 @@ opaque_to_layer3 = true
 symbol = "openai.AsyncOpenAI"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
+    { param = "http_client", instance_of = [
+        "httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient",
+        "httpx2.Client", "httpx2.Client(local transport)", "httpx2.Client(other transport)", "httpx2.AsyncClient",
+    ], effects = [] },
 ]
 async_safe = true
 opaque_to_layer3 = true
@@ -10405,7 +10415,10 @@ opaque_to_layer3 = true
 symbol = "openai.AsyncAzureOpenAI"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
+    { param = "http_client", instance_of = [
+        "httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient",
+        "httpx2.Client", "httpx2.Client(local transport)", "httpx2.Client(other transport)", "httpx2.AsyncClient",
+    ], effects = [] },
 ]
 async_safe = true
 opaque_to_layer3 = true
@@ -10414,7 +10427,10 @@ opaque_to_layer3 = true
 symbol = "anthropic.Anthropic"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
+    { param = "http_client", instance_of = [
+        "httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient",
+        "httpx2.Client", "httpx2.Client(local transport)", "httpx2.Client(other transport)", "httpx2.AsyncClient",
+    ], effects = [] },
 ]
 opaque_to_layer3 = true
 
@@ -10422,7 +10438,10 @@ opaque_to_layer3 = true
 symbol = "anthropic.AsyncAnthropic"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
+    { param = "http_client", instance_of = [
+        "httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient",
+        "httpx2.Client", "httpx2.Client(local transport)", "httpx2.Client(other transport)", "httpx2.AsyncClient",
+    ], effects = [] },
 ]
 async_safe = true
 opaque_to_layer3 = true
@@ -10589,7 +10608,7 @@ verified = ">=0.22,<1"
 [[distributions]]
 name = "openai"
 packages = ["openai"]
-verified = ">=1.66,<4"
+verified = ">=1.92,<4"
 
 [[distributions]]
 name = "anthropic"
@@ -10599,7 +10618,7 @@ verified = ">=0.50,<3"
 [[distributions]]
 name = "google-genai"
 packages = ["google.genai"]
-verified = ">=1.0,<4"
+verified = ">=1.10,<4"
 
 [[distributions]]
 name = "postgrest"
@@ -14211,6 +14230,1824 @@ verified = ">=0.5,<1"
 symbol = "model2vec.StaticModel.from_pretrained"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+# --- HTTP: httpx2 ---
+# The API of httpx under another name, and the HTTP client of the OpenAI and Anthropic SDKs from
+# their 3.0 and 2.0 releases on: the rows are those of `httpx`, a client over a local transport or
+# over another one a class of its own as there.
+
+[[distributions]]
+name = "httpx2"
+packages = ["httpx2"]
+verified = ">=2.0,<3"
+
+[[entries]]
+symbol = "httpx2.get"
+effects = ["blocking_net", "unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.post"
+effects = ["blocking_net", "unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.put"
+effects = ["blocking_net", "unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.delete"
+effects = ["blocking_net", "unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.patch"
+effects = ["blocking_net", "unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.head"
+effects = ["blocking_net", "unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.options"
+effects = ["blocking_net", "unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.request"
+effects = ["blocking_net", "unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.stream"
+effects = ["blocking_net", "unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.HTTPTransport"
+effects = []
+delegates_to = ["_pool", "handle_request"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client"
+effects = ["unpooled_client_alloc"]
+cases = [
+    { param = "mounts", passed = true, return_type = "httpx2.Client(other transport)" },
+    { param = "transport", instance_of = ["httpx2.HTTPTransport"], return_type = "httpx2.Client" },
+    { param = "proxy", nonempty = true, also = { param = "transport", instance_of = ["httpx2.WSGITransport", "httpx2.ASGITransport", "httpx2.MockTransport"] }, return_type = "httpx2.Client" },
+    { param = "proxy", passed = true, also = { param = "transport", instance_of = ["httpx2.WSGITransport", "httpx2.ASGITransport", "httpx2.MockTransport"] }, return_type = "httpx2.Client(other transport)" },
+    { param = "transport", instance_of = ["httpx2.WSGITransport", "httpx2.ASGITransport", "httpx2.MockTransport"], return_type = "httpx2.Client(local transport)" },
+    { param = "transport", passed = true, return_type = "httpx2.Client(other transport)" },
+]
+delegates_to = ["_init_proxy_transport", "_init_transport"]
+exit_suppresses = false
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client.get"
+effects = ["blocking_net"]
+delegates_to = [
+    "_build_auth", "_build_redirect_request", "_build_request_auth", "_merge_cookies",
+    "_merge_headers", "_merge_queryparams", "_merge_url", "_mounts", "_redirect_headers",
+    "_redirect_method", "_redirect_stream", "_redirect_url", "_send_handling_auth",
+    "_send_handling_redirects", "_send_single_request", "_set_timeout", "_transport",
+    "_transport_for_url", "build_request", "request", "send",
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client.post"
+effects = ["blocking_net"]
+delegates_to = [
+    "_build_auth", "_build_redirect_request", "_build_request_auth", "_merge_cookies",
+    "_merge_headers", "_merge_queryparams", "_merge_url", "_mounts", "_redirect_headers",
+    "_redirect_method", "_redirect_stream", "_redirect_url", "_send_handling_auth",
+    "_send_handling_redirects", "_send_single_request", "_set_timeout", "_transport",
+    "_transport_for_url", "build_request", "request", "send",
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client.put"
+effects = ["blocking_net"]
+delegates_to = [
+    "_build_auth", "_build_redirect_request", "_build_request_auth", "_merge_cookies",
+    "_merge_headers", "_merge_queryparams", "_merge_url", "_mounts", "_redirect_headers",
+    "_redirect_method", "_redirect_stream", "_redirect_url", "_send_handling_auth",
+    "_send_handling_redirects", "_send_single_request", "_set_timeout", "_transport",
+    "_transport_for_url", "build_request", "request", "send",
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client.delete"
+effects = ["blocking_net"]
+delegates_to = [
+    "_build_auth", "_build_redirect_request", "_build_request_auth", "_merge_cookies",
+    "_merge_headers", "_merge_queryparams", "_merge_url", "_mounts", "_redirect_headers",
+    "_redirect_method", "_redirect_stream", "_redirect_url", "_send_handling_auth",
+    "_send_handling_redirects", "_send_single_request", "_set_timeout", "_transport",
+    "_transport_for_url", "build_request", "request", "send",
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client.patch"
+effects = ["blocking_net"]
+delegates_to = [
+    "_build_auth", "_build_redirect_request", "_build_request_auth", "_merge_cookies",
+    "_merge_headers", "_merge_queryparams", "_merge_url", "_mounts", "_redirect_headers",
+    "_redirect_method", "_redirect_stream", "_redirect_url", "_send_handling_auth",
+    "_send_handling_redirects", "_send_single_request", "_set_timeout", "_transport",
+    "_transport_for_url", "build_request", "request", "send",
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client.head"
+effects = ["blocking_net"]
+delegates_to = [
+    "_build_auth", "_build_redirect_request", "_build_request_auth", "_merge_cookies",
+    "_merge_headers", "_merge_queryparams", "_merge_url", "_mounts", "_redirect_headers",
+    "_redirect_method", "_redirect_stream", "_redirect_url", "_send_handling_auth",
+    "_send_handling_redirects", "_send_single_request", "_set_timeout", "_transport",
+    "_transport_for_url", "build_request", "request", "send",
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client.options"
+effects = ["blocking_net"]
+delegates_to = [
+    "_build_auth", "_build_redirect_request", "_build_request_auth", "_merge_cookies",
+    "_merge_headers", "_merge_queryparams", "_merge_url", "_mounts", "_redirect_headers",
+    "_redirect_method", "_redirect_stream", "_redirect_url", "_send_handling_auth",
+    "_send_handling_redirects", "_send_single_request", "_set_timeout", "_transport",
+    "_transport_for_url", "build_request", "request", "send",
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client.request"
+effects = ["blocking_net"]
+delegates_to = [
+    "_build_auth", "_build_redirect_request", "_build_request_auth", "_merge_cookies",
+    "_merge_headers", "_merge_queryparams", "_merge_url", "_mounts", "_redirect_headers",
+    "_redirect_method", "_redirect_stream", "_redirect_url", "_send_handling_auth",
+    "_send_handling_redirects", "_send_single_request", "_set_timeout", "_transport",
+    "_transport_for_url", "build_request", "send",
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client.send"
+effects = ["blocking_net"]
+delegates_to = [
+    "_build_auth", "_build_redirect_request", "_build_request_auth", "_mounts", "_redirect_headers",
+    "_redirect_method", "_redirect_stream", "_redirect_url", "_send_handling_auth",
+    "_send_handling_redirects", "_send_single_request", "_set_timeout", "_transport",
+    "_transport_for_url",
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client.stream"
+effects = ["blocking_net"]
+delegates_to = [
+    "_build_auth", "_build_redirect_request", "_build_request_auth", "_merge_cookies",
+    "_merge_headers", "_merge_queryparams", "_merge_url", "_mounts", "_redirect_headers",
+    "_redirect_method", "_redirect_stream", "_redirect_url", "_send_handling_auth",
+    "_send_handling_redirects", "_send_single_request", "_set_timeout", "_transport",
+    "_transport_for_url", "build_request", "send",
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(local transport).get"
+api = "httpx2.Client.get"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(local transport).post"
+api = "httpx2.Client.post"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(local transport).put"
+api = "httpx2.Client.put"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(local transport).delete"
+api = "httpx2.Client.delete"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(local transport).patch"
+api = "httpx2.Client.patch"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(local transport).head"
+api = "httpx2.Client.head"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(local transport).options"
+api = "httpx2.Client.options"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(local transport).request"
+api = "httpx2.Client.request"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(local transport).send"
+api = "httpx2.Client.send"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(local transport).stream"
+api = "httpx2.Client.stream"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(other transport).get"
+api = "httpx2.Client.get"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(other transport).post"
+api = "httpx2.Client.post"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(other transport).put"
+api = "httpx2.Client.put"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(other transport).delete"
+api = "httpx2.Client.delete"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(other transport).patch"
+api = "httpx2.Client.patch"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(other transport).head"
+api = "httpx2.Client.head"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(other transport).options"
+api = "httpx2.Client.options"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(other transport).request"
+api = "httpx2.Client.request"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(other transport).send"
+api = "httpx2.Client.send"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.Client(other transport).stream"
+api = "httpx2.Client.stream"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.AsyncClient"
+effects = ["unpooled_client_alloc"]
+async_safe = true
+exit_suppresses = false
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.AsyncClient.get"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.AsyncClient.post"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.AsyncClient.put"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.AsyncClient.delete"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.AsyncClient.patch"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.AsyncClient.head"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.AsyncClient.options"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.AsyncClient.request"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.AsyncClient.send"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "httpx2.AsyncClient.stream"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+# --- LLM APIs: more calls of openai, anthropic, google-genai ---
+# The other resources of the clients above, typed step by step the same way. `stream()` of the
+# OpenAI and Anthropic resources returns a context manager that sends the request when it is
+# entered. `generate_content_stream()` and `send_message_stream()` of google-genai's synchronous
+# client are generators: they send the request while their result is iterated. A chat holds the
+# `Models` it calls.
+
+[[attributes]]
+symbol = "openai.OpenAI.images"
+type = "openai.resources.Images"
+
+[[attributes]]
+symbol = "openai.AzureOpenAI.images"
+type = "openai.resources.Images"
+
+[[attributes]]
+symbol = "openai.AsyncOpenAI.images"
+type = "openai.resources.AsyncImages"
+
+[[attributes]]
+symbol = "openai.AsyncAzureOpenAI.images"
+type = "openai.resources.AsyncImages"
+
+[[attributes]]
+symbol = "openai.OpenAI.audio"
+type = "openai.resources.audio.Audio"
+
+[[attributes]]
+symbol = "openai.AzureOpenAI.audio"
+type = "openai.resources.audio.Audio"
+
+[[attributes]]
+symbol = "openai.AsyncOpenAI.audio"
+type = "openai.resources.audio.AsyncAudio"
+
+[[attributes]]
+symbol = "openai.AsyncAzureOpenAI.audio"
+type = "openai.resources.audio.AsyncAudio"
+
+[[attributes]]
+symbol = "openai.resources.audio.Audio.transcriptions"
+type = "openai.resources.audio.Transcriptions"
+
+[[attributes]]
+symbol = "openai.resources.audio.AsyncAudio.transcriptions"
+type = "openai.resources.audio.AsyncTranscriptions"
+
+[[attributes]]
+symbol = "openai.resources.audio.Audio.translations"
+type = "openai.resources.audio.Translations"
+
+[[attributes]]
+symbol = "openai.resources.audio.AsyncAudio.translations"
+type = "openai.resources.audio.AsyncTranslations"
+
+[[attributes]]
+symbol = "openai.resources.audio.Audio.speech"
+type = "openai.resources.audio.Speech"
+
+[[attributes]]
+symbol = "openai.resources.audio.AsyncAudio.speech"
+type = "openai.resources.audio.AsyncSpeech"
+
+[[attributes]]
+symbol = "openai.OpenAI.files"
+type = "openai.resources.Files"
+
+[[attributes]]
+symbol = "openai.AzureOpenAI.files"
+type = "openai.resources.Files"
+
+[[attributes]]
+symbol = "openai.AsyncOpenAI.files"
+type = "openai.resources.AsyncFiles"
+
+[[attributes]]
+symbol = "openai.AsyncAzureOpenAI.files"
+type = "openai.resources.AsyncFiles"
+
+[[attributes]]
+symbol = "openai.OpenAI.moderations"
+type = "openai.resources.Moderations"
+
+[[attributes]]
+symbol = "openai.AzureOpenAI.moderations"
+type = "openai.resources.Moderations"
+
+[[attributes]]
+symbol = "openai.AsyncOpenAI.moderations"
+type = "openai.resources.AsyncModerations"
+
+[[attributes]]
+symbol = "openai.AsyncAzureOpenAI.moderations"
+type = "openai.resources.AsyncModerations"
+
+[[attributes]]
+symbol = "openai.OpenAI.models"
+type = "openai.resources.Models"
+
+[[attributes]]
+symbol = "openai.AzureOpenAI.models"
+type = "openai.resources.Models"
+
+[[attributes]]
+symbol = "openai.AsyncOpenAI.models"
+type = "openai.resources.AsyncModels"
+
+[[attributes]]
+symbol = "openai.AsyncAzureOpenAI.models"
+type = "openai.resources.AsyncModels"
+
+[[attributes]]
+symbol = "openai.OpenAI.batches"
+type = "openai.resources.Batches"
+
+[[attributes]]
+symbol = "openai.AzureOpenAI.batches"
+type = "openai.resources.Batches"
+
+[[attributes]]
+symbol = "openai.AsyncOpenAI.batches"
+type = "openai.resources.AsyncBatches"
+
+[[attributes]]
+symbol = "openai.AsyncAzureOpenAI.batches"
+type = "openai.resources.AsyncBatches"
+
+[[entries]]
+symbol = "openai.resources.chat.Completions.parse"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.chat.Completions.stream"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.chat.AsyncCompletions.parse"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.chat.AsyncCompletions.stream"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.responses.Responses.parse"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.responses.Responses.stream"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.responses.Responses.retrieve"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.responses.Responses.cancel"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.responses.AsyncResponses.parse"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.responses.AsyncResponses.stream"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.responses.AsyncResponses.retrieve"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.responses.AsyncResponses.cancel"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.Images.generate"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.Images.edit"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.Images.create_variation"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.AsyncImages.generate"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.AsyncImages.edit"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.AsyncImages.create_variation"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.audio.Transcriptions.create"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.audio.AsyncTranscriptions.create"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.audio.Translations.create"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.audio.AsyncTranslations.create"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.audio.Speech.create"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.audio.AsyncSpeech.create"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.Files.create"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.Files.retrieve"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.Files.delete"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.Files.content"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.AsyncFiles.create"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.AsyncFiles.retrieve"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.AsyncFiles.delete"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.AsyncFiles.content"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.Moderations.create"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.AsyncModerations.create"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.Models.retrieve"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.AsyncModels.retrieve"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.Batches.create"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.Batches.retrieve"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.Batches.cancel"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.AsyncBatches.create"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.AsyncBatches.retrieve"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.AsyncBatches.cancel"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.Files.list"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.Models.list"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "openai.resources.Batches.list"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+# --- LLM APIs: anthropic ---
+
+[[attributes]]
+symbol = "anthropic.resources.Messages.batches"
+type = "anthropic.resources.messages.Batches"
+
+[[attributes]]
+symbol = "anthropic.resources.AsyncMessages.batches"
+type = "anthropic.resources.messages.AsyncBatches"
+
+[[attributes]]
+symbol = "anthropic.Anthropic.models"
+type = "anthropic.resources.Models"
+
+[[attributes]]
+symbol = "anthropic.AsyncAnthropic.models"
+type = "anthropic.resources.AsyncModels"
+
+[[attributes]]
+symbol = "anthropic.Anthropic.beta"
+type = "anthropic.resources.Beta"
+
+[[attributes]]
+symbol = "anthropic.AsyncAnthropic.beta"
+type = "anthropic.resources.AsyncBeta"
+
+[[attributes]]
+symbol = "anthropic.resources.Beta.messages"
+type = "anthropic.resources.beta.Messages"
+
+[[attributes]]
+symbol = "anthropic.resources.AsyncBeta.messages"
+type = "anthropic.resources.beta.AsyncMessages"
+
+[[entries]]
+symbol = "anthropic.resources.Messages.stream"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.resources.Messages.count_tokens"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.resources.AsyncMessages.stream"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.resources.AsyncMessages.count_tokens"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.resources.messages.Batches.create"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.resources.messages.Batches.retrieve"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.resources.messages.Batches.cancel"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.resources.messages.Batches.results"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.resources.messages.AsyncBatches.create"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.resources.messages.AsyncBatches.retrieve"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.resources.messages.AsyncBatches.cancel"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.resources.messages.AsyncBatches.results"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.resources.messages.Batches.list"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.resources.Models.retrieve"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.resources.AsyncModels.retrieve"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.resources.Models.list"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.resources.beta.Messages.create"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.resources.beta.Messages.stream"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.resources.beta.Messages.count_tokens"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.resources.beta.AsyncMessages.create"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.resources.beta.AsyncMessages.stream"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "anthropic.resources.beta.AsyncMessages.count_tokens"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+# --- LLM APIs: google-genai ---
+
+[[attributes]]
+symbol = "google.genai.Client.files"
+type = "google.genai.files.Files"
+
+[[attributes]]
+symbol = "google.genai.client.AsyncClient.files"
+type = "google.genai.files.AsyncFiles"
+
+[[attributes]]
+symbol = "google.genai.Client.caches"
+type = "google.genai.caches.Caches"
+
+[[attributes]]
+symbol = "google.genai.client.AsyncClient.caches"
+type = "google.genai.caches.AsyncCaches"
+
+[[attributes]]
+symbol = "google.genai.Client.batches"
+type = "google.genai.batches.Batches"
+
+[[attributes]]
+symbol = "google.genai.client.AsyncClient.batches"
+type = "google.genai.batches.AsyncBatches"
+
+[[attributes]]
+symbol = "google.genai.Client.operations"
+type = "google.genai.operations.Operations"
+
+[[attributes]]
+symbol = "google.genai.client.AsyncClient.operations"
+type = "google.genai.operations.AsyncOperations"
+
+[[attributes]]
+symbol = "google.genai.Client.chats"
+type = "google.genai.chats.Chats"
+
+[[attributes]]
+symbol = "google.genai.client.AsyncClient.chats"
+type = "google.genai.chats.AsyncChats"
+
+[[entries]]
+symbol = "google.genai.models.Models.count_tokens"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.models.Models.generate_images"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.models.Models.edit_image"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.models.Models.generate_videos"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.models.Models.get"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.models.Models.list"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.models.AsyncModels.count_tokens"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.models.AsyncModels.generate_images"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.models.AsyncModels.edit_image"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.models.AsyncModels.generate_videos"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.models.AsyncModels.get"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.models.AsyncModels.list"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.models.Models.generate_content_stream"
+effects = []
+return_type = "google.genai.models.Models.generate_content_stream()"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.models.Models.generate_content_stream().__iter__"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.models.AsyncModels.generate_content_stream"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.files.Files.upload"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.files.Files.get"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.files.Files.list"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.files.Files.delete"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.files.Files.download"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.files.AsyncFiles.upload"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.files.AsyncFiles.get"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.files.AsyncFiles.list"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.files.AsyncFiles.delete"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.files.AsyncFiles.download"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.caches.Caches.create"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.caches.Caches.get"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.caches.Caches.list"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.caches.Caches.update"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.caches.Caches.delete"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.caches.AsyncCaches.create"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.caches.AsyncCaches.get"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.caches.AsyncCaches.list"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.caches.AsyncCaches.update"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.caches.AsyncCaches.delete"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.batches.Batches.create"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.batches.Batches.get"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.batches.Batches.list"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.batches.Batches.cancel"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.batches.Batches.delete"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.batches.AsyncBatches.create"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.batches.AsyncBatches.get"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.batches.AsyncBatches.list"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.batches.AsyncBatches.cancel"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.batches.AsyncBatches.delete"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.operations.Operations.get"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.operations.AsyncOperations.get"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.chats.Chats.create"
+effects = []
+return_type = "google.genai.chats.Chat"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.chats.AsyncChats.create"
+effects = []
+return_type = "google.genai.chats.AsyncChat"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.chats.Chat.send_message"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.chats.AsyncChat.send_message"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.chats.Chat.send_message_stream"
+effects = []
+return_type = "google.genai.chats.Chat.send_message_stream()"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.chats.Chat.send_message_stream().__iter__"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.genai.chats.AsyncChat.send_message_stream"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+# --- LLM APIs: google-generativeai ---
+# The SDK before google-genai. `generate_content(stream=True)` waits for the first response. Checked
+# in the releases of google-generativeai `>=0.5,<1` admits.
+
+[[entries]]
+symbol = "google.generativeai.GenerativeModel.generate_content"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.generativeai.GenerativeModel.count_tokens"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.generativeai.GenerativeModel.generate_content_async"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.generativeai.GenerativeModel.count_tokens_async"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.generativeai.GenerativeModel.start_chat"
+effects = []
+return_type = "google.generativeai.ChatSession"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.generativeai.ChatSession.send_message"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.generativeai.ChatSession.send_message_async"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.generativeai.embed_content"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.generativeai.upload_file"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.generativeai.get_file"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.generativeai.delete_file"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "google.generativeai.get_model"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+# --- LLM APIs: langchain-openai ---
+# The models of langchain-core this package makes: a cache set for langchain may answer instead of
+# the API, as in the rows of the base classes.
+
+[[distributions]]
+name = "langchain-openai"
+packages = ["langchain_openai"]
+verified = ">=1.0,<2"
+
+[[entries]]
+symbol = "langchain_openai.ChatOpenAI.invoke"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_openai.ChatOpenAI.batch"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_openai.AzureChatOpenAI.invoke"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_openai.AzureChatOpenAI.batch"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_openai.ChatOpenAI.ainvoke"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_openai.ChatOpenAI.abatch"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_openai.AzureChatOpenAI.ainvoke"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_openai.AzureChatOpenAI.abatch"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_openai.OpenAIEmbeddings.embed_documents"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_openai.OpenAIEmbeddings.embed_query"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_openai.AzureOpenAIEmbeddings.embed_documents"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_openai.AzureOpenAIEmbeddings.embed_query"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_openai.OpenAIEmbeddings.aembed_documents"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_openai.OpenAIEmbeddings.aembed_query"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_openai.AzureOpenAIEmbeddings.aembed_documents"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_openai.AzureOpenAIEmbeddings.aembed_query"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+# --- LLM APIs: ollama ---
+# The functions of the module are methods of one client it makes. With `stream=True` the call
+# returns a generator, which sends the request when it is iterated.
+
+[[distributions]]
+name = "ollama"
+packages = ["ollama"]
+verified = ">=0.4,<1"
+
+[[entries]]
+symbol = "ollama.Client"
+effects = ["unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.chat"
+effects = ["blocking_net"]
+cases = [
+    { param = "stream", equals = true, effects = [] },
+    { param = "stream", passed = true, emits = "unless-configured-otherwise" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.generate"
+effects = ["blocking_net"]
+cases = [
+    { param = "stream", equals = true, effects = [] },
+    { param = "stream", passed = true, emits = "unless-configured-otherwise" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.pull"
+effects = ["blocking_net"]
+cases = [
+    { param = "stream", equals = true, effects = [] },
+    { param = "stream", passed = true, emits = "unless-configured-otherwise" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.Client.chat"
+effects = ["blocking_net"]
+cases = [
+    { param = "stream", equals = true, effects = [] },
+    { param = "stream", passed = true, emits = "unless-configured-otherwise" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.Client.generate"
+effects = ["blocking_net"]
+cases = [
+    { param = "stream", equals = true, effects = [] },
+    { param = "stream", passed = true, emits = "unless-configured-otherwise" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.Client.pull"
+effects = ["blocking_net"]
+cases = [
+    { param = "stream", equals = true, effects = [] },
+    { param = "stream", passed = true, emits = "unless-configured-otherwise" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.embed"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.embeddings"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.list"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.show"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.ps"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.delete"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.Client.embed"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.Client.embeddings"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.Client.list"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.Client.show"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.Client.ps"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.Client.delete"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.AsyncClient"
+effects = ["unpooled_client_alloc"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.AsyncClient.chat"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.AsyncClient.generate"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.AsyncClient.pull"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.AsyncClient.embed"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.AsyncClient.embeddings"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.AsyncClient.list"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.AsyncClient.show"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.AsyncClient.ps"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ollama.AsyncClient.delete"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+# --- LLM observability: langfuse ---
+# The observations a program makes are queued and sent by threads of the client. `flush()` and
+# `shutdown()` wait for the queues, unless tracing is turned off; `get_prompt()` answers from a
+# cache while the prompt is fresh. The clients of one public key share one HTTP client.
+
+[[distributions]]
+name = "langfuse"
+packages = ["langfuse"]
+verified = ">=3.0,<6"
+
+[[entries]]
+symbol = "langfuse.get_client"
+effects = []
+return_type = "langfuse.Langfuse"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langfuse.Langfuse.flush"
+effects = ["blocking_sync"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langfuse.Langfuse.shutdown"
+effects = ["blocking_sync"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langfuse.Langfuse.get_prompt"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langfuse.Langfuse.auth_check"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langfuse.Langfuse.create_prompt"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langfuse.Langfuse.update_prompt"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langfuse.Langfuse.get_dataset"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langfuse.Langfuse.create_dataset"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langfuse.Langfuse.create_dataset_item"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+# --- MCP sessions ---
+# The requests of a session: coroutine functions.
+
+[[entries]]
+symbol = "mcp.ClientSession.initialize"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mcp.ClientSession.list_tools"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mcp.ClientSession.call_tool"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mcp.ClientSession.list_resources"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mcp.ClientSession.read_resource"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mcp.ClientSession.list_prompts"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mcp.ClientSession.get_prompt"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mcp.client.session.ClientSession.initialize"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mcp.client.session.ClientSession.list_tools"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mcp.client.session.ClientSession.call_tool"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mcp.client.session.ClientSession.list_resources"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mcp.client.session.ClientSession.read_resource"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mcp.client.session.ClientSession.list_prompts"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mcp.client.session.ClientSession.get_prompt"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+# --- MCP: fastmcp ---
+# The requests of its client: coroutine functions. Checked in the releases of fastmcp `>=2.3,<5`
+# admits.
+
+[[entries]]
+symbol = "fastmcp.Client.list_tools"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "fastmcp.Client.call_tool"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "fastmcp.Client.list_resources"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "fastmcp.Client.read_resource"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "fastmcp.Client.list_prompts"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "fastmcp.Client.get_prompt"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "fastmcp.Client.ping"
+effects = ["net"]
+async_safe = true
 opaque_to_layer3 = true
 
 # --- Tasks and worker threads libraries start ---

@@ -35,6 +35,89 @@ fn reports(name: &str, source: &str) -> [Vec<(u64, String)>; 2] {
     [said.collect(), found]
 }
 
+const LLM_CLIENTS: &str = r#"import asyncio
+
+import anthropic
+import httpx2
+import ollama
+import openai
+from google import genai
+from langchain_openai import ChatOpenAI
+from langfuse import Langfuse
+
+client = openai.OpenAI()
+claude = anthropic.Anthropic()
+gemini = genai.Client()
+traces = Langfuse()
+model = ChatOpenAI()
+
+
+async def tp_requests(url, messages, file):
+    httpx2.get(url)  # EFF101
+    with httpx2.Client() as http:
+        http.post(url)  # EFF101
+    client.chat.completions.parse(model="m", messages=messages)  # EFF101
+    client.audio.transcriptions.create(model="m", file=file)  # EFF101
+    claude.messages.count_tokens(model="m", messages=messages)  # EFF101
+    claude.beta.messages.create(model="m", messages=messages)  # EFF101
+    gemini.files.upload(file=file)  # EFF101
+    ollama.chat(model="m", messages=messages)  # EFF101
+    traces.flush()  # EFF101 [heuristic]
+    model.invoke(messages)  # EFF101 [heuristic]
+
+
+async def tp_chunks(messages, stream):
+    chat = gemini.chats.create(model="m")
+    chat.send_message("hi")  # EFF101
+    for chunk in chat.send_message_stream("hi"):  # EFF101 [heuristic]
+        print(chunk)
+    ollama.chat(model="m", messages=messages, stream=stream)  # EFF101 [heuristic]
+
+
+async def tn_builds_only(answer, messages, url):
+    httpx2.Client(transport=httpx2.MockTransport(answer)).get(url)
+    chat = gemini.chats.create(model="m")
+    chat.send_message_stream("hi")
+    ollama.chat(model="m", messages=messages, stream=True)
+
+
+async def tn_async_clients(url, messages, file):
+    async with httpx2.AsyncClient() as http:
+        await http.get(url)
+    aclient = openai.AsyncOpenAI(http_client=httpx2.AsyncClient())
+    await aclient.chat.completions.parse(model="m", messages=messages)
+    await aclient.audio.transcriptions.create(model="m", file=file)
+    async with aclient.responses.stream(model="m", input="hi") as events:
+        async for event in events:
+            print(event)
+    async with anthropic.AsyncAnthropic().messages.stream(model="m", messages=messages) as text:
+        print(text)
+    await gemini.aio.files.upload(file=file)
+    await ollama.AsyncClient().chat(model="m", messages=messages)
+    await model.ainvoke(messages)
+    await asyncio.to_thread(client.images.generate, prompt="a cat")
+
+
+def tp_client_per_item(urls):
+    for url in urls:
+        httpx2.get(url)  # EFF102
+        ollama.Client().show(url)  # EFF102
+        openai.OpenAI(http_client=httpx2.Client()).models.list()  # EFF102
+
+
+def tn_one_pool(prompts, pool: httpx2.Client):
+    shared = httpx2.Client()
+    for prompt in prompts:
+        shared.get(prompt)
+        openai.OpenAI(http_client=shared).responses.create(input=prompt)
+"#;
+
+#[test]
+fn llm_clients_wait_for_their_requests() {
+    let [said, found] = reports("client_libraries_llm", LLM_CLIENTS);
+    assert_eq!(found, said);
+}
+
 const SESSIONS: &str = r#"from sqlalchemy import create_engine
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import scoped_session, sessionmaker
