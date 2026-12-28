@@ -8,25 +8,41 @@ import os
 import re
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
 from agent_eval import comparison, overlay, source, tasks
 from agent_eval.grading import GRADERS, replace_files
-from agent_eval.prepared import make_template
+from agent_eval.prepared import make_template, set_up
 from agent_eval.repository.generator import build
-from helpers import ROOT
+from agent_eval.sandbox import Sandbox
 
 TASKS = tasks.load()
 USUAL = [task for task in TASKS if not task.on_request]
+# In place of heki, which these tests do not have: `init` writes a section, a hook and settings.
+INIT = f"""#!/bin/sh
+[ "$*" = "init --agent claude-code" ] || exit 2
+git rev-parse --verify --quiet origin/main || exit 2
+mkdir -p .claude/hooks
+printf '#!/bin/sh\\nset -- {overlay.HOOK_ARGUMENTS}\\n' >{overlay.HOOK}
+printf '\\n## heki\\n' >>AGENTS.md
+printf '[lint]\\ninline-suppressions = {{ deny = "all" }}\\n' >heki.toml
+"""
 
 
 @pytest.fixture(scope="module")
 def templates(tmp_path_factory: pytest.TempPathFactory) -> Path:
     folder = tmp_path_factory.mktemp("templates")
     build(folder / "built")
-    for condition in overlay.CONDITIONS:
-        make_template(folder / condition, folder / "built", overlay.files(condition, ROOT))
+    tools = folder / "tools"
+    (tools / "bin").mkdir(parents=True)
+    (tools / "bin/heki").write_text(INIT)
+    (tools / "bin/heki").chmod(0o755)
+    make_template(folder / "A", folder / "built", overlay.guide())
+    written = set_up(Sandbox(tools=tools, confined=False), folder / "A")
+    both = overlay.guide() | overlay.with_contracts(written)
+    make_template(folder / "B", folder / "built", both)
     return folder
 
 
@@ -110,17 +126,21 @@ def test_the_changes_of_one_session_fit_on_each_other(
 
 def test_the_conditions_differ_only_in_heki(templates: Path) -> None:
     a, b = (source.files(templates / condition) for condition in overlay.CONDITIONS)
-    assert {name for name in b if name not in a} == {
-        "heki.toml",
-        ".claude/settings.json",
-        ".claude/hooks/heki-stop.sh",
-    }
+    assert {name for name in b if name not in a} == {"heki.toml", overlay.HOOK}
     changed = {name for name in a if a[name].read_bytes() != b[name].read_bytes()}
     assert changed == {"AGENTS.md"}
     assert b["AGENTS.md"].read_text().startswith(a["AGENTS.md"].read_text())
     names_heki = [n for n in a if b"heki" in (n.encode() + a[n].read_bytes()).lower()]
     assert names_heki == []
-    assert overlay.HOOK_ARGUMENTS in b[".claude/hooks/heki-stop.sh"].read_text()
+    assert source.is_program(b[overlay.HOOK])
+    settings = tomllib.loads(b["heki.toml"].read_text())
+    assert settings["lint"] == {"inline-suppressions": {"deny": "all"}}
+    assert settings["import-boundaries"][0]["name"] == "layers"
+
+
+def test_the_graders_ask_heki_what_the_hook_asks() -> None:
+    with pytest.raises(ValueError, match="the Stop hook does not run `check --since"):
+        overlay.with_contracts({overlay.HOOK: "#!/bin/sh\nset -- check\n", "heki.toml": ""})
 
 
 def test_each_rule_is_the_same_sentence_in_both(templates: Path) -> None:
@@ -139,12 +159,11 @@ def test_without_hints_both_conditions_lack_the_rules_of_any_code() -> None:
         "shared-values",
         "locks",
     ]
-    for condition in overlay.CONDITIONS:
-        text = "\n".join(overlay.files(condition, ROOT, hints=False).values())
-        for rule in overlay.rules():
-            is_there = rule["text"] in " ".join(text.split())
-            assert is_there == ("hint" not in rule)
-            assert f'name = "{rule["name"]}"' not in text or "contract" in rule and is_there
+    guide = " ".join(overlay.guide(hints=False)["AGENTS.md"].split())
+    contracts = overlay.contracts(hints=False)
+    for rule in overlay.rules():
+        assert (rule["text"] in guide) == ("hint" not in rule)
+        assert (rule["text"] in contracts) == ("hint" not in rule and "contract" in rule)
     # Only a rule with a contract can go silent with it, and some task is there to show it.
     for rule in hints:
         assert bool(rule["hint"]) == ("contract" in rule)

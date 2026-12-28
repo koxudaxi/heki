@@ -815,10 +815,10 @@ programs (JSON, GitHub, SARIF, a `--diff` patch) hold no escape codes.
 ## Evaluation of coding agents
 
 `scripts/agent_eval` compares coding agents that have the project's rules as prose (condition A)
-with agents that have the same prose and heki: contracts in `heki.toml`, the section `heki init`
-writes into `AGENTS.md`, and a Stop hook (condition B). It needs Python 3.12 or newer, Linux with
-bubblewrap and a systemd user session, uv, and a release build. Only `run --allow-model-calls`
-starts an agent that has `hosts`, which is one that reaches a model.
+with agents that have the same prose and heki: all that `heki init --agent claude-code` writes, and
+a contract in `heki.toml` for each rule that can be one (condition B). It needs Python 3.12 or
+newer, Linux with bubblewrap and a systemd user session, uv, and a release build. Only
+`run --allow-model-calls` starts an agent that has `hosts`, which is one that reaches a model.
 
 ```console
 $ python3.12 scripts/agent_eval prepare --heki target/release/heki
@@ -832,7 +832,8 @@ $ python3.12 scripts/agent_eval report
 
 - `prepare` generates the repository the agents work on, about 75,000 lines, from a seed, with the
   hand-written modules of `scripts/agent_eval/repository/base` in it. It commits one template per
-  condition and checks that Ruff, mypy, pytest and heki pass there. Only then the other commands
+  condition, runs `heki init` for the one with heki, so that its agents get what users of this
+  version get, and checks that Ruff, mypy, pytest and heki pass there. Only then the other commands
   take the folder, `~/.cache/depot`. An agent can find the path of its copy in the table of the
   mounts, so a folder you name with `--state` should not have heki in its path: `validate` tells
   when it has.

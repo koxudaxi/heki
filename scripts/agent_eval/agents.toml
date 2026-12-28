@@ -40,5 +40,5 @@ command = [
     "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}",
     "--disallowedTools", "WebFetch", "WebSearch", "Agent", "Task",
     "--permission-mode", "bypassPermissions",
-    "--no-session-persistence", "--disable-slash-commands",
+    "--no-session-persistence",
 ]

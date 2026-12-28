@@ -91,10 +91,23 @@ def _make_templates(state: Path, *, hints: bool) -> None:
         built = Path(folder) / "depot"
         build(built)
         subprocess.run([state / "tools/bin/ruff", "format", "--quiet", built], check=True)
-        for condition in overlay.CONDITIONS:
-            files = overlay.files(condition, REPOSITORY, hints=hints)
-            make_template(templates / condition, built, files)
-            _check_template(sandbox, templates / condition, with_heki=condition == "B")
+        guide = overlay.guide(hints=hints)
+        make_template(templates / "A", built, guide)
+        added = overlay.with_contracts(set_up(sandbox, templates / "A"), hints=hints)
+        make_template(templates / "B", built, guide | added)
+    for condition in overlay.CONDITIONS:
+        _check_template(sandbox, templates / condition, with_heki=condition == "B")
+
+
+def set_up(sandbox: Sandbox, template: Path) -> dict[str, str]:
+    """The files `heki init` writes in a copy of the repository, by their path."""
+    with tempfile.TemporaryDirectory(prefix="set-up-", dir=template.parent) as folder:
+        copy, log = Path(folder) / "depot", Path(folder) / "log"
+        shutil.copytree(template, copy, symlinks=True)
+        if sandbox.run(overlay.INIT, copy, log, with_heki=True).status:
+            raise RuntimeError(f"`{' '.join(overlay.INIT)}` fails:\n{log.read_text()}")
+        there = source.files(copy)
+        return {name: there[name].read_text("utf-8") for name in source.changed(template, copy)}
 
 
 def _install_tools(tools: Path) -> None:

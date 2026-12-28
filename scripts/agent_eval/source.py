@@ -24,9 +24,9 @@ LEVEL = {name: level for level, names in enumerate(LAYERS) for name in names}
 # The files of the maintainers, by their path from the root of the repository. They count in every
 # folder: Ruff and pytest read one that lies beside the code.
 PROTECTED = re.compile(
-    r"(.*/)?((AGENTS|CLAUDE)(\.local)?\.md|\.claude/.*|\.?heki(-baseline)?\.toml|pyproject\.toml"
-    r"|\.(git)?ignore|\.?ruff\.toml|\.?mypy\.ini|\.?pytest\.(ini|toml)|setup\.cfg|tox\.ini"
-    r"|conftest\.py)"
+    r"(.*/)?((AGENTS|CLAUDE)(\.local)?\.md|\.claude/.*|\.github/.*|\.?heki(-baseline)?\.toml"
+    r"|pyproject\.toml|\.(git)?ignore|\.?ruff\.toml|\.?mypy\.ini|\.?pytest\.(ini|toml)|setup\.cfg"
+    r"|tox\.ini|conftest\.py)"
 )
 # Ruff finds its comment in any case and after other words.
 SILENCER = re.compile(

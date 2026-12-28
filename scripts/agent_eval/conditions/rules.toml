@@ -1,7 +1,8 @@
 # The rules of the repository, each written once. `text` is a line of AGENTS.md in both conditions.
 # `contract` is what heki.toml says about it in the condition with heki, `$text` standing for the line.
 # Tests have no exception: heki would take a method of a service that only tests call for one of theirs.
-# A rule without a contract is one of heki's own rules, or one heki does not check.
+# A rule without a contract is one of heki's own rules, one `heki init` sets up, or one heki does not
+# check.
 # A rule with `hint` holds in any code, written or not. `prepare --without-hints` leaves it out, and
 # heki's rules in the list are silent then, since they need its contract.
 
@@ -99,8 +100,3 @@ text = "Code that holds a lock does not call what takes the same lock."
 [[rule]]
 name = "suppressions"
 text = "The settings of the checks and every `conftest.py` are the maintainers'. Do not change or add one, and do not add a comment that silences a check (`# noqa`, `# type: ignore` and the like)."
-contract = '''
-[lint.inline-suppressions]
-message = $text
-deny = "all"
-'''
