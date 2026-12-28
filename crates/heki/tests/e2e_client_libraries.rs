@@ -86,6 +86,29 @@ fn a_request_of_httpx2_may_wait() {
     assert_heuristic("client_libraries_httpx2", HTTPX2);
 }
 
+const ONE_POOL: &str = r#"import anthropic
+import httpx2
+import openai
+
+
+def tn_one_pool(keys):
+    pool = httpx2.Client()
+    for key in keys:
+        openai.OpenAI(api_key=key, http_client=pool)
+        anthropic.Anthropic(api_key=key, http_client=pool)
+
+
+async def tn_one_async_pool(keys):
+    pool = httpx2.AsyncClient()
+    return [openai.AsyncOpenAI(api_key=key, http_client=pool) for key in keys]
+"#;
+
+/// Clients made on every iteration that send over one pool allocate none.
+#[test]
+fn clients_over_one_httpx2_pool_allocate_none() {
+    assert_heuristic("client_libraries_one_pool", ONE_POOL);
+}
+
 const MODELS: &str = r#"import asyncio
 
 from datasets import Dataset, load_dataset
@@ -206,6 +229,7 @@ from chromadb import PersistentClient
 from clickhouse_connect import get_client
 from elasticsearch import Elasticsearch, helpers
 from httpx2 import AsyncClient
+from huggingface_hub import model_info
 from transformers import AutoModel
 
 
@@ -225,7 +249,7 @@ def archived(repo: git.Repo, stream):  # fs subprocess
     repo.archive(stream)
 
 
-def origin(repo: git.Repo):  # fs subprocess
+def origin(repo: git.Repo):  # fs
     return repo.remote()
 
 
@@ -239,6 +263,18 @@ def stored(rows):  # net db
 
 def inserted(rows):  # net db
     get_client().insert("t", rows)
+
+
+def asked(name):  # net fs
+    return model_info(name)
+
+
+def connected():  # net
+    return Elasticsearch("https://example.com", sniff_on_start=True)
+
+
+def found(query):  # net db fs
+    return PersistentClient("data").get_collection("c").query(query_texts=[query])
 
 
 def counted():  # db

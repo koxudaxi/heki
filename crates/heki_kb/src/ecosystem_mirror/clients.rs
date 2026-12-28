@@ -11,6 +11,18 @@ const CLIENT: &[ExecEffectKind] = &[UnpooledClientAlloc];
 const CHILD: &[ExecEffectKind] = &[BlockingSubprocess];
 const FILE: &[ExecEffectKind] = &[BlockingFs];
 
+/// The clients of `httpx` and `httpx2`, which a client of an API sends over when it is given one.
+pub(crate) const HTTP_CLIENTS: &[&str] = &[
+    "httpx.Client",
+    "httpx.Client(local transport)",
+    "httpx.Client(other transport)",
+    "httpx.AsyncClient",
+    "httpx2.Client",
+    "httpx2.Client(local transport)",
+    "httpx2.Client(other transport)",
+    "httpx2.AsyncClient",
+];
+
 /// What a call does, and the calls that do it: the classes and modules they are members of, a
 /// colon, and their names.
 fn calls() -> Vec<(EcosystemEntry, &'static [&'static str])> {

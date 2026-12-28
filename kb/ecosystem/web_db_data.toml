@@ -10019,7 +10019,7 @@ opaque_to_layer3 = true
 symbol = "openai.OpenAI"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
+    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient", "httpx2.Client", "httpx2.Client(local transport)", "httpx2.Client(other transport)", "httpx2.AsyncClient"], effects = [] },
 ]
 opaque_to_layer3 = true
 
@@ -10027,7 +10027,7 @@ opaque_to_layer3 = true
 symbol = "openai.AzureOpenAI"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
+    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient", "httpx2.Client", "httpx2.Client(local transport)", "httpx2.Client(other transport)", "httpx2.AsyncClient"], effects = [] },
 ]
 opaque_to_layer3 = true
 
@@ -10035,7 +10035,7 @@ opaque_to_layer3 = true
 symbol = "openai.AsyncOpenAI"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
+    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient", "httpx2.Client", "httpx2.Client(local transport)", "httpx2.Client(other transport)", "httpx2.AsyncClient"], effects = [] },
 ]
 async_safe = true
 opaque_to_layer3 = true
@@ -10044,7 +10044,7 @@ opaque_to_layer3 = true
 symbol = "openai.AsyncAzureOpenAI"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
+    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient", "httpx2.Client", "httpx2.Client(local transport)", "httpx2.Client(other transport)", "httpx2.AsyncClient"], effects = [] },
 ]
 async_safe = true
 opaque_to_layer3 = true
@@ -10053,7 +10053,7 @@ opaque_to_layer3 = true
 symbol = "anthropic.Anthropic"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
+    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient", "httpx2.Client", "httpx2.Client(local transport)", "httpx2.Client(other transport)", "httpx2.AsyncClient"], effects = [] },
 ]
 opaque_to_layer3 = true
 
@@ -10061,7 +10061,7 @@ opaque_to_layer3 = true
 symbol = "anthropic.AsyncAnthropic"
 effects = ["unpooled_client_alloc"]
 cases = [
-    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient"], effects = [] },
+    { param = "http_client", instance_of = ["httpx.Client", "httpx.Client(local transport)", "httpx.Client(other transport)", "httpx.AsyncClient", "httpx2.Client", "httpx2.Client(local transport)", "httpx2.Client(other transport)", "httpx2.AsyncClient"], effects = [] },
 ]
 async_safe = true
 opaque_to_layer3 = true
@@ -14215,85 +14215,85 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.HfApi.list_repo_refs"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.HfApi.list_repo_commits"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.HfApi.get_paths_info"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.HfApi.revision_exists"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.model_info"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.dataset_info"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.space_info"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.repo_info"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.list_repo_files"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.file_exists"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.repo_exists"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.list_repo_refs"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.list_repo_commits"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.whoami"
-effects = ["blocking_net"]
+effects = ["blocking_net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
@@ -14612,7 +14612,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "git.Repo.remote"
-effects = ["blocking_fs", "subprocess"]
+effects = ["blocking_fs"]
 emits = "unless-configured-otherwise"
 return_type = "git.Remote"
 opaque_to_layer3 = true
@@ -14827,7 +14827,7 @@ type = "elasticsearch.client.IndicesClient"
 
 [[entries]]
 symbol = "elasticsearch.Elasticsearch"
-effects = ["unpooled_client_alloc"]
+effects = ["unpooled_client_alloc", "net"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
@@ -15182,7 +15182,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "chromadb.Collection(server).query"
 api = "chromadb.Collection.query"
-effects = ["blocking_net", "db_query"]
+effects = ["blocking_net", "db_query", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
@@ -15210,21 +15210,21 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "chromadb.Collection(server).add"
 api = "chromadb.Collection.add"
-effects = ["blocking_net", "db"]
+effects = ["blocking_net", "db", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "chromadb.Collection(server).upsert"
 api = "chromadb.Collection.upsert"
-effects = ["blocking_net", "db"]
+effects = ["blocking_net", "db", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "chromadb.Collection(server).update"
 api = "chromadb.Collection.update"
-effects = ["blocking_net", "db"]
+effects = ["blocking_net", "db", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
@@ -15282,7 +15282,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "chromadb.Collection(file).query"
 api = "chromadb.Collection.query"
-effects = ["blocking_db", "db_query"]
+effects = ["blocking_db", "db_query", "net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
@@ -15310,21 +15310,21 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "chromadb.Collection(file).add"
 api = "chromadb.Collection.add"
-effects = ["blocking_db"]
+effects = ["blocking_db", "net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "chromadb.Collection(file).upsert"
 api = "chromadb.Collection.upsert"
-effects = ["blocking_db"]
+effects = ["blocking_db", "net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "chromadb.Collection(file).update"
 api = "chromadb.Collection.update"
-effects = ["blocking_db"]
+effects = ["blocking_db", "net", "fs"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 

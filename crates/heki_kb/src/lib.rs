@@ -4064,12 +4064,7 @@ pub(crate) mod tests {
     fn shared_http_client() -> ArgCase {
         ArgCase {
             param: Some("http_client".into()),
-            instance_of: s(&[
-                "httpx.Client",
-                HTTPX_LOCAL_TRANSPORT,
-                HTTPX_OTHER_TRANSPORT,
-                "httpx.AsyncClient",
-            ]),
+            instance_of: s(ecosystem_mirror::HTTP_CLIENTS),
             effects: Some(vec![]),
             ..ArgCase::default()
         }

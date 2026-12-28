@@ -20,6 +20,7 @@ version, run `heki baseline upgrade` once
 
 ### Fixed
 
+- `EFF102` no longer reports `openai.OpenAI(...)`, `anthropic.Anthropic(...)` and their asynchronous clients made on every iteration when they are given one shared `httpx2` client as `http_client`, as it does not with an `httpx` client. They send over its pool.
 - `EFF116` no longer says for certain that a body does not run when the call is made under a decorator that may compile the source of the function, or of a definition around it. Such a library may give `yield` a meaning of its own and inline the call. The report is heuristic now. It stays exact under the decorators of the standard library (but not `@functools.partial(jit)`, which is handed another callable), pytest's marks, those heki's catalog describes as decorators (FastAPI, Typer, attrs), and project decorators that return the function or a function calling it.
 
 ## [0.43.0] - 2026-12-28
