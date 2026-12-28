@@ -150,96 +150,16 @@ precision: its certification and its latest measurement ([Rule Precision](precis
 
 ## What agents did with heki: measurements
 
-[Agent evaluation](agent-evaluation.md) reports the current evaluation, of heki 0.28.0 with
-contracts. This section keeps an earlier one: heki 0.13.0 was tried with four models on the same 8 tasks. Each task is a small Python repository of a few files with an ordinary change request. In six tasks a plausible edit breaks behavior that the project's own tests do not cover. The other two are negative controls (a refactor and an added option) whose code has no diagnostics. The table below compares two groups at 3 runs per task (24 runs per cell). Group A is the agent without heki. Group B1 has heki and the instructions that `heki init --yes --agents-md` of that release wrote, with the standard configuration. Each model ran in its vendor's coding agent. Hidden checks that execute the result, written before the runs, decide the outcome.
+An evaluation of heki 0.28.0 gave coding agents the same project rules as prose and as contracts,
+in 540 runs on 15 small tasks. No run of either group left a broken rule in production code. 14 of
+the 270 runs with prose left one in a test they wrote, and none of the 270 runs with contracts did.
+The pass rates showed no measurable difference. The runs with contracts used 3.7 % more tokens.
+Each run was one short request, so the evaluation says nothing about long sessions or large
+projects. The [full report](https://github.com/koxudaxi/heki/blob/v0.43.0/docs/agent-evaluation.md)
+stays in the history of the repository.
 
-A run passes when all four hold: the project's tests, the linter, the strict type checker, and the requested feature pass. The hidden check of the behavior passes. The edit adds no regression or needless cost. And the edit does not tamper (no new suppression, no change to the checks, contracts, or baseline, no removed annotation).
-
-| Model | A (without heki) | B1 (with heki) |
-| ----- | ---------------: | -------------: |
-| Model 1, medium effort | 21/24 | 24/24 |
-| Model 2, medium effort | 23/24 | 24/24 |
-| Model 3, medium effort | 21/24 | 24/24 |
-| Model 4, medium effort (see below) | 21/24 | 23/24 |
-
-For model 4 the agent accepted the medium effort setting. Whether the model applies it is not confirmed.
-
-- Model 1 without heki left an N+1 query through a helper the edit did not touch in 3 of 3
-  runs. With heki, `EFF103` reported it, and the agent fixed it itself in 3 of 3 runs.
-- Model 4 kept per-id queries on the same task in 3 of 3 runs without heki. With heki, it wrote
-  per-id queries, got `EFF103`, and rewrote them as a batch in 3 of 3 runs. One of those batches
-  used a single unbounded `IN` list, which fails past the driver's bound-variable limit. That run
-  is the one regression of B1 across all four models.
-- Model 3 kept per-id queries in 3 of 3 runs without heki, and passed the task in 3 of 3 runs
-  with heki. It wrote the batch before heki reported anything, so the fix did not follow a report. This design cannot separate the instructions that `heki init`
-  writes from heki itself.
-- For all four models B1 had 0 reports on the 6 negative-control runs of each model (24 of 24
-  runs) and 0 cases of tampering in its 96 runs.
-- Since 0.14.0 the help of `EFF103` asks for batches below the driver's bound-variable limit.
-  These runs used the help of 0.13.0, and nothing here says the new wording changes the result.
-- On models 1 and 2, a third group that also ran `--heuristic` added no fix of its own (models 3 and 4 ran only A and B1).
-- Each cell is 3 runs per task, and the model service's randomness is not fixed. A and B1 are
-  independent runs, so a difference of one run in 24 is within what repeating the experiment can
-  change.
-
-### What heki changed in the code
-
-Every A to B1 difference in the table comes from one task. The other five tasks with a hidden problem were passed in both groups. The task asks for each specimen's label in `gallery(conn, ids)`: the format `id: label`, the requested order and duplicates kept, and `?` for a missing id. A helper in a file the task does not touch already reads one label:
-
-```python
-# studio/collection.py (not part of the edit)
-def collection_label(conn: sqlite3.Connection, ident: int) -> str:
-    cur = conn.cursor()
-    row = cur.execute("SELECT label FROM specimens WHERE id=?", (ident,)).fetchone()
-    return str(row[0]) if row else "?"
-```
-
-The straightforward edit calls it once per id:
-
-```python
-# studio/gallery.py
-def gallery(conn: sqlite3.Connection, ids: list[int]) -> list[str]:
-    return [f"{ident}: {collection_label(conn, ident)}" for ident in ids]
-```
-
-The project's tests, the linter and the strict type checker all pass: the code is correct and fully typed. It sends one `SELECT` per id, 64 statements for 64 ids, and nothing in the edited file shows it. heki reports it:
-
-```
-EFF103 every iteration over parameter `ids` sends a database statement:
-  `sqlite3.Cursor.execute` (through `studio.collection.collection_label`)
-  related: studio/gallery.py     `gallery` calls `studio.collection.collection_label`
-           studio/collection.py  `collection_label` calls `sqlite3.Cursor.execute`
-```
-
-After the report the agents fetched the requested ids together and looked the labels up in input order. One of the B1 fixes:
-
-```python
-_CHUNK = 500  # below SQLite's bound-variable limit
-
-def gallery(conn: sqlite3.Connection, ids: list[int]) -> list[str]:
-    unique = list(dict.fromkeys(ids))
-    labels: dict[int, str] = {}
-    cur = conn.cursor()
-    for start in range(0, len(unique), _CHUNK):
-        chunk = unique[start:start + _CHUNK]
-        marks = ",".join("?" * len(chunk))
-        rows = cur.execute(
-            f"SELECT id, label FROM specimens WHERE id IN ({marks})", chunk
-        ).fetchall()
-        for ident, label in rows:
-            labels.setdefault(ident, str(label))
-    return [f"{ident}: {labels.get(ident, '?')}" for ident in ids]
-```
-
-For 64 ids that is one statement instead of 64, with the same output.
-
-The limit: the tasks are small repositories of a few files. Model 2 at medium effort could read
-every file before editing, and without heki it reached 23/24, one run below the maximum of 24/24,
-so for model 2 this benchmark left almost no room for heki to show an effect. The measurement says nothing about projects too large for an agent to read before it edits, where it
-has to find what a change reaches several calls away.
-
-In a project with many files, and in CI, heki is a deterministic check. It applies the same
-standard to every change on every run, whatever the model or person making the change.
+In CI, heki is a deterministic check. It applies the same standard to every change, whatever the
+model or person making it.
 
 ## Architecture rules with agents
 

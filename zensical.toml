@@ -42,7 +42,6 @@ nav = [
   { "Background" = [
     { "Design Philosophy" = "philosophy.md" },
     { "Rule Precision" = "precision.md" },
-    { "Agent Evaluation" = "agent-evaluation.md" },
     { "Scope & Limitations" = "scope.md" },
     { "Development" = "development.md" },
   ]},
