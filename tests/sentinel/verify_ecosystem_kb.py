@@ -170,7 +170,7 @@ TWINS = {
 }
 
 CHILD = r"""
-import importlib, inspect, json, socket, sys
+import importlib, inspect, json, re, socket, sys
 
 rows = json.load(sys.stdin)
 failures = []
@@ -279,12 +279,14 @@ for symbol, class_path in rows["held_classes"].items():
 def runs_the_call(function, member):
     # Whether the method `member` of what `function` returns runs the work of the call: the body of
     # a generator function, or of one `contextlib.contextmanager` wraps. A function that returns
-    # an iterator for some arguments says so (`ollama.Client.chat(stream=True)`).
+    # an iterator for some arguments says so (`ollama.Client.chat(stream=True)`); an `AsyncIterator`
+    # has no `__iter__`.
     body = inspect.unwrap(function)
     if member == "__enter__":
         return body is not function and inspect.isgeneratorfunction(body)
     returned = str(inspect.signature(function).return_annotation)
-    return member == "__iter__" and (inspect.isgeneratorfunction(function) or "Iterator[" in returned)
+    iterates = re.search(r"(?<!\w)Iterator\[", returned) is not None
+    return member == "__iter__" and (inspect.isgeneratorfunction(function) or iterates)
 
 
 for symbol, entry in rows["entries"].items():
