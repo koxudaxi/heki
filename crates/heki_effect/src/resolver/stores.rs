@@ -22,12 +22,12 @@ pub use unnamed::UnnamedStores;
 
 use super::{
     ATTR_HOOKS, Asker, AttrStore, ClassBinding, ClassDecl, ClassDecorator, ClassStore,
-    ConstructionFacts, HookSite, InitStep, KeyKind, MODEL_CONFIG, MemberRead, ModuleDecls,
-    PYDANTIC_MODELS, ParamGlobal, ProjectDecls, RestoreStores, RestoredBy, StarBinding, StateKeys,
-    StoreDependency, StoreFallbacks, StoreTarget, StoreTie, StoredElsewhere, StoredName,
-    StoresElsewhere, Table, TiedName, TypeCtx, UnsetPath, aliases_of, is_any_callable,
-    is_any_module, is_summarized_function, kept_in_declarations, member_fqn, names_in_one,
-    of_any_class, self_aliases, tables,
+    ConstructionFacts, HookSite, KeyKind, MODEL_CONFIG, MemberRead, ModuleDecls, PYDANTIC_MODELS,
+    ParamGlobal, ProjectDecls, RestoreStores, RestoredBy, StarBinding, StateKeys, StoreDependency,
+    StoreFallbacks, StoreTarget, StoreTie, StoredElsewhere, StoredName, StoresElsewhere, Table,
+    TiedName, TypeCtx, UnsetPath, aliases_of, is_any_callable, is_any_module,
+    is_summarized_function, kept_in_declarations, member_fqn, names_in_one, of_any_class,
+    self_aliases, tables,
 };
 use crate::infer::{Inferred, Keeping, KeptTypes};
 use crate::library_types::view::LibraryTypes;
@@ -228,15 +228,6 @@ const PAST_GUARD_UNNAMED_KEY: &str = "~~";
 fn untyped_deleted_key(attr: &str) -> String {
     format!("-{attr}")
 }
-
-/// The methods that decide what an instance pickle or `copy` rebuilds holds
-/// ([`ProjectDecls::held_once_built`]).
-const RESTORE_HOOKS: [&str; 4] = [
-    "__getstate__",
-    "__setstate__",
-    "__reduce__",
-    "__reduce_ex__",
-];
 
 /// The key an answer of [`ProjectDecls::attr_deleted`] notes: the class after an exclamation
 /// mark, which no fqn starts with.
@@ -10583,16 +10574,8 @@ impl ProjectDecls {
     ///   stores or deletes names heki cannot read, or binds it at class level (`_conn = None` in
     ///   the body), and no property has the name.
     ///
-    /// And the construction of the class and of each of its project subclasses binds it. Along
-    /// the MRO, the first `__init__` that does not leave construction to the next class
-    /// (`ClassDecl::init_step`) is of a project class and stores it on every path to a `return`
-    /// ([`ConstructionFacts::init_always`]). An `__init__` calling `super().__init__()`
-    /// that stores it on every path is enough. One a dataclass generates binds the attribute
-    /// when the first `__post_init__` along the MRO stores it on every path. No class of the MRO
-    /// defines a hook that decides what a restore by pickle or `copy` holds (`__getstate__`,
-    /// `__setstate__`, `__reduce__`, `__reduce_ex__`, a `copyreg` registration), and no call in
-    /// the class's module makes an instance through `__new__` without storing it
-    /// ([`ConstructionSite`]).
+    /// And the construction of the class and of each of its project subclasses binds it
+    /// ([`Self::binds_once_built`]).
     pub(crate) fn held_once_built(&self, class: &str, attr: &str) -> bool {
         self.read(|k| k.note(KeyKind::PropertyName, attr));
         let open = self.property_names.contains(attr)
@@ -10611,58 +10594,11 @@ impl ProjectDecls {
                     && self.class_binding(c, attr) == ClassBinding::None
             })
         };
-        // Whether the method `method` of the class `c` stores it on every path.
-        let always = |c: &str, method: &str| {
-            (self.split_module(c))
-                .and_then(|(m, qualname)| {
-                    let facts = m.construction.as_deref()?;
-                    facts.init_always.get(&format!("{qualname}.{method}"))
-                })
-                .is_some_and(|a| a.contains(attr))
-        };
-        // Whether the module of `c` makes an instance of it through `__new__` without storing it.
-        let made_without = |c: &str| {
-            (self.split_module(c))
-                .and_then(|(m, _)| m.construction.as_deref())
-                .is_some_and(|facts| {
-                    (facts.sites.iter())
-                        .any(|s| &*s.class == c && !s.stores.iter().any(|a| &**a == attr))
-                })
-        };
-        let built_with = |instance: &String| {
-            let mro = self.mro(instance);
-            let classes: Vec<(&String, Option<&ClassDecl>)> = (mro.iter())
-                .filter(|c| *c != "builtins.object")
-                .map(|c| (c, self.class(c)))
-                .collect();
-            let restores = |d: &ClassDecl| RESTORE_HOOKS.iter().any(|h| d.members.contains(*h));
-            if classes.iter().any(|(_, d)| d.is_some_and(restores))
-                || self.copy_registered(instance)
-                || made_without(instance)
-            {
-                return false;
-            }
-            for (c, d) in &classes {
-                // The `__init__` of a class outside the project may do anything.
-                match d.map_or(Some(InitStep::Open), |d| d.init_step.as_deref().copied()) {
-                    None => {}
-                    Some(InitStep::NamesInit) if !always(c, "__init__") => {}
-                    Some(InitStep::Own | InitStep::NamesInit) => return always(c, "__init__"),
-                    Some(InitStep::StdDataclass | InitStep::PydanticDataclass) => {
-                        let post_init = (classes.iter())
-                            .find(|(_, d)| d.is_some_and(|d| d.members.contains("__post_init__")));
-                        return post_init.is_some_and(|(c, _)| always(c, "__post_init__"));
-                    }
-                    Some(InitStep::Open) => return false,
-                }
-            }
-            false
-        };
         !open
             && self.instance_family(&class).iter().all(plain)
             && std::iter::once(class.clone())
                 .chain(self.subclasses_of(&class, Asker::Tests))
-                .all(|c| built_with(&c))
+                .all(|c| self.binds_once_built(&c, attr))
     }
 
     /// Whether what `__setstate__` restores in an instance of the classes of `family` is what

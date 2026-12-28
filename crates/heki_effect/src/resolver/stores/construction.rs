@@ -5,13 +5,23 @@ use super::{AttrName, AttrOp, attr_op, insts, key_name, self_of};
 use crate::ModuleInput;
 use crate::resolver::init_containers::Paths;
 use crate::resolver::{
-    ConstructionFacts, ConstructionSite, ModuleDecls, TypeCtx, is_summarized_function,
+    ClassDecl, ConstructionFacts, ConstructionSite, InitStep, ModuleDecls, ProjectDecls, TypeCtx,
+    is_summarized_function,
 };
 use crate::types::Ty;
 use heki_ir::walk::{Budget, FnShape, Use, Visit, reach};
 use heki_ir::{InstKind, Terminator, VarId};
 use rustc_hash::FxHashSet;
 use std::collections::BTreeSet;
+
+/// The methods that decide what an instance pickle or `copy` rebuilds holds
+/// ([`ProjectDecls::binds_once_built`]).
+const RESTORE_HOOKS: [&str; 4] = [
+    "__getstate__",
+    "__setstate__",
+    "__reduce__",
+    "__reduce_ex__",
+];
 
 /// Whether `kind` may be a `__new__` call or a store of an attribute ([`attr_op`]), by its form
 /// alone: only the functions with one are inferred. A call of `setattr` or `object.__setattr__`
@@ -208,4 +218,64 @@ pub(super) fn record(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &mut Modu
     }
     facts.sites = sites.into();
     decls.construction = (facts != ConstructionFacts::default()).then(|| Box::new(facts));
+}
+
+impl ProjectDecls {
+    /// Whether the construction of an instance of exactly the project class `instance` binds its
+    /// own `attr`. Along the MRO, the first `__init__` that does not leave construction to the next
+    /// class (`ClassDecl::init_step`) is of a project class and stores it on every path to a
+    /// `return` ([`ConstructionFacts::init_always`]). An `__init__` calling `super().__init__()`
+    /// that stores it on every path is enough. One a dataclass generates binds the attribute
+    /// when the first `__post_init__` along the MRO stores it on every path. No class of the MRO
+    /// defines a hook that decides what a restore by pickle or `copy` holds (`__getstate__`,
+    /// `__setstate__`, `__reduce__`, `__reduce_ex__`, a `copyreg` registration), and no call in
+    /// the class's module makes an instance through `__new__` without storing it
+    /// ([`ConstructionSite`]).
+    pub(super) fn binds_once_built(&self, instance: &str, attr: &str) -> bool {
+        // What the module of the class `c` tells of construction, and the class's qualname.
+        let facts_of = |c: &str| {
+            let (module, qualname) = self.split_module(c)?;
+            Some((module.construction.as_deref()?, qualname.to_owned()))
+        };
+        // Whether the method `method` of the class `c` stores it on every path.
+        let always = |c: &str, method: &str| {
+            facts_of(c)
+                .and_then(|(facts, class)| facts.init_always.get(&format!("{class}.{method}")))
+                .is_some_and(|stored| stored.contains(attr))
+        };
+        // Whether the class's module makes an instance through `__new__` without storing it.
+        let made_without = || {
+            facts_of(instance).is_some_and(|(facts, _)| {
+                (facts.sites.iter())
+                    .any(|s| &*s.class == instance && !s.stores.iter().any(|a| &**a == attr))
+            })
+        };
+        let mro = self.mro(instance);
+        let classes: Vec<(&String, Option<&ClassDecl>)> = (mro.iter())
+            .filter(|c| *c != "builtins.object")
+            .map(|c| (c, self.class(c)))
+            .collect();
+        let restores = |d: &ClassDecl| RESTORE_HOOKS.iter().any(|h| d.members.contains(*h));
+        if classes.iter().any(|(_, d)| d.is_some_and(restores))
+            || self.copy_registered(instance)
+            || made_without()
+        {
+            return false;
+        }
+        for (c, d) in &classes {
+            // The `__init__` of a class outside the project may do anything.
+            match d.map_or(Some(InitStep::Open), |d| d.init_step.as_deref().copied()) {
+                None => {}
+                Some(InitStep::NamesInit) if !always(c, "__init__") => {}
+                Some(InitStep::Own | InitStep::NamesInit) => return always(c, "__init__"),
+                Some(InitStep::StdDataclass | InitStep::PydanticDataclass) => {
+                    let post_init = (classes.iter())
+                        .find(|(_, d)| d.is_some_and(|d| d.members.contains("__post_init__")));
+                    return post_init.is_some_and(|(c, _)| always(c, "__post_init__"));
+                }
+                Some(InitStep::Open) => return false,
+            }
+        }
+        false
+    }
 }
