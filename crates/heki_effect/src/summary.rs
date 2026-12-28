@@ -9767,6 +9767,7 @@ impl<'a> Extractor<'a> {
     /// method, [`crate::TypeCtx::call_site_targets_complete`] otherwise).
     fn callable_targets_complete(&self, var: VarId, callee: &Callee) -> bool {
         match self.held_callable(var) {
+            Some(method) if self.is_candidate(method.recv) => false,
             Some(method) => (self.cx).held_targets_complete(&method, self.val(method.recv), callee),
             None => {
                 let value = self.val(var);
@@ -14032,15 +14033,13 @@ impl<'a> Extractor<'a> {
         }
         let inst = self.f.block(bb).insts.get(index);
         // A receiver or callable of an open type may be another value than its call declares
-        // ([`Ty::is_open`]): the call may run another implementation, as a call of a rebound
+        // ([`Ty::candidate`]): the call may run another implementation, as a call of a rebound
         // method does. A held callable too (`m = obj.method; m()` goes through `obj`). So may
         // one an attribute read gives where the instance may hold no value of its own
         // ([`Self::may_hold_unstored`]).
         let through_var = inst.and_then(|i| self.resolved_through_var(&i.kind));
         let through = through_var.and_then(|v| self.inferred.ty(v));
-        if through.is_some_and(Ty::is_open)
-            || through_var.is_some_and(|v| self.may_hold_unstored(v))
-        {
+        if through_var.is_some_and(|v| self.is_candidate(v) || self.may_hold_unstored(v)) {
             return Targets::Incomplete;
         }
         if let Some(&complete) = self.held_calls_complete.get(&(bb, index)) {
@@ -14071,12 +14070,6 @@ impl<'a> Extractor<'a> {
             InstKind::AttrLoad { obj, .. } | InstKind::SubscriptLoad { obj, .. } => Some(*obj),
             _ => None,
         }
-    }
-
-    /// [`crate::TypeCtx::reads_unstored`] in the function, each value walked through once.
-    fn may_hold_unstored(&self, var: VarId) -> bool {
-        let shape = (self.shape, &self.types);
-        (self.cx).reads_unstored(var, shape, &|v| self.val(v), &self.unstored)
     }
 
     /// Whether `v` is a phi, with its inputs pushed on `next`.

@@ -3725,7 +3725,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             .read_through(&inst.kind)
             .and_then(|v| self.need(v).ok().flatten());
         let from_unlocked = read.is_some_and(Ty::is_unlocked);
-        let from_open = read.and_then(Ty::opening);
+        let from_open = read.and_then(Ty::candidate);
         if from_unlocked {
             self.cx.library.note_environment_use();
         }

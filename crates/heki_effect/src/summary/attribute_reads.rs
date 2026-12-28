@@ -6,7 +6,7 @@ use super::{Extractor, Owner};
 use crate::environment::AccessKind;
 use crate::resolver::stores::AttrName;
 use crate::resolver::{Callee, InstReach, SubscriptRead, Val, subscript_read};
-use crate::types::Excluded;
+use crate::types::{Excluded, Ty};
 use crate::{Access, EntriesRead, ReadKind, TypedFieldReadSite, UnresolvedAccessSite};
 use heki_ast::Span;
 use heki_ir::walk::{Budget, Use, Visit, reach};
@@ -33,6 +33,19 @@ enum EntryUse {
 }
 
 impl Extractor<'_> {
+    /// Whether the type of `var` says it may be another value ([`Ty::candidate`]).
+    pub(super) fn is_candidate(&self, var: VarId) -> bool {
+        (self.inferred.stored(var).flatten())
+            .and_then(Ty::candidate)
+            .is_some()
+    }
+
+    /// [`crate::TypeCtx::reads_unstored`] in the function, each value walked through once.
+    pub(super) fn may_hold_unstored(&self, var: VarId) -> bool {
+        let shape = (self.shape, &self.types);
+        (self.cx).reads_unstored(var, shape, &|v| self.val(v), &self.unstored)
+    }
+
     /// Read of attribute `attr` on the object `owner`, when it has a project class or is the
     /// class object of one (`Model.KIND`, `cls.KIND`, `kind.KIND` of a `kind: type[Model]`).
     /// `value` is the variable that holds what the read gives, `None` when heki does not see it.

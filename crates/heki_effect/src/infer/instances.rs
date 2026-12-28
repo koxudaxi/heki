@@ -88,12 +88,13 @@ impl Engine<'_, '_> {
         let may_pass = |c: Option<&str>, k: &str| project.may_pass(c, k, self.cx.asker());
         let members = t.map_or(&[][..], Ty::members);
         let is_a = |o: &Obj, k: &String| o.class == *k || project.specializes(&o.class, k, kb);
-        let stays = |o: &&Obj| o.open.is_none() && classes.iter().any(|k| is_a(o, k));
+        let closed = |o: &Obj| matches!(o.open, None | Some(Opening::ClassValue));
+        let stays = |o: &&Obj| closed(o) && classes.iter().any(|k| is_a(o, k));
         let others = (members.iter()).filter(|o| !stays(o) && o.class != "builtins.NoneType");
         let others: Vec<&Obj> = others.collect();
         let unmet = |o: &Obj, k: &str| {
             let met = self.also_instance_of(o, k, Ty::part_limit(members));
-            o.open.is_some() || met.is_none() && may_pass(Some(&o.class), k)
+            !closed(o) || met.is_none() && may_pass(Some(&o.class), k)
         };
         let whole = |k: &String| met.members().iter().any(|m| m.class == *k);
         let open =

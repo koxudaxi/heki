@@ -231,7 +231,7 @@ fn lookup_requires_key(
     ty.as_ref()
         .and_then(crate::types::Ty::obj)
         .is_some_and(|obj| {
-            obj.open.is_none()
+            matches!(obj.open, None | Some(crate::types::Opening::ClassValue))
                 && matches!(
                     obj.class.as_str(),
                     "builtins.dict" | "collections.OrderedDict"

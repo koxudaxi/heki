@@ -13150,6 +13150,309 @@ fn a_call_on_one_of_several_classes_an_instance_may_hold_no_value_of_its_own_is_
     );
 }
 
+/// Such a read with another step between it and the call: a choice between two values, a loop, a
+/// closure, an `await`, a `with`, a partial object. `CLIENT` marks the calls through `client`,
+/// `ITEMS` those through an item of `clients` or `by_name`.
+const OWN_VALUE_STEPS: &str = r#"
+
+class Owner:
+    client = BODY_CLIENT
+    clients = BODY_CLIENTS
+    by_name = BODY_BY_NAME
+
+    def __init__(self, live=True):
+        if live:
+            self.client = Loud()
+            self.clients = [Loud()]
+            self.by_name = {"a": Loud()}
+
+    async def chosen(self, retry):
+        client = Loud() if retry else self.client
+        client.send()  # CLIENT
+
+    async def captured(self):
+        client = self.client
+
+        async def work():
+            client.send()  # CLIENT
+
+        await work()
+
+    async def awaited(self):
+        client = await self.client.connect()
+        client.send()  # CLIENT
+
+    async def entered(self):
+        with self.client as client:
+            client.send()  # CLIENT
+
+    async def held(self):
+        send = partial(self.client.send)
+        send()  # CLIENT
+
+    async def looped(self):
+        for client in self.clients:
+            client.send()  # ITEMS
+
+    async def by_key(self, key):
+        self.by_name[key].send()  # ITEMS
+"#;
+
+const STEP_CLIENTS: &str = r#"import time
+from functools import partial
+
+
+class Loud:
+    async def connect(self) -> "Loud":
+        return self
+
+    def __enter__(self) -> "Loud":
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+    def send(self):
+        time.sleep(1)
+
+
+class Louder(Loud):
+    pass
+
+
+class Quiet:
+    def send(self):
+        return 1
+
+
+QUIET = Quiet()
+"#;
+
+/// The calls are heuristic where `__init__` stores the attribute on some paths only and the class
+/// body binds it to a value of another class: an object, a display for an object, a display with
+/// such an item, a value heki does not name. They stay exact where `__init__` always stores it,
+/// and where the class body gives an object of the same class (or of a subclass, whose method the
+/// call may run anyway), a constant, or a container without items.
+#[test]
+fn a_class_value_of_another_class_opens_the_calls_a_read_reaches_through_other_values() {
+    let (exact, open) = ("EFF101", "EFF101 [heuristic]");
+    let (always, one_path) = (true, false);
+    let quiet = ["Quiet()", "[Quiet()]", "{\"a\": Quiet()}"];
+    let files: Vec<(String, String)> = [
+        ("other", quiet, one_path, (open, open)),
+        ("always", quiet, always, (exact, exact)),
+        (
+            "same",
+            ["Loud()", "[Loud(), Loud()]", "{\"a\": Louder()}"],
+            one_path,
+            (exact, exact),
+        ),
+        ("nothing", ["None", "[]", "{}"], one_path, (exact, exact)),
+        (
+            "no_items",
+            ["None", "()", "{\"a\": None}"],
+            one_path,
+            (exact, exact),
+        ),
+        (
+            "display",
+            ["{}", "[Loud(), Quiet()]", "{**{\"a\": Quiet()}}"],
+            one_path,
+            (open, open),
+        ),
+        (
+            "unnamed",
+            ["QUIET", "(QUIET,)", "{\"a\": [Loud()]}"],
+            one_path,
+            (open, open),
+        ),
+    ]
+    .into_iter()
+    .map(
+        |(name, [client, clients, by_name], always, (on_client, on_items))| {
+            let text = format!("{STEP_CLIENTS}{OWN_VALUE_STEPS}")
+                .replace("BODY_CLIENTS", clients)
+                .replace("BODY_CLIENT", client)
+                .replace("BODY_BY_NAME", by_name)
+                .replace("# CLIENT", &format!("# {on_client}"))
+                .replace("# ITEMS", &format!("# {on_items}"));
+            let text = match always {
+                true => (text.replace("        if live:\n", ""))
+                    .replace("            self.", "        self."),
+                false => text,
+            };
+            (format!("pkg/steps_{name}.py"), text)
+        },
+    )
+    .collect();
+    let files: Vec<(&str, &str)> = (files.iter()).map(|(p, t)| (&**p, &**t)).collect();
+    check_marks("own_value_steps", &files, &["EFF101"]);
+}
+
+/// Which class body an instance finds the value in, and which instances hold none of their own:
+/// the first body along the MRO binding the name decides, for the class and for each subclass; a
+/// subclass whose `__init__` skips the storing one, a `del`, and `__new__` called alone leave an
+/// instance without it. A project class with the name of a field specifier makes a value.
+const OWN_VALUE_CLASSES: &str = r#"
+
+class QuietBase:
+    client = Quiet()
+
+
+class Inherits(QuietBase):
+    def __init__(self, live):
+        if live:
+            self.client = Loud()
+
+    async def run(self, retry):
+        client = Loud() if retry else self.client
+        client.send()  # EFF101 [heuristic]
+
+
+class Shadows(QuietBase):
+    client = None
+
+    def __init__(self, live):
+        if live:
+            self.client = Loud()
+
+    async def run(self, retry):
+        client = Loud() if retry else self.client
+        client.send()  # EFF101
+
+
+class Overridden:
+    client = None
+
+    def __init__(self, live):
+        if live:
+            self.client = Loud()
+
+    async def run(self, retry):
+        client = Loud() if retry else self.client
+        client.send()  # EFF101 [heuristic]
+
+
+class Overrides(Overridden):
+    client = Quiet()
+
+
+class Skipped:
+    client = Quiet()
+
+    def __init__(self):
+        self.client = Loud()
+
+    async def run(self, retry):
+        client = Loud() if retry else self.client
+        client.send()  # EFF101 [heuristic]
+
+
+class Skips(Skipped):
+    def __init__(self):
+        pass
+
+
+class Called:
+    client = Quiet()
+
+    def __init__(self):
+        self.client = Loud()
+
+    async def run(self, retry):
+        client = Loud() if retry else self.client
+        client.send()  # EFF101
+
+
+class Calls(Called):
+    def __init__(self):
+        super().__init__()
+
+
+class Deletes:
+    client = Quiet()
+
+    def __init__(self):
+        self.client = Loud()
+
+    def close(self):
+        del self.client
+
+    async def run(self, retry):
+        client = Loud() if retry else self.client
+        client.send()  # EFF101 [heuristic]
+
+
+class Bare:
+    client = Quiet()
+
+    def __init__(self):
+        self.client = Loud()
+
+    async def run(self, retry):
+        client = Loud() if retry else self.client
+        client.send()  # EFF101 [heuristic]
+
+
+def bare():
+    return Bare.__new__(Bare)
+
+
+class field:
+    def send(self):
+        return 1
+
+
+class NamedAsSpecifier:
+    client = field()
+
+    def __init__(self, live):
+        if live:
+            self.client = Loud()
+
+    async def run(self, retry):
+        client = Loud() if retry else self.client
+        client.send()  # EFF101 [heuristic]
+"#;
+
+/// An attribute bound to one of an object of another module holds what that one may.
+const OWN_VALUE_HOLDER: &str = r#"
+
+class Holder:
+    client = {}
+
+    def __init__(self, live):
+        if live:
+            self.client = Loud()
+"#;
+
+const OWN_VALUE_TAKER: &str = r#"from pkg.own_value_holder import Holder
+
+
+class Taker:
+    def __init__(self, holder: Holder):
+        self.client = holder.client
+
+    async def run(self):
+        for client in [self.client]:
+            client.send()  # EFF101 [heuristic]
+"#;
+
+#[test]
+fn the_class_body_an_instance_without_its_own_value_finds_the_name_in_decides() {
+    let classes = format!("{STEP_CLIENTS}{OWN_VALUE_CLASSES}");
+    let holder = format!("{STEP_CLIENTS}{OWN_VALUE_HOLDER}");
+    check_marks(
+        "own_value_classes",
+        &[
+            ("pkg/own_value_classes.py", &classes),
+            ("pkg/own_value_holder.py", &holder),
+            ("pkg/own_value_taker.py", OWN_VALUE_TAKER),
+        ],
+        &["EFF101"],
+    );
+}
+
 /// What is read from, called on, or subscripted from such a read in turn: an attribute of the
 /// value, a method's result, an item, through a local name, and a bound method held in a name.
 /// Each call through it is one candidate.

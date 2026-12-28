@@ -1708,6 +1708,12 @@ pub struct NamedAttr {
     /// (`objects = StreamManager()`): `body` is then `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_call: Option<String>,
+    /// What the items are of the display the class body binds the attribute last to, on every
+    /// path (`clients = [Client()]`, the values of a dictionary), but for the constants among
+    /// them: each by the name `body_call` would give it, or empty for any other value
+    /// ([`ProjectDecls::past_class_values`]).
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub body_items: SmallSet<Box<str>>,
     /// The getter object that call makes, when `body_call` is `operator.attrgetter` or
     /// `operator.itemgetter` called with constants (`KEY = attrgetter("name")`). Neither is a
     /// descriptor: the class and its instances read the object itself.
@@ -1763,16 +1769,6 @@ pub struct PartialAttr {
     /// descriptor), and gives the object itself before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_static: bool,
-}
-
-impl PartialAttr {
-    /// What the object holds for its callable: keywords or nothing.
-    pub(crate) fn held(&self) -> Held {
-        match self.keywords.is_empty() {
-            true => Held::Nothing,
-            false => Held::Keywords,
-        }
-    }
 }
 
 /// What reading a class attribute finds when its class body binds it to module-level names
@@ -21938,7 +21934,7 @@ impl<'a> TypeCtx<'a> {
         match (a, b) {
             (Ty::Open(_), _) | (_, Ty::Open(_)) => self
                 .join(a.through_open(), b.through_open())
-                .map(|t| t.opened_as(a.opening().max(b.opening()))),
+                .map(|t| t.opened_as(a.candidate().max(b.candidate()))),
             (Ty::Ref(name), Ty::Class(class)) | (Ty::Class(class), Ty::Ref(name))
                 if name == class && self.project.holds_definition(name, self.asker()) =>
             {

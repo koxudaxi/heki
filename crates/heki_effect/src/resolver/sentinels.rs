@@ -903,6 +903,9 @@ impl NamedAttr {
         }
         self.body_partial = self.body_partial.take().or(other.body_partial);
         self.body_call = self.body_call.take().or(other.body_call);
+        if self.body_items.is_empty() {
+            self.body_items = other.body_items;
+        }
         self.body_getter = self.body_getter.take().or(other.body_getter);
         self.body_method = self.body_method.take().or(other.body_method);
         self.body_member = self.body_member.take().or(other.body_member);
@@ -1081,12 +1084,15 @@ fn class_body_names(
                         };
                     let Some(partial) = partial_of(&shape, wrapped, decls, stores, is_static)
                     else {
-                        if !is_static
-                            && let Some(callee) = called_name(&shape, value, decls, stores)
-                        {
+                        let callee = called_name(&shape, value, decls, stores);
+                        let items = display_items(&shape, value, decls, stores);
+                        if !is_static && (callee.is_some() || !items.is_empty()) {
+                            let getter =
+                                callee.as_ref().and_then(|c| getter_made(&shape, value, c));
                             let attr = NamedAttr {
-                                body_getter: getter_made(&shape, value, &callee).map(Box::new),
-                                body_call: Some(callee),
+                                body_getter: getter.map(Box::new),
+                                body_call: callee,
+                                body_items: items,
                                 annotated: field,
                                 validates_default,
                                 ..NamedAttr::default()
@@ -1304,6 +1310,35 @@ pub(super) fn called_name(
             Some(format!("builtins.{}", kind.name()))
         }
         _ => None,
+    }
+}
+
+/// [`NamedAttr::body_items`] of the display `value`, read in the class body `shape`.
+fn display_items(
+    shape: &FnShape<'_>,
+    value: VarId,
+    decls: &ModuleDecls,
+    stores: &GlobalStores<'_>,
+) -> SmallSet<Box<str>> {
+    let made = |v: VarId| shape.inst(shape.copy_root(v)).map(|i| &i.kind);
+    let named = |item: &VarId| match made(*item) {
+        Some(InstKind::AllocBuiltin { elems, .. }) if !elems.is_empty() => None,
+        Some(InstKind::DictLiteral { entries, .. }) if !entries.is_empty() => None,
+        _ => called_name(shape, *item, decls, stores),
+    };
+    let item = |item: &VarId| {
+        let constant = const_literal(|v| shape.inst(v), *item).is_some();
+        (!constant).then(|| named(item).unwrap_or_default().into_boxed_str())
+    };
+    match made(value) {
+        Some(InstKind::AllocBuiltin { elems, .. }) => elems.iter().filter_map(item).collect(),
+        Some(InstKind::DictLiteral { entries, .. }) => (entries.iter())
+            .filter_map(|entry| match entry {
+                DictEntry::KeyValue { value, .. } => item(value),
+                DictEntry::Unpack { .. } => Some(Box::default()),
+            })
+            .collect(),
+        _ => SmallSet::new(),
     }
 }
 

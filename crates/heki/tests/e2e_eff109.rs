@@ -2984,3 +2984,51 @@ def stuck(pool, slots: threading.Semaphore) -> int:
 "#;
     assert_exact("eff109_balanced", &[("pool.py", source)], &["stuck"]);
 }
+
+/// The class body gives an instance without a lock of its own an object of another class. Only the
+/// calls through the attribute may run that one's methods: the attribute stays the lock `__init__`
+/// stores, and the lock taken again is reported.
+#[test]
+fn eff109_reads_a_lock_attribute_a_class_body_binds_to_another_class() {
+    let source = r#"import threading
+
+
+class NoLock:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+
+class Store:
+    lock = NoLock()
+
+    def __init__(self, shared):
+        if shared:
+            self.lock = threading.Lock()
+
+    def size(self):
+        with self.lock:
+            return 1
+
+    def report(self):
+        lock = self.lock
+        with lock:
+            return self.size()
+"#;
+    let p = Project::new("eff109_class_body_value");
+    p.write("store.py", source);
+    let diags = diagnostics(&p, SELECT);
+    let line = 1 + (source.lines().position(|l| l.contains("self.size()"))).unwrap() as u64;
+    assert_eq!(
+        found(&diags),
+        vec![d(
+            "store.py",
+            line,
+            "Store.report",
+            "self.lock->store.Store.size"
+        )],
+        "{diags:#?}"
+    );
+}

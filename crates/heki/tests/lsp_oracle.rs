@@ -18737,6 +18737,86 @@ fn steps_attributes_read_into() -> Vec<Step> {
     ]
 }
 
+const CLASS_VALUE_BASE: &str = "from pkg.class_value_clients import Client, Quiet
+
+
+class Base:
+    client = None
+
+    def __init__(self, live: bool) -> None:
+        if live:
+            self.client = Client()
+";
+
+const CLASS_VALUE_CLIENTS: &str = "import time
+
+
+class Client:
+    def fetch(self) -> int:
+        time.sleep(1)
+        return 1
+
+
+class Quiet:
+    def fetch(self) -> int:
+        return 1
+";
+
+const CLASS_VALUE_USE: &str = "from pkg.class_value_base import Base
+
+
+async def run(base: Base) -> int:
+    client = base.client
+    for _ in range(1):
+        client = client or base.client
+    return client.fetch()
+";
+
+/// What a class body binds an attribute to that another file reads: the body, the class it
+/// constructs, the `__init__` that stores the attribute, and a subclass in a file of its own.
+fn steps_class_values() -> Vec<Step> {
+    const EXACT: &[(&str, &str)] = &[("pkg/class_value_use.py", "EFF101")];
+    const HEURISTIC: &[(&str, &str)] = &[("pkg/class_value_use.py", "EFF101 [heuristic]")];
+    let quiet = CLASS_VALUE_BASE.replace("client = None", "client = Quiet()");
+    let always = quiet.replace("        if live:\n    ", "");
+    vec![
+        Step::new(
+            "a class body in another file binds the attribute to None",
+            vec![
+                Action::Create("pkg/class_value_clients.py", CLASS_VALUE_CLIENTS.to_owned()),
+                Action::Create("pkg/class_value_base.py", CLASS_VALUE_BASE.to_owned()),
+                Action::Create("pkg/class_value_use.py", CLASS_VALUE_USE.to_owned()),
+            ],
+        )
+        .present(EXACT),
+        Step::new(
+            "it binds it to an object of another class",
+            vec![save("pkg/class_value_base.py", &quiet)],
+        )
+        .present(HEURISTIC)
+        .absent(EXACT),
+        Step::new(
+            "every instance stores its own value",
+            vec![save("pkg/class_value_base.py", &always)],
+        )
+        .present(EXACT),
+        Step::new(
+            "a subclass in a file of its own leaves the attribute to the class body",
+            vec![Action::Create(
+                "pkg/class_value_subclass.py",
+                "from pkg.class_value_base import Base\n\n\nclass Bare(Base):\n    def __init__(self) -> None:\n        pass\n".to_owned(),
+            )],
+        )
+        .present(HEURISTIC)
+        .absent(EXACT),
+        Step::new(
+            "the subclass is deleted",
+            vec![Action::Delete("pkg/class_value_subclass.py")],
+        )
+        .present(EXACT),
+    ]
+}
+
 const LLM_CLIENT: &str = "from openai import OpenAI\n\nclient = OpenAI()\n";
 
 const LLM_VIEW: &str = "from pkg.llm_client import client\n\n\nasync def answer():\n    return client.chat.completions.create(model=\"m\")\n";
@@ -23994,6 +24074,7 @@ sessions!(editing, Session::start, {
     table_handed_on: steps_table_handed_on,
     attribute_handed_on: steps_attribute_handed_on,
     attributes_read_into: steps_attributes_read_into,
+    class_values: steps_class_values,
     refused_stores: steps_refused_stores,
     attribute_tables: steps_attribute_tables,
     wildcard_state: steps_wildcard_state,
