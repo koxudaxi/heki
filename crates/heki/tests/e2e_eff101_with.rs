@@ -409,7 +409,7 @@ async def acquires(key):
 "#;
     p.write("m.py", source);
     let acquired = (13, "acquires".to_owned());
-    assert_eq!(eff101(&p), [acquired.clone()]);
+    assert_eq!(eff101(&p), std::slice::from_ref(&acquired));
 
     p.write(
         "heki.toml",
