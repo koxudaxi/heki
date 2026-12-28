@@ -12,7 +12,7 @@ use super::{
 };
 use crate::ModuleInput;
 use crate::infer::ParamCells;
-use crate::types::{Container, Getter, HeldKeywords, Ty};
+use crate::types::{Getter, HeldKeywords, Ty};
 
 use heki_ast::Span;
 use heki_ir::small::{SmallMap, SmallSet};
@@ -903,7 +903,6 @@ impl NamedAttr {
         }
         self.body_partial = self.body_partial.take().or(other.body_partial);
         self.body_call = self.body_call.take().or(other.body_call);
-        self.body_item = self.body_item.take().or(other.body_item);
         self.body_getter = self.body_getter.take().or(other.body_getter);
         self.body_method = self.body_method.take().or(other.body_method);
         self.body_member = self.body_member.take().or(other.body_member);
@@ -1082,15 +1081,12 @@ fn class_body_names(
                         };
                     let Some(partial) = partial_of(&shape, wrapped, decls, stores, is_static)
                     else {
-                        let callee = called_name(&shape, value, decls, stores);
-                        let item = display_item(&shape, value, decls, stores);
-                        if !is_static && (callee.is_some() || item.is_some()) {
-                            let getter =
-                                callee.as_ref().and_then(|c| getter_made(&shape, value, c));
+                        if !is_static
+                            && let Some(callee) = called_name(&shape, value, decls, stores)
+                        {
                             let attr = NamedAttr {
-                                body_getter: getter.map(Box::new),
-                                body_call: callee,
-                                body_item: item,
+                                body_getter: getter_made(&shape, value, &callee).map(Box::new),
+                                body_call: Some(callee),
                                 annotated: field,
                                 validates_default,
                                 ..NamedAttr::default()
@@ -1309,31 +1305,6 @@ pub(super) fn called_name(
         }
         _ => None,
     }
-}
-
-/// [`NamedAttr::body_item`] of the display `value`, read in the class body `shape`. What a display
-/// in it holds has no name either.
-fn display_item(
-    shape: &FnShape<'_>,
-    value: VarId,
-    decls: &ModuleDecls,
-    stores: &GlobalStores<'_>,
-) -> Option<Box<str>> {
-    let items = match &shape.inst(shape.copy_root(value))?.kind {
-        InstKind::AllocBuiltin { elems, .. } => elems.clone(),
-        InstKind::DictLiteral { entries, .. } => (entries.iter())
-            .flat_map(|entry| match entry {
-                DictEntry::KeyValue { key, value } => vec![*key, *value],
-                DictEntry::Unpack { dict } => vec![*dict],
-            })
-            .collect(),
-        _ => return None,
-    };
-    let made = |item: &VarId| {
-        called_name(shape, *item, decls, stores).filter(|c| Container::of_class(c).is_none())
-    };
-    let first = made(items.first()?).filter(|c| items.iter().all(|i| made(i).as_ref() == Some(c)));
-    Some(first.unwrap_or_default().into_boxed_str())
 }
 
 /// The `operator.attrgetter` or `operator.itemgetter` object `value` holds when it is what a

@@ -5302,8 +5302,8 @@ impl TypeCtx<'_> {
             }
         };
         if let Some(t) = t {
-            let declared = cx.project.declared_ty(&t);
-            return Ok(declared.and_then(|t| t.bind_self(Some(&self_ty))));
+            let t = (cx.project.declared_ty(&t)).and_then(|t| t.bind_self(Some(&self_ty)));
+            return Ok(t.map(|t| t.opened_as(cx.project.class_value(class, attr))));
         }
         let Ty::Inst(_) = recv else {
             return Ok(None);

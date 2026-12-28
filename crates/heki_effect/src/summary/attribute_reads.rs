@@ -5,8 +5,8 @@
 use super::{Extractor, Owner};
 use crate::environment::AccessKind;
 use crate::resolver::stores::AttrName;
-use crate::resolver::{Asker, Callee, InstReach, SubscriptRead, Val, subscript_read};
-use crate::types::{Excluded, Opening, Ty};
+use crate::resolver::{Callee, InstReach, SubscriptRead, Val, subscript_read};
+use crate::types::{Excluded, Ty};
 use crate::{Access, EntriesRead, ReadKind, TypedFieldReadSite, UnresolvedAccessSite};
 use heki_ast::Span;
 use heki_ir::walk::{Budget, Use, Visit, reach};
@@ -33,20 +33,10 @@ enum EntryUse {
 }
 
 impl Extractor<'_> {
-    /// Whether the type of `var` says it may be another value ([`Ty::candidate`]) where the function
-    /// runs.
+    /// Whether the type of `var` says it may be another value ([`Ty::candidate`]).
     pub(super) fn is_candidate(&self, var: VarId) -> bool {
-        let why = (self.inferred.stored(var).flatten()).and_then(Ty::candidate);
-        let of_tests = Some(Opening::ClassValue {
-            in_production: false,
-        });
-        why.is_some() && (why != of_tests || self.cx.asker() == Asker::Tests)
-    }
-
-    /// [`crate::TypeCtx::reads_unstored`] in the function, each value walked through once.
-    pub(super) fn may_hold_unstored(&self, var: VarId) -> bool {
-        let shape = (self.shape, &self.types);
-        (self.cx).reads_unstored(var, shape, &|v| self.val(v), &self.unstored)
+        let t = self.inferred.stored(var).flatten();
+        t.and_then(Ty::candidate).is_some()
     }
 
     /// Read of attribute `attr` on the object `owner`, when it has a project class or is the

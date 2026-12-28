@@ -9,11 +9,11 @@ use crate::resolver::binding::own_param;
 use crate::resolver::{
     Asker, AttrStore, ClassDecl, KeptAnswers, MemberRead, ProjectDecls, StoreTarget,
 };
-use crate::types::{Added, Args, Container, Obj, Opening, Ty};
+use crate::types::{Added, Container, Opening, Ty};
 use heki_ir::walk::{Budget, Closure, Greatest, Join};
 use heki_ir::{InstKind, VarId};
 use serde::{Deserialize, Serialize};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 /// A read of the attribute `attr` on an instance of the project class `class`, as the module
@@ -39,6 +39,8 @@ type Given = (Stored, Greatest<Opening>);
 pub(in crate::resolver) struct AttrJoins {
     types: KeptAnswers<(String, String), Option<Ty>>,
     given: KeptAnswers<AttributeRead, Given>,
+    /// The answers of [`ProjectDecls::class_value`].
+    class_values: KeptAnswers<(String, String), Option<Opening>>,
 }
 
 impl AttrStore {
@@ -90,64 +92,50 @@ impl ProjectDecls {
                 out.join(&self.given(read));
             }
             let (stored, Greatest(open)) = out;
-            let stored = stored.type_of()?.opened_as(open);
-            Some(self.past_class_values(&class, &family, attr, stored))
+            Some(stored.type_of()?.opened_as(open))
         })
     }
 
-    /// `stored`, what the stores into the instances bind to `attr`, as a read on an instance of the
-    /// canonical project class `class` finds it, `family` being its [`Self::instance_family`]: one
-    /// candidate ([`Opening::ClassValue`]) where an instance of the class or of a subclass may hold
-    /// no value of its own, and a class body of the family gives the name one of another class
-    /// (`client = Offline()`, `if live: self.client = Client()` in `__init__`). Only the completed
-    /// declarations tell what a construction binds.
-    fn past_class_values(&self, class: &str, family: &[String], attr: &str, stored: Ty) -> Ty {
-        let binds = |c: &String| self.class(c).filter(|d| d.body_binds(attr));
-        let completed = (self.split_module(class)).is_some_and(|(module, _)| module.completed);
-        if !completed || !family.iter().any(|c| binds(c).is_some()) {
-            return stored;
-        }
-        let production = self.instance_family_for(class, Asker::Production);
-        let held = [(true, production.as_slice()), (false, family)];
-        let marked = held.into_iter().find_map(|(in_production, family)| {
-            let why = Opening::ClassValue { in_production };
-            let beside = |t, decl| self.beside_class_value(decl, attr, t, why);
-            let read = (family.iter().filter_map(binds)).fold(stored.clone(), beside);
-            (read != stored && !self.all_bind_once_built(class, family, attr)).then_some(read)
-        });
-        marked.unwrap_or(stored)
+    /// Whether the stores into the instances of the project class `class` say what reading `attr`
+    /// on one gives.
+    pub(in crate::resolver) fn reads_stores(&self, class: &str, attr: &str) -> bool {
+        matches!(
+            self.member_read(class, attr, (false, false), Asker::Tests),
+            Some(MemberRead::Stored | MemberRead::Through)
+        )
     }
 
-    /// `stored` read where an instance may find the value the body of `decl` binds `attr` to
-    /// instead, marked `why` unless a call through that one runs what it runs through `stored`. A
-    /// constant there is no value a call runs through, nor is the field specifier of a library, and
-    /// an instance of a class of `stored` runs what the call reaches anyway. Of two containers only
-    /// the items differ (`clients = [Offline()]`): not where one class makes them all, the keys of a
-    /// dictionary and each item of a tuple too.
-    fn beside_class_value(&self, decl: &ClassDecl, attr: &str, stored: Ty, why: Opening) -> Ty {
-        let named = decl.named_attrs.get(attr);
-        let made = named.and_then(|n| n.body_call.as_deref());
-        let item = named.and_then(|n| n.body_item.as_deref());
-        let one_of =
-            |held: &Ty, class| (held.members().iter()).any(|o| self.derives_from(class, &o.class));
-        let marked = |t: &Ty| t.clone().opened_as(Some(why));
-        let is_container = |class: &str| Container::of_class(class).is_some();
-        let holds_items = |o: &Obj| matches!(o.args, Args::Tuple(_)) || is_container(&o.class);
-        let is_display = item.is_some() || made.is_some_and(is_container);
-        if is_display && stored.members().iter().any(holds_items) {
-            let alike = Cell::new(true);
-            let opened = stored.map_items(None, |_, held, _| {
-                alike.set(alike.get() && item.is_none_or(|class| one_of(held, class)));
-                marked(held)
-            });
-            return if alike.get() { stored } else { opened };
-        }
-        let of_project = |class: &str| self.is_project_class(&self.canonical(class));
-        let is_value = is_display || decl.code_attrs.contains(attr) || made.is_some_and(of_project);
-        match is_value && !made.is_some_and(|class| one_of(&stored, class)) {
-            true => marked(&stored),
-            false => stored,
-        }
+    /// [`Opening::ClassValue`] where reading `attr` on an instance of the project class `class`
+    /// may find what a class body binds in place of what the stores do ([`Self::reads_stores`]):
+    /// an instance of the class, or of a subclass production code defines, may hold no value of
+    /// its own ([`Self::all_bind_once_built`]), and a body of that family gives the name a value
+    /// of another class (`client = Offline()`, with `if live: self.client = Client()` in
+    /// `__init__`), no constant or field specifier of a library. An instance of a subclass runs
+    /// what the call reaches anyway, and of a container the items are called, not the value read.
+    /// Only the completed declarations tell what a construction binds.
+    pub(crate) fn class_value(&self, class: &str, attr: &str) -> Option<Opening> {
+        let class = self.canonical(class);
+        let key = (class.clone(), attr.to_owned());
+        self.kept(&self.attr_joins.class_values, key, || {
+            let completed = (self.split_module(&class)).is_some_and(|(m, _)| m.completed);
+            let stored = (completed && self.reads_stores(&class, attr))
+                .then(|| self.stored_attr_type(&class, attr))??;
+            let holds_items = |c: &str| c == "builtins.tuple" || Container::of_class(c).is_some();
+            let gives_another = |d: &ClassDecl| {
+                let made = (d.named_attrs.get(attr)).and_then(|n| n.body_call.as_deref());
+                let is_value =
+                    |c: &str| holds_items(c) || self.is_project_class(&self.canonical(c));
+                let of_stored =
+                    |c: &str| (stored.members().iter()).any(|o| self.derives_from(c, &o.class));
+                (d.code_attrs.contains(attr) || made.is_some_and(is_value))
+                    && !made.is_some_and(of_stored)
+            };
+            let family = self.instance_family_for(&class, Asker::Production);
+            let found = !stored.members().iter().any(|o| holds_items(&o.class))
+                && (family.iter().filter_map(|c| self.class(c))).any(gives_another)
+                && !self.all_bind_once_built(&class, &family, attr);
+            found.then_some(Opening::ClassValue)
+        })
     }
 
     /// What `start` gives, joined with what the reads give that the stores of its attribute bind
@@ -210,10 +198,7 @@ impl ProjectDecls {
                 match self.join_stores(&family, attr, Asker::Tests, more) {
                     // The attribute read and this one hold one container: the code of either
                     // class may put into it what the stores of the other do not tell.
-                    Stored::Of(t) => {
-                        let t = t.read_from_place(None, |_| true);
-                        self.past_class_values(class, &family, attr, t)
-                    }
+                    Stored::Of(t) => t.read_from_place(None, |_| true),
                     stored => return stored,
                 }
             }

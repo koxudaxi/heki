@@ -13150,21 +13150,19 @@ fn a_call_on_one_of_several_classes_an_instance_may_hold_no_value_of_its_own_is_
     );
 }
 
-/// Such a read with another step between it and the call: a choice between two values, a loop, a
-/// closure, an `await`, a `with`, a partial object. `CLIENT` marks the calls through `client`,
-/// `ITEMS` those through an item of `clients`, `VALUES` those through a value of `by_name`.
+/// Such a read with another step between it and the call: a choice between two values, a closure, an
+/// `await`, a `with`, a partial object. `CLIENT` marks the calls through it. A loop calls the items
+/// of the container the attribute holds, which the class body's display says nothing of.
 const OWN_VALUE_STEPS: &str = r#"
 
 class Owner:
-    client = BODY_CLIENT
-    clients = BODY_CLIENTS
-    by_name = BODY_BY_NAME
+    client = BODY
+    clients = [Quiet()]
 
     def __init__(self, live=True):
         if live:
             self.client = Loud()
             self.clients = [Loud()]
-            self.by_name = {"a": Loud()}
 
     async def chosen(self, retry):
         client = Loud() if retry else self.client
@@ -13192,10 +13190,7 @@ class Owner:
 
     async def looped(self):
         for client in self.clients:
-            client.send()  # ITEMS
-
-    async def by_key(self, key):
-        self.by_name[key].send()  # VALUES
+            client.send()  # EFF101
 "#;
 
 const STEP_CLIENTS: &str = r#"import time
@@ -13229,356 +13224,120 @@ QUIET = Quiet()
 "#;
 
 /// The calls are heuristic where `__init__` stores the attribute on some paths only and the class
-/// body binds it to a value of another class: an object, a display for an object, a display with
-/// such an item, a value heki does not name. They stay exact where `__init__` always stores it,
-/// and where the class body gives an object of the same class (or of a subclass, whose method the
-/// call may run anyway), `None`, or a container without items. The items of a container with some
-/// stay exact only where one class makes them all, which the keys of `by_name` are not of.
+/// body binds it to a value of another class: an object, a display, a value heki does not name.
+/// They stay exact where `__init__` always stores it, and where the class body gives an object of
+/// the same class (or of a subclass, whose method the call may run anyway) or `None`.
 #[test]
 fn a_class_value_of_another_class_opens_the_calls_a_read_reaches_through_other_values() {
-    let (exact, open) = ("EFF101", "EFF101 [heuristic]");
-    let (always, one_path) = (true, false);
-    let quiet = ["Quiet()", "[Quiet()]", "{\"a\": Quiet()}"];
-    let files: Vec<(String, String)> = [
-        ("other", quiet, one_path, (open, open, open)),
-        ("always", quiet, always, (exact, exact, exact)),
-        (
-            "same",
-            ["Louder()", "[Loud(), Loud()]", "{\"a\": Loud()}"],
-            one_path,
-            (exact, exact, open),
-        ),
-        (
-            "nothing",
-            ["None", "[]", "{}"],
-            one_path,
-            (exact, exact, exact),
-        ),
-        (
-            "constants",
-            ["None", "()", "{\"a\": None}"],
-            one_path,
-            (exact, exact, open),
-        ),
-        (
-            "display",
-            ["{}", "[Loud(), Quiet()]", "{**{\"a\": Quiet()}}"],
-            one_path,
-            (open, open, open),
-        ),
-        (
-            "unnamed",
-            ["QUIET", "(QUIET,)", "{\"a\": [Loud()]}"],
-            one_path,
-            (open, open, open),
-        ),
-    ]
-    .into_iter()
-    .map(
-        |(name, [client, clients, by_name], always, (on_client, on_items, on_values))| {
-            let text = format!("{STEP_CLIENTS}{OWN_VALUE_STEPS}")
-                .replace("BODY_CLIENTS", clients)
-                .replace("BODY_CLIENT", client)
-                .replace("BODY_BY_NAME", by_name)
-                .replace("# CLIENT", &format!("# {on_client}"))
-                .replace("# ITEMS", &format!("# {on_items}"))
-                .replace("# VALUES", &format!("# {on_values}"));
-            let text = match always {
-                true => (text.replace("        if live:\n", ""))
-                    .replace("            self.", "        self."),
-                false => text,
-            };
-            (format!("pkg/steps_{name}.py"), text)
-        },
-    )
-    .collect();
-    let files: Vec<(&str, &str)> = (files.iter()).map(|(p, t)| (&**p, &**t)).collect();
-    check_marks("own_value_steps", &files, &["EFF101"]);
-}
-
-/// Which class bodies count, and which instances hold no value of their own: any body of the
-/// class, a base, or a subclass, as for the direct call, also one a later body hides; a subclass
-/// whose `__init__` skips the storing one or that puts another class before it, a `del`, and
-/// `__new__` called alone leave an instance without it, and so, as far as heki reads the code,
-/// does an `__init__` storing the attribute on each branch. A project class with the name of a
-/// field specifier makes a value.
-const OWN_VALUE_CLASSES: &str = r#"
-
-class QuietBase:
-    client = Quiet()
-
-
-class Inherits(QuietBase):
-    def __init__(self, live):
-        if live:
-            self.client = Loud()
-
-    async def run(self, retry):
-        client = Loud() if retry else self.client
-        client.send()  # EFF101 [heuristic]
-
-
-class Shadows(QuietBase):
-    client = None
-
-    def __init__(self, live):
-        if live:
-            self.client = Loud()
-
-    async def run(self, retry):
-        client = Loud() if retry else self.client
-        client.send()  # EFF101 [heuristic]
-
-
-class Overridden:
-    client = None
-
-    def __init__(self, live):
-        if live:
-            self.client = Loud()
-
-    async def run(self, retry):
-        client = Loud() if retry else self.client
-        client.send()  # EFF101 [heuristic]
-
-
-class Overrides(Overridden):
-    client = Quiet()
-
-
-class Skipped:
-    client = Quiet()
-
-    def __init__(self):
-        self.client = Loud()
-
-    async def run(self, retry):
-        client = Loud() if retry else self.client
-        client.send()  # EFF101 [heuristic]
-
-
-class Skips(Skipped):
-    def __init__(self):
-        pass
-
-
-class Called:
-    client = Quiet()
-
-    def __init__(self):
-        self.client = Loud()
-
-    async def run(self, retry):
-        client = Loud() if retry else self.client
-        client.send()  # EFF101
-
-
-class Calls(Called):
-    def __init__(self):
-        super().__init__()
-
-
-class Mixed:
-    client = Quiet()
-
-    def __init__(self):
-        self.client = Loud()
-
-    async def run(self, retry):
-        client = Loud() if retry else self.client
-        client.send()  # EFF101 [heuristic]
-
-
-class Mixes(Thread, Mixed):
-    pass
-
-
-class Branches:
-    client = Quiet()
-    clients = [Quiet()]
-
-    def __init__(self, live):
-        if live:
-            self.client = Loud()
-            self.clients = [Loud(), Loud()]
-        else:
-            self.client = Loud()
-            self.clients = [Loud()]
-
-    async def direct(self):
-        self.client.send()  # EFF101 [heuristic]
-
-    async def looped(self):
-        for client in self.clients:
-            client.send()  # EFF101 [heuristic]
-
-
-class Deletes:
-    client = Quiet()
-
-    def __init__(self):
-        self.client = Loud()
-
-    def close(self):
-        del self.client
-
-    async def run(self, retry):
-        client = Loud() if retry else self.client
-        client.send()  # EFF101 [heuristic]
-
-
-class Bare:
-    client = Quiet()
-
-    def __init__(self):
-        self.client = Loud()
-
-    async def run(self, retry):
-        client = Loud() if retry else self.client
-        client.send()  # EFF101 [heuristic]
-
-
-def bare():
-    return Bare.__new__(Bare)
-
-
-class field:
-    def send(self):
-        return 1
-
-
-class NamedAsSpecifier:
-    client = field()
-
-    def __init__(self, live):
-        if live:
-            self.client = Loud()
-
-    async def run(self, retry):
-        client = Loud() if retry else self.client
-        client.send()  # EFF101 [heuristic]
-"#;
-
-/// An attribute bound to one of an object of another module holds what that one may.
-const OWN_VALUE_HOLDER: &str = r#"
-
-class Holder:
-    client = {}
-
-    def __init__(self, live):
-        if live:
-            self.client = Loud()
-"#;
-
-const OWN_VALUE_TAKER: &str = r#"from pkg.own_value_holder import Holder
-
-
-class Taker:
-    def __init__(self, holder: Holder):
-        self.client = holder.client
-
-    async def run(self):
-        for client in [self.client]:
-            client.send()  # EFF101 [heuristic]
-"#;
-
-#[test]
-fn the_class_body_an_instance_without_its_own_value_finds_the_name_in_decides() {
-    let classes = format!("from threading import Thread\n{STEP_CLIENTS}{OWN_VALUE_CLASSES}");
-    let holder = format!("{STEP_CLIENTS}{OWN_VALUE_HOLDER}");
+    let (exact, open) = ("# EFF101", "# EFF101 [heuristic]");
+    let steps = |body: &str, mark: &str| {
+        format!("{STEP_CLIENTS}{OWN_VALUE_STEPS}")
+            .replace("BODY", body)
+            .replace("# CLIENT", mark)
+    };
+    let always = steps("Quiet()", exact)
+        .replace("        if live:\n", "")
+        .replace("            self.client", "        self.client");
     check_marks(
-        "own_value_classes",
+        "own_value_steps",
         &[
-            ("pkg/own_value_classes.py", &classes),
-            ("pkg/own_value_holder.py", &holder),
-            ("pkg/own_value_taker.py", OWN_VALUE_TAKER),
+            ("pkg/steps_other.py", &steps("Quiet()", open)),
+            ("pkg/steps_always.py", &always),
+            ("pkg/steps_same.py", &steps("Louder()", exact)),
+            ("pkg/steps_nothing.py", &steps("None", exact)),
+            ("pkg/steps_display.py", &steps("{}", open)),
+            ("pkg/steps_unnamed.py", &steps("QUIET", open)),
         ],
         &["EFF101"],
     );
 }
 
-/// The keys and the values of a dictionary, and the items of a tuple, stay exact together, where
-/// one class makes all of the class body's and all of those stored, else none does: neither a key
-/// of another class beside values of the same one, nor the same classes at other positions.
+/// Classes whose `run` calls `send` on one of two values, by what the class body, `__init__` and the
+/// rest of the module do. Any body of the class, a base, or a subclass counts, as for the direct
+/// call, also one a later body hides. An instance may hold no value of its own after a `del`, made
+/// by `__new__` alone, by an `__init__` storing the attribute on each branch (as far as heki reads
+/// the code), and by one that may run before the storing one and does not always store it itself:
+/// one that skips it, calls it on some paths or on all, a dataclass's, or one of a class outside
+/// the project. A project class with the name of a field specifier makes a value.
 #[test]
-fn the_items_of_a_class_body_container_stay_exact_where_one_class_makes_them_all() {
-    let owner = |(name, body, stored, over, mark): (&str, &str, &str, &str, &str)| {
-        format!(
-            "
-
-class {name}:
-    clients = {body}
-
-    def __init__(self, live):
+fn the_class_body_an_instance_without_its_own_value_finds_the_name_in_decides() {
+    let (exact, open) = ("EFF101", "EFF101 [heuristic]");
+    let always = "def __init__(self):\n        self.client = Loud()";
+    let some = "def __init__(self, live):\n        if live:\n            self.client = Loud()";
+    let branches = "def __init__(self, live):
         if live:
-            self.clients = {stored}
+            self.client = Loud()
+        else:
+            self.client = Loud()";
+    let calls = "def __init__(self, live):\n        super().__init__()";
+    let may_call = "def __init__(self, live):\n        if live:\n            super().__init__()";
+    let quiet = "client = Quiet()";
+    let class = |name: &str, body: &str| format!("class {name}:\n    {body}");
+    let sub = |body: &str| class("Sub(Owner)", body);
+    let skips = sub("def __init__(self):\n        pass");
+    let dataclass = format!("@dataclass\n{}", sub("name: str"));
+    let outside = class("Sub(Thread, Owner)", "pass");
+    let deletes = "def drop(o: Owner):\n    del o.client";
+    let bare = "def bare():\n    return Owner.__new__(Owner)";
+    // The bases of the class, its body, its `__init__`, what follows it, and the mark of the call.
+    let owners: [(&str, &str, &str, &str, &str); 19] = [
+        ("(QuietBase)", "", some, "", open),
+        ("(QuietBase)", "client = None", some, "", open),
+        ("", "client = None", some, &sub(quiet), open),
+        ("", quiet, always, "", exact),
+        ("", quiet, always, &sub("pass"), exact),
+        ("", quiet, always, &sub(always), exact),
+        ("", quiet, always, &skips, open),
+        ("", quiet, always, &sub(calls), open),
+        ("", quiet, always, &sub(may_call), open),
+        ("", quiet, always, &dataclass, open),
+        ("", quiet, always, &outside, open),
+        ("(Stores)", quiet, "", "", exact),
+        ("(Stores)", quiet, may_call, "", open),
+        ("", quiet, always, deletes, open),
+        ("", quiet, always, bare, open),
+        ("", quiet, branches, "", open),
+        ("", "client = field()", some, "", open),
+        ("", "client: Loud = Quiet()", some, "", exact),
+        ("", "client = 1", some, "", exact),
+    ];
+    let head = format!(
+        "from dataclasses import dataclass\nfrom threading import Thread\n{STEP_CLIENTS}\n\n{}\n\n\n{}\n\n\n{}\n",
+        class("QuietBase", quiet),
+        class("Stores", always),
+        class("field", "def send(self):\n        return 1"),
+    );
+    // A file each: heki folds many heuristic reports of one file with the same cause into one.
+    let sources = owners.map(|(bases, body, init, rest, mark)| {
+        format!(
+            "{head}
 
-    async def run(self):
-        for client in {over}:
-            client.send()  # {mark}
+class Owner{bases}:
+    {body}
+
+    {init}
+
+    async def run(self, retry):
+        client = Loud() if retry else self.client
+        client.send()  # {mark}
+
+
+{rest}
 "
         )
-    };
-    let (exact, open) = ("EFF101", "EFF101 [heuristic]");
-    let (keys, values) = ("self.clients", "self.clients.values()");
-    let first = "[self.clients[0]]";
-    let owners = [
-        ("Keys", "{Loud(): Loud()}", "{Loud(): Loud()}", keys, exact),
-        (
-            "Values",
-            "{Loud(): Loud()}",
-            "{Loud(): Loud()}",
-            values,
-            exact,
-        ),
-        (
-            "OtherKey",
-            "{Quiet(): Loud()}",
-            "{Loud(): Loud()}",
-            keys,
-            open,
-        ),
-        (
-            "OtherValue",
-            "{Loud(): Quiet()}",
-            "{Loud(): Loud()}",
-            keys,
-            open,
-        ),
-        (
-            "Slots",
-            "(Loud(), Loud())",
-            "(Loud(), Loud())",
-            first,
-            exact,
-        ),
-        (
-            "Swapped",
-            "(Quiet(), Loud())",
-            "(Loud(), Quiet())",
-            first,
-            open,
-        ),
-        (
-            "OtherSlot",
-            "(Loud(), Quiet())",
-            "(Loud(), Loud())",
-            first,
-            open,
-        ),
-    ];
-    let source = STEP_CLIENTS.to_owned() + &owners.map(owner).concat();
-    check_marks(
-        "class_body_items",
-        &[("pkg/class_body_items.py", &source)],
-        &["EFF101"],
-    );
+    });
+    let files: Vec<(String, &str)> = (sources.iter().enumerate())
+        .map(|(at, source)| (format!("pkg/own_value_{at}.py"), source.as_str()))
+        .collect();
+    let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (&**path, *text)).collect();
+    check_marks("own_value_classes", &files, &["EFF101"]);
 }
 
-/// A class value only a subclass in a test module binds leaves the claims about production code
-/// exact, through every way the attribute is read, and counts for the code of that module.
+/// A subclass production code does not define gives no class value, to no code: the claims stay as
+/// they are without it. A subclass production code defines leaves a report through a method that
+/// another class overrides with one returning the same class.
 #[test]
-fn a_class_value_of_a_test_double_counts_for_test_code_only() {
+fn a_class_value_of_a_test_double_changes_no_claim() {
     let base = format!(
         "{STEP_CLIENTS}{}",
         r#"
@@ -13587,72 +13346,98 @@ class Base:
     def __init__(self, live):
         if live:
             self.client = Loud()
-            self.clients = [Loud()]
-            self.only = Loud()
 
     async def chosen(self, retry):
         client = Loud() if retry else self.client
         client.send()  # EFF101
 
-    async def looped(self):
-        for client in self.clients:
-            client.send()  # EFF101
 
-
-class Keeper:
+class Provider:
     def __init__(self, live):
         if live:
-            self.held = Loud()
+            self.client = Loud()
 
-    def kept(self):
-        return self.held
+    def get_client(self):
+        return self.client
 
-    async def called(self):
-        self.kept().send()  # EFF101
+
+class Direct(Provider):
+    def get_client(self):
+        return Loud()
+
+
+class Other(Provider):
+    client = Quiet()
+
+
+async def fetch(provider: Provider):
+    provider.get_client().send()  # EFF101
 "#
     );
-    let taker = "from pkg.base import Base
-
-
-class Taker:
-    def __init__(self, base: Base):
-        self.only = base.only
-
-    async def run(self):
-        self.only.send()  # EFF101
-";
-    let test = "from pkg.base import Base, Keeper, Loud, Quiet
+    let test = "from pkg.base import Base, Loud, Quiet
 
 
 class Double(Base):
     client = Quiet()
-    clients = [Quiet()]
-    only = {}
-
-
-class KeeperDouble(Keeper):
-    held = Quiet()
 
 
 async def test_chosen(base: Base, retry):
     client = Loud() if retry else base.client
-    client.send()  # EFF101 [heuristic]
-
-
-async def test_looped(base: Base):
-    for client in base.clients:
-        client.send()  # EFF101 [heuristic]
+    client.send()  # EFF101
 ";
     check_marks_in(
         "class_value_of_a_double",
         TEST_IMPLEMENTERS_CONFIG,
-        &[
-            ("pkg/base.py", &base),
-            ("pkg/taker.py", taker),
-            ("tests/test_base.py", test),
-        ],
+        &[("pkg/base.py", &base), ("tests/test_base.py", test)],
         &["EFF101"],
     );
+}
+
+/// A stored value whose class is read through a package that may hold another module in place of the
+/// submodule is one candidate already: a class value beside it, of production or test code, leaves
+/// it one.
+#[test]
+fn a_class_value_keeps_a_stored_value_of_a_rebound_submodule_a_candidate() {
+    let backend = "import time\n\n\nclass Client:\n    def send(self):\n        time.sleep(1)\n";
+    let quiet = "class Client:\n    def send(self):\n        return 1\n";
+    let swap = "import os
+
+import pkg.backend
+import pkg.quiet
+
+if os.environ.get(\"QUIET\"):
+    pkg.backend = pkg.quiet
+";
+    let owner = "import pkg.backend
+
+
+class Owner:
+    def __init__(self, live, client: pkg.backend.Client):
+        if live:
+            self.client = client
+
+    async def direct(self):
+        self.client.send()  # EFF101 [heuristic]
+
+    async def chosen(self, retry):
+        client = self.client if retry else self.client
+        client.send()  # EFF101 [heuristic]
+";
+    let sub = "from pkg.owner import Owner\n\n\nclass Child(Owner):\n    client = {}\n";
+    for path in ["pkg/child.py", "tests/test_child.py"] {
+        check_marks_in(
+            "class_value_of_a_rebound_submodule",
+            TEST_IMPLEMENTERS_CONFIG,
+            &[
+                ("pkg/backend.py", backend),
+                ("pkg/quiet.py", quiet),
+                ("pkg/swap.py", swap),
+                ("pkg/owner.py", owner),
+                (path, sub),
+            ],
+            &["EFF101"],
+        );
+    }
 }
 
 /// What is read from, called on, or subscripted from such a read in turn: an attribute of the

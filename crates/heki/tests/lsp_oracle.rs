@@ -18773,10 +18773,11 @@ async def run(base: Base) -> int:
 ";
 
 /// What a class body binds an attribute to that another file reads: the body, the class it
-/// constructs, the `__init__` that stores the attribute, and a subclass in a file of its own.
+/// constructs, the `__init__` that stores the attribute, and a subclass in a test module or not.
 fn steps_class_values() -> Vec<Step> {
     const EXACT: &[(&str, &str)] = &[("pkg/class_value_use.py", "EFF101")];
     const HEURISTIC: &[(&str, &str)] = &[("pkg/class_value_use.py", "EFF101 [heuristic]")];
+    const BARE: &str = "from pkg.class_value_base import Base\n\n\nclass Bare(Base):\n    def __init__(self) -> None:\n        pass\n";
     let quiet = CLASS_VALUE_BASE.replace("client = None", "client = Quiet()");
     let always = quiet.replace("        if live:\n    ", "");
     vec![
@@ -18801,10 +18802,15 @@ fn steps_class_values() -> Vec<Step> {
         )
         .present(EXACT),
         Step::new(
-            "a subclass in a file of its own leaves the attribute to the class body",
+            "a subclass in a test module leaves the attribute to the class body",
+            vec![Action::Create("tests/test_class_value.py", BARE.to_owned())],
+        )
+        .present(EXACT),
+        Step::new(
+            "a subclass in a file of its own does",
             vec![Action::Create(
                 "pkg/class_value_subclass.py",
-                "from pkg.class_value_base import Base\n\n\nclass Bare(Base):\n    def __init__(self) -> None:\n        pass\n".to_owned(),
+                BARE.to_owned(),
             )],
         )
         .present(HEURISTIC)

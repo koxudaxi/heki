@@ -2,9 +2,6 @@
 //! arguments (`partial(f, a, k=b)(c)` calls `f(a, c, k=b)`). The call targets and the receiver
 //! typing both read calls of such objects this way.
 
-use crate::resolver::PartialAttr;
-use crate::types::Held;
-
 use heki_ir::{Inst, VarId};
 use heki_kb::{ArgFact, LiteralValue};
 
@@ -45,16 +42,6 @@ pub(crate) fn parts<'a>(
     let known = star_from.map_or(args.len(), |s| usize::from(s).min(args.len()));
     let (&inner, held) = args[..known].split_first()?;
     Some((inner, held, kwargs, known < args.len()))
-}
-
-impl PartialAttr {
-    /// What the object holds for its callable: keywords or nothing.
-    pub(crate) fn held(&self) -> Held {
-        match self.keywords.is_empty() {
-            true => Held::Nothing,
-            false => Held::Keywords,
-        }
-    }
 }
 
 impl Partial {

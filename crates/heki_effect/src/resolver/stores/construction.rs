@@ -243,28 +243,43 @@ impl ProjectDecls {
                 .is_some_and(|(f, _)| f.sites.iter().any(|s| &*s.class == class && without(s)))
     }
 
+    /// Whether the method `method` of the class `class` stores `attr` on every path to a `return`
+    /// ([`ConstructionFacts::init_always`]).
+    fn stores_always(&self, class: &str, method: &str, attr: &str) -> bool {
+        (self.construction_of(class))
+            .and_then(|(facts, class)| facts.init_always.get(&format!("{class}.{method}")))
+            .is_some_and(|stored| stored.contains(attr))
+    }
+
     /// Whether the construction of every instance of the project class `class` binds its own
     /// `attr`, a subclass's too, and no code deletes it, `family` being their
-    /// [`Self::instance_family`]: that of `class` does ([`Self::binds_once_built`]), and each other
-    /// class of the family leaves construction to the next one along the MRO, whichever that is.
-    /// One pass over the family answers for all the subclasses.
+    /// [`Self::instance_family_for`]: that of `class` does ([`Self::binds_once_built`]), and every
+    /// `__init__` that may run first stores it on every path itself. One that names the next
+    /// (`InitStep::NamesInit`) may call it on some paths only. One pass over the family answers
+    /// for all the subclasses.
     pub(super) fn all_bind_once_built(&self, class: &str, family: &[String], attr: &str) -> bool {
         let mro = self.mro(class);
         let own: FxHashSet<&String> = mro.iter().collect();
+        let step = |c: &String| self.class(c)?.init_step.as_deref().copied();
+        let stores = |c: &String| self.stores_always(c, "__init__", attr);
+        let first = mro.iter().find(|c| step(c).is_some());
         let runs_no_code = |base: &String| {
             let base = self.canonical(base);
             self.is_project_class(&base) || NAMELESS_BASES.contains(&base.as_str())
         };
-        let leaves_it = |d: &ClassDecl| {
-            matches!(d.init_step.as_deref(), None | Some(InitStep::NamesInit))
-                && !restores_state(d)
-                && d.bases.iter().all(runs_no_code)
+        let built = |c: &String, d: &ClassDecl| match step(c) {
+            None => d.bases.iter().all(runs_no_code),
+            Some(InitStep::Own | InitStep::NamesInit) => stores(c),
+            Some(_) => false,
         };
         self.binds_once_built(class, attr)
+            && first.is_some_and(|c| step(c) != Some(InitStep::NamesInit) || stores(c))
             && !self.attr_deleted_untyped(attr)
             && !family.iter().any(|c| self.attr_deleted(c, attr))
-            && (family.iter().filter(|c| !own.contains(c)))
-                .all(|c| self.class(c).is_some_and(leaves_it) && !self.made_without(c, attr))
+            && (family.iter().filter(|c| !own.contains(c))).all(|c| {
+                (self.class(c)).is_some_and(|d| built(c, d) && !restores_state(d))
+                    && !self.made_without(c, attr)
+            })
     }
 
     /// Whether the construction of an instance of exactly the project class `instance` binds its
@@ -278,12 +293,7 @@ impl ProjectDecls {
     /// the class's module makes an instance through `__new__` without storing it
     /// ([`ConstructionSite`]).
     pub(super) fn binds_once_built(&self, instance: &str, attr: &str) -> bool {
-        // Whether the method `method` of the class `c` stores it on every path.
-        let always = |c: &str, method: &str| {
-            (self.construction_of(c))
-                .and_then(|(facts, class)| facts.init_always.get(&format!("{class}.{method}")))
-                .is_some_and(|stored| stored.contains(attr))
-        };
+        let always = |c: &str, method: &str| self.stores_always(c, method, attr);
         let mro = self.mro(instance);
         let classes: Vec<(&String, Option<&ClassDecl>)> = (mro.iter())
             .filter(|c| *c != "builtins.object")

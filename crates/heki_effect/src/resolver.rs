@@ -1708,11 +1708,6 @@ pub struct NamedAttr {
     /// (`objects = StreamManager()`): `body` is then `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_call: Option<String>,
-    /// The class body binds the attribute last, on every path, to a display with items
-    /// (`clients = [Client()]`): the name whose call makes each of them, the keys of a dictionary
-    /// too, or empty where no one name does ([`ProjectDecls::past_class_values`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub body_item: Option<Box<str>>,
     /// The getter object that call makes, when `body_call` is `operator.attrgetter` or
     /// `operator.itemgetter` called with constants (`KEY = attrgetter("name")`). Neither is a
     /// descriptor: the class and its instances read the object itself.
@@ -1768,6 +1763,16 @@ pub struct PartialAttr {
     /// descriptor), and gives the object itself before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_static: bool,
+}
+
+impl PartialAttr {
+    /// What the object holds for its callable: keywords or nothing.
+    pub(crate) fn held(&self) -> Held {
+        match self.keywords.is_empty() {
+            true => Held::Nothing,
+            false => Held::Keywords,
+        }
+    }
 }
 
 /// What reading a class attribute finds when its class body binds it to module-level names
@@ -12466,10 +12471,7 @@ impl ProjectDecls {
     /// those stores binds ([`Self::reads_only_stored`]): a call on what it gives may run another
     /// implementation than that type's.
     pub(crate) fn read_may_find_unstored(&self, class: &str, attr: &str) -> bool {
-        matches!(
-            self.member_read(class, attr, (false, false), Asker::Tests),
-            Some(MemberRead::Stored | MemberRead::Through)
-        ) && !self.reads_only_stored(class, attr)
+        self.reads_stores(class, attr) && !self.reads_only_stored(class, attr)
     }
 
     /// The classes whose code may store into an instance of the project class `class`:

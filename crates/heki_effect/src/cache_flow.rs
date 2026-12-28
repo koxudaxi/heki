@@ -11,7 +11,6 @@ use crate::fresh::computes;
 use crate::guarded::{self, AfterStarts};
 use crate::readonly::{ContainerKind, ReturnStep, Shared};
 use crate::resolver::{ProjectDecls, namespace_load, plain_call, stores};
-use crate::types::{Opening, Ty};
 use crate::{
     CallSite, FuncKey, ReturnsHolding, TypeCtx, Val, aliases_of, container_mutator, guards,
     self_aliases,
@@ -229,16 +228,18 @@ fn lookup_requires_key(
     let ty = decls
         .member_type(receiver, attr, false, crate::resolver::Asker::Tests)
         .and_then(|t| decls.declared_ty(&t));
-    (ty.as_ref().and_then(Ty::obj)).is_some_and(|obj| {
-        matches!(obj.open, None | Some(Opening::ClassValue { .. }))
-            && matches!(
-                obj.class.as_str(),
-                "builtins.dict" | "collections.OrderedDict"
-            )
-            && ["__getitem__", "__missing__"]
-                .iter()
-                .all(|name| decls.method_not_overridden(&obj.class, name, false, kb))
-    })
+    ty.as_ref()
+        .and_then(crate::types::Ty::obj)
+        .is_some_and(|obj| {
+            obj.open.is_none()
+                && matches!(
+                    obj.class.as_str(),
+                    "builtins.dict" | "collections.OrderedDict"
+                )
+                && ["__getitem__", "__missing__"]
+                    .iter()
+                    .all(|name| decls.method_not_overridden(&obj.class, name, false, kb))
+        })
 }
 
 /// Memo / cache dictionaries by name: a word of the attribute's name is `cache...` or `memo...`

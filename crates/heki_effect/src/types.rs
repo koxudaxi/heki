@@ -36,19 +36,17 @@ pub(crate) const MAX_NAMED: usize = 256;
 /// Why what heki finds is one candidate only, the stronger reason last: of two reasons it counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Opening {
+    /// An attribute was read of an instance that may hold no value of its own, where a class body
+    /// binds the name to a value of another class (`resolver::ProjectDecls::class_value`). It
+    /// opens no value: only the targets of a call through it, or through what is read from it,
+    /// ask for it ([`Ty::candidate`]), and any other question reads what the stores bind.
+    ClassValue,
     /// A declaration or a class statement reads the last names of the class, this many, as
     /// attributes (`pkg.model.Backend`: 2), where `from pkg.model import Backend` reads none. It
     /// opens no value: [`Self::Candidate`] where a package may hold another object for the
     /// submodule read on the way, else nothing (`resolver::ProjectDecls::opened_read`), as
     /// `resolver::ProjectDecls::declared_ty` says for every type declared.
     Attributes(u8),
-    /// An attribute was read of an instance that may hold no value of its own, where a class body
-    /// binds the name to a value of another class (`resolver::ProjectDecls::past_class_values`).
-    /// It opens no value: only the targets of a call through it or through what is read from it
-    /// ask for it ([`Ty::candidate`]), and any other question reads what the stores bind.
-    /// Without `in_production`, only an instance of a class a test module defines may find the
-    /// value, which only the code of test modules holds.
-    ClassValue { in_production: bool },
     /// Only a name this project's own statements may bind to another object stands before the
     /// class: an annotation names the class through it, or a lookup passes a base a class statement
     /// read through it (`resolver::ProjectDecls::passes_rebound_base`); or the value was read out of
@@ -749,7 +747,7 @@ impl Ty {
                     Some(Obj {
                         args: match why {
                             // How the head is read says nothing of its arguments.
-                            Opening::Attributes(_) => o.args.clone(),
+                            Opening::Attributes(_) | Opening::ClassValue => o.args.clone(),
                             _ => o.args.map_elems(|t| Some(t.open_value(why))),
                         },
                         open: o.open.max(Some(why)),
@@ -859,11 +857,7 @@ impl Ty {
     /// another item in its place ([`Container`]) and what `declared`, their annotation, says of
     /// it: of a mapping's keys what iterating it gives ([`Self::held`]), of any other item
     /// [`Self::held_at`].
-    pub(crate) fn map_items(
-        &self,
-        declared: Option<&Ty>,
-        f: impl Fn(bool, &Ty, Option<&Ty>) -> Ty,
-    ) -> Ty {
+    fn map_items(&self, declared: Option<&Ty>, f: impl Fn(bool, &Ty, Option<&Ty>) -> Ty) -> Ty {
         self.map_members(|o| {
             let changeable = Container::of_class(&o.class).is_some();
             let item = |t: &Ty, said: Option<&Ty>| Some(f(changeable, t, said));
@@ -893,8 +887,7 @@ impl Ty {
 
     /// Why the value is open ([`Self::is_open`]).
     pub(crate) fn opening(&self) -> Option<Opening> {
-        self.candidate()
-            .filter(|why| !matches!(why, Opening::ClassValue { .. }))
+        self.candidate().filter(|why| *why != Opening::ClassValue)
     }
 
     /// Why a call through the value may run another object than its type tells: the reason it is

@@ -14072,6 +14072,12 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// [`crate::TypeCtx::reads_unstored`] in the function, each value walked through once.
+    fn may_hold_unstored(&self, var: VarId) -> bool {
+        let shape = (self.shape, &self.types);
+        (self.cx).reads_unstored(var, shape, &|v| self.val(v), &self.unstored)
+    }
+
     /// Whether `v` is a phi, with its inputs pushed on `next`.
     fn phi_inputs(&self, v: VarId, next: &mut Vec<VarId>) -> bool {
         match self.guard_inputs().phi(v) {
