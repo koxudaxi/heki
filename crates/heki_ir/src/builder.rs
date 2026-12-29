@@ -4637,8 +4637,6 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
 
         let mut captured_vars: Vec<String> = self.captured_by_children.into_iter().collect();
         captured_vars.sort();
-        // A name declared `nonlocal` is a cell of the scope even when nothing uses it.
-        self.free_reads.extend(self.scope.nonlocals.drain());
         let mut free_names: Vec<String> = self.free_reads.into_iter().collect();
         free_names.sort();
         self.module.free_names[self.id.0 as usize] = free_names;

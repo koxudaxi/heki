@@ -12,7 +12,7 @@ version, run `heki baseline upgrade` once
 
 ### Added
 
-- The crate `heki_ir` tells a tool that builds closures from the IR which cells each function, class body, lambda and generator expression takes (`ModuleIr::object_cells`, `ModuleIr::free_vars_of`): every free variable with the variable of the making scope it comes from and the value that has, also one bound only later and one the making scope only hands on. The captures of `MakeClosure` and `MakeGenExpr` hold neither of the two.
+- The crate `heki_ir` tells a tool that builds closures from the IR which cells each function, class body, lambda and generator expression takes (`ModuleIr::object_cells`, `ModuleIr::free_vars_of`): every free variable it uses, with the variable of the making scope it comes from and the value that has, also one bound only later and one the making scope only hands on. The captures of `MakeClosure` and `MakeGenExpr` hold neither of the two.
 - `heki_ir::IrFunction::except_tests` names, for the test of each `except` clause, the value the exception is compared with. Before, only the names in the clause told the class, and no instruction told which value a local name such as a class imported in the function holds.
 
 ## [0.43.2] - 2026-12-28

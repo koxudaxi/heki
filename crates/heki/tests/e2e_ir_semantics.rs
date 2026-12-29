@@ -1627,24 +1627,6 @@ def outer(a, rows):
     }
 }
 
-/// `nonlocal` makes the name a cell of the function, also when nothing in it uses the name
-/// (`f.__closure__[0]` is how `types` finds `CellType`).
-#[test]
-fn a_nonlocal_declaration_alone_takes_a_cell() {
-    let src = "\
-def factory():
-    a = 1
-    def f():
-        nonlocal a
-    return f.__closure__[0]
-";
-    let ir = dump_ir("ir_cells_nonlocal", src, "py315");
-    assert_eq!(
-        cells(&ir, "factory", "factory.<locals>.f"),
-        [pairs(&[("a", "a = a")])]
-    );
-}
-
 /// The target of a comprehension Python 3.12 inlines is a variable of the frame holding it, under
 /// a name of its own; before, the comprehension is a function, whose variable it is.
 #[test]

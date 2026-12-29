@@ -5,9 +5,10 @@ use crate::{FunctionId, ModuleIr, VarId};
 use serde::{Deserialize, Serialize};
 
 /// A variable of an enclosing function that a nested scope, or a scope nested in it, reads or
-/// binds, or declares `nonlocal` (a name of `co_freevars`). The IR reads the PEP 695 type
-/// parameters ([`ModuleIr::type_param_names`]) and `__class__` as globals, so neither is listed,
-/// and nothing shows that a `super()` without arguments reads `__class__`.
+/// binds (a name of `co_freevars`). Three kinds of names CPython has there are not listed: one
+/// that is only declared `nonlocal`, which no analysis takes as a use of the variable, and the
+/// PEP 695 type parameters ([`ModuleIr::type_param_names`]) and `__class__`, which the IR reads
+/// as globals (nothing shows that a `super()` without arguments reads `__class__`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FreeVar {
     /// The name the scope loads and stores it by (`LoadDeref`, `StoreDeref`).
