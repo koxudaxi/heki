@@ -10,7 +10,6 @@
 //!   while `heki_effect` continues normally.
 
 mod builder;
-mod cells;
 mod clause_tests;
 mod dominators;
 mod facts;
@@ -19,7 +18,6 @@ mod special_methods;
 pub mod walk;
 
 pub use builder::build_module_ir;
-pub use cells::{CellSource, FreeVar, ObjectCells};
 pub use clause_tests::{ClassPattern, ExceptTest, PatternShape, PatternTest, ShapePattern};
 pub use dominators::{Dominated, DominatorTree, immediate_dominators};
 pub use facts::{
@@ -542,7 +540,7 @@ pub enum InstKind {
     /// body (`func_id: None`: a `type` alias). `captured` is every value the object keeps or
     /// hands to code that runs later: its closure cells, defaults (the literal ones are also
     /// the parameters' `ParamInfo::default`), eagerly evaluated annotations, and a class's
-    /// bases and keywords. [`ModuleIr::object_cells`] names all cells, also those with no entry here.
+    /// bases and keywords.
     MakeClosure {
         dst: VarId,
         func_id: Option<FunctionId>,
@@ -967,6 +965,18 @@ pub struct IrFunction {
     pub var_names: Vec<Option<String>>,
     /// Free variables captured by nested functions, lambdas, or generator expressions.
     pub captured_vars: Vec<String>,
+    /// The variables of enclosing functions the code of the function, or of a scope nested in
+    /// it, reads or binds, sorted. The function that makes an object of this one has the cell of
+    /// each: as a variable of its own (`captured_vars`; an inlined comprehension's target has the
+    /// name [`comprehension_target_source`] reads there), or as a free variable of its own. The
+    /// `captured` of the object starts with the values of the first kind in this order, but for
+    /// those nothing binds before it in the source. A name the maker has in neither list is one
+    /// the IR does not resolve. `co_freevars` has more names: those no code uses (only declared
+    /// `nonlocal`), `__class__`, and PEP 695 type parameters. A type parameter is a global here,
+    /// or, when an outer function has a variable of its name, taken for that variable
+    /// ([`ModuleIr::type_param_names`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub free_vars: Vec<String>,
     /// Operands written with `*` (iterable unpacking): the `dst` of the display or call and
     /// the operand's index in its `elems` / `args` (`[*xs]` is not a one-element list, and
     /// `f(*xs)` passes the elements of `xs`, not `xs`).
@@ -1373,11 +1383,6 @@ pub struct ModuleIr {
     /// Kept by module, as the class bases are: few functions hold such a statement.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub statement_uses: Vec<(FunctionId, VarId, Span)>,
-    /// The free variables of each function, class body, lambda, generator expression, and
-    /// comprehension function that has any, by the instruction making its object (sorted). The
-    /// object's `captured` starts with the entries of those that have one, in this order.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub object_cells: Vec<ObjectCells>,
     /// The annotations a function evaluates when it runs, by function and position (sorted):
     /// the span of each annotation expression of a definition it makes, and of each annotated
     /// name of a module or class body, evaluated eagerly (before 3.14, without `from __future__

@@ -1,11 +1,11 @@
 use crate::facts::{LoopHint, SMALL_MAX};
 use crate::walk::{Budget, Facts, FnShape, Join, Sparse, fixpoint};
 use crate::{
-    A1Hazard, BasicBlock, BinOpKind, BlockId, BuiltinKind, CaughtTypes, CellSource, ClassPattern,
-    CompareOpKind, ConstLiteral, Conversion, DictEntry, ExceptStar, ExceptTest, FreeVar,
-    FunctionId, FunctionKind, Inst, InstKind, IrFunction, LocalAnnotation, LoopBound,
-    LoopCarriedInfo, ModuleIr, NaturalLoop, ObjectCells, ParamInfo, PhiNode, ShapePattern,
-    Terminator, TypeParamDecl, UnaryOpKind, VarId,
+    A1Hazard, BasicBlock, BinOpKind, BlockId, BuiltinKind, CaughtTypes, ClassPattern,
+    CompareOpKind, ConstLiteral, Conversion, DictEntry, ExceptStar, ExceptTest, FunctionId,
+    FunctionKind, Inst, InstKind, IrFunction, LocalAnnotation, LoopBound, LoopCarriedInfo,
+    ModuleIr, NaturalLoop, ParamInfo, PhiNode, ShapePattern, Terminator, TypeParamDecl,
+    UnaryOpKind, VarId,
 };
 use heki_ast::raw_ast::{self as ast, Expr, Pattern, PatternOrKeyword, Stmt};
 use heki_ast::{ParsedModule, Ranged, Span};
@@ -18,8 +18,6 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 mod captures;
-
-use captures::{OuterLocals, own_cell_names};
 
 /// The attribute a positional class-pattern argument reads (`case Point(x)`), named by the
 /// class's `__match_args__`, which the IR does not resolve: its `AttrLoad` names the slot,
@@ -101,14 +99,12 @@ pub fn build_module_ir(
         statement_uses: Vec::new(),
         annotations: Vec::new(),
         type_values: Vec::new(),
-        object_cells: Vec::new(),
         type_param_names: Vec::new(),
         module_globals: (semantic.scopes.first().into_iter())
             .flat_map(|s| &s.bindings)
             .map(|b| b.name.clone())
             .collect(),
         default_globals: Vec::new(),
-        free_names: Vec::new(),
         lowered_at: FxHashMap::default(),
         loop_hints: Vec::new(),
         next_comp_id: 0,
@@ -171,9 +167,6 @@ pub fn build_module_ir(
     let mut type_values = ctx.type_values;
     type_values.sort_by_key(|&(function, _, _)| function);
     type_values.shrink_to_fit();
-    let mut object_cells = ctx.object_cells;
-    object_cells.sort_by_key(|c| (c.function, c.object));
-    object_cells.shrink_to_fit();
     let mut type_param_names = ctx.type_param_names;
     type_param_names.sort_unstable();
     type_param_names.dedup();
@@ -190,7 +183,6 @@ pub fn build_module_ir(
         statement_uses,
         annotations,
         type_values,
-        object_cells,
         type_param_names,
         default_globals: default_globals.into_boxed_slice(),
     }
@@ -267,6 +259,7 @@ fn release_spare_capacity(f: &mut IrFunction) {
     f.local_annotations.shrink_to_fit();
     f.var_names.shrink_to_fit();
     f.captured_vars.shrink_to_fit();
+    f.free_vars.shrink_to_fit();
     f.starred.shrink_to_fit();
     f.deletion_marks.shrink_to_fit();
     f.shape_patterns.shrink_to_fit();
@@ -355,6 +348,19 @@ struct FunctionSpec<'a> {
     body: FunctionBody<'a>,
 }
 
+/// The names a scope may read from the function scopes around it: one layer per enclosing
+/// function, its locals, shared by every scope nested in it, and the iteration variables of the
+/// inlined comprehensions being lowered where the scope is nested (PEP 709 keeps those as cells
+/// of their frame). A scope copies the layers, never the names in them.
+#[derive(Clone, Default)]
+struct OuterLocals(Vec<Rc<FxHashSet<String>>>);
+
+impl OuterLocals {
+    fn contains(&self, name: &str) -> bool {
+        self.0.iter().any(|layer| layer.contains(name))
+    }
+}
+
 struct ModuleLowerer<'a> {
     source: &'a str,
     profile: RuntimeProfile,
@@ -382,16 +388,12 @@ struct ModuleLowerer<'a> {
     annotations: Vec<(FunctionId, Span)>,
     /// The `type` statement values of every lowered function (`ModuleIr::type_values`).
     type_values: Vec<(FunctionId, VarId, String)>,
-    /// The cells of the objects every lowered function makes (`ModuleIr::object_cells`).
-    object_cells: Vec<ObjectCells>,
     /// The PEP 695 type parameters of the module's definitions (`ModuleIr::type_param_names`).
     type_param_names: Vec<String>,
     /// The names the module body binds: its globals ([`ModuleIr::default_globals`]).
     module_globals: FxHashSet<String>,
     /// [`ModuleIr::default_globals`] of every lowered function.
     default_globals: Vec<(FunctionId, u8, String)>,
-    /// The free variables of every lowered function, by `FunctionId` (sorted).
-    free_names: Vec<Vec<String>>,
     /// The function lowered from each definition, by its span.
     lowered_at: FxHashMap<Span, FunctionId>,
     /// Syntax-level facts of every function's loops (in `IrFunction::loops` order), for the
@@ -427,7 +429,6 @@ impl<'a> ModuleLowerer<'a> {
         let mut f = placeholder;
         f.id = id;
         self.functions.push(f);
-        self.free_names.push(Vec::new());
         id
     }
 
@@ -531,6 +532,7 @@ impl<'a> ModuleLowerer<'a> {
             type_params: Vec::new(),
             var_names: Vec::new(),
             captured_vars: Vec::new(),
+            free_vars: Vec::new(),
             starred: Vec::new(),
             deletion_marks: Vec::new(),
             shape_patterns: Vec::new(),
@@ -684,17 +686,6 @@ impl<'a> ModuleLowerer<'a> {
                 .into_iter()
                 .map(|(alias, value)| (fn_id, alias, value)),
         );
-        self.object_cells
-            .extend(
-                lowered
-                    .object_cells
-                    .into_iter()
-                    .map(|(object, free_vars)| ObjectCells {
-                        function: fn_id,
-                        object,
-                        free_vars,
-                    }),
-            );
         fn_id
     }
 }
@@ -907,8 +898,6 @@ struct FnBuilder<'m, 'a> {
     annotations: Vec<Span>,
     /// The `type` statement values of the function (`ModuleIr::type_values`).
     type_values: Vec<(VarId, String)>,
-    /// The cells of the objects the function makes (`ModuleIr::object_cells`).
-    object_cells: Vec<(VarId, Vec<FreeVar>)>,
     /// Local names bound by importing a frame-introspection function, with its kind.
     introspection_locals: FxHashMap<String, &'static str>,
 
@@ -922,15 +911,13 @@ struct FnBuilder<'m, 'a> {
 }
 
 /// A lowered function, and the facts of it its module keeps (`ModuleIr::class_bases`,
-/// `ModuleIr::statement_uses`, `ModuleIr::annotations`, `ModuleIr::type_values`,
-/// `ModuleIr::object_cells`).
+/// `ModuleIr::statement_uses`, `ModuleIr::annotations`, `ModuleIr::type_values`).
 struct Lowered {
     function: IrFunction,
     class_bases: Vec<(VarId, u32)>,
     statement_uses: Vec<(VarId, Span)>,
     annotations: Vec<Span>,
     type_values: Vec<(VarId, String)>,
-    object_cells: Vec<(VarId, Vec<FreeVar>)>,
 }
 
 impl<'m, 'a> FnBuilder<'m, 'a> {
@@ -1020,7 +1007,6 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             statement_uses: Vec::new(),
             annotations: Vec::new(),
             type_values: Vec::new(),
-            object_cells: Vec::new(),
             introspection_locals: FxHashMap::default(),
             comp_target_renames: Vec::new(),
             units_left: unit_budget(span),
@@ -1975,8 +1961,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             .as_ref()
             .map(|r| self.module.slice_text(Span::from(r.range())));
 
-        let shadowed = type_param_names(func.type_params.as_deref());
-        let child_outer = self.child_outer_locals().without(&shadowed);
+        let child_outer = self.child_outer_locals();
 
         let child_id = self.module.lower_function_body(FunctionSpec {
             enclosing: Some(self.id),
@@ -2004,8 +1989,9 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         (self.module.default_globals)
             .extend((default_globals.into_iter()).map(|(param, name)| (child_id, param, name)));
 
-        let mut free_vars = self.free_vars_of_child(child_id);
-        let type_param_cells = self.capture_type_param_reads(func.type_params.as_deref());
+        let shadowed = type_param_names(func.type_params.as_deref());
+        let mut captured_names = self.collect_child_captures(child_id, &shadowed);
+        captured_names.extend(self.capture_type_param_reads(func.type_params.as_deref()));
         // A cell only the lazily evaluated annotations read is a value the function keeps for
         // them, as it keeps eagerly evaluated ones (`ModuleIr::annotations`): it comes last.
         let mut annotation_cells: Vec<(String, Span)> = Vec::new();
@@ -2014,16 +2000,13 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             .collect();
         for read in kept {
             for cell in self.capture_free_names(vec![read.name.clone()]) {
-                let kept = own_cell_names(&free_vars).any(|own| own == cell)
-                    || type_param_cells.contains(&cell)
-                    || annotation_cells.iter().any(|c| c.0 == cell);
-                if !kept {
+                if !captured_names.contains(&cell) && !annotation_cells.iter().any(|c| c.0 == cell)
+                {
                     annotation_cells.push((cell, read.span));
                 }
             }
         }
-        let mut captured = self.read_own_cells(&mut free_vars, span);
-        captured.extend(self.read_captured_vars(&type_param_cells, span));
+        let mut captured = self.read_captured_vars(&captured_names, span);
         captured.extend(retained);
         for (cell, read) in annotation_cells {
             let value = self.read_captured_vars(&[cell], span);
@@ -2031,7 +2014,6 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             self.annotations.extend(value.iter().map(|_| read));
         }
         let dst = self.fresh_var(Some(func.name.to_string()));
-        self.note_object_cells(dst, free_vars);
         self.emit(
             InstKind::MakeClosure {
                 dst,
@@ -2128,6 +2110,57 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         out
     }
 
+    /// The names the lazily evaluated scopes of PEP 695 type parameters read (bounds,
+    /// constraints, defaults), captured like a nested function's free names.
+    fn capture_type_param_reads(&mut self, params: Option<&'a ast::TypeParams>) -> Vec<String> {
+        let declared = type_param_names(params);
+        self.module
+            .type_param_names
+            .extend(declared.iter().cloned());
+        let exprs: Vec<&Expr> = params
+            .into_iter()
+            .flat_map(|tp| &tp.type_params)
+            .flat_map(|p| match p {
+                ast::TypeParam::TypeVar(tv) => vec![tv.bound.as_deref(), tv.default.as_deref()],
+                ast::TypeParam::ParamSpec(ps) => vec![ps.default.as_deref()],
+                ast::TypeParam::TypeVarTuple(tvt) => vec![tvt.default.as_deref()],
+            })
+            .flatten()
+            .collect();
+        self.capture_lazy_reads(&lazy_reads(&exprs), &declared)
+    }
+
+    /// [`Self::capture_free_names`] of the [`LazyRead`]s of a lazily evaluated scope defined
+    /// here: a name `shadowed` binds (the type parameters around the scope) is not read from
+    /// here, and neither is a name this class body binds that the scope reads itself, which it
+    /// looks up in the class namespace and then in the module's.
+    fn capture_lazy_reads(
+        &mut self,
+        reads: &[LazyRead],
+        shadowed: &FxHashSet<String>,
+    ) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for r in reads.iter().filter(|r| self.reads_from_here(r, shadowed)) {
+            if !names.contains(&r.name) {
+                names.push(r.name.clone());
+            }
+        }
+        self.capture_free_names(names)
+    }
+
+    /// Whether the lazily evaluated scope that makes the read `read` looks the name up in the
+    /// scopes around this one ([`Self::capture_lazy_reads`]).
+    fn reads_from_here(&self, read: &LazyRead, shadowed: &FxHashSet<String>) -> bool {
+        let class_binds = || {
+            let class = self.private_class.as_deref().unwrap_or_default();
+            let name = mangling::mangle(class, &read.name);
+            let scope = &self.scope;
+            scope.globals.contains(&*name)
+                || scope.locals.contains(&*name) && !scope.nonlocals.contains(&*name)
+        };
+        !shadowed.contains(&read.name) && !(read.in_scope && self.is_class_body && class_binds())
+    }
+
     fn lower_class_def(&mut self, cls: &'a ast::StmtClassDef) {
         let span = Span::from(cls.range);
         let mut decorators = Vec::new();
@@ -2155,8 +2188,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         // and qualname are always there.
         let (class_id, class_qualname) = self.module.class_by_span[&span].clone();
 
-        let shadowed = type_param_names(cls.type_params.as_deref());
-        let child_outer = self.child_outer_locals().without(&shadowed);
+        let child_outer = self.child_outer_locals();
 
         let child_id = self.module.lower_function_body(FunctionSpec {
             enclosing: Some(self.id),
@@ -2182,14 +2214,13 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         self.module
             .mark_undecorated(child_id, Span::from(cls.name.range), span);
 
-        let mut free_vars = self.free_vars_of_child(child_id);
-        let type_param_cells = self.capture_type_param_reads(cls.type_params.as_deref());
-        let mut captured = self.read_own_cells(&mut free_vars, span);
-        captured.extend(self.read_captured_vars(&type_param_cells, span));
+        let shadowed = type_param_names(cls.type_params.as_deref());
+        let mut captured_names = self.collect_child_captures(child_id, &shadowed);
+        captured_names.extend(self.capture_type_param_reads(cls.type_params.as_deref()));
+        let mut captured = self.read_captured_vars(&captured_names, span);
         let first_base = captured.len();
         captured.extend(retained);
         let dst = self.fresh_var(Some(cls.name.to_string()));
-        self.note_object_cells(dst, free_vars);
         if let Some(args) = &cls.arguments {
             for (i, arg) in args.args.iter().enumerate() {
                 if !matches!(arg, Expr::Starred(_)) {
@@ -2206,6 +2237,39 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             span,
         );
         self.write_var(cls.name.as_str(), dst, span);
+    }
+
+    /// The names a scope nested here may read from enclosing function scopes: the enclosing
+    /// functions' locals, this function's own, and the iteration variables of the inlined
+    /// comprehensions being lowered (PEP 709 keeps those as cells of this frame).
+    fn child_outer_locals(&self) -> OuterLocals {
+        let mut out = self.outer_locals.clone();
+        // A name this scope declares `global` is the module's in every scope nested here, whatever
+        // an enclosing function binds.
+        let globals = &self.scope.globals;
+        for names in out
+            .0
+            .iter_mut()
+            .filter(|n| globals.iter().any(|g| n.contains(g)))
+        {
+            *names = Rc::new(
+                names
+                    .iter()
+                    .filter(|n| !globals.contains(*n))
+                    .cloned()
+                    .collect(),
+            );
+        }
+        if !self.is_module_body && !self.is_class_body {
+            let own = self
+                .own_locals
+                .get_or_init(|| Rc::new(self.scope.locals.clone()));
+            out.0.push(Rc::clone(own));
+        }
+        for renames in &self.comp_target_renames {
+            out.0.push(Rc::new(renames.keys().cloned().collect()));
+        }
+        out
     }
 
     /// Where an assignment expression of a comprehension scope nested here binds its name.
@@ -3640,11 +3704,10 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                     type_params: self.type_params.clone(),
                     body: FunctionBody::Expr(&lam.body),
                 });
-                let mut free_vars = self.free_vars_of_child(child_id);
-                let mut captured = self.read_own_cells(&mut free_vars, span);
+                let captured_names = self.collect_child_captures(child_id, &FxHashSet::default());
+                let mut captured = self.read_captured_vars(&captured_names, span);
                 captured.extend(retained);
                 let dst = self.fresh_var(None);
-                self.note_object_cells(dst, free_vars);
                 self.emit(
                     InstKind::MakeClosure {
                         dst,
@@ -3683,10 +3746,9 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                     type_params: self.type_params.clone(),
                     body: FunctionBody::GenExpr(ge),
                 });
-                let mut free_vars = self.free_vars_of_child(child_id);
-                let captured = self.read_own_cells(&mut free_vars, span);
+                let captured_names = self.collect_child_captures(child_id, &FxHashSet::default());
+                let captured = self.read_captured_vars(&captured_names, span);
                 let dst = self.fresh_var(None);
-                self.note_object_cells(dst, free_vars);
                 self.emit(
                     InstKind::MakeGenExpr {
                         dst,
@@ -4129,11 +4191,10 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                     kind,
                 },
             });
-            let mut free_vars = self.free_vars_of_child(child_id);
+            let captured_names = self.collect_child_captures(child_id, &FxHashSet::default());
             let mut args = vec![outer_iter];
-            args.extend(self.read_own_cells(&mut free_vars, span));
+            args.extend(self.read_captured_vars(&captured_names, span));
             let dst = self.fresh_var(None);
-            self.note_object_cells(dst, free_vars);
             self.emit(
                 InstKind::Call {
                     dst,
@@ -4500,7 +4561,6 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         self.statement_uses.clear();
         self.annotations.clear();
         self.type_values.clear();
-        self.object_cells.clear();
         if self.is_module_body {
             // The blocks the star imports were lowered in are gone; a star import runs only in
             // the module body.
@@ -4563,14 +4623,6 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             for t in &mut self.except_tests {
                 t.types = resolve(t.types);
             }
-            for var in (self.object_cells.iter_mut()).flat_map(|(_, free_vars)| free_vars) {
-                if let CellSource::Own {
-                    captured: Some(v), ..
-                } = &mut var.cell
-                {
-                    *v = resolve(*v);
-                }
-            }
         }
 
         let loop_carried =
@@ -4597,9 +4649,8 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
 
         let mut captured_vars: Vec<String> = self.captured_by_children.into_iter().collect();
         captured_vars.sort();
-        let mut free_names: Vec<String> = self.free_reads.into_iter().collect();
-        free_names.sort();
-        self.module.free_names[self.id.0 as usize] = free_names;
+        let mut free_vars: Vec<String> = self.free_reads.into_iter().collect();
+        free_vars.sort();
         self.module
             .loop_hints
             .push((self.id, std::mem::take(&mut self.finished_hints)));
@@ -4608,7 +4659,6 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         let statement_uses = std::mem::take(&mut self.statement_uses);
         let annotations = std::mem::take(&mut self.annotations);
         let type_values = std::mem::take(&mut self.type_values);
-        let object_cells = std::mem::take(&mut self.object_cells);
         let f = IrFunction {
             id: self.id,
             name: self.name,
@@ -4624,6 +4674,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             type_params: self.type_params,
             var_names: self.var_names,
             captured_vars,
+            free_vars,
             starred: self.starred,
             deletion_marks: self.deletion_marks,
             shape_patterns: self.shape_patterns,
@@ -4662,7 +4713,6 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             statement_uses,
             annotations,
             type_values,
-            object_cells,
         }
     }
 }

@@ -1539,42 +1539,11 @@ fn insts<'a>(f: &'a Value, kind: &str) -> Vec<&'a Value> {
         .collect()
 }
 
-/// The free variables of the objects `maker` makes of the function `made`, one entry per object:
-/// each variable with `enclosing`, or the name it has in `maker` and the name of its capture.
-fn cells(ir: &Value, maker: &str, made: &str) -> Vec<Vec<(String, String)>> {
-    let f = function(ir, maker);
-    let id = &function(ir, made)["id"];
-    let objects: Vec<&Value> = (["MakeClosure", "MakeGenExpr"].iter())
-        .flat_map(|kind| insts(f, kind))
-        .filter(|i| i["func_id"] == *id)
-        .map(|i| &i["dst"])
-        .collect();
-    assert!(!objects.is_empty(), "`{maker}` makes no `{made}`");
-    let none = Value::Array(Vec::new());
-    let recorded = ir.get("object_cells").unwrap_or(&none).as_array().unwrap();
-    let source = |cell: &Value| match cell.get("own") {
-        None => cell.as_str().unwrap().to_owned(),
-        Some(own) => {
-            let captured = own["captured"].as_u64();
-            let value = captured.map_or(&Value::Null, |v| &f["var_names"][v as usize]);
-            format!("{} = {value}", own["name"]).replace('"', "")
-        }
-    };
-    (objects.iter())
-        .map(|object| {
-            (recorded.iter())
-                .filter(|c| c["function"] == f["id"] && c["object"] == **object)
-                .flat_map(|c| c["free_vars"].as_array().unwrap())
-                .map(|v| (v["name"].as_str().unwrap().to_owned(), source(&v["cell"])))
-                .collect()
-        })
-        .collect()
-}
-
-/// A closure captures the values the making function has bound its cells to. Its free variables
-/// are all of its cells: also one bound later, and one the making function only hands on.
+/// The free variables of a scope are all variables of enclosing functions it and the scopes nested
+/// in it use: also one bound after the object is made, and one the making function only hands on.
+/// The captures of the object hold neither.
 #[test]
-fn the_cells_of_an_object_are_all_free_variables_of_its_scope() {
+fn free_variables_name_every_cell_a_scope_takes() {
     let src = "\
 def outer(a, rows):
     total = 0
@@ -1587,136 +1556,39 @@ def outer(a, rows):
     late = 1
     return middle, any((hit := row) for row in rows), hit
 ";
-    let ir = dump_ir("ir_object_cells", src, "py315");
-    let one = |maker: &str, made: &str| {
-        let [cells] = cells(&ir, maker, made).try_into().unwrap();
-        cells
+    let ir = dump_ir("ir_free_vars", src, "py315");
+    let names = |qualname: &str, list: &str| -> Vec<String> {
+        let names = function(&ir, qualname).get(list).cloned();
+        serde_json::from_value(names.unwrap_or(Value::Array(Vec::new()))).unwrap()
     };
     let middle = "outer.<locals>.middle";
+    assert!(names("outer", "free_vars").is_empty());
     assert_eq!(
-        one("outer", middle),
-        pairs(&[
-            ("a", "a = a"),
-            ("late", "late = null"),
-            ("rows", "rows = rows"),
-            ("total", "total = total"),
-        ])
+        names("outer", "captured_vars"),
+        ["a", "hit", "late", "rows", "total"]
     );
+    assert_eq!(names(middle, "free_vars"), ["a", "late", "rows", "total"]);
     let inner = format!("{middle}.<locals>.inner");
+    assert_eq!(names(&inner, "free_vars"), ["a", "late", "total"]);
     assert_eq!(
-        one(middle, &inner),
-        pairs(&[
-            ("a", "enclosing"),
-            ("late", "enclosing"),
-            ("total", "enclosing"),
-        ])
+        names(&format!("{middle}.<locals>.<genexpr>"), "free_vars"),
+        ["a"]
     );
-    assert_eq!(
-        one(middle, &format!("{middle}.<locals>.<genexpr>")),
-        pairs(&[("a", "enclosing")])
-    );
-    assert_eq!(
-        one("outer", "outer.<locals>.<genexpr>"),
-        pairs(&[("hit", "hit = null")])
-    );
-    // None of them is among the captures, which hold values only.
-    for made in ["MakeClosure", "MakeGenExpr"] {
-        assert!(
-            (insts(function(&ir, middle), made).iter())
-                .all(|i| i["captured"].as_array().unwrap().is_empty())
-        );
-    }
-}
+    assert_eq!(names("outer.<locals>.<genexpr>", "free_vars"), ["hit"]);
 
-/// The target of a comprehension Python 3.12 inlines is a variable of the frame holding it, under
-/// a name of its own; before, the comprehension is a function, whose variable it is.
-#[test]
-fn a_comprehension_target_is_a_cell_of_the_scope_running_it() {
-    let src = "def f(xs):\n    return [lambda: x for x in xs]\n";
-    let inlined = dump_ir("ir_cells_inlined", src, "py312");
-    let [cell] = &cells(&inlined, "f", "f.<locals>.<lambda>")[0][..] else {
-        panic!()
+    let captured = |qualname: &str, kind: &str| -> Vec<Value> {
+        let f = function(&ir, qualname);
+        let [object] = insts(f, kind)[..] else {
+            panic!("`{qualname}` makes one object by `{kind}`")
+        };
+        (object["captured"].as_array().unwrap().iter())
+            .map(|v| f["var_names"][v.as_u64().unwrap() as usize].clone())
+            .collect()
     };
-    assert_eq!(cell.0, "x");
-    assert!(cell.1.starts_with(".comp"), "{cell:?}");
-    let own_scope = dump_ir("ir_cells_own_scope", src, "py311");
-    let comprehension = "f.<locals>.<listcomp>";
-    assert_eq!(
-        cells(
-            &own_scope,
-            comprehension,
-            &format!("{comprehension}.<locals>.<lambda>")
-        ),
-        [pairs(&[("x", "x = x")])]
-    );
-}
-
-/// A definition in a `finally` body is one function, made once per way out of the `try` with
-/// captures of its own; a class body takes the cells its methods read.
-#[test]
-fn each_object_of_a_scope_has_cells_of_its_own() {
-    let src = "\
-def run(items):
-    try:
-        if items:
-            state = 1
-            return state
-    finally:
-        def cleanup():
-            return state
-        class Log:
-            state = 0
-            def last(self):
-                return state
-        cleanup(Log)
-";
-    let ir = dump_ir("ir_cells_finally", src, "py315");
-    let own = |cells: Vec<Vec<(String, String)>>| {
-        assert_eq!(cells.len(), 2, "{cells:?}");
-        for object in cells {
-            assert_eq!(object.len(), 1, "{object:?}");
-            assert!(object[0].1.starts_with("state = "), "{object:?}");
-        }
-    };
-    own(cells(&ir, "run", "run.<locals>.cleanup"));
-    own(cells(&ir, "run", "run.<locals>.Log"));
-    assert_eq!(
-        cells(&ir, "run.<locals>.Log", "run.<locals>.Log.last"),
-        [pairs(&[("state", "enclosing")])]
-    );
-}
-
-/// A PEP 695 type parameter hides the variable of an enclosing function with its name in all of
-/// its definition: no scope in there takes the variable's cell.
-#[test]
-fn a_type_parameter_hides_the_cell_of_an_enclosing_variable() {
-    let src = "\
-def outer(T):
-    def generic[T]():
-        return lambda: T
-    class Box[T]:
-        def get(self):
-            return T
-    def plain():
-        return lambda: T
-    return generic, Box, plain
-";
-    let ir = dump_ir("ir_cells_type_parameter", src, "py315");
-    let locals = "outer.<locals>";
-    let none = [Vec::new()];
-    let generic = format!("{locals}.generic");
-    let lambda = format!("{generic}.<locals>.<lambda>");
-    assert_eq!(cells(&ir, "outer", &generic), none);
-    assert_eq!(cells(&ir, &generic, &lambda), none);
-    let class = format!("{locals}.Box");
-    assert_eq!(cells(&ir, "outer", &class), none);
-    assert_eq!(cells(&ir, &class, &format!("{class}.get")), none);
-    let plain = format!("{locals}.plain");
-    assert_eq!(cells(&ir, "outer", &plain), [pairs(&[("T", "T = T")])]);
-    assert_eq!(
-        cells(&ir, &plain, &format!("{plain}.<locals>.<lambda>")),
-        [pairs(&[("T", "enclosing")])]
-    );
+    assert_eq!(captured("outer", "MakeClosure"), ["a", "rows", "total"]);
+    assert!(captured("outer", "MakeGenExpr").is_empty());
+    assert!(captured(middle, "MakeClosure").is_empty());
+    assert!(captured(middle, "MakeGenExpr").is_empty());
 }
 
 /// The value an `except` clause compares the exception with, also when no instruction next to the
