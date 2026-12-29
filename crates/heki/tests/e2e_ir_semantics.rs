@@ -1540,7 +1540,7 @@ fn insts<'a>(f: &'a Value, kind: &str) -> Vec<&'a Value> {
 }
 
 /// The free variables of the objects `maker` makes of the function `made`, one entry per object:
-/// each variable with `enclosing`, or the name it has in `maker` and the name of its value.
+/// each variable with `enclosing`, or the name it has in `maker` and the name of its capture.
 fn cells(ir: &Value, maker: &str, made: &str) -> Vec<Vec<(String, String)>> {
     let f = function(ir, maker);
     let id = &function(ir, made)["id"];
@@ -1555,8 +1555,9 @@ fn cells(ir: &Value, maker: &str, made: &str) -> Vec<Vec<(String, String)>> {
     let source = |cell: &Value| match cell.get("own") {
         None => cell.as_str().unwrap().to_owned(),
         Some(own) => {
-            let value = own["value"].as_u64().map(|v| &f["var_names"][v as usize]);
-            format!("{} = {}", own["name"], value.unwrap_or(&Value::Null)).replace('"', "")
+            let captured = own["captured"].as_u64();
+            let value = captured.map_or(&Value::Null, |v| &f["var_names"][v as usize]);
+            format!("{} = {value}", own["name"]).replace('"', "")
         }
     };
     (objects.iter())
@@ -1570,8 +1571,8 @@ fn cells(ir: &Value, maker: &str, made: &str) -> Vec<Vec<(String, String)>> {
         .collect()
 }
 
-/// A closure's captures are the values of its cells that have one. Its free variables are all of
-/// them: also one bound later, and one the making function only hands on.
+/// A closure captures the values the making function has bound its cells to. Its free variables
+/// are all of its cells: also one bound later, and one the making function only hands on.
 #[test]
 fn the_cells_of_an_object_are_all_free_variables_of_its_scope() {
     let src = "\
@@ -1650,8 +1651,8 @@ fn a_comprehension_target_is_a_cell_of_the_scope_running_it() {
     );
 }
 
-/// A definition in a `finally` body is one function, made once per way out of the `try` with what
-/// its cells hold there; a class body takes the cells its methods read.
+/// A definition in a `finally` body is one function, made once per way out of the `try` with
+/// captures of its own; a class body takes the cells its methods read.
 #[test]
 fn each_object_of_a_scope_has_cells_of_its_own() {
     let src = "\
@@ -1685,6 +1686,39 @@ def run(items):
     );
 }
 
+/// A PEP 695 type parameter hides the variable of an enclosing function with its name in all of
+/// its definition: no scope in there takes the variable's cell.
+#[test]
+fn a_type_parameter_hides_the_cell_of_an_enclosing_variable() {
+    let src = "\
+def outer(T):
+    def generic[T]():
+        return lambda: T
+    class Box[T]:
+        def get(self):
+            return T
+    def plain():
+        return lambda: T
+    return generic, Box, plain
+";
+    let ir = dump_ir("ir_cells_type_parameter", src, "py315");
+    let locals = "outer.<locals>";
+    let none = [Vec::new()];
+    let generic = format!("{locals}.generic");
+    let lambda = format!("{generic}.<locals>.<lambda>");
+    assert_eq!(cells(&ir, "outer", &generic), none);
+    assert_eq!(cells(&ir, &generic, &lambda), none);
+    let class = format!("{locals}.Box");
+    assert_eq!(cells(&ir, "outer", &class), none);
+    assert_eq!(cells(&ir, &class, &format!("{class}.get")), none);
+    let plain = format!("{locals}.plain");
+    assert_eq!(cells(&ir, "outer", &plain), [pairs(&[("T", "T = T")])]);
+    assert_eq!(
+        cells(&ir, &plain, &format!("{plain}.<locals>.<lambda>")),
+        [pairs(&[("T", "enclosing")])]
+    );
+}
+
 /// The value an `except` clause compares the exception with, also when no instruction next to the
 /// test gives it: a class a local name holds.
 #[test]
@@ -1700,8 +1734,16 @@ def load(text):
         return None
     except:
         raise
+
+def quiet():
+    try:
+        pass
+    except ValueError:
+        pass
 ";
     let ir = dump_ir("ir_except_tests", src, "py315");
+    // Nothing in the `try` raises, so no path reaches the clause and no block tests it.
+    assert!(function(&ir, "quiet").get("except_tests").is_none());
     let f = function(&ir, "load");
     let tests = f["except_tests"].as_array().unwrap();
     let types: Vec<&Value> = tests.iter().map(|t| &t["types"]).collect();

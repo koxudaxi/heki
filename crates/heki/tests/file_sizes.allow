@@ -25,9 +25,9 @@ crates/heki_effect/src/resolver/stores.rs 11256
 crates/heki_effect/src/summary.rs 17079
 crates/heki_effect/src/tests.rs 3896
 crates/heki_effect/src/walks.rs 2658
-crates/heki_ir/src/builder.rs 6047
+crates/heki_ir/src/builder.rs 6007
 crates/heki_ir/src/facts.rs 5855
-crates/heki_ir/src/lib.rs 2253
+crates/heki_ir/src/lib.rs 2252
 crates/heki_kb/src/lib.rs 10558
 crates/heki_lsp/src/engine.rs 2159
 crates/heki_rules/src/eff_rules.rs 6503

@@ -19,7 +19,7 @@ use std::rc::Rc;
 
 mod captures;
 
-use captures::own_cell_names;
+use captures::{OuterLocals, own_cell_names};
 
 /// The attribute a positional class-pattern argument reads (`case Point(x)`), named by the
 /// class's `__match_args__`, which the IR does not resolve: its `AttrLoad` names the slot,
@@ -353,19 +353,6 @@ struct FunctionSpec<'a> {
     /// [`IrFunction::type_params`].
     type_params: Vec<TypeParamDecl>,
     body: FunctionBody<'a>,
-}
-
-/// The names a scope may read from the function scopes around it: one layer per enclosing
-/// function, its locals, shared by every scope nested in it, and the iteration variables of the
-/// inlined comprehensions being lowered where the scope is nested (PEP 709 keeps those as cells
-/// of their frame). A scope copies the layers, never the names in them.
-#[derive(Clone, Default)]
-struct OuterLocals(Vec<Rc<FxHashSet<String>>>);
-
-impl OuterLocals {
-    fn contains(&self, name: &str) -> bool {
-        self.0.iter().any(|layer| layer.contains(name))
-    }
 }
 
 struct ModuleLowerer<'a> {
@@ -1988,7 +1975,8 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             .as_ref()
             .map(|r| self.module.slice_text(Span::from(r.range())));
 
-        let child_outer = self.child_outer_locals();
+        let shadowed = type_param_names(func.type_params.as_deref());
+        let child_outer = self.child_outer_locals().without(&shadowed);
 
         let child_id = self.module.lower_function_body(FunctionSpec {
             enclosing: Some(self.id),
@@ -2016,8 +2004,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         (self.module.default_globals)
             .extend((default_globals.into_iter()).map(|(param, name)| (child_id, param, name)));
 
-        let shadowed = type_param_names(func.type_params.as_deref());
-        let mut free_vars = self.free_vars_of_child(child_id, &shadowed);
+        let mut free_vars = self.free_vars_of_child(child_id);
         let type_param_cells = self.capture_type_param_reads(func.type_params.as_deref());
         // A cell only the lazily evaluated annotations read is a value the function keeps for
         // them, as it keeps eagerly evaluated ones (`ModuleIr::annotations`): it comes last.
@@ -2168,7 +2155,8 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         // and qualname are always there.
         let (class_id, class_qualname) = self.module.class_by_span[&span].clone();
 
-        let child_outer = self.child_outer_locals();
+        let shadowed = type_param_names(cls.type_params.as_deref());
+        let child_outer = self.child_outer_locals().without(&shadowed);
 
         let child_id = self.module.lower_function_body(FunctionSpec {
             enclosing: Some(self.id),
@@ -2194,8 +2182,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         self.module
             .mark_undecorated(child_id, Span::from(cls.name.range), span);
 
-        let shadowed = type_param_names(cls.type_params.as_deref());
-        let mut free_vars = self.free_vars_of_child(child_id, &shadowed);
+        let mut free_vars = self.free_vars_of_child(child_id);
         let type_param_cells = self.capture_type_param_reads(cls.type_params.as_deref());
         let mut captured = self.read_own_cells(&mut free_vars, span);
         captured.extend(self.read_captured_vars(&type_param_cells, span));
@@ -2219,39 +2206,6 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             span,
         );
         self.write_var(cls.name.as_str(), dst, span);
-    }
-
-    /// The names a scope nested here may read from enclosing function scopes: the enclosing
-    /// functions' locals, this function's own, and the iteration variables of the inlined
-    /// comprehensions being lowered (PEP 709 keeps those as cells of this frame).
-    fn child_outer_locals(&self) -> OuterLocals {
-        let mut out = self.outer_locals.clone();
-        // A name this scope declares `global` is the module's in every scope nested here, whatever
-        // an enclosing function binds.
-        let globals = &self.scope.globals;
-        for names in out
-            .0
-            .iter_mut()
-            .filter(|n| globals.iter().any(|g| n.contains(g)))
-        {
-            *names = Rc::new(
-                names
-                    .iter()
-                    .filter(|n| !globals.contains(*n))
-                    .cloned()
-                    .collect(),
-            );
-        }
-        if !self.is_module_body && !self.is_class_body {
-            let own = self
-                .own_locals
-                .get_or_init(|| Rc::new(self.scope.locals.clone()));
-            out.0.push(Rc::clone(own));
-        }
-        for renames in &self.comp_target_renames {
-            out.0.push(Rc::new(renames.keys().cloned().collect()));
-        }
-        out
     }
 
     /// Where an assignment expression of a comprehension scope nested here binds its name.
@@ -2966,7 +2920,10 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                     let value = self.lower_expr(ty);
                     self.note_statement_use(value, ty);
                     let test = self.emit_const(ConstLiteral::Other, span);
-                    self.except_tests.push(ExceptTest { test, types: value });
+                    // In code no path reaches, no block branches on the test (`terminate`).
+                    if !self.is_dead(self.cur_bb) {
+                        self.except_tests.push(ExceptTest { test, types: value });
+                    }
                     test
                 }
                 None => self.emit_const(ConstLiteral::Bool(true), span),
@@ -3683,7 +3640,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                     type_params: self.type_params.clone(),
                     body: FunctionBody::Expr(&lam.body),
                 });
-                let mut free_vars = self.free_vars_of_child(child_id, &FxHashSet::default());
+                let mut free_vars = self.free_vars_of_child(child_id);
                 let mut captured = self.read_own_cells(&mut free_vars, span);
                 captured.extend(retained);
                 let dst = self.fresh_var(None);
@@ -3726,7 +3683,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                     type_params: self.type_params.clone(),
                     body: FunctionBody::GenExpr(ge),
                 });
-                let mut free_vars = self.free_vars_of_child(child_id, &FxHashSet::default());
+                let mut free_vars = self.free_vars_of_child(child_id);
                 let captured = self.read_own_cells(&mut free_vars, span);
                 let dst = self.fresh_var(None);
                 self.note_object_cells(dst, free_vars);
@@ -4172,7 +4129,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                     kind,
                 },
             });
-            let mut free_vars = self.free_vars_of_child(child_id, &FxHashSet::default());
+            let mut free_vars = self.free_vars_of_child(child_id);
             let mut args = vec![outer_iter];
             args.extend(self.read_own_cells(&mut free_vars, span));
             let dst = self.fresh_var(None);
@@ -4607,7 +4564,10 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                 t.types = resolve(t.types);
             }
             for var in (self.object_cells.iter_mut()).flat_map(|(_, free_vars)| free_vars) {
-                if let CellSource::Own { value: Some(v), .. } = &mut var.cell {
+                if let CellSource::Own {
+                    captured: Some(v), ..
+                } = &mut var.cell
+                {
                     *v = resolve(*v);
                 }
             }

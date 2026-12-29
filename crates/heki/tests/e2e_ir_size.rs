@@ -392,6 +392,39 @@ fn a_function_past_its_ir_budget_is_one_opaque_call() {
     assert_eq!(code, 0, "{stderr}");
 }
 
+/// Each cell of an object takes a unit: a function in a `finally` body is made once per way out,
+/// each time with every cell the function around it hands on.
+#[test]
+fn cells_handed_on_in_finally_copies_count_toward_the_ir_budget() {
+    let source = |n: usize| {
+        let names: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
+        let names = names.join(", ");
+        let mut lines = vec![format!("def outer({names}):"), "    def run(c):".to_owned()];
+        lines.push("        try:".to_owned());
+        lines.extend(std::iter::repeat_n(
+            "            if c: return".to_owned(),
+            n,
+        ));
+        lines.push("        finally:".to_owned());
+        lines.push(format!("            def clean(): return ({names},)"));
+        lines.push("    return run".to_owned());
+        lines.join("\n") + "\n"
+    };
+    let entries = |ir: &Value| {
+        (ir["object_cells"].as_array().unwrap().iter())
+            .map(|c| c["free_vars"].as_array().unwrap().len())
+            .sum::<usize>()
+    };
+    let run = "outer.<locals>.run";
+    let small = dump_ir("ir_size_cells", &source(20));
+    assert!(hazards(function(&small, run)).is_empty());
+    // One object per `return` and one at the end of the `try`; and `run` itself.
+    assert_eq!(entries(&small), 20 * 21 + 20);
+    let large = dump_ir("ir_size_cells_past_budget", &source(400));
+    assert_eq!(hazards(function(&large, run)), ["unmodeled"]);
+    assert_eq!(entries(&large), 400);
+}
+
 /// Each block a name's lookup passes takes a unit: a call reading parameters no statement read
 /// before walks back through every branch, and the walk itself ends past the budget.
 #[test]

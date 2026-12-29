@@ -5,10 +5,10 @@ use crate::{FunctionId, ModuleIr, VarId};
 use serde::{Deserialize, Serialize};
 
 /// A variable of an enclosing function that a nested scope, or a scope nested in it, reads or
-/// binds (a name of `co_freevars`). Three kinds of names CPython has there are not listed: one
-/// that is only declared `nonlocal`, which no analysis takes as a use of the variable, and the
-/// PEP 695 type parameters ([`ModuleIr::type_param_names`]) and `__class__`, which the IR reads
-/// as globals (nothing shows that a `super()` without arguments reads `__class__`).
+/// binds. `co_freevars` can have more names, which no code of the scope uses: one only declared
+/// `nonlocal`, and before Python 3.14 one only the annotation of a local variable names. PEP 695
+/// type parameters ([`ModuleIr::type_param_names`]) and `__class__` are missing too: the IR reads
+/// them as globals, and nothing shows that a `super()` without arguments reads `__class__`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FreeVar {
     /// The name the scope loads and stores it by (`LoadDeref`, `StoreDeref`).
@@ -22,20 +22,25 @@ pub struct FreeVar {
 pub enum CellSource {
     /// A variable of that scope, which `captured_vars` lists by `name`: another name than the
     /// nested scope's for the target of an inlined comprehension
-    /// ([`crate::comprehension_target_source`]). `value` is what the variable holds when the
-    /// object is made, or `None` when no binding of it stands before that in the source: the
-    /// cell is empty then, unless an earlier iteration of a loop bound the variable.
-    Own { name: String, value: Option<VarId> },
+    /// ([`crate::comprehension_target_source`]). `captured` is the entry the object's captures
+    /// have for it, what the scope itself last bound the variable to, or `None` when no binding
+    /// stands before the object in the source. It is not always what the cell holds: another
+    /// nested scope may have bound the variable since (the scope reads it by `LoadCell` then), an
+    /// earlier iteration of a loop may have, and the cell is empty after `del` and on a path
+    /// without a binding.
+    Own {
+        name: String,
+        captured: Option<VarId>,
+    },
     /// A free variable of that scope too, by the same name: the scope hands its own cell on.
     Enclosing,
 }
 
 impl FreeVar {
-    /// The value the variable holds when the object is made, for a variable of the scope that
-    /// makes it.
-    pub fn value(&self) -> Option<VarId> {
+    /// The entry the object's captures have for the variable ([`CellSource::Own`]).
+    pub fn captured(&self) -> Option<VarId> {
         match self.cell {
-            CellSource::Own { value, .. } => value,
+            CellSource::Own { captured, .. } => captured,
             CellSource::Enclosing => None,
         }
     }

@@ -542,7 +542,7 @@ pub enum InstKind {
     /// body (`func_id: None`: a `type` alias). `captured` is every value the object keeps or
     /// hands to code that runs later: its closure cells, defaults (the literal ones are also
     /// the parameters' `ParamInfo::default`), eagerly evaluated annotations, and a class's
-    /// bases and keywords. [`ModuleIr::object_cells`] names the cells, also those without a value.
+    /// bases and keywords. [`ModuleIr::object_cells`] names all cells, also those with no entry here.
     MakeClosure {
         dst: VarId,
         func_id: Option<FunctionId>,
@@ -1375,8 +1375,7 @@ pub struct ModuleIr {
     pub statement_uses: Vec<(FunctionId, VarId, Span)>,
     /// The free variables of each function, class body, lambda, generator expression, and
     /// comprehension function that has any, by the instruction making its object (sorted). The
-    /// object's `captured` starts with the values of those the making scope has bound, in this
-    /// order, and leaves the others out.
+    /// object's `captured` starts with the entries of those that have one, in this order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub object_cells: Vec<ObjectCells>,
     /// The annotations a function evaluates when it runs, by function and position (sorted):
