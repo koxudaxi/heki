@@ -967,14 +967,15 @@ pub struct IrFunction {
     pub captured_vars: Vec<String>,
     /// The variables of enclosing functions the code of the function, or of a scope nested in
     /// it, reads or binds, sorted. The function that makes an object of this one has the cell of
-    /// each: as a variable of its own (`captured_vars`; an inlined comprehension's target has the
-    /// name [`comprehension_target_source`] reads there), or as a free variable of its own. The
-    /// `captured` of the object starts with the values of the first kind in this order, but for
-    /// those nothing binds before it in the source. A name the maker has in neither list is one
-    /// the IR does not resolve. `co_freevars` has more names: those no code uses (only declared
-    /// `nonlocal`), `__class__`, and PEP 695 type parameters. A type parameter is a global here,
-    /// or, when an outer function has a variable of its name, taken for that variable
-    /// ([`ModuleIr::type_param_names`]).
+    /// each: as a variable of its own (`captured_vars`), or as a free variable of its own. A name
+    /// it has in neither list is one the IR does not resolve. The `captured` of the object starts
+    /// with the values of the first kind in this order, but for those nothing binds before the
+    /// object in the source: when an inlined comprehension's target has the name of another
+    /// variable ([`comprehension_target_source`]), nothing tells which of the two such a cell is.
+    /// `co_freevars` has more names: those no code uses (only declared `nonlocal`), `__class__`,
+    /// and PEP 695 type parameters. A type parameter is a global here, or, when an outer function
+    /// has a variable of its name, listed as that variable, which an object of the generic
+    /// definition has no value for ([`ModuleIr::type_param_names`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub free_vars: Vec<String>,
     /// Operands written with `*` (iterable unpacking): the `dst` of the display or call and
@@ -1010,7 +1011,8 @@ pub struct IrFunction {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub class_patterns: Vec<ClassPattern>,
     /// The `except` and `except*` clauses that name what they catch, by the test each lowers to,
-    /// in the order of the tests.
+    /// in the order of the tests. [`Self::reads`] leaves out the value a clause tests, which
+    /// [`ModuleIr::statement_uses`] has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub except_tests: Vec<ExceptTest>,
     /// The text each f-string ends with when it is not empty (`heki_ast::fstring_tail`): the
