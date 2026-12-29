@@ -8,6 +8,13 @@ that need an action from you under "Breaking changes", with the steps. After rai
 version, run `heki baseline upgrade` once
 ([After upgrading heki](docs/adoption.md#after-upgrading-heki)).
 
+## [0.43.3] - Unreleased
+
+### Added
+
+- `heki_ir::IrFunction::free_vars` lists the variables of enclosing functions that a function, class body, lambda or generator expression and the scopes nested in it use. A tool that builds closures from the IR needs all of them; the captures of `MakeClosure` and `MakeGenExpr` leave out a variable bound only later and one the making scope only hands on.
+- `heki_ir::IrFunction::except_tests` names, for the test of each `except` clause, the value the exception is compared with. Before, only the names in the clause told the class, and no instruction told which value a local name such as a class imported in the function holds.
+
 ## [0.43.2] - 2026-12-28
 
 ### Changed

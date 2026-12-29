@@ -1528,3 +1528,107 @@ fn a_module_display_another_module_grows_is_not_fixed() {
         .is_empty()
     );
 }
+
+// ======================================================================= what a library caller asks
+
+/// The instructions of `kind` in the function, in block order.
+fn insts<'a>(f: &'a Value, kind: &str) -> Vec<&'a Value> {
+    (f["blocks"].as_array().unwrap().iter())
+        .flat_map(|b| b["insts"].as_array().unwrap())
+        .filter_map(|i| i["kind"].get(kind))
+        .collect()
+}
+
+/// The free variables of a scope are all variables of enclosing functions it and the scopes nested
+/// in it use: also one bound after the object is made, and one the making function only hands on.
+/// The captures of the object hold neither.
+#[test]
+fn free_variables_name_every_cell_a_scope_takes() {
+    let src = "\
+def outer(a, rows):
+    total = 0
+    def middle():
+        def inner():
+            nonlocal total
+            total += a
+            return late
+        return inner, (a for _ in rows)
+    late = 1
+    return middle, any((hit := row) for row in rows), hit
+";
+    let ir = dump_ir("ir_free_vars", src, "py315");
+    let names = |qualname: &str, list: &str| -> Vec<String> {
+        let names = function(&ir, qualname).get(list).cloned();
+        serde_json::from_value(names.unwrap_or(Value::Array(Vec::new()))).unwrap()
+    };
+    let middle = "outer.<locals>.middle";
+    assert!(names("outer", "free_vars").is_empty());
+    assert_eq!(
+        names("outer", "captured_vars"),
+        ["a", "hit", "late", "rows", "total"]
+    );
+    assert_eq!(names(middle, "free_vars"), ["a", "late", "rows", "total"]);
+    let inner = format!("{middle}.<locals>.inner");
+    assert_eq!(names(&inner, "free_vars"), ["a", "late", "total"]);
+    assert_eq!(
+        names(&format!("{middle}.<locals>.<genexpr>"), "free_vars"),
+        ["a"]
+    );
+    assert_eq!(names("outer.<locals>.<genexpr>", "free_vars"), ["hit"]);
+
+    let captured = |qualname: &str, kind: &str| -> Vec<Value> {
+        let f = function(&ir, qualname);
+        let [object] = insts(f, kind)[..] else {
+            panic!("`{qualname}` makes one object by `{kind}`")
+        };
+        (object["captured"].as_array().unwrap().iter())
+            .map(|v| f["var_names"][v.as_u64().unwrap() as usize].clone())
+            .collect()
+    };
+    assert_eq!(captured("outer", "MakeClosure"), ["a", "rows", "total"]);
+    assert!(captured("outer", "MakeGenExpr").is_empty());
+    assert!(captured(middle, "MakeClosure").is_empty());
+    assert!(captured(middle, "MakeGenExpr").is_empty());
+}
+
+/// The value an `except` clause compares the exception with, also when no instruction next to the
+/// test gives it: a class a local name holds.
+#[test]
+fn an_except_clause_names_the_value_it_tests() {
+    let src = "\
+def load(text):
+    from json import JSONDecodeError
+    try:
+        return parse(text)
+    except JSONDecodeError as error:
+        return error
+    except (OSError, ValueError):
+        return None
+    except:
+        raise
+
+def quiet():
+    try:
+        pass
+    except ValueError:
+        pass
+";
+    let ir = dump_ir("ir_except_tests", src, "py315");
+    // Nothing in the `try` raises, so no path reaches the clause and no block tests it.
+    assert!(function(&ir, "quiet").get("except_tests").is_none());
+    let f = function(&ir, "load");
+    let tests = f["except_tests"].as_array().unwrap();
+    let types: Vec<&Value> = tests.iter().map(|t| &t["types"]).collect();
+    let imported = &f["var_names"][types[0].as_u64().unwrap() as usize];
+    assert_eq!(imported, "JSONDecodeError");
+    assert_eq!(*types[1], insts(f, "AllocBuiltin")[0]["dst"]);
+    // The bare clause tests nothing. Each test is what a block branches on.
+    assert_eq!(tests.len(), 2, "{tests:?}");
+    for test in tests {
+        assert!(
+            (f["blocks"].as_array().unwrap().iter())
+                .any(|b| b["terminator"]["Branch"]["cond"] == test["test"]),
+            "{test}"
+        );
+    }
+}

@@ -2,9 +2,10 @@ use crate::facts::{LoopHint, SMALL_MAX};
 use crate::walk::{Budget, Facts, FnShape, Join, Sparse, fixpoint};
 use crate::{
     A1Hazard, BasicBlock, BinOpKind, BlockId, BuiltinKind, CaughtTypes, ClassPattern,
-    CompareOpKind, ConstLiteral, Conversion, DictEntry, ExceptStar, FunctionId, FunctionKind, Inst,
-    InstKind, IrFunction, LocalAnnotation, LoopBound, LoopCarriedInfo, ModuleIr, NaturalLoop,
-    ParamInfo, PhiNode, ShapePattern, Terminator, TypeParamDecl, UnaryOpKind, VarId,
+    CompareOpKind, ConstLiteral, Conversion, DictEntry, ExceptStar, ExceptTest, FunctionId,
+    FunctionKind, Inst, InstKind, IrFunction, LocalAnnotation, LoopBound, LoopCarriedInfo,
+    ModuleIr, NaturalLoop, ParamInfo, PhiNode, ShapePattern, Terminator, TypeParamDecl,
+    UnaryOpKind, VarId,
 };
 use heki_ast::raw_ast::{self as ast, Expr, Pattern, PatternOrKeyword, Stmt};
 use heki_ast::{ParsedModule, Ranged, Span};
@@ -15,6 +16,8 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
+
+mod captures;
 
 /// The attribute a positional class-pattern argument reads (`case Point(x)`), named by the
 /// class's `__match_args__`, which the IR does not resolve: its `AttrLoad` names the slot,
@@ -102,7 +105,6 @@ pub fn build_module_ir(
             .map(|b| b.name.clone())
             .collect(),
         default_globals: Vec::new(),
-        free_names: Vec::new(),
         lowered_at: FxHashMap::default(),
         loop_hints: Vec::new(),
         next_comp_id: 0,
@@ -257,6 +259,7 @@ fn release_spare_capacity(f: &mut IrFunction) {
     f.local_annotations.shrink_to_fit();
     f.var_names.shrink_to_fit();
     f.captured_vars.shrink_to_fit();
+    f.free_vars.shrink_to_fit();
     f.starred.shrink_to_fit();
     f.deletion_marks.shrink_to_fit();
     f.shape_patterns.shrink_to_fit();
@@ -264,6 +267,7 @@ fn release_spare_capacity(f: &mut IrFunction) {
     f.str_tails.shrink_to_fit();
     f.templates.shrink_to_fit();
     f.class_patterns.shrink_to_fit();
+    f.except_tests.shrink_to_fit();
     f.raises.shrink_to_fit();
     f.except_star.shrink_to_fit();
     for bb in &mut f.blocks {
@@ -390,8 +394,6 @@ struct ModuleLowerer<'a> {
     module_globals: FxHashSet<String>,
     /// [`ModuleIr::default_globals`] of every lowered function.
     default_globals: Vec<(FunctionId, u8, String)>,
-    /// The free variables of every lowered function, by `FunctionId` (sorted).
-    free_names: Vec<Vec<String>>,
     /// The function lowered from each definition, by its span.
     lowered_at: FxHashMap<Span, FunctionId>,
     /// Syntax-level facts of every function's loops (in `IrFunction::loops` order), for the
@@ -427,7 +429,6 @@ impl<'a> ModuleLowerer<'a> {
         let mut f = placeholder;
         f.id = id;
         self.functions.push(f);
-        self.free_names.push(Vec::new());
         id
     }
 
@@ -531,6 +532,7 @@ impl<'a> ModuleLowerer<'a> {
             type_params: Vec::new(),
             var_names: Vec::new(),
             captured_vars: Vec::new(),
+            free_vars: Vec::new(),
             starred: Vec::new(),
             deletion_marks: Vec::new(),
             shape_patterns: Vec::new(),
@@ -538,6 +540,7 @@ impl<'a> ModuleLowerer<'a> {
             str_tails: Vec::new(),
             templates: Vec::new(),
             class_patterns: Vec::new(),
+            except_tests: Vec::new(),
             finally_bodies: Vec::new(),
             finally_trys: Vec::new(),
             finally_loops: Vec::new(),
@@ -875,6 +878,8 @@ struct FnBuilder<'m, 'a> {
     templates: Vec<(VarId, VarId)>,
     /// `IrFunction::class_patterns`.
     class_patterns: Vec<ClassPattern>,
+    /// `IrFunction::except_tests`.
+    except_tests: Vec<ExceptTest>,
     /// `IrFunction::finally_bodies`.
     finally_bodies: Vec<Span>,
     /// `IrFunction::finally_trys`.
@@ -992,6 +997,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             str_tails: Vec::new(),
             templates: Vec::new(),
             class_patterns: Vec::new(),
+            except_tests: Vec::new(),
             finally_bodies: Vec::new(),
             finally_trys: Vec::new(),
             finally_loops: Vec::new(),
@@ -2284,57 +2290,6 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         }
     }
 
-    /// [`Self::capture_free_names`] of the child's free variables (those it forwards to its own
-    /// nested scopes included), but those its PEP 695 type parameters `shadowed` bind.
-    fn collect_child_captures(
-        &mut self,
-        child_id: FunctionId,
-        shadowed: &FxHashSet<String>,
-    ) -> Vec<String> {
-        let names = (self.module.free_names[child_id.0 as usize].iter())
-            .filter(|n| !shadowed.contains(*n))
-            .cloned()
-            .collect();
-        self.capture_free_names(names)
-    }
-
-    /// The names a nested scope reads from enclosing function scopes that are cells of this
-    /// frame, by their SSA names; the others are free here too.
-    fn capture_free_names(&mut self, names: Vec<String>) -> Vec<String> {
-        let mut own_captures = Vec::new();
-        for name in names {
-            if let Some(cell) = self.resolve_comp_rename(&name) {
-                self.captured_by_children.insert(cell.clone());
-                own_captures.push(cell);
-            } else if self.is_module_body || self.is_class_body {
-                // Module names are globals, and a class body's names are not visible to the
-                // scopes nested in it.
-                if self.outer_locals.contains(&name) {
-                    self.free_reads.insert(name);
-                }
-            } else if self.scope.locals.contains(&name) {
-                self.captured_by_children.insert(name.clone());
-                own_captures.push(name);
-            } else if self.outer_locals.contains(&name) {
-                self.free_reads.insert(name);
-            }
-        }
-        own_captures
-    }
-
-    fn read_captured_vars(&mut self, names: &[String], span: Span) -> Vec<VarId> {
-        names
-            .iter()
-            .filter_map(|name| {
-                if self.current_def.keys().any(|(_, n)| n == name) {
-                    Some(self.read_local_ssa(name, self.cur_bb, span))
-                } else {
-                    None
-                }
-            })
-            .collect()
-    }
-
     fn lower_aug_assign(&mut self, aa: &'a ast::StmtAugAssign) {
         let span = Span::from(aa.range);
         let op = map_binop(aa.op);
@@ -3028,7 +2983,12 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                     exc_types = Some(self.caught_types(ty));
                     let value = self.lower_expr(ty);
                     self.note_statement_use(value, ty);
-                    self.emit_const(ConstLiteral::Other, span)
+                    let test = self.emit_const(ConstLiteral::Other, span);
+                    // In code no path reaches, no block branches on the test (`terminate`).
+                    if !self.is_dead(self.cur_bb) {
+                        self.except_tests.push(ExceptTest { test, types: value });
+                    }
+                    test
                 }
                 None => self.emit_const(ConstLiteral::Bool(true), span),
             };
@@ -4592,6 +4552,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         self.templates.clear();
         self.shape_patterns.clear();
         self.class_patterns.clear();
+        self.except_tests.clear();
         self.finally_bodies.clear();
         self.finally_trys.clear();
         self.finally_loops.clear();
@@ -4659,6 +4620,9 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                 p.subject = resolve(p.subject);
                 p.class = resolve(p.class);
             }
+            for t in &mut self.except_tests {
+                t.types = resolve(t.types);
+            }
         }
 
         let loop_carried =
@@ -4685,9 +4649,8 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
 
         let mut captured_vars: Vec<String> = self.captured_by_children.into_iter().collect();
         captured_vars.sort();
-        let mut free_names: Vec<String> = self.free_reads.into_iter().collect();
-        free_names.sort();
-        self.module.free_names[self.id.0 as usize] = free_names;
+        let mut free_vars: Vec<String> = self.free_reads.into_iter().collect();
+        free_vars.sort();
         self.module
             .loop_hints
             .push((self.id, std::mem::take(&mut self.finished_hints)));
@@ -4711,6 +4674,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             type_params: self.type_params,
             var_names: self.var_names,
             captured_vars,
+            free_vars,
             starred: self.starred,
             deletion_marks: self.deletion_marks,
             shape_patterns: self.shape_patterns,
@@ -4718,6 +4682,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             str_tails: self.str_tails,
             templates: self.templates,
             class_patterns: self.class_patterns,
+            except_tests: self.except_tests,
             finally_bodies: self.finally_bodies,
             finally_trys: self.finally_trys,
             finally_loops: self.finally_loops,

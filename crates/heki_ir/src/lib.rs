@@ -10,6 +10,7 @@
 //!   while `heki_effect` continues normally.
 
 mod builder;
+mod clause_tests;
 mod dominators;
 mod facts;
 pub mod small;
@@ -17,6 +18,7 @@ mod special_methods;
 pub mod walk;
 
 pub use builder::build_module_ir;
+pub use clause_tests::{ClassPattern, ExceptTest, PatternShape, PatternTest, ShapePattern};
 pub use dominators::{Dominated, DominatorTree, immediate_dominators};
 pub use facts::{
     BlockDominators, Carries, Change, CheckedLen, Decided, FnIndex, GlobalStores, INNER,
@@ -122,34 +124,6 @@ pub struct LoopCarriedInfo {
 /// The `A1Hazard` kind of a function whose IR would pass its size budget: its body is one call
 /// of an unknown callable with every parameter, so nothing in it is modeled.
 pub const UNMODELED: &str = "unmodeled";
-
-/// A class pattern of a `match` statement (`case dict():`): `test` is the variable the IR
-/// branches on, true when `subject` is an instance of the class `class` holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ClassPattern {
-    pub test: VarId,
-    pub subject: VarId,
-    pub class: VarId,
-}
-
-/// A sequence or mapping pattern of a `match` statement (`case [a, b]:`, `case {"k": v}:`):
-/// `test` is the variable the IR branches on, true when `subject` has the shape.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ShapePattern {
-    pub test: VarId,
-    pub subject: VarId,
-    pub shape: PatternShape,
-}
-
-/// What the opaque test of a `match` pattern reads ([`IrFunction::pattern_test`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PatternTest {
-    /// A sequence pattern takes the subject's length, a mapping pattern only its type.
-    Shape { subject: VarId, shape: PatternShape },
-    /// `isinstance(subject, class)`, which runs the `__instancecheck__` of the class's
-    /// metaclass with the subject.
-    Class { subject: VarId, class: VarId },
-}
 
 /// A1 assumption hazard (disables `heki_soundness` on this function only; `heki_effect` continues).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -847,19 +821,6 @@ pub struct Inst {
 /// ([`IrFunction::is_unpacked`]).
 pub const UNPACKED: &str = ".unpacked";
 
-/// The shape a pattern of a `match` statement tests its subject for
-/// ([`IrFunction::shape_patterns`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PatternShape {
-    /// `case [a, b]`, `case [a, *rest]`, `case []`: CPython unpacks the subject, which iterates
-    /// it.
-    Sequence,
-    /// `case [a, *_]`: CPython reads each item a sub-pattern tests by a subscript.
-    IndexedSequence,
-    /// `case {"k": v}`.
-    Mapping,
-}
-
 /// The name an inlined comprehension (PEP 709) gives its iteration variable `name` in the
 /// enclosing frame, apart from the frame's own `name`: when a scope nested in the comprehension
 /// reads it, the frame keeps it as a cell ([`IrFunction::captured_vars`]) and the values bound
@@ -1004,6 +965,19 @@ pub struct IrFunction {
     pub var_names: Vec<Option<String>>,
     /// Free variables captured by nested functions, lambdas, or generator expressions.
     pub captured_vars: Vec<String>,
+    /// The variables of enclosing functions the code of the function, or of a scope nested in
+    /// it, reads or binds, sorted. The function that makes an object of this one has the cell of
+    /// each: as a variable of its own (`captured_vars`), or as a free variable of its own. A name
+    /// it has in neither list is one the IR does not resolve. The `captured` of the object starts
+    /// with the values of the first kind in this order, but for those nothing binds before the
+    /// object in the source: when an inlined comprehension's target has the name of another
+    /// variable ([`comprehension_target_source`]), nothing tells which of the two such a cell is.
+    /// `co_freevars` has more names: those no code uses (only declared `nonlocal`), `__class__`,
+    /// and PEP 695 type parameters. A type parameter is a global here, or, when an outer function
+    /// has a variable of its name, listed as that variable, which an object of the generic
+    /// definition has no value for ([`ModuleIr::type_param_names`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub free_vars: Vec<String>,
     /// Operands written with `*` (iterable unpacking): the `dst` of the display or call and
     /// the operand's index in its `elems` / `args` (`[*xs]` is not a one-element list, and
     /// `f(*xs)` passes the elements of `xs`, not `xs`).
@@ -1036,6 +1010,11 @@ pub struct IrFunction {
     /// it (PEP 634), in the order of the tests.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub class_patterns: Vec<ClassPattern>,
+    /// The `except` and `except*` clauses that name what they catch, by the test each lowers to,
+    /// in the order of the tests. [`Self::reads`] leaves out the value a clause tests, which
+    /// [`ModuleIr::statement_uses`] has.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub except_tests: Vec<ExceptTest>,
     /// The text each f-string ends with when it is not empty (`heki_ast::fstring_tail`): the
     /// `dst` of the string it builds and `_changed` of `f"{name}_changed"`, in the order of the
     /// variables.
@@ -1254,37 +1233,6 @@ impl IrFunction {
             .binary_search_by_key(&var, |(v, _)| *v)
             .ok()?;
         Some(self.str_heads[i].1.as_str())
-    }
-
-    /// The subject and the class value of the class pattern whose test is `test`
-    /// ([`Self::class_patterns`]).
-    pub fn class_pattern(&self, test: VarId) -> Option<&ClassPattern> {
-        (self
-            .class_patterns
-            .binary_search_by_key(&test, |p| p.test)
-            .ok())
-        .map(|i| &self.class_patterns[i])
-    }
-
-    /// What the pattern test `test` reads, when `test` is the opaque value a sequence, mapping,
-    /// or class pattern of a `match` statement branches on ([`Self::shape_patterns`],
-    /// [`Self::class_patterns`]).
-    pub fn pattern_test(&self, test: VarId) -> Option<PatternTest> {
-        if let Some(p) = self.class_pattern(test) {
-            return Some(PatternTest::Class {
-                subject: p.subject,
-                class: p.class,
-            });
-        }
-        let i = self
-            .shape_patterns
-            .binary_search_by_key(&test, |p| p.test)
-            .ok()?;
-        let p = &self.shape_patterns[i];
-        Some(PatternTest::Shape {
-            subject: p.subject,
-            shape: p.shape,
-        })
     }
 
     /// The values `kind` reads: its operands, and the subject and class a pattern test reads
