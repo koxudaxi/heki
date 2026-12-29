@@ -353,7 +353,7 @@ wheels = [
 
 [[package]]
 name = "heki"
-version = "0.43.1"
+version = "0.43.2"
 source = { virtual = "." }
 
 [package.dev-dependencies]
