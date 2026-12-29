@@ -1528,3 +1528,211 @@ fn a_module_display_another_module_grows_is_not_fixed() {
         .is_empty()
     );
 }
+
+// ======================================================================= what a library caller asks
+
+/// The instructions of `kind` in the function, in block order.
+fn insts<'a>(f: &'a Value, kind: &str) -> Vec<&'a Value> {
+    (f["blocks"].as_array().unwrap().iter())
+        .flat_map(|b| b["insts"].as_array().unwrap())
+        .filter_map(|i| i["kind"].get(kind))
+        .collect()
+}
+
+/// The free variables of the objects `maker` makes of the function `made`, one entry per object:
+/// each variable with `enclosing`, or the name it has in `maker` and the name of its value.
+fn cells(ir: &Value, maker: &str, made: &str) -> Vec<Vec<(String, String)>> {
+    let f = function(ir, maker);
+    let id = &function(ir, made)["id"];
+    let objects: Vec<&Value> = (["MakeClosure", "MakeGenExpr"].iter())
+        .flat_map(|kind| insts(f, kind))
+        .filter(|i| i["func_id"] == *id)
+        .map(|i| &i["dst"])
+        .collect();
+    assert!(!objects.is_empty(), "`{maker}` makes no `{made}`");
+    let none = Value::Array(Vec::new());
+    let recorded = ir.get("object_cells").unwrap_or(&none).as_array().unwrap();
+    let source = |cell: &Value| match cell.get("own") {
+        None => cell.as_str().unwrap().to_owned(),
+        Some(own) => {
+            let value = own["value"].as_u64().map(|v| &f["var_names"][v as usize]);
+            format!("{} = {}", own["name"], value.unwrap_or(&Value::Null)).replace('"', "")
+        }
+    };
+    (objects.iter())
+        .map(|object| {
+            (recorded.iter())
+                .filter(|c| c["function"] == f["id"] && c["object"] == **object)
+                .flat_map(|c| c["free_vars"].as_array().unwrap())
+                .map(|v| (v["name"].as_str().unwrap().to_owned(), source(&v["cell"])))
+                .collect()
+        })
+        .collect()
+}
+
+/// A closure's captures are the values of its cells that have one. Its free variables are all of
+/// them: also one bound later, and one the making function only hands on.
+#[test]
+fn the_cells_of_an_object_are_all_free_variables_of_its_scope() {
+    let src = "\
+def outer(a, rows):
+    total = 0
+    def middle():
+        def inner():
+            nonlocal total
+            total += a
+            return late
+        return inner, (a for _ in rows)
+    late = 1
+    return middle, any((hit := row) for row in rows), hit
+";
+    let ir = dump_ir("ir_object_cells", src, "py315");
+    let one = |maker: &str, made: &str| {
+        let [cells] = cells(&ir, maker, made).try_into().unwrap();
+        cells
+    };
+    let middle = "outer.<locals>.middle";
+    assert_eq!(
+        one("outer", middle),
+        pairs(&[
+            ("a", "a = a"),
+            ("late", "late = null"),
+            ("rows", "rows = rows"),
+            ("total", "total = total"),
+        ])
+    );
+    let inner = format!("{middle}.<locals>.inner");
+    assert_eq!(
+        one(middle, &inner),
+        pairs(&[
+            ("a", "enclosing"),
+            ("late", "enclosing"),
+            ("total", "enclosing"),
+        ])
+    );
+    assert_eq!(
+        one(middle, &format!("{middle}.<locals>.<genexpr>")),
+        pairs(&[("a", "enclosing")])
+    );
+    assert_eq!(
+        one("outer", "outer.<locals>.<genexpr>"),
+        pairs(&[("hit", "hit = null")])
+    );
+    // None of them is among the captures, which hold values only.
+    for made in ["MakeClosure", "MakeGenExpr"] {
+        assert!(
+            (insts(function(&ir, middle), made).iter())
+                .all(|i| i["captured"].as_array().unwrap().is_empty())
+        );
+    }
+}
+
+/// `nonlocal` makes the name a cell of the function, also when nothing in it uses the name
+/// (`f.__closure__[0]` is how `types` finds `CellType`).
+#[test]
+fn a_nonlocal_declaration_alone_takes_a_cell() {
+    let src = "\
+def factory():
+    a = 1
+    def f():
+        nonlocal a
+    return f.__closure__[0]
+";
+    let ir = dump_ir("ir_cells_nonlocal", src, "py315");
+    assert_eq!(
+        cells(&ir, "factory", "factory.<locals>.f"),
+        [pairs(&[("a", "a = a")])]
+    );
+}
+
+/// The target of a comprehension Python 3.12 inlines is a variable of the frame holding it, under
+/// a name of its own; before, the comprehension is a function, whose variable it is.
+#[test]
+fn a_comprehension_target_is_a_cell_of_the_scope_running_it() {
+    let src = "def f(xs):\n    return [lambda: x for x in xs]\n";
+    let inlined = dump_ir("ir_cells_inlined", src, "py312");
+    let [cell] = &cells(&inlined, "f", "f.<locals>.<lambda>")[0][..] else {
+        panic!()
+    };
+    assert_eq!(cell.0, "x");
+    assert!(cell.1.starts_with(".comp"), "{cell:?}");
+    let own_scope = dump_ir("ir_cells_own_scope", src, "py311");
+    let comprehension = "f.<locals>.<listcomp>";
+    assert_eq!(
+        cells(
+            &own_scope,
+            comprehension,
+            &format!("{comprehension}.<locals>.<lambda>")
+        ),
+        [pairs(&[("x", "x = x")])]
+    );
+}
+
+/// A definition in a `finally` body is one function, made once per way out of the `try` with what
+/// its cells hold there; a class body takes the cells its methods read.
+#[test]
+fn each_object_of_a_scope_has_cells_of_its_own() {
+    let src = "\
+def run(items):
+    try:
+        if items:
+            state = 1
+            return state
+    finally:
+        def cleanup():
+            return state
+        class Log:
+            state = 0
+            def last(self):
+                return state
+        cleanup(Log)
+";
+    let ir = dump_ir("ir_cells_finally", src, "py315");
+    let own = |cells: Vec<Vec<(String, String)>>| {
+        assert_eq!(cells.len(), 2, "{cells:?}");
+        for object in cells {
+            assert_eq!(object.len(), 1, "{object:?}");
+            assert!(object[0].1.starts_with("state = "), "{object:?}");
+        }
+    };
+    own(cells(&ir, "run", "run.<locals>.cleanup"));
+    own(cells(&ir, "run", "run.<locals>.Log"));
+    assert_eq!(
+        cells(&ir, "run.<locals>.Log", "run.<locals>.Log.last"),
+        [pairs(&[("state", "enclosing")])]
+    );
+}
+
+/// The value an `except` clause compares the exception with, also when no instruction next to the
+/// test gives it: a class a local name holds.
+#[test]
+fn an_except_clause_names_the_value_it_tests() {
+    let src = "\
+def load(text):
+    from json import JSONDecodeError
+    try:
+        return parse(text)
+    except JSONDecodeError as error:
+        return error
+    except (OSError, ValueError):
+        return None
+    except:
+        raise
+";
+    let ir = dump_ir("ir_except_tests", src, "py315");
+    let f = function(&ir, "load");
+    let tests = f["except_tests"].as_array().unwrap();
+    let types: Vec<&Value> = tests.iter().map(|t| &t["types"]).collect();
+    let imported = &f["var_names"][types[0].as_u64().unwrap() as usize];
+    assert_eq!(imported, "JSONDecodeError");
+    assert_eq!(*types[1], insts(f, "AllocBuiltin")[0]["dst"]);
+    // The bare clause tests nothing. Each test is what a block branches on.
+    assert_eq!(tests.len(), 2, "{tests:?}");
+    for test in tests {
+        assert!(
+            (f["blocks"].as_array().unwrap().iter())
+                .any(|b| b["terminator"]["Branch"]["cond"] == test["test"]),
+            "{test}"
+        );
+    }
+}

@@ -10,6 +10,8 @@
 //!   while `heki_effect` continues normally.
 
 mod builder;
+mod cells;
+mod clause_tests;
 mod dominators;
 mod facts;
 pub mod small;
@@ -17,6 +19,8 @@ mod special_methods;
 pub mod walk;
 
 pub use builder::build_module_ir;
+pub use cells::{CellSource, FreeVar, ObjectCells};
+pub use clause_tests::{ClassPattern, ExceptTest, PatternShape, PatternTest, ShapePattern};
 pub use dominators::{Dominated, DominatorTree, immediate_dominators};
 pub use facts::{
     BlockDominators, Carries, Change, CheckedLen, Decided, FnIndex, GlobalStores, INNER,
@@ -122,34 +126,6 @@ pub struct LoopCarriedInfo {
 /// The `A1Hazard` kind of a function whose IR would pass its size budget: its body is one call
 /// of an unknown callable with every parameter, so nothing in it is modeled.
 pub const UNMODELED: &str = "unmodeled";
-
-/// A class pattern of a `match` statement (`case dict():`): `test` is the variable the IR
-/// branches on, true when `subject` is an instance of the class `class` holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ClassPattern {
-    pub test: VarId,
-    pub subject: VarId,
-    pub class: VarId,
-}
-
-/// A sequence or mapping pattern of a `match` statement (`case [a, b]:`, `case {"k": v}:`):
-/// `test` is the variable the IR branches on, true when `subject` has the shape.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ShapePattern {
-    pub test: VarId,
-    pub subject: VarId,
-    pub shape: PatternShape,
-}
-
-/// What the opaque test of a `match` pattern reads ([`IrFunction::pattern_test`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PatternTest {
-    /// A sequence pattern takes the subject's length, a mapping pattern only its type.
-    Shape { subject: VarId, shape: PatternShape },
-    /// `isinstance(subject, class)`, which runs the `__instancecheck__` of the class's
-    /// metaclass with the subject.
-    Class { subject: VarId, class: VarId },
-}
 
 /// A1 assumption hazard (disables `heki_soundness` on this function only; `heki_effect` continues).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -566,7 +542,7 @@ pub enum InstKind {
     /// body (`func_id: None`: a `type` alias). `captured` is every value the object keeps or
     /// hands to code that runs later: its closure cells, defaults (the literal ones are also
     /// the parameters' `ParamInfo::default`), eagerly evaluated annotations, and a class's
-    /// bases and keywords.
+    /// bases and keywords. [`ModuleIr::object_cells`] names the cells, also those without a value.
     MakeClosure {
         dst: VarId,
         func_id: Option<FunctionId>,
@@ -847,19 +823,6 @@ pub struct Inst {
 /// ([`IrFunction::is_unpacked`]).
 pub const UNPACKED: &str = ".unpacked";
 
-/// The shape a pattern of a `match` statement tests its subject for
-/// ([`IrFunction::shape_patterns`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PatternShape {
-    /// `case [a, b]`, `case [a, *rest]`, `case []`: CPython unpacks the subject, which iterates
-    /// it.
-    Sequence,
-    /// `case [a, *_]`: CPython reads each item a sub-pattern tests by a subscript.
-    IndexedSequence,
-    /// `case {"k": v}`.
-    Mapping,
-}
-
 /// The name an inlined comprehension (PEP 709) gives its iteration variable `name` in the
 /// enclosing frame, apart from the frame's own `name`: when a scope nested in the comprehension
 /// reads it, the frame keeps it as a cell ([`IrFunction::captured_vars`]) and the values bound
@@ -1036,6 +999,10 @@ pub struct IrFunction {
     /// it (PEP 634), in the order of the tests.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub class_patterns: Vec<ClassPattern>,
+    /// The `except` and `except*` clauses that name what they catch, by the test each lowers to,
+    /// in the order of the tests.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub except_tests: Vec<ExceptTest>,
     /// The text each f-string ends with when it is not empty (`heki_ast::fstring_tail`): the
     /// `dst` of the string it builds and `_changed` of `f"{name}_changed"`, in the order of the
     /// variables.
@@ -1256,37 +1223,6 @@ impl IrFunction {
         Some(self.str_heads[i].1.as_str())
     }
 
-    /// The subject and the class value of the class pattern whose test is `test`
-    /// ([`Self::class_patterns`]).
-    pub fn class_pattern(&self, test: VarId) -> Option<&ClassPattern> {
-        (self
-            .class_patterns
-            .binary_search_by_key(&test, |p| p.test)
-            .ok())
-        .map(|i| &self.class_patterns[i])
-    }
-
-    /// What the pattern test `test` reads, when `test` is the opaque value a sequence, mapping,
-    /// or class pattern of a `match` statement branches on ([`Self::shape_patterns`],
-    /// [`Self::class_patterns`]).
-    pub fn pattern_test(&self, test: VarId) -> Option<PatternTest> {
-        if let Some(p) = self.class_pattern(test) {
-            return Some(PatternTest::Class {
-                subject: p.subject,
-                class: p.class,
-            });
-        }
-        let i = self
-            .shape_patterns
-            .binary_search_by_key(&test, |p| p.test)
-            .ok()?;
-        let p = &self.shape_patterns[i];
-        Some(PatternTest::Shape {
-            subject: p.subject,
-            shape: p.shape,
-        })
-    }
-
     /// The values `kind` reads: its operands, and the subject and class a pattern test reads
     /// without them ([`Self::pattern_test`]).
     pub fn reads(&self, kind: &InstKind) -> Vec<VarId> {
@@ -1437,6 +1373,12 @@ pub struct ModuleIr {
     /// Kept by module, as the class bases are: few functions hold such a statement.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub statement_uses: Vec<(FunctionId, VarId, Span)>,
+    /// The free variables of each function, class body, lambda, generator expression, and
+    /// comprehension function that has any, by the instruction making its object (sorted). The
+    /// object's `captured` starts with the values of those the making scope has bound, in this
+    /// order, and leaves the others out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub object_cells: Vec<ObjectCells>,
     /// The annotations a function evaluates when it runs, by function and position (sorted):
     /// the span of each annotation expression of a definition it makes, and of each annotated
     /// name of a module or class body, evaluated eagerly (before 3.14, without `from __future__
